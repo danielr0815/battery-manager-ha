@@ -55,6 +55,8 @@ class LiveACEnvelope:
     accepted_budget_wh: float | None = None
     soc_coordinate: SocCoordinateSnapshot | None = None
     plan_inputs: PlanInputs | None = None
+    dc24_reason: str | None = None
+    market_dc24_target: bool | None = None
 
 
 # Keep an energy buffer independent of a partial calendar-hour slot.
@@ -166,6 +168,8 @@ class LiveACRuntime:
                 else None,
                 inputs.soc_coordinate,
                 inputs,
+                decision.reason,
+                decision.market_dc24_target,
             )
             if config.reserve.enabled and decision is not None
             else None

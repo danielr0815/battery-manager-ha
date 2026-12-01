@@ -1400,6 +1400,7 @@ class ReserveDecision:
     dc_shifted_wh: float = 0.0
     joint: JointDispatchSummary | None = None
     recharge: RechargeSummary | None = None
+    market_dc24_target: bool | None = None
 
 
 @dataclass(frozen=True)

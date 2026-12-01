@@ -1185,6 +1185,12 @@ def _apply_dc_market(
                 net_draw(s.flow) for s in steps if not s.flow.inverter_limit_w
             ),
             dc_shifted_wh=shifted,
+            market_dc24_target=(
+                accepted[0].flow.support_dc24
+                if accepted
+                and accepted[0].flow.support_dc24 != steps[0].flow.support_dc24
+                else None
+            ),
         ),
     )
 

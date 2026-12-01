@@ -19,6 +19,7 @@ from .core import SystemConfig
 from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S
 from .core.model import PlanInputs, SocCoordinateSnapshot
 from .core.support import support_state
+from .dc24_stability import HOLD_REASON, PV_REASON
 from .voltage_gate import requested_dc48
 
 if TYPE_CHECKING:
@@ -130,6 +131,8 @@ class SupplyRequest:
     handover_revision: int
     expires: datetime | None
     soc_coordinate: SocCoordinateSnapshot | None = None
+    dc24_reason: str | None = None
+    market_dc24_target: bool | None = None
 
 
 def _record_expiry(inputs: PlanInputs) -> datetime:
@@ -205,10 +208,14 @@ def capture_supply_request(
         else _record_expiry(record[1])
         if record is not None
         else None,
-        envelope.soc_coordinate
+        soc_coordinate=envelope.soc_coordinate
         if envelope is not None
         else record[1].soc_coordinate
         if record is not None
+        else None,
+        dc24_reason=envelope.dc24_reason if envelope is not None else None,
+        market_dc24_target=envelope.market_dc24_target
+        if envelope is not None
         else None,
     )
 
@@ -294,6 +301,10 @@ async def execute_coordinated_support(
                     if envelope is not None
                     else record[1].soc_coordinate
                     if record is not None
+                    else None,
+                    envelope.dc24_reason if envelope is not None and valid else None,
+                    envelope.market_dc24_target
+                    if envelope is not None and valid
                     else None,
                 )
             now = dt_util.now()
@@ -616,6 +627,14 @@ async def execute_coordinated_support(
                     )
                     for key, required in zip(("dc24", "dc48"), protect, strict=True)
                 }
+                if (
+                    restore_config.reserve.enabled
+                    and self.dc24_stability.enabled
+                    and not protect[0]
+                ):
+                    # The restore path may restore the source it just removed.
+                    # It must not turn a rejected economic proposal into a write.
+                    target["dc24"] = sources_before_transition["dc24"] and not manual24
                 diag["requested"] = dict(target)
                 diag["pv_priority"] = False
                 target = self.voltage_gate.apply(restore_config, target, dt_util.now())
@@ -644,6 +663,7 @@ async def execute_coordinated_support(
                             self._reserve_grid_available() is True
                             and transfer_verified()
                             and inverter_blocked()
+                            and psu24 is not None
                             and not pending_off(psu24)
                         )
 
@@ -827,8 +847,18 @@ async def execute_coordinated_support(
                 if pending or not blocked:
                     self._schedule_replan()
 
+            live_stability = (
+                config.reserve.enabled
+                and self.dc24_stability.enabled
+                and psu24
+                and dcdc
+                and not manual24
+            )
             if self.live_ac.pv_source_permission(config):
-                desired = {"dc24": False, "dc48": False}
+                desired = {
+                    "dc24": bool(live_stability and desired["dc24"]),
+                    "dc48": False,
+                }
                 diag["desired"] = dict(desired)
                 diag["pv_priority"] = True
 
@@ -876,9 +906,78 @@ async def execute_coordinated_support(
                     diag["reason"] = "grid_supply_unavailable"
                 return
 
-            if not transfer_verified():
+            verified_transfer = transfer_verified()
+            if not verified_transfer:
                 desired = {**desired, "dc24": False}
                 diag["desired"] = dict(desired)
+
+            stability = self.dc24_stability
+            guarded_reason: str | None = None
+            if live_stability and verified_transfer:
+                stability.observe()
+                soc = self._get_soc(dt_util.now())
+                protective24, _ = support_state(
+                    config,
+                    soc if soc is not None else config.battery.soc_min_percent,
+                    config.support.dc24_active,
+                    False,
+                    True,
+                )
+                reason = request.dc24_reason
+                current = stability.completed
+                if protective24:
+                    desired["dc24"] = True
+                    diag["desired"] = dict(desired)
+                    diag["dc24_stability"] = "protection_immediate"
+                elif (
+                    stability.states() == (True, True)
+                    and current is None
+                    and stability.restored
+                ):
+                    desired["dc24"] = stability.restored[0]
+                    diag["desired"] = dict(desired)
+                    diag["dc24_stability"] = "restore_previous_source"
+                elif current and current[0] != desired["dc24"]:
+                    if (
+                        reason == "pv_headroom_preparation"
+                        and not desired["dc24"]
+                        and inverter
+                    ):
+                        reason = "pv_headroom_preparation"
+                    elif request.market_dc24_target is desired["dc24"]:
+                        reason = "dc_market_supply"
+                    else:
+                        reason = (
+                            (HOLD_REASON if desired["dc24"] else PV_REASON)
+                            if reason
+                            else None
+                        )
+                    stability_block = (
+                        stability.block(desired["dc24"], reason, request.plan_revision)
+                        if reason
+                        and reason != "pv_headroom_preparation"
+                        and request.expires is not None
+                        else None
+                        if reason is not None and request.expires is not None
+                        else "plan_evidence_missing"
+                    )
+                    if stability_block is None:
+                        guarded_reason = (
+                            reason if reason != "pv_headroom_preparation" else None
+                        )
+                    else:
+                        stability.admitted = None
+                        desired["dc24"] = current[0]
+                        diag["desired"] = dict(desired)
+                        diag["dc24_stability"] = stability_block
+                elif current is None and not protective24:
+                    # An uncertain rail belongs to the existing recovery
+                    # paths. No optional transition may use it as evidence.
+                    diag["dc24_stability"] = "source_unconfirmed"
+                    desired["dc24"] = bool(psu24 and self._entity_tristate(psu24))
+                    diag["desired"] = dict(desired)
+                    inverter = False
+                    psu24 = dcdc = None
 
             # Even an unexpected external PSU activation blocks AC immediately.
             # Release comes last, after all source confirmations below.
@@ -943,20 +1042,46 @@ async def execute_coordinated_support(
                     psu24
                 ) is not target24 or self._entity_tristate(dcdc) is not (not target24):
 
+                    def stability_still_valid() -> bool:
+                        if guarded_reason is None or stability.source() is target24:
+                            return True
+                        if stability.admitted == (
+                            target24,
+                            guarded_reason,
+                            request.plan_revision,
+                        ) and (stability.overlap(guarded_reason)):
+                            return True
+                        stability.admitted = None
+                        diag["dc24_stability"] = "overlap_evidence_lost"
+                        return False
+
                     def may_start_rail() -> bool:
                         return (
                             may_remove()
+                            and stability_still_valid()
                             and transfer_verified()
                             and inverter_blocked()
                             and not pending_off(psu24)
                         )
 
+                    def may_remove_rail() -> bool:
+                        return may_remove() and stability_still_valid()
+
                     if not await self._sequence_dc24(
                         target24,
                         psu24,
-                        may_start=may_start_rail if target24 else None,
-                        may_remove=may_start_rail if target24 else may_remove,
+                        may_start=may_start_rail
+                        if target24
+                        else (
+                            stability_still_valid
+                            if guarded_reason is not None
+                            else None
+                        ),
+                        may_remove=may_start_rail if target24 else may_remove_rail,
                     ):
+                        if diag.get("dc24_stability") == "overlap_evidence_lost":
+                            self._schedule_replan()
+                            return
                         if diag["reason"] != "settled":
                             await restore_required()
                             return

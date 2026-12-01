@@ -284,6 +284,7 @@ from .core.policy import DC_SOURCE_START_MARGIN_PERCENT
 from .core.series import fixed_local_time
 from .core.simulation_steps import switching_schedule
 from .daily_pv import DailyPVCache, forecast_energy_wh
+from .dc24_stability import Dc24Stability
 from .execution import execution_attributes, load_execution
 from .history_profile import ProfileLearner
 from .live_ac import LiveACRuntime
@@ -666,6 +667,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._supply_actor_requests: dict[str, ActorRequest] = {}
         self._unconfirmed_dcdc_off: set[str] = set()
         self.source_phases = SourcePhases(self)
+        self.dc24_stability = Dc24Stability(self)
         self.rail_feedback = RailFeedback(self)
         # Last commanded direction per PSU (for the late-confirmation
         # grace), pending unconfirmed activations, the level-triggered
@@ -1278,6 +1280,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if retry.get("entity") == self.raw_config.get(CONF_DCDC_SWITCH):
                 self._unconfirmed_dcdc_off = set(retry.get("contexts", ()))
             self.source_phases.restore(data.get("source_phases"), dt_util.utcnow())
+            self.dc24_stability.restore(data.get("dc24_stability"))
             if (
                 self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
                 and data.get("support_control_mode") != "coordinated"
@@ -6937,6 +6940,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "state": dict(self._support_state),
                 "manual": dict(self._support_manual),
                 "dc48_controller": dict(self._dc48_ctrl_diag),
+                "dc24_stability": self._coordinated_support_diag.get("dc24_stability"),
                 "dc24_confirmation": {
                     role: (
                         (
@@ -7043,6 +7047,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise HomeAssistantError("Battery Manager stopped during the handover")
             self._support_manual[key] = on
             self._support_state[key] = False
+            if key == "dc24":
+                self.dc24_stability.reset()
             for entity in actors:
                 if entity:
                     self._supply_actor_requests.pop(entity, None)
@@ -10182,6 +10188,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._listeners_setup = True
             self.voltage_gate.start_observing()
             self.rail_feedback.start()
+            self.dc24_stability.start()
             self.live_ac.start()
         except Exception as err:
             _LOGGER.warning(
@@ -10223,7 +10230,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _rail_feedback_updated(self, entity: str, changed: bool) -> None:
-        if reconcile_supply_feedback(self, entity) or changed:
+        reconciled = reconcile_supply_feedback(self, entity)
+        self.dc24_stability.observe()
+        if reconciled or changed:
             self._schedule_replan()
 
     @callback
@@ -10496,6 +10505,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._actuation_shutdown = True
         self.voltage_gate.stop_observing()
         self.rail_feedback.stop()
+        self.dc24_stability.stop()
         self.live_ac.stop()
         if self._plan_boundary_cancel is not None:
             self._plan_boundary_cancel()

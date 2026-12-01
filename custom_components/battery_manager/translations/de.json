@@ -178,6 +178,10 @@
               "reserve_upper_pv_factor": "Oberes PV-Szenario ohne Prognoseband",
               "reserve_grid_available_entity": "Netzverfügbarkeit",
               "reserve_transfer_verified": "24-V-Rückfall bei Netz- und HA-Ausfall geprüft",
+              "dc24_live_pv_entity": "24-V-Stabilisierung: erzielte PV-Leistung",
+              "dc24_live_battery_entity": "24-V-Stabilisierung: Batterieklemmenleistung",
+              "dc24_live_qualified_import_entity": "24-V-Stabilisierung: qualifizierter Netzbezug",
+              "dc24_live_rail_upper_w": "24-V-Stabilisierung: obere Wandleraufnahme (W)",
               "market_price_enabled": "Marktspitzen bevorzugen (EPEX)",
               "market_price_entity": "Spotpreis-Zeitreihe (optional)"
             },
@@ -195,6 +199,10 @@
               "reserve_upper_pv_factor": "Obere PV-Abweichung bei fehlendem P90; 1,20 bedeutet 20 %. Die aktive Reserve nutzt nur ein Viertel der Abweichung, insgesamt höchstens 5 % der Batteriekapazität. Vollständige obere Szenarien bleiben für Vergleiche verfügbar.",
               "reserve_grid_available_entity": "Frisches on/off-Signal oder Victron Active Input: AC_INPUT_1/2, DISCONNECTED/NOT_CONNECTED. Fehlende oder alte Werte gelten nicht als verfügbare Netzversorgung.",
               "reserve_transfer_verified": "Vor Übernahme der 24-V-Last durch das Netzteil muss der DC/DC bei Netzausfall auch ohne HA zurückfallen können. Ohne Bestätigung bleibt der DC/DC aktiv; die Reserveplanung startet trotzdem sofort.",
+              "dc24_live_pv_entity": "Gemessene PV-Wirkleistung an einer eindeutigen Bilanzgrenze.",
+              "dc24_live_battery_entity": "Positive Werte bedeuten Laden, negative Entladen.",
+              "dc24_live_qualified_import_entity": "Nur ein Messwert, der mögliche Netzladung nach oben begrenzt. Kein saldierter Zähler mit verdeckten Gegenflüssen.",
+              "dc24_live_rail_upper_w": "Nachgewiesene obere Grenze der zusätzlichen DC/DC-Eingangsleistung. Alle vier Felder zusammen aktivieren die Stabilisierung.",
               "market_price_enabled": "Verteilt vorhandene Batterieenergie gemeinsam auf AC und DC zu den höchsten bekannten Preisen. Die Dauer folgt dem verfügbaren Budget, ohne feste Tagesstunden. Batterieentnahme und gesamter Netzbezug steigen nicht; Reserve und Versorgung bleiben geschützt. Ohne Preis bleibt die bestehende Zuteilung erhalten. Auch bei Festpreis nutzbar; keine Berechnung persönlicher Ersparnisse.",
               "market_price_entity": "Leer: eindeutigen EPEX-Großhandelssensor automatisch verwenden. Bekannte Preisintervalle bleiben wirksam; ohne verwertbare Preise bleibt die bestehende Energiezuteilung erhalten."
             }
@@ -705,6 +713,10 @@
               "reserve_upper_pv_factor": "Oberes PV-Szenario ohne Prognoseband",
               "reserve_grid_available_entity": "Netzverfügbarkeit",
               "reserve_transfer_verified": "24-V-Rückfall bei Netz- und HA-Ausfall geprüft",
+              "dc24_live_pv_entity": "24-V-Stabilisierung: erzielte PV-Leistung",
+              "dc24_live_battery_entity": "24-V-Stabilisierung: Batterieklemmenleistung",
+              "dc24_live_qualified_import_entity": "24-V-Stabilisierung: qualifizierter Netzbezug",
+              "dc24_live_rail_upper_w": "24-V-Stabilisierung: obere Wandleraufnahme (W)",
               "market_price_enabled": "Marktspitzen bevorzugen (EPEX)",
               "market_price_entity": "Spotpreis-Zeitreihe (optional)"
             },
@@ -722,6 +734,10 @@
               "reserve_upper_pv_factor": "Obere PV-Abweichung bei fehlendem P90; 1,20 bedeutet 20 %. Die aktive Reserve nutzt nur ein Viertel der Abweichung, insgesamt höchstens 5 % der Batteriekapazität. Vollständige obere Szenarien bleiben für Vergleiche verfügbar.",
               "reserve_grid_available_entity": "Frisches on/off-Signal oder Victron Active Input: AC_INPUT_1/2, DISCONNECTED/NOT_CONNECTED. Fehlende oder alte Werte gelten nicht als verfügbare Netzversorgung.",
               "reserve_transfer_verified": "Vor Übernahme der 24-V-Last durch das Netzteil muss der DC/DC bei Netzausfall auch ohne HA zurückfallen können. Ohne Bestätigung bleibt der DC/DC aktiv; die Reserveplanung startet trotzdem sofort.",
+              "dc24_live_pv_entity": "Gemessene PV-Wirkleistung an einer eindeutigen Bilanzgrenze.",
+              "dc24_live_battery_entity": "Positive Werte bedeuten Laden, negative Entladen.",
+              "dc24_live_qualified_import_entity": "Nur ein Messwert, der mögliche Netzladung nach oben begrenzt. Kein saldierter Zähler mit verdeckten Gegenflüssen.",
+              "dc24_live_rail_upper_w": "Nachgewiesene obere Grenze der zusätzlichen DC/DC-Eingangsleistung. Alle vier Felder zusammen aktivieren die Stabilisierung.",
               "market_price_enabled": "Verteilt vorhandene Batterieenergie gemeinsam auf AC und DC zu den höchsten bekannten Preisen. Die Dauer folgt dem verfügbaren Budget, ohne feste Tagesstunden. Batterieentnahme und gesamter Netzbezug steigen nicht; Reserve und Versorgung bleiben geschützt. Ohne Preis bleibt die bestehende Zuteilung erhalten. Auch bei Festpreis nutzbar; keine Berechnung persönlicher Ersparnisse.",
               "market_price_entity": "Leer: eindeutigen EPEX-Großhandelssensor automatisch verwenden. Bekannte Preisintervalle bleiben wirksam; ohne verwertbare Preise bleibt die bestehende Energiezuteilung erhalten."
             }

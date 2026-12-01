@@ -96,6 +96,7 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
             "contexts": sorted(self._unconfirmed_dcdc_off),
         },
         "source_phases": self.source_phases.export(),
+        "dc24_stability": self.dc24_stability.export(),
         "dc48_ctrl_caused_off": self._dc48_ctrl_caused_off,
         # F-L7: the latched power warning survives reloads/restarts so an
         # options save (which reloads the coordinator) does not silently

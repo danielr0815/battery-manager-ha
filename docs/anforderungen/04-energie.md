@@ -8,6 +8,10 @@ Die Voraussetzungen für AC-Restlast, Portunabhängigkeit des 48-V-Nachweises un
 
 ## 24-V-Quellenwechsel
 
+Die freigegebene [Stabilisierung der 24-V-Quellenwahl mit Live-Messwerten](../F-DC24-LIVE-STABILITY.md)
+beschreibt die Zusatzbedingungen für wirtschaftliche Wechsel und deren getrennte
+Abnahme.
+
 Netzteil und DC/DC-Wandler können während der Überlappung parallel eingeschaltet sein. Für automatische Wechsel gelten dieselben Nachweise mit und ohne koordinierte Invertersteuerung. Bei Netzverlust beginnt die Wiederherstellungsprüfung sofort. Ein notwendiges DC/DC-EIN wartet weder auf die Inverterbestätigung noch auf einen hierfür unerheblichen Abschaltnachweis. Ein bereits gesendetes ungeklärtes AUS am DC/DC-Wandler wird zuerst geklärt. Bis dahin hält der BM den bestätigten Alternativpfad verfügbar und sendet weder ein widersprechendes DC/DC-EIN noch ein AUS für die Ersatzquelle. Anschließend gelten die Nachweisregeln für Zielbestätigung und Überlappung vor dem späteren Abschalten der bisherigen Quelle. Die Bedienerhoheit gilt für manuell übernommene Aktoren. Der Betreiber benötigt die Versorgung bei Netzausfall, Netzrückkehr, Wiederanlauf und Bedienerübergabe. In der dokumentierten Anlage hat der DC/DC-Wandler bei 24,3 V Vorrang vor dem 24,05-V-Netzteil. Bestätigtes EIN des Netzteils zeigt Schaltbereitschaft. Die erfolgte Lastübernahme ist nach bestätigtem AUS des bisherigen Pfads ableitbar. Ein physischer Leistungsnachweis setzt geeignete Messdaten voraus.
 
 Quellen: [Übergänge](../F-SAFE-TRANSITIONS.md#24-v-quellenwechsel), [D1 und D2](../F-SAFE-TRANSITIONS.md#freigegebene-betreiberentscheidungen-zu-24-v), [DC-Stützung](../F-COORDINATED-DC-SUPPORT.md), [Verträge](../CURRENT_CONTRACTS.md#netzrückkehr-quellenverfügbarkeit-und-pv-prognosen). Testkürzel: [Rail](../../tests/ha/test_week_review_regressions.py), [Koord](../../tests/ha/test_coordinated_actuation.py), [Alt](../../tests/ha/test_support_switching.py), [Reserve](../../tests/ha/test_reserve_runtime.py).

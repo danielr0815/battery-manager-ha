@@ -805,4 +805,24 @@ def dispatch(
             live_ac_override_demand_w=None,
             live_ac_override_floor_percent=100.0,
         )
-    return replace(best, reserve_decision=replace(decision, joint=summary))
+    market_dc24 = decision.market_dc24_target
+    if best_steps and steps:
+        # If the reference already contains a 24 V market move, compare the
+        # final target to its original direction, including a move undone here.
+        original_market = reference.reserve_decision
+        original_target = (
+            original_market.market_dc24_target if original_market else None
+        )
+        reference_dc24 = (
+            not original_target
+            if original_target is not None
+            else steps[0].flow.support_dc24
+        )
+        accepted_dc24 = best_steps[0].flow.support_dc24
+        market_dc24 = accepted_dc24 if accepted_dc24 != reference_dc24 else None
+    return replace(
+        best,
+        reserve_decision=replace(
+            decision, joint=summary, market_dc24_target=market_dc24
+        ),
+    )

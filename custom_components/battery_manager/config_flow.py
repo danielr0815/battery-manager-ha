@@ -171,6 +171,8 @@ from .const import (
     SUPPORT_POWER_ENTITY_KEYS,
 )
 from .coordinator import ordered_load_subentries
+from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
+from .dc24_stability import RAIL_UPPER_W
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 
@@ -586,6 +588,15 @@ def _predrain_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
     no default: cleared/empty = derive the window end from the forecast shape.
     """
     return {
+        **{
+            vol.Optional(
+                key, description={"suggested_value": current.get(key)}
+            ): _entity("sensor")
+            for key in DC24_STABILITY_POWER_KEYS
+        },
+        vol.Optional(
+            RAIL_UPPER_W, description={"suggested_value": current.get(RAIL_UPPER_W)}
+        ): _number(1, 20000, 1, "W"),
         vol.Required(
             CONF_MARKET_ENABLED, default=current.get(CONF_MARKET_ENABLED, True)
         ): selector.BooleanSelector(),
@@ -1151,6 +1162,8 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                     # realized sensors are dropped from the registry).
                     CONF_EXPORT_METER_ENTITY,
                     CONF_RESERVE_GRID_ENTITY,
+                    *DC24_STABILITY_POWER_KEYS,
+                    RAIL_UPPER_W,
                     CONF_MARKET_ENTITY,
                     # Cleared = unset the site override so the window end derives
                     # from the forecast again (F-PREDRAIN F4).
