@@ -5,8 +5,10 @@ from unittest.mock import Mock
 
 import pytest
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
-from test_coordinated_actuation import DCDC, LIMIT, PSU24, execute
+from test_coordinated_actuation import DCDC, LIMIT, PSU24, PSU48, execute
 from test_coordinated_actuation import rig as rig
 
 from custom_components.battery_manager.const import (
@@ -14,22 +16,30 @@ from custom_components.battery_manager.const import (
     CONF_RESERVE_MODE,
     CONF_RESERVE_TRANSFER_VERIFIED,
     CONF_SOC_ENTITY,
+    CONF_SUPPORT_DC48_SWITCH,
 )
 from custom_components.battery_manager.coordinated_supply import (
     SupplyRequest,
     execute_coordinated_support,
 )
 from custom_components.battery_manager.dc24_stability import (
+    AC_IN,
+    AC_OUT,
     BATTERY_ENTITY,
+    ESS_MODE,
+    ESS_OVERRIDE,
+    ESS_SETPOINT,
     HOLD_REASON,
     IMPORT_ENTITY,
     MIN_RUN,
+    PSU48_FEEDBACK,
     PV_ENTITY,
     PV_REASON,
     RAIL_UPPER_W,
     EvidenceWindow,
     economic_block,
 )
+from custom_components.battery_manager.load_actuation import ActorRequest
 
 PV, BATTERY, IMPORT = "sensor.stability_pv", "sensor.stability_battery", "sensor.import"
 GRID, SOC = "binary_sensor.stability_grid", "sensor.stability_soc"
@@ -385,3 +395,178 @@ async def test_disabled_and_manual_states_do_not_offer_an_economic_window(rig, h
     configure(c, hass, psu=True)
     c._support_manual["dc24"] = True
     assert stability.block(False, PV_REASON, 1) == "source_unconfirmed"
+
+
+IN, OUT = "sensor.ess_input", "sensor.ess_output"
+TARGET, OVERRIDE = "number.ess_target", "sensor.ess_override"
+STATUS48 = "binary_sensor.psu48_status"
+KNX48 = "2/1/2@1.1.14"
+
+
+def ess_config(c, hass, *, feedback=STATUS48):
+    configure(c, hass, psu=True)
+    c.raw_config.update(
+        {
+            ESS_MODE: True,
+            AC_IN: IN,
+            AC_OUT: OUT,
+            ESS_SETPOINT: TARGET,
+            ESS_OVERRIDE: OVERRIDE,
+            PSU48_FEEDBACK: feedback,
+        }
+    )
+    hass.states.async_set(STATUS48, "off")
+
+
+def ess_power(hass, *, ac_in=-250, ac_out=-500, target=0, override=0, grid=9):
+    powers(hass, pv=500, battery=260, imported=grid)
+    for entity, value in (
+        (IN, ac_in),
+        (OUT, ac_out),
+        (TARGET, target),
+        (OVERRIDE, override),
+    ):
+        hass.states.async_set(entity, str(value), {"unit_of_measurement": "W"})
+
+
+@pytest.mark.parametrize(
+    ("inputs", "reason"),
+    [
+        ({}, "qualified"),
+        ({"ac_in": 15, "grid": 0}, "ess_solar_path_unproven"),
+        ({"ac_out": 0}, "ess_solar_path_unproven"),
+        ({"ac_out": -150}, "ess_solar_path_unproven"),
+        ({"target": 150}, "ess_import_target"),
+        ({"override": 150}, "ess_import_target"),
+        ({"ac_in": "unavailable"}, "ess_measurement_missing"),
+        ({"grid": 180}, "battery_margin"),
+    ],
+)
+async def test_ess_evidence_requires_a_solar_charge_path(rig, hass, inputs, reason):
+    c, *_ = rig
+    ess_config(c, hass)
+    ess_power(hass, **inputs)
+    stability = c.dc24_stability
+    valid = stability.pv_valid_until(dt_util.utcnow().timestamp())
+    assert stability.qualification == reason
+    assert (valid is not None) == (reason == "qualified")
+
+
+async def test_victron_target_units_and_ess_topology_without_alternate_psu(rig, hass):
+    c, *_ = rig
+    ess_config(c, hass)
+    c.raw_config[CONF_SUPPORT_DC48_SWITCH] = None
+    c.raw_config[ESS_OVERRIDE] = None
+    reg = entity_registry.async_get(hass).async_get_or_create(
+        "number", "victron", "ess_setpoint", suggested_object_id="ess_target"
+    )
+    c.raw_config[ESS_SETPOINT] = reg.entity_id
+    ess_power(hass)
+    hass.states.async_set(reg.entity_id, "0")
+    stability = c.dc24_stability
+    assert stability.pv_valid_until(dt_util.utcnow().timestamp()) is not None
+    c.raw_config[AC_IN] = c.raw_config[AC_OUT]
+    assert stability.pv_valid_until(dt_util.utcnow().timestamp()) is None
+    assert stability.qualification == "ess_measurement_binding"
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_ess_explicit_but_incomplete_configuration_fails_closed(
+    rig, hass, freezer
+):
+    c, calls, _, _ = rig
+    ess_config(c, hass)
+    c.raw_config.update(
+        {AC_IN: None, AC_OUT: None, ESS_SETPOINT: None, RAIL_UPPER_W: None}
+    )
+    c._get_soc = lambda _: 64
+    c.dc24_stability.start()
+    tick(freezer, MIN_RUN)
+    hass.states.async_set(GRID, "on")
+    await propose(c, False, PV_REASON)
+    assert c._coordinated_support_diag["dc24_stability"] == "missing_measurement"
+    assert not any(actor in (PSU24, DCDC) for actor, _ in calls)
+    hass.states.async_set(GRID, "off")
+    await execute(c, dc24=True)
+    assert [(actor, on) for actor, on in calls if actor in (PSU24, DCDC)] == [
+        (DCDC, True),
+        (PSU24, False),
+    ]
+    c.dc24_stability.stop()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_ess_independent_48v_witness_must_follow_actor_and_command(
+    rig, hass, freezer
+):
+    c, *_ = rig
+    ess_config(c, hass)
+    stability = c.dc24_stability
+
+    def now():
+        return dt_util.utcnow().timestamp()
+
+    assert stability._psu48_off_until(now()) is not None
+    tick(freezer, 1)
+    hass.states.async_set(PSU48, "on")
+    tick(freezer, 1)
+    hass.states.async_set(PSU48, "off")
+    assert stability._psu48_off_until(now()) is None
+    hass.states.async_set(STATUS48, "off", {"restored": True})
+    assert stability._psu48_off_until(now()) is None
+    hass.states.async_set(STATUS48, "off")
+    assert stability._psu48_off_until(now()) is not None
+    tick(freezer, 1)
+    c._supply_actor_requests[PSU48] = ActorRequest(False, dt_util.utcnow(), "pending")
+    assert stability._psu48_off_until(now()) is None
+    c._supply_actor_requests[PSU48].state = "confirmed"
+    assert stability._psu48_off_until(now()) is None
+    hass.states.async_set(STATUS48, "off")
+    assert stability._psu48_off_until(now()) is not None
+    tick(freezer, 901)
+    assert stability._psu48_off_until(now()) is None
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_ess_knx_true_off_qualifies_and_on_revokes_inflight_admission(
+    rig, hass, freezer
+):
+    c, *_ = rig
+    ess_config(c, hass, feedback=KNX48)
+    c._schedule_replan = Mock()
+    stability = c.dc24_stability
+    stability.start()
+    tick(freezer, MIN_RUN)
+    ess_power(hass)
+
+    def telegram(payload, **changes):
+        data = {
+            "direction": "Incoming",
+            "telegramtype": "GroupValueWrite",
+            "source": "1.1.14",
+            "destination": "2/1/2",
+            "payload": payload,
+        }
+        async_dispatcher_send(hass, "knx_telegram", object(), data | changes)
+
+    for changes in (
+        {"source": "1.1.15"},
+        {"direction": "Outgoing"},
+        {"destination": "2/0/2"},
+        {"telegramtype": "GroupValueRead"},
+    ):
+        telegram(0, **changes)
+        assert stability.knx48 is None
+    telegram(0)
+    assert stability.pv_valid_until(dt_util.utcnow().timestamp()) is not None
+    for _ in range(5):
+        tick(freezer, 60)
+        ess_power(hass)
+    assert stability.block(False, PV_REASON, 1) is None
+    hass.states.async_set(DCDC, "on")
+    telegram(1)
+    assert stability.admitted is None
+    assert stability.qualification == "ess_48v_off_unproven"
+    hass.states.async_set(PSU48, "unavailable")
+    assert stability.knx48 is None
+    stability.stop()

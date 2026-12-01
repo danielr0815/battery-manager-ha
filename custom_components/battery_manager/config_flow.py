@@ -171,8 +171,8 @@ from .const import (
     SUPPORT_POWER_ENTITY_KEYS,
 )
 from .coordinator import ordered_load_subentries
+from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
-from .dc24_stability import RAIL_UPPER_W
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 
@@ -597,6 +597,15 @@ def _predrain_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
         vol.Optional(
             RAIL_UPPER_W, description={"suggested_value": current.get(RAIL_UPPER_W)}
         ): _number(1, 20000, 1, "W"),
+        vol.Optional(
+            ESS_MODE, default=current.get(ESS_MODE, False)
+        ): selector.BooleanSelector(),
+        vol.Optional(
+            ESS_OVERRIDE, description={"suggested_value": current.get(ESS_OVERRIDE)}
+        ): _entity(["sensor", "number"]),
+        vol.Optional(
+            PSU48_FEEDBACK, description={"suggested_value": current.get(PSU48_FEEDBACK)}
+        ): selector.TextSelector(),
         vol.Required(
             CONF_MARKET_ENABLED, default=current.get(CONF_MARKET_ENABLED, True)
         ): selector.BooleanSelector(),
@@ -1164,6 +1173,8 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                     CONF_RESERVE_GRID_ENTITY,
                     *DC24_STABILITY_POWER_KEYS,
                     RAIL_UPPER_W,
+                    ESS_OVERRIDE,
+                    PSU48_FEEDBACK,
                     CONF_MARKET_ENTITY,
                     # Cleared = unset the site override so the window end derives
                     # from the forecast again (F-PREDRAIN F4).
@@ -1176,6 +1187,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                     CONF_WORKDAY_ENTITY,
                 ):
                     data.setdefault(key, None)
+                data.setdefault(ESS_MODE, False)
                 for key in (*_LEARNING_MULTI_KEYS, CONF_WARNING_NOTIFY_TARGETS):
                     data.setdefault(key, [])
                 return self.async_create_entry(title="", data=data)

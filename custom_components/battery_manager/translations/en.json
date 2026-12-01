@@ -182,6 +182,9 @@
               "dc24_live_battery_entity": "24 V stability: battery terminal power",
               "dc24_live_qualified_import_entity": "24 V stability: qualified grid import",
               "dc24_live_rail_upper_w": "24 V stability: upper converter input (W)",
+              "dc24_live_ess_path": "24 V stability: verify ESS charging path",
+              "dc24_live_ess_override_entity": "24 V stability: ESS setpoint override",
+              "dc24_live_48v_feedback": "24 V stability: 48 V PSU feedback",
               "market_price_enabled": "Prefer market peaks (EPEX)",
               "market_price_entity": "Spot price series (optional)"
             },
@@ -201,8 +204,11 @@
               "reserve_transfer_verified": "Before handing 24 V loads to the PSU, the DC/DC must restore the rail on grid loss even without HA. Without confirmation the DC/DC stays active; reserve planning still starts immediately.",
               "dc24_live_pv_entity": "Measured PV power at a single verified measurement boundary.",
               "dc24_live_battery_entity": "Positive means charging and negative means discharging.",
-              "dc24_live_qualified_import_entity": "Only a reading that upper bounds possible grid charging. Do not select a net meter with hidden counterflows.",
+              "dc24_live_qualified_import_entity": "Select the net utility meter in ESS charging path mode. Otherwise select a reading that upper bounds possible grid charging.",
               "dc24_live_rail_upper_w": "Proven upper bound on the additional DC/DC input power. Setting all four fields enables stabilization.",
+              "dc24_live_ess_path": "Enable only for a single-phase MultiPlus with AC PV on AC-Out and verified charging paths. Select the net utility meter as the grid sensor. AC-In, AC-Out and the real ESS grid setpoint are taken from the existing bindings.",
+              "dc24_live_ess_override_entity": "Select when an independent controller can override the effective ESS grid setpoint.",
+              "dc24_live_48v_feedback": "When a 48 V PSU is present, enter its independent KNX status group and sender (e.g. 2/1/2@1.1.14) or an independent binary state.",
               "market_price_enabled": "Allocate existing battery energy jointly to AC and DC at the highest known prices. Duration follows the available budget, with no fixed daily hours. Battery draw and total grid import do not increase; reserve and supply remain protected. Periods without prices retain their existing allocation. Suitable for fixed tariffs; no personal savings are calculated.",
               "market_price_entity": "Empty: automatically use an unambiguous EPEX wholesale sensor. Known price intervals remain effective; periods without usable prices retain their existing energy allocation."
             }
@@ -717,6 +723,9 @@
               "dc24_live_battery_entity": "24 V stability: battery terminal power",
               "dc24_live_qualified_import_entity": "24 V stability: qualified grid import",
               "dc24_live_rail_upper_w": "24 V stability: upper converter input (W)",
+              "dc24_live_ess_path": "24 V stability: verify ESS charging path",
+              "dc24_live_ess_override_entity": "24 V stability: ESS setpoint override",
+              "dc24_live_48v_feedback": "24 V stability: 48 V PSU feedback",
               "market_price_enabled": "Prefer market peaks (EPEX)",
               "market_price_entity": "Spot price series (optional)"
             },
@@ -736,8 +745,11 @@
               "reserve_transfer_verified": "Before handing 24 V loads to the PSU, the DC/DC must restore the rail on grid loss even without HA. Without confirmation the DC/DC stays active; reserve planning still starts immediately.",
               "dc24_live_pv_entity": "Measured PV power at a single verified measurement boundary.",
               "dc24_live_battery_entity": "Positive means charging and negative means discharging.",
-              "dc24_live_qualified_import_entity": "Only a reading that upper bounds possible grid charging. Do not select a net meter with hidden counterflows.",
+              "dc24_live_qualified_import_entity": "Select the net utility meter in ESS charging path mode. Otherwise select a reading that upper bounds possible grid charging.",
               "dc24_live_rail_upper_w": "Proven upper bound on the additional DC/DC input power. Setting all four fields enables stabilization.",
+              "dc24_live_ess_path": "Enable only for a single-phase MultiPlus with AC PV on AC-Out and verified charging paths. Select the net utility meter as the grid sensor. AC-In, AC-Out and the real ESS grid setpoint are taken from the existing bindings.",
+              "dc24_live_ess_override_entity": "Select when an independent controller can override the effective ESS grid setpoint.",
+              "dc24_live_48v_feedback": "When a 48 V PSU is present, enter its independent KNX status group and sender (e.g. 2/1/2@1.1.14) or an independent binary state.",
               "market_price_enabled": "Allocate existing battery energy jointly to AC and DC at the highest known prices. Duration follows the available budget, with no fixed daily hours. Battery draw and total grid import do not increase; reserve and supply remain protected. Periods without prices retain their existing allocation. Suitable for fixed tariffs; no personal savings are calculated.",
               "market_price_entity": "Empty: automatically use an unambiguous EPEX wholesale sensor. Known price intervals remain effective; periods without usable prices retain their existing energy allocation."
             }

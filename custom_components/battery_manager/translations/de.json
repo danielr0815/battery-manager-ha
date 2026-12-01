@@ -182,6 +182,9 @@
               "dc24_live_battery_entity": "24-V-Stabilisierung: Batterieklemmenleistung",
               "dc24_live_qualified_import_entity": "24-V-Stabilisierung: qualifizierter Netzbezug",
               "dc24_live_rail_upper_w": "24-V-Stabilisierung: obere Wandleraufnahme (W)",
+              "dc24_live_ess_path": "24-V-Stabilisierung: ESS-Ladepfad prüfen",
+              "dc24_live_ess_override_entity": "24-V-Stabilisierung: ESS-Sollwertübersteuerung",
+              "dc24_live_48v_feedback": "24-V-Stabilisierung: Rückmeldung 48-V-Netzteil",
               "market_price_enabled": "Marktspitzen bevorzugen (EPEX)",
               "market_price_entity": "Spotpreis-Zeitreihe (optional)"
             },
@@ -201,8 +204,11 @@
               "reserve_transfer_verified": "Vor Übernahme der 24-V-Last durch das Netzteil muss der DC/DC bei Netzausfall auch ohne HA zurückfallen können. Ohne Bestätigung bleibt der DC/DC aktiv; die Reserveplanung startet trotzdem sofort.",
               "dc24_live_pv_entity": "Gemessene PV-Wirkleistung an einer eindeutigen Bilanzgrenze.",
               "dc24_live_battery_entity": "Positive Werte bedeuten Laden, negative Entladen.",
-              "dc24_live_qualified_import_entity": "Nur ein Messwert, der mögliche Netzladung nach oben begrenzt. Kein saldierter Zähler mit verdeckten Gegenflüssen.",
+              "dc24_live_qualified_import_entity": "Im ESS-Ladepfadmodus saldierten Hauptzähler auswählen. Sonst einen Messwert wählen, der mögliche Netzladung nach oben begrenzt.",
               "dc24_live_rail_upper_w": "Nachgewiesene obere Grenze der zusätzlichen DC/DC-Eingangsleistung. Alle vier Felder zusammen aktivieren die Stabilisierung.",
+              "dc24_live_ess_path": "Nur bei einphasigem MultiPlus mit AC-gekoppelter PV an AC-Out und vollständig bekannten Ladepfaden aktivieren. Dann den saldierten Hauptzähler als Netzsensor wählen. AC-In, AC-Out und der echte ESS-Netzsollwert kommen aus den vorhandenen Zuordnungen.",
+              "dc24_live_ess_override_entity": "Zuordnen, wenn ein unabhängiger Regler den ESS-Netzsollwert wirksam übersteuern kann.",
+              "dc24_live_48v_feedback": "Bei vorhandenem 48-V-Netzteil das unabhängige Statusobjekt mit Absender (z. B. 2/1/2@1.1.14) oder einen unabhängigen binären Status angeben.",
               "market_price_enabled": "Verteilt vorhandene Batterieenergie gemeinsam auf AC und DC zu den höchsten bekannten Preisen. Die Dauer folgt dem verfügbaren Budget, ohne feste Tagesstunden. Batterieentnahme und gesamter Netzbezug steigen nicht; Reserve und Versorgung bleiben geschützt. Ohne Preis bleibt die bestehende Zuteilung erhalten. Auch bei Festpreis nutzbar; keine Berechnung persönlicher Ersparnisse.",
               "market_price_entity": "Leer: eindeutigen EPEX-Großhandelssensor automatisch verwenden. Bekannte Preisintervalle bleiben wirksam; ohne verwertbare Preise bleibt die bestehende Energiezuteilung erhalten."
             }
@@ -717,6 +723,9 @@
               "dc24_live_battery_entity": "24-V-Stabilisierung: Batterieklemmenleistung",
               "dc24_live_qualified_import_entity": "24-V-Stabilisierung: qualifizierter Netzbezug",
               "dc24_live_rail_upper_w": "24-V-Stabilisierung: obere Wandleraufnahme (W)",
+              "dc24_live_ess_path": "24-V-Stabilisierung: ESS-Ladepfad prüfen",
+              "dc24_live_ess_override_entity": "24-V-Stabilisierung: ESS-Sollwertübersteuerung",
+              "dc24_live_48v_feedback": "24-V-Stabilisierung: Rückmeldung 48-V-Netzteil",
               "market_price_enabled": "Marktspitzen bevorzugen (EPEX)",
               "market_price_entity": "Spotpreis-Zeitreihe (optional)"
             },
@@ -736,8 +745,11 @@
               "reserve_transfer_verified": "Vor Übernahme der 24-V-Last durch das Netzteil muss der DC/DC bei Netzausfall auch ohne HA zurückfallen können. Ohne Bestätigung bleibt der DC/DC aktiv; die Reserveplanung startet trotzdem sofort.",
               "dc24_live_pv_entity": "Gemessene PV-Wirkleistung an einer eindeutigen Bilanzgrenze.",
               "dc24_live_battery_entity": "Positive Werte bedeuten Laden, negative Entladen.",
-              "dc24_live_qualified_import_entity": "Nur ein Messwert, der mögliche Netzladung nach oben begrenzt. Kein saldierter Zähler mit verdeckten Gegenflüssen.",
+              "dc24_live_qualified_import_entity": "Im ESS-Ladepfadmodus saldierten Hauptzähler auswählen. Sonst einen Messwert wählen, der mögliche Netzladung nach oben begrenzt.",
               "dc24_live_rail_upper_w": "Nachgewiesene obere Grenze der zusätzlichen DC/DC-Eingangsleistung. Alle vier Felder zusammen aktivieren die Stabilisierung.",
+              "dc24_live_ess_path": "Nur bei einphasigem MultiPlus mit AC-gekoppelter PV an AC-Out und vollständig bekannten Ladepfaden aktivieren. Dann den saldierten Hauptzähler als Netzsensor wählen. AC-In, AC-Out und der echte ESS-Netzsollwert kommen aus den vorhandenen Zuordnungen.",
+              "dc24_live_ess_override_entity": "Zuordnen, wenn ein unabhängiger Regler den ESS-Netzsollwert wirksam übersteuern kann.",
+              "dc24_live_48v_feedback": "Bei vorhandenem 48-V-Netzteil das unabhängige Statusobjekt mit Absender (z. B. 2/1/2@1.1.14) oder einen unabhängigen binären Status angeben.",
               "market_price_enabled": "Verteilt vorhandene Batterieenergie gemeinsam auf AC und DC zu den höchsten bekannten Preisen. Die Dauer folgt dem verfügbaren Budget, ohne feste Tagesstunden. Batterieentnahme und gesamter Netzbezug steigen nicht; Reserve und Versorgung bleiben geschützt. Ohne Preis bleibt die bestehende Zuteilung erhalten. Auch bei Festpreis nutzbar; keine Berechnung persönlicher Ersparnisse.",
               "market_price_entity": "Leer: eindeutigen EPEX-Großhandelssensor automatisch verwenden. Bekannte Preisintervalle bleiben wirksam; ohne verwertbare Preise bleibt die bestehende Energiezuteilung erhalten."
             }

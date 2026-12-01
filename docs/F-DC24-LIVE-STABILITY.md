@@ -48,6 +48,25 @@ Das Ziel ist eine stabile Versorgung mit weniger kurzlebigen Umschaltungen.
 | <a id="bm-ener-335"></a>BM-ENER-335 · Evidenz während der Überlappung | Der Battery Manager muss vor dem wirtschaftlichen AUS der bisherigen Quelle die Freigabe mit Messwerten der aktuellen Übergangsphase erneut prüfen. | Nach Ziel-EIN zum Wandler gilt die am Ausgangspfad abgeschlossene Vorprüfung für denselben Vorgang. Während der Überlappung wird der bereits übernommene, nachweisbare Wandleranteil kein zweites Mal abgezogen. Bei fehlender eindeutiger Lastzuordnung gilt der volle konservative Abzug. Fällt die PV-Freigabe danach weg, unterbleibt das alte AUS. In Gegenrichtung darf das erwartete Nachlassen der Entladung durch das neu eingeschaltete Netzteil die gültige Vorprüfung alleine nicht entwerten. Ein neues Planziel, fehlende Messwerte oder belastbare Erholung am bisherigen Versorgungspfad verhindern das alte AUS. |
 | <a id="bm-ener-336"></a>BM-ENER-336 · Mindestlaufzeit bei Neustart | Der Battery Manager muss nach Neustart eine gespeicherte Restlaufzeit ausschließlich nach erneuter Bestätigung derselben Aktorbindung und Quellenstellung übernehmen. | Eine passende Bestätigung erhält die ursprüngliche Frist. Stimmen Bindung oder Zustand nicht überein, startet eine wirtschaftliche Mindestlaufzeit erst mit dem nach Neustart belegten stabilen Versorgungspfad. Schutz reagiert unverändert sofort. |
 
+### Ladepfad bei einphasigem AC-gekoppeltem ESS
+
+Der Betreiber kann für ein ESS mit PV hinter MultiPlus AC-Out und einem
+bekannten Ladepfad auf L1 einen Nachweis anhand der Anschlüsse wählen.
+Die saldierte Hauptzählermessung beschreibt dann die Bilanz am Netzanschluss.
+Gleichzeitiger Bezug auf einer anderen Phase ist kein Beleg für MultiPlus-Netzladung.
+Die Betreiberfreigabe dieses Betriebsmodus bestätigt, dass weitere Ladepfade
+außer der überwachten optionalen 48-V-Stützung ausgeschlossen sind.
+
+| ID | Verpflichtung | Prüfbarer Fall |
+|---|---|---|
+| <a id="bm-ener-337"></a>BM-ENER-337 · AC-Ladepfad zuordnen | Der BM muss vor einer PV-bedingten Wandlerfreigabe im ESS-Modus einen frischen Messwert AC-Out L1 unter 0 W verlangen. | Bei AC-Out 0 W und positivem PV-Messwert bleibt das Messfenster offen. |
+| <a id="bm-ener-338"></a>BM-ENER-338 · Bezug am MultiPlus ausschließen | Der BM muss das ESS-Messfenster unterbrechen, sobald AC-In L1 eine positive Leistung meldet. | Ein positiver AC-In-Wert bei saldiert 0 W verwirft die Freigabe und eine laufende Überlappungsfreigabe. |
+| <a id="bm-ener-339"></a>BM-ENER-339 · Angeforderte Netzaufnahme ausschließen | Der BM muss im ESS-Modus die PV-Freigabe bei positivem oder unbekanntem tatsächlichem ESS-Netzsollwert sperren. | Der HA-Helfer meldet 0 W, der in Victron wirksame Sollwert beträgt +150 W. Das Fenster läuft nicht an. Dasselbe gilt bei positivem oder unbekanntem zugeordnetem Übersteuerungswert. |
+| <a id="bm-ener-340"></a>BM-ENER-340 · Weitere 48-V-Stützung ausschließen | Der BM muss bei konfiguriertem 48-V-Netzteil für die ESS-PV-Freigabe qualifiziertes AUS des Netzteils verlangen. | Alte, ausstehende oder widersprechende Rückmeldung sperrt. Bei optionaler unabhängiger KNX-Rückmeldung zählen nur die konfigurierte Statusadresse und der Absender. |
+| <a id="bm-ener-341"></a>BM-ENER-341 · Bilanzschranke im ESS-Modus | Der BM muss im ESS-Modus bei nachgewiesenem Ladepfad die positive Komponente des saldierten Netzbezugs von der Batterieleistungsreserve abziehen. | Bei +260 W Batterieladung, +9 W saldiertem Bezug, AC-In −250 W, AC-Out −500 W, bestätigtem 48-V-AUS und 100 W zusätzlicher Wandlerlast beträgt die konservative Reserve 151 W. |
+| <a id="bm-ener-342"></a>BM-ENER-342 · Ausdrückliche Betriebsart | Der BM muss ohne Wahl des ESS-Ladepfads die vorhandene Behandlung des qualifizierten Netzbezugs verwenden. | Fehlende oder später ausgefallene ESS-Nachweise nach Wahl des Modus entwerten die PV-Freigabe. Sie lassen den ESS-Modus nicht in die bisherige Bilanzregel zurückfallen. |
+| <a id="bm-ener-343"></a>BM-ENER-343 · Positive Aufnahme des MultiPlus | Der BM muss für den ESS-Ladepfad eine positive Differenz aus AC-In minus AC-Out verlangen. | AC-In −300 W und AC-Out −150 W ergeben eine negative AC-Aufnahme. Ein gleichzeitig gemessener positiver Batteriewert reicht in diesem Fall nicht als PV-Ladenachweis. |
+
 Die Live-Freigabe ergänzt ein aktuelles zulässiges Planziel. Sie erteilt
 keinen eigenen wirtschaftlichen Schaltauftrag. Die Messfenster gelten für die
 Zielgründe PV-Versorgung und Reservehaltung. Eigenständige Marktentscheidungen
@@ -65,7 +84,8 @@ offenen Wechsels mit Entladesperre vor Netzteil-EIN, Netzausfall bei
 ungeklärtem DC/DC-AUS ohne Gegenschalten und Schutzbedarf bei manueller
 Schalthoheit. Maßgeblich sind [D1/D2](F-SAFE-TRANSITIONS.md#freigegebene-betreiberentscheidungen-zu-24-v).
 
-**Nachweisstand:** Fachlich freigegeben und in Version 0.73.0 umgesetzt.
+**Nachweisstand:** BM-ENER-327 bis 336 sind seit Version 0.73.0 umgesetzt.
+BM-ENER-337 bis 343 spezifizieren den zusätzlichen ESS-Nachweis für 0.74.0.
 Der historische Gegenlauf prüft die wirtschaftliche Freigabe mit der
 produktiven Entscheidungsfunktion. Die
 [HA-Vertragstests](../tests/ha/test_dc24_stability.py) prüfen Schutzvorrang,
