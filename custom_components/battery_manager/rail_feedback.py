@@ -29,7 +29,7 @@ RAIL_FEEDBACK_KEYS = {
 
 # KNX state polling can be hourly. A new command still requires subsequent
 # evidence, regardless of how recently the previous status was received.
-_KNX_MAX_AGE = timedelta(minutes=65)
+RAIL_REPORT_MAX_AGE = timedelta(minutes=65)
 _KNX_ON_CONFIRMATION_GRACE = timedelta(seconds=30)
 _KNX_NEGATIVE_MAX_AGE = timedelta(minutes=5)
 _KNX_PAIR = re.compile(r"(\d{1,2})/(\d)/(\d{1,3})@(\d{1,2})\.(\d{1,2})\.(\d{1,3})")
@@ -99,11 +99,12 @@ class RailFeedback:
         """Return value, report time and start of the continuous value."""
         hass = self.coordinator.hass
         binding = self.binding(entity)
+        now = dt_util.utcnow()
         if binding and "@" in binding:
             if not any(hass.states.is_state(entity, value) for value in ("on", "off")):
                 return None
             report = self._reports.get(binding)
-            if report and dt_util.utcnow() - report[1] <= _KNX_MAX_AGE:
+            if report and timedelta(0) <= now - report[1] <= RAIL_REPORT_MAX_AGE:
                 return report
             return None
         entry = entity_registry.async_get(hass).async_get(binding or entity)
@@ -130,7 +131,7 @@ class RailFeedback:
             or state.state not in ("on", "off")
             or state.attributes.get("assumed_state")
             or state.attributes.get("restored")
-            or dt_util.utcnow() - state.last_reported > _KNX_MAX_AGE
+            or not timedelta(0) <= now - state.last_reported <= RAIL_REPORT_MAX_AGE
         ):
             return None
         return state.state == "on", state.last_reported, state.last_changed

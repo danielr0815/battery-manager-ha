@@ -35,6 +35,53 @@ Neuplanung neu beurteilt. Die Inverterfreigabe berücksichtigt den
 tatsächlich beibehaltenen Versorgungspfad.
 
 Der Entscheidungszustand ist separat mit virtueller Zeit prüfbar.
+
+Für den Wiederanlauf nach BM-ENER-344 unterscheidet der Executor den
+physisch belegten Parallelbetrieb vom fehlenden Kanalnachweis. Ein
+veröffentlichter und noch gültiger 24-V-Netzauftrag kann die bestehende
+Umschaltfolge zum Netzteil abschließen. Die Prüfung umfasst die aktuelle
+Planrevision, den Besitz der Aktoren, den Netzzustand, die Invertersperre
+und die offenen Aufträge. Der Executor prüft die Freigabe am letzten
+möglichen Zeitpunkt vor Wandler-AUS, auch nach einer dauerhaften Buchung.
+Bei Widerruf bleibt die weitere Entscheidung der aktuellen Schutzauswertung
+oder dem nächsten gültigen Plan überlassen. Die allgemeine Wiederherstellung
+darf aus dem anfänglichen Netzteil-EIN keine erneute Freigabe ableiten.
+Ein früher bestätigter Versorgungspfad behält seine bestehenden Regeln.
+Der Wiederanlauf verwendet die bestehenden Bestätigungen, Überlappungszeit
+und Speicherung des exklusiven Quellenzustands. HA-Tests prüfen die
+Befehlsfolge und verspätete Rückmeldungen über den koordinierten Executor.
+
+Die Folge zur koordinierten Netzübernahme beobachtet den Limitwert und die
+optionale Inverter-Sperrrückmeldung bis zum Versand des Wandler-AUS. Eine
+Unterbrechung entwertet den laufenden Versuch anhand der gemeldeten Werte,
+auch wenn die Sperre bei der Schlussprüfung wieder anliegt. Die Herkunft
+des Versorgungspfads wird vor den Schutz- und Planentscheidungen festgehalten.
+Bei unbekannter Herkunft können die Wiederherstellung und Netzwiederkehr
+das bereits eingeschaltete Netzteil nur mit fortbestehendem Schutzgrund als
+alleinige Quelle übernehmen. Eine neue Planfreigabe nutzt die normale
+Auswertung mit vollständiger Überlappung und wiederholt die Aktornachweise.
+
+Wird eine dauerhafte AUS-Buchung vor dem Versand widerrufen, bestätigt der
+Runtime-Speicher unmittelbar einen atomaren Schreibvorgang ohne diesen
+Auftragskontext. Die Bestätigung für die Buchung und deren Stornierung wird
+jeweils pro Schreibvorgang ermittelt. Aufträge mit möglichem Versand bleiben
+offen. HA-Tests decken Unterbrechungen während der Wartezeit und während der
+Buchung ab und laden einen neuen Coordinator aus dem geschriebenen Store.
+
+Die Versandgrenze vergleicht den letzten berücksichtigten qualifizierten
+Inverterzustand mit dem aktuellen HA-Zustandsobjekt. Eine neue, noch nicht
+verarbeitete Meldung ist so bereits vor Ausführung des Listeners sichtbar.
+Nach der Buchung prüft dieselbe Versandgrenze die aktuellen Besitzregeln
+erneut. Die gemeinsame 24-V-Umschaltfolge übergibt einen gebuchten
+AUS-Auftrag direkt an den nativen `turn_off`-Dienst der Aktordomäne. Das
+schließt die Wartezeit des allgemeinen Home-Assistant-Weiterleiters aus.
+Ab der Übergabe an den nativen Dienst bleibt der Auftrag bis zur
+qualifizierten Aktorrückmeldung offen.
+Bei Abbruch während der Buchung wartet der Store auf den Abschluss des
+bereits begonnenen Schreibens, bevor die Schaltfolge dessen Kontext
+storniert. Der Unload wartet auf diese Bereinigung und schreibt erst danach
+den abschließenden Stand.
+
 HA-Vertragstests prüfen das Zusammenspiel mit Quellenhoheit, bestätigter
 Rückmeldung und Schutz. Der Gegenlauf vom 1. Dezember soll dieselbe
 produktiv genutzte Entscheidungslogik an den archivierten

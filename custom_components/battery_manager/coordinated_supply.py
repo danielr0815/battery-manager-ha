@@ -362,6 +362,20 @@ async def execute_coordinated_support(
                 "dc24": bool(psu24 and self._entity_tristate(psu24) is True),
                 "dc48": bool(psu48 and self._entity_tristate(psu48) is True),
             }
+            stability = self.dc24_stability
+            live_stability = bool(
+                config.reserve.enabled and stability.enabled and psu24 and dcdc
+            )
+            # Keep the original provenance across failed protection and grid
+            # return. The PSU being ON is no proof it was the sole source.
+            rail_origin = stability.source() if live_stability else None
+            known_rail = stability.completed or stability.restored
+            if rail_origin is None and known_rail is not None:
+                rail_origin = known_rail[0]
+            unknown_rail_origin = live_stability and rail_origin is None
+            restore_prior_dc24 = sources_before_transition["dc24"] and (
+                not live_stability or rail_origin is True
+            )
 
             async def confirmed(entity: str, on: bool) -> bool:
                 if self._entity_tristate(entity) is on:
@@ -413,6 +427,18 @@ async def execute_coordinated_support(
                 diag["dc24_block_reason"] = "transfer_unverified"
                 return False
 
+            def required_support(
+                current: SystemConfig, *, keep_dc24: bool = False
+            ) -> tuple[bool, bool]:
+                soc = self._get_soc(dt_util.now())
+                return support_state(
+                    current,
+                    soc if soc is not None else current.battery.soc_min_percent,
+                    keep_dc24 and current.support.dc24_active,
+                    False,
+                    keep_dc24,
+                )
+
             if (
                 psu24
                 and dcdc
@@ -448,6 +474,7 @@ async def execute_coordinated_support(
 
             planned_desired = dict(desired)
             diag["requested"] = dict(planned_desired)
+            startup_parallel = False
 
             def phase_changed() -> bool:
                 if not config.reserve.enabled or diag.get("pv_priority"):
@@ -605,16 +632,7 @@ async def execute_coordinated_support(
                         "dc24": valid and recorded_result.support_dc24_now,
                         "dc48": valid and requested_dc48(recorded_result),
                     }
-                current_soc = self._get_soc(dt_util.now())
-                protect = support_state(
-                    restore_config,
-                    current_soc
-                    if current_soc is not None
-                    else restore_config.battery.soc_min_percent,
-                    False,
-                    False,
-                    False,
-                )
+                protect = required_support(restore_config)
                 target = {
                     key: not self.support_handed_over(key)
                     and (
@@ -627,14 +645,17 @@ async def execute_coordinated_support(
                     )
                     for key, required in zip(("dc24", "dc48"), protect, strict=True)
                 }
-                if (
+                if unknown_rail_origin:
+                    target["dc24"] = protect[0] and not manual24
+                    self._schedule_replan()
+                elif (
                     restore_config.reserve.enabled
                     and self.dc24_stability.enabled
                     and not protect[0]
                 ):
                     # The restore path may restore the source it just removed.
                     # It must not turn a rejected economic proposal into a write.
-                    target["dc24"] = sources_before_transition["dc24"] and not manual24
+                    target["dc24"] = restore_prior_dc24 and not manual24
                 diag["requested"] = dict(target)
                 diag["pv_priority"] = False
                 target = self.voltage_gate.apply(restore_config, target, dt_util.now())
@@ -642,7 +663,12 @@ async def execute_coordinated_support(
                     # A rejected optional removal cannot be retried via restore.
                     # Restore sources already removed before a late revocation.
                     target = {
-                        key: target[key] or sources_before_transition[key]
+                        key: target[key]
+                        or (
+                            restore_prior_dc24
+                            if key == "dc24"
+                            else sources_before_transition[key]
+                        )
                         for key in target
                     }
                 diag["desired"] = target
@@ -665,6 +691,10 @@ async def execute_coordinated_support(
                             and inverter_blocked()
                             and psu24 is not None
                             and not pending_off(psu24)
+                            and (
+                                not unknown_rail_origin
+                                or required_support(restore_config)[0]
+                            )
                         )
 
                     if dcdc:
@@ -673,6 +703,7 @@ async def execute_coordinated_support(
                             psu24,
                             may_start=may_restore_rail,
                             may_remove=may_restore_rail,
+                            require_inverter_block=True,
                         )
                         if not restored or self._entity_tristate(dcdc) is not False:
                             return
@@ -746,14 +777,7 @@ async def execute_coordinated_support(
 
             def protection_after_grid_return(current: SystemConfig) -> dict[str, bool]:
                 now = dt_util.now()
-                soc = self._get_soc(now)
-                required = support_state(
-                    current,
-                    soc if soc is not None else current.battery.soc_min_percent,
-                    False,
-                    False,
-                    False,
-                )
+                required = required_support(current)
                 target = dict(zip(("dc24", "dc48"), required, strict=True))
                 # Before the outage sequence sends PSU24-OFF, the existing
                 # source can still complete its authorized rail transfer.
@@ -763,7 +787,7 @@ async def execute_coordinated_support(
                     and not rail_off_requested
                     and desired["dc24"]
                     and current.support.dc24_available
-                    and sources_before_transition["dc24"]
+                    and restore_prior_dc24
                     and psu24
                     and self._entity_tristate(psu24) is True
                     and not pending_off(psu24)
@@ -814,6 +838,7 @@ async def execute_coordinated_support(
                         psu24,
                         may_start=may_restore_rail,
                         may_remove=may_restore_rail,
+                        require_inverter_block=True,
                     )
                 if psu48 and not pending_off(psu48) and may_restore("dc48"):
                     await confirmed(psu48, True)
@@ -844,16 +869,9 @@ async def execute_coordinated_support(
                 blocked = not any(permitted.values()) or inverter_blocked()
                 if pending and diag["reason"] == "grid_supply_restored":
                     diag["reason"] = "grid_restore_pending"
-                if pending or not blocked:
+                if pending or not blocked or unknown_rail_origin:
                     self._schedule_replan()
 
-            live_stability = (
-                config.reserve.enabled
-                and self.dc24_stability.enabled
-                and psu24
-                and dcdc
-                and not manual24
-            )
             if self.live_ac.pv_source_permission(config):
                 desired = {
                     "dc24": bool(live_stability and desired["dc24"]),
@@ -911,17 +929,42 @@ async def execute_coordinated_support(
                 desired = {**desired, "dc24": False}
                 diag["desired"] = dict(desired)
 
-            stability = self.dc24_stability
             guarded_reason: str | None = None
-            if live_stability and verified_transfer:
+            startup_binding = stability.binding
+            startup_plan = self.live_ac.envelope
+
+            def startup_plan_valid() -> bool:
+                now = dt_util.utcnow()
+                return (
+                    startup_plan is not None
+                    and self.live_ac.envelope is startup_plan
+                    and startup_plan.dc_sources[0]
+                    and now < startup_plan.expires
+                    and request.sources[0]
+                    and request.expires is not None
+                    and now < request.expires
+                    and request.plan_revision == self.live_ac.plan_revision
+                    and request.handover_revision
+                    >= self._support_handover_changes["dc24"]
+                    and not self.support_handed_over("dc24")
+                    and not self._actuation_shutdown
+                    and stability.binding == startup_binding
+                )
+
+            hold_unconfirmed_rail = False
+            protective24 = False
+            if live_stability:
                 stability.observe()
-                soc = self._get_soc(dt_util.now())
-                protective24, _ = support_state(
-                    config,
-                    soc if soc is not None else config.battery.soc_min_percent,
-                    config.support.dc24_active,
-                    False,
-                    True,
+                # Disabling the verified grid transfer supplies no authority
+                # to shed a PSU whose previous exclusive source is unknown.
+                hold_unconfirmed_rail = (
+                    not verified_transfer
+                    and stability.completed is None
+                    and stability.restored is None
+                )
+            if live_stability and verified_transfer:
+                protective24, _ = required_support(
+                    config, keep_dc24=not unknown_rail_origin
                 )
                 reason = request.dc24_reason
                 current = stability.completed
@@ -937,6 +980,28 @@ async def execute_coordinated_support(
                     desired["dc24"] = stability.restored[0]
                     diag["desired"] = dict(desired)
                     diag["dc24_stability"] = "restore_previous_source"
+                elif (
+                    current is None
+                    and stability.restored is None
+                    and desired["dc24"]
+                    and startup_plan_valid()
+                    and psu24 is not None
+                    and dcdc is not None
+                    and psu24 != dcdc
+                    and (self.rail_feedback.binding(psu24) or psu24)
+                    != (self.rail_feedback.binding(dcdc) or dcdc)
+                    and stability.states() == (True, True)
+                    and not self._unconfirmed_dcdc_off
+                    and all(
+                        (command := self._supply_actor_requests.get(actor)) is None
+                        or command.state == "confirmed"
+                        for actor in (psu24, dcdc)
+                    )
+                ):
+                    # The confirmed parallel state has no exclusive source or
+                    # elapsed run time to restore. Finish the live PSU intent.
+                    startup_parallel = True
+                    diag["dc24_stability"] = "startup_parallel_recovery"
                 elif current and current[0] != desired["dc24"]:
                     if (
                         reason == "pv_headroom_preparation"
@@ -970,14 +1035,17 @@ async def execute_coordinated_support(
                         desired["dc24"] = current[0]
                         diag["desired"] = dict(desired)
                         diag["dc24_stability"] = stability_block
-                elif current is None and not protective24:
-                    # An uncertain rail belongs to the existing recovery
-                    # paths. No optional transition may use it as evidence.
-                    diag["dc24_stability"] = "source_unconfirmed"
-                    desired["dc24"] = bool(psu24 and self._entity_tristate(psu24))
-                    diag["desired"] = dict(desired)
-                    inverter = False
-                    psu24 = dcdc = None
+                elif current is None:
+                    hold_unconfirmed_rail = True
+
+            if hold_unconfirmed_rail:
+                # An uncertain rail belongs to the existing recovery
+                # paths. No optional transition may use it as evidence.
+                diag["dc24_stability"] = "source_unconfirmed"
+                desired["dc24"] = bool(psu24 and self._entity_tristate(psu24))
+                diag["desired"] = dict(desired)
+                inverter = False
+                psu24 = dcdc = None
 
             # Even an unexpected external PSU activation blocks AC immediately.
             # Release comes last, after all source confirmations below.
@@ -1041,6 +1109,27 @@ async def execute_coordinated_support(
                 if self._entity_tristate(
                     psu24
                 ) is not target24 or self._entity_tristate(dcdc) is not (not target24):
+                    dcdc_proof = (
+                        self.rail_feedback.report(dcdc) if startup_parallel else None
+                    )
+                    previous_dcdc_request = self._supply_actor_requests.get(dcdc)
+
+                    def startup_feedback_valid(actor: str = dcdc) -> bool:
+                        report = self.rail_feedback.report(actor)
+                        if report is None or dcdc_proof is None or not dcdc_proof[0]:
+                            return False
+                        if report[0]:
+                            return report[2] == dcdc_proof[2]
+                        # The common guard runs again after the OFF service.
+                        # Only this attempt's confirmed OFF can finish it.
+                        command = self._supply_actor_requests.get(actor)
+                        return (
+                            command is not None
+                            and command is not previous_dcdc_request
+                            and not command.desired
+                            and command.state == "confirmed"
+                            and report[1] >= command.requested_at
+                        )
 
                     def stability_still_valid() -> bool:
                         if guarded_reason is None or stability.source() is target24:
@@ -1056,13 +1145,29 @@ async def execute_coordinated_support(
                         return False
 
                     def may_start_rail() -> bool:
-                        return (
+                        if (
+                            unknown_rail_origin
+                            and protective24
+                            and not required_support(config)[0]
+                        ):
+                            diag["reason"] = "soc_protection_recovered"
+                            return False
+                        allowed = (
                             may_remove()
                             and stability_still_valid()
                             and transfer_verified()
                             and inverter_blocked()
                             and not pending_off(psu24)
                         )
+                        if startup_parallel and not (
+                            allowed
+                            and startup_plan_valid()
+                            and self._entity_tristate(psu24) is True
+                            and startup_feedback_valid()
+                        ):
+                            diag["dc24_stability"] = "startup_parallel_revoked"
+                            return False
+                        return allowed
 
                     def may_remove_rail() -> bool:
                         return may_remove() and stability_still_valid()
@@ -1078,7 +1183,24 @@ async def execute_coordinated_support(
                             else None
                         ),
                         may_remove=may_start_rail if target24 else may_remove_rail,
+                        require_inverter_block=target24,
                     ):
+                        if startup_parallel:
+                            stability.observe()
+                            if stability.source() is True:
+                                self._support_state["dc24"] = True
+                            if (
+                                diag["dc24_stability"] == "startup_parallel_revoked"
+                                or not may_start_rail()
+                            ):
+                                self._schedule_replan()
+                            if diag["reason"] == "settled":
+                                diag["reason"] = (
+                                    "awaiting_confirmation"
+                                    if pending_off(dcdc)
+                                    else "rail_transfer_failed"
+                                )
+                            return
                         if diag.get("dc24_stability") == "overlap_evidence_lost":
                             self._schedule_replan()
                             return
@@ -1094,6 +1216,8 @@ async def execute_coordinated_support(
                     ):
                         diag["reason"] = "rail_transfer_unconfirmed"
                         return
+                    if startup_parallel:
+                        stability.observe()
                 self._support_state["dc24"] = bool(target24)
                 if not may_remove():
                     await restore_required()

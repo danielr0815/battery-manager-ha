@@ -177,14 +177,20 @@ async def test_fast_trim_runs_while_economic_planning_is_blocked(hass, freezer):
 
     with patch.object(c, "_async_update_data_serial", side_effect=blocked):
         task = asyncio.create_task(c._async_update_data())
-        await entered.wait()
-        hass.states.async_set(BATT_POWER, "-200")
-        await async_fast_update(c)
-        await hass.async_block_till_done(wait_background_tasks=False)
-        assert calls == [(SETPOINT, -300)]
-        assert not task.done()
-        release.set()
-        await task
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            prior_feedin = c._feedin_task
+            hass.states.async_set(BATT_POWER, "-200")
+            await async_fast_update(c)
+            feedin = c._feedin_task
+            assert feedin is not None and feedin is not prior_feedin
+            # The actuation and its durable write run in the background.
+            await asyncio.wait_for(feedin, timeout=5)
+            assert calls == [(SETPOINT, -300)]
+            assert not task.done()
+        finally:
+            release.set()
+            await task
 
 
 async def test_appliance_standby_power_does_not_plan_but_a_real_start_does(

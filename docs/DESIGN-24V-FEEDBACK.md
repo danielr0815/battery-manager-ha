@@ -14,6 +14,19 @@ Der Manager führt offene Aufträge für beide 24-V-Aktoren in beiden automatisc
 
 Die Tests simulieren Schalteranzeige vor Telegramm, fremden Absender, Wechsel des Zielzustands während der Überlappung und ausbleibende AUS-Rückmeldung. Sie benötigen keine Busverbindung.
 
+Beim Start der Überlappung hält die gemeinsame Folge den Bericht der
+Zielquelle fest. Der KNX-Adapter verfolgt die lückenlose Gültigkeit über
+eine Kennung je zusammenhängender Folge qualifizierter Meldungen. Bei
+HA-Entitäten verlängern sowohl geänderte als auch gleichlautende Berichte
+die Frist, wenn der jeweils vorherige belegte Bericht noch gültig war.
+Vor AUS und nach der dauerhaften Buchung muss die aktuelle Meldung von
+diesem Nachweis erfasst sein. Eine nicht belegte Lücke startet die volle
+Überlappung neu, selbst bei gleichlautenden Zustandsmeldungen. Jeder durch
+diese Folge gebuchte AUS-Auftrag geht nach erneuter Besitz- und
+Freigabeprüfung direkt an den nativen `turn_off`-Dienst der jeweiligen
+Aktordomäne. Die Regel gilt für beide Richtungen mit und ohne
+Invertersteuerung.
+
 ## Konfiguration
 
 Im Abschnitt zur Versorgungssteuerung sind Statusgruppe und physikalischer Absender als `Gruppenadresse@Absender` einzutragen. Eine durch die ETS-Zuordnung belegte Statusgruppe ist die Grundlage. Die Schaltadresse bleibt in der KNX-Schalterkonfiguration.

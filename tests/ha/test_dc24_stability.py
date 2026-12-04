@@ -1,27 +1,40 @@
 """Live admission and unconditional priority of existing 24 V protection."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
-from unittest.mock import Mock
+from types import MappingProxyType
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
-from test_coordinated_actuation import DCDC, LIMIT, PSU24, PSU48, execute
+from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU24, PSU48, execute
 from test_coordinated_actuation import rig as rig
 
 from custom_components.battery_manager.const import (
+    CONF_LOAD_CONTROL_SWITCH,
+    CONF_LOAD_POWER_W,
     CONF_RESERVE_GRID_ENTITY,
     CONF_RESERVE_MODE,
     CONF_RESERVE_TRANSFER_VERIFIED,
     CONF_SOC_ENTITY,
     CONF_SUPPORT_DC48_SWITCH,
+    CONF_SUPPORT_SWITCH_DELAY_S,
+    SUBENTRY_TYPE_LOAD,
 )
 from custom_components.battery_manager.coordinated_supply import (
     SupplyRequest,
     execute_coordinated_support,
 )
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+from custom_components.battery_manager.core.optimize import plan
 from custom_components.battery_manager.dc24_stability import (
     AC_IN,
     AC_OUT,
@@ -43,6 +56,8 @@ from custom_components.battery_manager.load_actuation import ActorRequest
 
 PV, BATTERY, IMPORT = "sensor.stability_pv", "sensor.stability_battery", "sensor.import"
 GRID, SOC = "binary_sensor.stability_grid", "sensor.stability_soc"
+OVERLAP_SECONDS = 7
+KNX_RAIL_GROUPS = {PSU24: "2/1/31", DCDC: "2/1/32"}
 
 
 def configure(c, hass, *, psu, soc=64, grid=True):
@@ -336,6 +351,801 @@ async def test_unconfirmed_rail_keeps_the_inverter_blocked(rig, hass):
     assert calls == [(LIMIT, 0)]
     assert not c.data["inverter_recommendation"]
     assert c._coordinated_support_diag["dc24_stability"] == "source_unconfirmed"
+
+
+@pytest.fixture
+def cold_parallel_rail(rig, hass):
+    c, calls, dead, _ = rig
+    configure(c, hass, psu=False)
+    c.dc24_stability.reset()
+    c.raw_config.update(
+        {
+            "support_dc24_feedback": f"{KNX_RAIL_GROUPS[PSU24]}@1.1.14",
+            "support_dcdc_feedback": f"{KNX_RAIL_GROUPS[DCDC]}@1.1.14",
+            CONF_SUPPORT_SWITCH_DELAY_S: OVERLAP_SECONDS,
+        }
+    )
+    c.raw_config.pop(CONF_SUPPORT_DC48_SWITCH)
+    c._schedule_replan = Mock()
+    c.async_request_refresh = AsyncMock()
+    c._switch_entity = BatteryManagerCoordinator._switch_entity.__get__(c)
+    c.rail_feedback.start()
+    hass.states.async_set(PSU24, "on")
+
+    async def switch(call):
+        actor = call.data["entity_id"]
+        on = call.service == "turn_on"
+        calls.append((actor, on))
+        # HA's state reflects the command immediately. The KNX witness does not.
+        hass.states.async_set(actor, "on" if on else "off")
+
+    for service in ("turn_on", "turn_off"):
+        hass.services.async_register("homeassistant", service, switch)
+    hass.services.async_register("switch", "turn_off", switch)
+
+    def report(actor, on, *, source="1.1.14"):
+        async_dispatcher_send(
+            hass,
+            "knx_telegram",
+            None,
+            {
+                "direction": "Incoming",
+                "source": source,
+                "destination": KNX_RAIL_GROUPS[actor],
+                "telegramtype": "GroupValueResponse",
+                "payload": int(on),
+            },
+        )
+
+    return c, calls, dead, report
+
+
+def publish_rail_plan(c, *, grid_target=True):
+    now = dt_util.utcnow()
+    inputs = PlanInputs(
+        now,
+        c._get_soc(now),
+        tuple(
+            HourSlot(
+                index,
+                now + timedelta(hours=index),
+                1,
+                (now.hour + index) % 24,
+                0 if grid_target else 500,
+                0,
+                100,
+            )
+            for index in range(2)
+        ),
+    )
+    config = c.build_system_config()
+    result = plan(config, inputs)
+    assert result.support_dc24_now is grid_target
+    c._last_planner_recording = (config, inputs, result)
+    c._published_support_handover_revision = c._support_handover_revision
+    c.live_ac.set_plan(config, inputs, result)
+    c._last_planner_recording_revision = c.live_ac.plan_revision
+
+
+async def apply_rail_plan(c):
+    config, _, result = c._last_planner_recording
+    await c._apply_coordinated_support(result, config, dt_util.utcnow())
+    await c._switch_task
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_cold_parallel_grid_plan_waits_for_new_overlap_and_delayed_off(
+    cold_parallel_rail, hass, freezer
+):
+    """BM-ENER-344: act on published authority and book only a confirmed path."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    tick(freezer, 60)
+    hass.states.async_set(GRID, "on")
+    assert c.dc24_stability.export() == {}
+    publish_rail_plan(c)
+    off_domains = []
+
+    @callback
+    def observe_dispatch(event):
+        if (
+            event.data["service"] == "turn_off"
+            and event.data["service_data"]["entity_id"] == DCDC
+        ):
+            off_domains.append(event.data["domain"])
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, observe_dispatch)
+
+    async def overlap(seconds):
+        assert calls == [(LIMIT, 0)]
+        assert hass.states.is_state(BLOCK, "on")
+        tick(freezer, seconds)
+        hass.states.async_set(BLOCK, "on")
+        hass.states.async_set(LIMIT, "0.0")
+
+    real_book = c._store.async_book_rail_off
+
+    async def unchanged_permission(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        tick(freezer, 1)
+        hass.states.async_set(BLOCK, "on")
+        hass.states.async_set(LIMIT, "0.0")
+        # A fresh qualified publication with an unrelated attribute does not
+        # interrupt the confirmed inverter block, even at the dispatch edge.
+        hass.states.async_set(BLOCK, "on", {"friendly_name": "Inverter block"})
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as delay,
+        patch.object(c._store, "async_book_rail_off", side_effect=unchanged_permission),
+    ):
+        await apply_rail_plan(c)
+        assert calls == [(LIMIT, 0), (DCDC, False)]
+        assert off_domains == ["switch"]
+        delay.assert_awaited_once_with(OVERLAP_SECONDS)
+        assert hass.states.is_state(DCDC, "off")
+        assert not c.support_active("dc24")
+        assert c.dc24_stability.export() == {}
+        assert c._coordinated_support_diag["reason"] == "awaiting_confirmation"
+
+        # Replanning and reports from an unrelated device cannot confirm OFF.
+        publish_rail_plan(c)
+        tick(freezer, 1)
+        report(DCDC, False, source="1.1.99")
+        await apply_rail_plan(c)
+        assert not c.support_active("dc24")
+        assert c.dc24_stability.export() == {}
+        assert calls == [(LIMIT, 0), (DCDC, False)]
+
+        tick(freezer, 2)
+        confirmed_at = dt_util.utcnow()
+        report(DCDC, False)
+        await apply_rail_plan(c)
+        assert c.support_active("dc24")
+        assert c.dc24_stability.completed == (True, confirmed_at.timestamp())
+        await c.async_flush_persistent_state()
+        saved = await c._store.async_load()
+        assert saved["dc24_stability"] == c.dc24_stability.export()
+
+        tick(freezer, 1)
+        publish_rail_plan(c)
+        await apply_rail_plan(c)
+        assert c.dc24_stability.completed == (True, confirmed_at.timestamp())
+        assert calls == [(LIMIT, 0), (DCDC, False)]
+        delay.assert_awaited_once_with(OVERLAP_SECONDS)
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    "barrier",
+    [
+        "missing",
+        "stale",
+        "wrong_source",
+        "unavailable_actor",
+        "pending_psu_off",
+        "failed_dcdc_off",
+        "manual",
+        "unverified",
+        "unconfirmed_block",
+        "unpublished_request",
+        "dcdc_target",
+    ],
+)
+async def test_cold_parallel_declines_unproven_grid_transfer(
+    cold_parallel_rail, hass, freezer, barrier
+):
+    """BM-ENER-344: apparent parallel operation alone grants no switch authority."""
+    c, calls, dead, report = cold_parallel_rail
+    report(PSU24, True)
+    if barrier != "missing":
+        report(DCDC, True, source="1.1.99" if barrier == "wrong_source" else "1.1.14")
+    if barrier == "stale":
+        tick(freezer, 66 * 60)
+        report(PSU24, True)
+    elif barrier == "unavailable_actor":
+        hass.states.async_set(DCDC, "unavailable")
+    elif barrier in ("pending_psu_off", "failed_dcdc_off"):
+        tick(freezer, 1)
+        c._supply_actor_requests[PSU24 if barrier == "pending_psu_off" else DCDC] = (
+            ActorRequest(
+                False,
+                dt_util.utcnow(),
+                "pending" if barrier == "pending_psu_off" else "service_failed",
+            )
+        )
+    hass.states.async_set(GRID, "on")
+    if barrier != "unpublished_request":
+        publish_rail_plan(c, grid_target=barrier != "dcdc_target")
+    if barrier == "manual":
+        await c.async_set_support_manual("dc24", True)
+        assert c.support_handed_over("dc24")
+    elif barrier == "unverified":
+        c.raw_config[CONF_RESERVE_TRANSFER_VERIFIED] = False
+    elif barrier == "unconfirmed_block":
+        dead.add(BLOCK)
+
+    with patch(
+        "custom_components.battery_manager.coordinator.asyncio.sleep", new=AsyncMock()
+    ) as delay:
+        if barrier == "unpublished_request":
+            await propose(c, True, HOLD_REASON)
+        else:
+            await apply_rail_plan(c)
+
+    assert calls == [(LIMIT, 0)]
+    assert not c._inverter_recommendation
+    assert c.dc24_stability.export() == {}
+    delay.assert_not_awaited()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("flag", ["assumed_state", "restored"])
+async def test_cold_parallel_overlap_does_not_start_with_unqualified_block(
+    cold_parallel_rail, hass, flag
+):
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    hass.states.async_set(LIMIT, "0.0")
+    hass.states.async_set(BLOCK, "on", {flag: True})
+    publish_rail_plan(c)
+
+    with patch(
+        "custom_components.battery_manager.coordinator.asyncio.sleep", new=AsyncMock()
+    ) as delay:
+        await apply_rail_plan(c)
+
+    assert calls == []
+    assert c._coordinated_support_diag["reason"] == "inverter_block_unconfirmed"
+    delay.assert_not_awaited()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    ("boundary", "revocation"),
+    [
+        ("overlap", "new_grid_plan"),
+        ("overlap", "expired"),
+        ("overlap", "grid_lost"),
+        ("overlap", "connection_lost"),
+        ("overlap", BLOCK),
+        ("overlap", LIMIT),
+        ("booking", "new_dcdc_plan"),
+        ("booking", "new_grid_plan"),
+        ("booking", "expired"),
+        ("booking", "grid_lost"),
+        ("booking", "dcdc_evidence_flapped"),
+        ("booking", "psu_evidence_lost"),
+        ("booking", BLOCK),
+        ("booking", LIMIT),
+        ("booking", "queued_block_flap"),
+        ("booking", "queued_limit_flap"),
+        ("booking", "assumed_block"),
+        ("booking", "assumed_limit"),
+        ("booking", "assumed_block_flap"),
+        ("booking", "assumed_limit_flap"),
+    ],
+)
+async def test_cold_parallel_revocation_requires_fresh_overlap(
+    cold_parallel_rail, hass, freezer, boundary, revocation
+):
+    """BM-ENER-344: a durable but revoked OFF intent cannot reach the relay."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+
+    async def revoke():
+        if revocation in ("new_grid_plan", "new_dcdc_plan"):
+            publish_rail_plan(c, grid_target=revocation == "new_grid_plan")
+        elif revocation == "expired":
+            expires = c.live_ac.envelope.expires
+            freezer.tick(expires - dt_util.utcnow())
+            hass.states.async_set(GRID, "on")
+        elif revocation == "grid_lost":
+            hass.states.async_set(GRID, "off")
+        elif revocation == "connection_lost":
+            assert c.rail_feedback.invalidate_connection(DCDC)
+            tick(freezer, 1)
+            report(DCDC, True)
+            report(PSU24, True)
+        elif revocation == "dcdc_evidence_flapped":
+            report(DCDC, False)
+            tick(freezer, 1)
+            report(DCDC, True)
+        elif revocation == "queued_block_flap":
+            hass.states.async_set(BLOCK, "off")
+            hass.states.async_set(BLOCK, "on")
+        elif revocation == "queued_limit_flap":
+            hass.states.async_set(LIMIT, "2300")
+            hass.states.async_set(LIMIT, "0")
+        elif revocation.startswith("assumed_"):
+            actor, reading = (BLOCK, "on") if "block" in revocation else (LIMIT, "0")
+            hass.states.async_set(actor, reading, {"assumed_state": True})
+            if revocation.endswith("_flap"):
+                hass.states.async_set(actor, reading)
+        elif revocation in (BLOCK, LIMIT):
+            # The final readings once again show blocked. The intervening
+            # publication must still invalidate the current overlap.
+            unblocked, blocked = ("off", "on") if revocation == BLOCK else ("2300", "0")
+            hass.states.async_set(revocation, unblocked)
+            hass.states.async_set(revocation, blocked)
+            # Let the real HA listeners consume both queued publications.
+            loop = asyncio.get_running_loop()
+            published = loop.create_future()
+            loop.call_soon(published.set_result, None)
+            await published
+        else:
+            assert revocation == "psu_evidence_lost"
+            hass.states.async_set(PSU24, "unavailable")
+
+    async def overlap(seconds):
+        assert calls == [(LIMIT, 0)]
+        tick(freezer, seconds)
+        if boundary == "overlap":
+            await revoke()
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        assert calls == [(LIMIT, 0)]
+        assert entity == DCDC
+        durable = await real_book(entity, context, payload)
+        assert durable
+        saved = await c._store.async_load()
+        command = saved["support_commands_pending"][entity]
+        assert command["context_id"] == context and command["on"] is False
+        await revoke()
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as first_delay,
+        patch.object(c._store, "async_book_rail_off", side_effect=book) as booking,
+    ):
+        await apply_rail_plan(c)
+    first_delay.assert_awaited_once_with(OVERLAP_SECONDS)
+    assert booking.await_count == (1 if boundary == "booking" else 0)
+    assert calls == [(LIMIT, 0)]
+    assert DCDC not in c._supply_actor_requests
+    assert c.dc24_stability.export() == {}
+
+    hass.states.async_set(GRID, "on")
+    hass.states.async_set(PSU24, "on")
+    if revocation == "assumed_block":
+        hass.states.async_set(BLOCK, "on")
+    elif revocation == "assumed_limit":
+        hass.states.async_set(LIMIT, "0")
+    report(PSU24, True)
+    report(DCDC, True)
+    if revocation == "new_dcdc_plan":
+        await apply_rail_plan(c)
+        assert calls == [(LIMIT, 0)]
+    publish_rail_plan(c)
+
+    async def restart_overlap(seconds):
+        assert calls == [(LIMIT, 0)]
+        tick(freezer, seconds)
+
+    with patch(
+        "custom_components.battery_manager.coordinator.asyncio.sleep",
+        side_effect=restart_overlap,
+    ) as new_delay:
+        await apply_rail_plan(c)
+
+    new_delay.assert_awaited_once_with(OVERLAP_SECONDS)
+    assert calls == [(LIMIT, 0), (DCDC, False)]
+    assert c.dc24_stability.export() == {}
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_cold_parallel_restore_does_not_replace_revoked_protection(
+    cold_parallel_rail, hass, freezer
+):
+    """A recovered SOC and a replacement plan remove the old protection intent."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    # A new synchronous SOC read can precede the corresponding HA event.
+    # Exercise the restore path after plan validation notices that change.
+    c._get_soc = Mock(return_value=5.0)
+    publish_rail_plan(c)
+
+    async def overlap(seconds):
+        assert calls == [(LIMIT, 0)]
+        tick(freezer, seconds)
+
+    real_book = c._store.async_book_rail_off
+
+    async def recover_soc(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if c._get_soc.return_value == 5:
+            assert (
+                c._coordinated_support_diag["dc24_stability"] == "protection_immediate"
+            )
+            c._get_soc.return_value = 64.0
+            publish_rail_plan(c, grid_target=False)
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as delay,
+        patch.object(
+            c._store, "async_book_rail_off", side_effect=recover_soc
+        ) as booking,
+    ):
+        await apply_rail_plan(c)
+
+    assert calls == [(LIMIT, 0)]
+    delay.assert_awaited_once_with(OVERLAP_SECONDS)
+    booking.assert_awaited_once()
+    assert c._coordinated_support_diag["reason"] == "soc_protection_recovered"
+    assert c.dc24_stability.export() == {}
+    await apply_rail_plan(c)
+    assert calls == [(LIMIT, 0)]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_cold_parallel_grid_return_cannot_reuse_initial_psu_on(
+    cold_parallel_rail, hass, freezer
+):
+    """Grid returning before PSU-OFF gives no new authority to shed DC/DC."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+    hass.states.async_set(GRID, "off")
+
+    async def return_grid(seconds):
+        tick(freezer, seconds)
+        hass.states.async_set(GRID, "on")
+
+    real_book = c._store.async_book_rail_off
+
+    async def lose_dcdc_evidence(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if entity == DCDC:
+            hass.states.async_set(DCDC, "unavailable")
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=return_grid,
+        ) as delay,
+        patch.object(
+            c._store, "async_book_rail_off", side_effect=lose_dcdc_evidence
+        ) as booking,
+    ):
+        await apply_rail_plan(c)
+
+    assert calls == [(LIMIT, 0)]
+    assert hass.states.is_state(GRID, "on")
+    delay.assert_awaited_once_with(OVERLAP_SECONDS)
+    booking.assert_not_awaited()
+    assert c.dc24_stability.export() == {}
+
+    with patch(
+        "custom_components.battery_manager.coordinator.asyncio.sleep", new=AsyncMock()
+    ) as fresh_overlap:
+        await apply_rail_plan(c)
+    assert calls == [(LIMIT, 0), (DCDC, False)]
+    fresh_overlap.assert_awaited_once_with(OVERLAP_SECONDS)
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("revoked", [True, False], ids=["revoked", "sent"])
+async def test_cold_parallel_restart_recovers_only_a_cancelled_booking(
+    cold_parallel_rail, hass, freezer, revoked
+):
+    """A hard restart distinguishes a durable cancel from an unconfirmed send."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+
+    async def overlap(seconds):
+        tick(freezer, seconds)
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        saved = await c._store.async_load()
+        assert saved["support_commands_pending"][DCDC]["context_id"] == context
+        if revoked:
+            publish_rail_plan(c, grid_target=False)
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ),
+        patch.object(c._store, "async_book_rail_off", side_effect=book) as booking,
+    ):
+        await apply_rail_plan(c)
+    booking.assert_awaited_once()
+    assert calls == ([(LIMIT, 0)] if revoked else [(LIMIT, 0), (DCDC, False)])
+    saved = await c._store.async_load()
+    assert (DCDC in saved["support_commands_pending"]) is not revoked
+
+    # Do not flush the old coordinator. Read the actual saved state before
+    # its normal debounced persistence could run.
+    await c.async_cancel_actuation_tasks()
+    async with load_parallel_rail(c, hass, freezer, report) as restarted:
+        calls.clear()
+        with patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as delay:
+            await apply_rail_plan(restarted)
+        if revoked:
+            delay.assert_awaited_once_with(OVERLAP_SECONDS)
+            assert calls == [(DCDC, False)]
+        else:
+            delay.assert_not_awaited()
+            assert calls == []
+            assert restarted._supply_actor_requests[DCDC].state == "pending"
+
+
+@asynccontextmanager
+async def load_parallel_rail(c, hass, freezer, report):
+    restarted = BatteryManagerCoordinator(hass, c.entry)
+    restarted.raw_config = dict(c.raw_config)
+    restarted._save_persistent_state = Mock()
+    restarted._schedule_replan = Mock()
+    restarted.data = {"valid": True}
+    try:
+        await restarted.async_load_persistent_state()
+        restarted.rail_feedback.start()
+        hass.states.async_set(DCDC, "on")
+        tick(freezer, 1)
+        report(PSU24, True)
+        report(DCDC, True)
+        publish_rail_plan(restarted)
+        yield restarted
+    finally:
+        await restarted.async_cancel_actuation_tasks()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    "dispatched", [False, True], ids=["during-booking", "inside-relay-service"]
+)
+async def test_cold_parallel_reload_cancels_only_undispatched_off(
+    cold_parallel_rail, hass, freezer, dispatched
+):
+    """Reload cancels at the controlled boundary and restores the actual Store."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+    checkpoint = asyncio.Event()
+    cancelled_here = asyncio.Event()
+    continue_waiting = asyncio.Event()
+    native_contexts = []
+
+    async def block_until_cancelled():
+        checkpoint.set()
+        try:
+            await continue_waiting.wait()
+        except asyncio.CancelledError:
+            cancelled_here.set()
+            raise
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if not dispatched:
+            await block_until_cancelled()
+        return durable
+
+    async def switch_off(call):
+        assert call.data["entity_id"] == DCDC
+        assert call.domain == "switch"
+        calls.append((DCDC, False))
+        native_contexts.append(call.context.id)
+        if dispatched:
+            await block_until_cancelled()
+
+    async def overlap(seconds):
+        tick(freezer, seconds)
+
+    hass.services.async_register("switch", "turn_off", switch_off)
+    config, _, result = c._last_planner_recording
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ),
+        patch.object(c._store, "async_book_rail_off", side_effect=book),
+    ):
+        try:
+            await c._apply_coordinated_support(result, config, dt_util.utcnow())
+            async with asyncio.timeout(5):
+                await checkpoint.wait()
+            command = c._supply_actor_requests[DCDC]
+            assert command.state == ("pending" if dispatched else "booked")
+            saved = await c._store.async_load()
+            assert saved["support_commands_pending"][DCDC]["context_id"] == (
+                command.context_id
+            )
+            expected_calls = [(LIMIT, 0), (DCDC, False)] if dispatched else [(LIMIT, 0)]
+            assert calls == expected_calls
+            assert native_contexts == ([command.context_id] if dispatched else [])
+
+            # Use the same cancellation and flush sequence as entry unload.
+            await c.async_cancel_actuation_tasks()
+            assert cancelled_here.is_set()
+            assert calls == expected_calls
+            saved = await c._store.async_load()
+            assert (DCDC in saved["support_commands_pending"]) is dispatched
+            await c.async_flush_persistent_state()
+        finally:
+            continue_waiting.set()
+
+    async with load_parallel_rail(c, hass, freezer, report) as restarted:
+        calls.clear()
+        with patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as delay:
+            await apply_rail_plan(restarted)
+        if dispatched:
+            delay.assert_not_awaited()
+            assert calls == []
+            persisted = restarted._supply_actor_requests[DCDC]
+            assert persisted.context_id == command.context_id
+            assert not persisted.desired
+            assert persisted.state in ("pending", "service_failed")
+        else:
+            delay.assert_awaited_once_with(OVERLAP_SECONDS)
+            assert calls == [(DCDC, False)]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_cold_parallel_booking_cannot_dispatch_a_released_load_actor(
+    cold_parallel_rail, hass
+):
+    """An old double binding does not let a booked command overrule release."""
+    c, calls, _, report = cold_parallel_rail
+    legacy_load = ConfigSubentry(
+        subentry_type=SUBENTRY_TYPE_LOAD,
+        title="Legacy shared relay",
+        unique_id=None,
+        data=MappingProxyType({CONF_LOAD_CONTROL_SWITCH: DCDC, CONF_LOAD_POWER_W: 100}),
+    )
+    hass.config_entries.async_add_subentry(c.entry, legacy_load)
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        assert entity == DCDC
+        assert not c.released_load_actors()
+        durable = await real_book(entity, context, payload)
+        assert durable
+        c.set_load_enabled(legacy_load.subentry_id, False)
+        assert DCDC in c.released_load_actors()
+        return durable
+
+    with patch.object(c._store, "async_book_rail_off", side_effect=book) as booking:
+        await apply_rail_plan(c)
+
+    booking.assert_awaited_once()
+    assert calls == [(LIMIT, 0)]
+    saved = await c._store.async_load()
+    assert DCDC not in saved["support_commands_pending"]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_cold_parallel_booking_rejects_unprocessed_block_edges(
+    cold_parallel_rail, hass
+):
+    """The actual HA states advance while the transition listener is delayed."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+    pending = []
+
+    def track(hass, entities, observe):
+        @callback
+        def intercept(event):
+            if event.data["entity_id"] == BLOCK:
+                pending.append((observe, event))
+            else:
+                observe(event)
+
+        return async_track_state_change_event(hass, entities, intercept)
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        hass.states.async_set(BLOCK, "off")
+        hass.states.async_set(BLOCK, "on")
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.async_track_state_change_event",
+            side_effect=track,
+        ),
+        patch.object(c._store, "async_book_rail_off", side_effect=book) as booking,
+    ):
+        await apply_rail_plan(c)
+
+    booking.assert_awaited_once()
+    assert [event.data["new_state"].state for _, event in pending] == ["off", "on"]
+    assert calls == [(LIMIT, 0)]
+    saved = await c._store.async_load()
+    assert DCDC not in saved["support_commands_pending"]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("off_actor", [DCDC, PSU24])
+async def test_cold_parallel_confirmed_off_records_the_exclusive_source(
+    cold_parallel_rail, hass, freezer, off_actor
+):
+    """A qualified OFF conveys a source state even during a revoked attempt."""
+    c, calls, _, report = cold_parallel_rail
+    report(PSU24, True)
+    report(DCDC, True)
+    publish_rail_plan(c)
+
+    async def overlap(seconds):
+        tick(freezer, seconds)
+        if off_actor == DCDC:
+            report(DCDC, False)
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if off_actor == PSU24:
+            report(PSU24, False)
+        return durable
+
+    with (
+        patch(
+            "custom_components.battery_manager.coordinator.asyncio.sleep",
+            side_effect=overlap,
+        ) as delay,
+        patch.object(c._store, "async_book_rail_off", side_effect=book),
+    ):
+        await apply_rail_plan(c)
+        assert calls == [(LIMIT, 0)]
+        completed = (off_actor == DCDC, dt_util.utcnow().timestamp())
+        assert c.dc24_stability.completed == completed
+
+        # A new valid plan may adopt the exclusive PSU immediately, or
+        # must observe the DCDC minimum runtime before an economic change.
+        publish_rail_plan(c)
+        await apply_rail_plan(c)
+        assert calls == [(LIMIT, 0)]
+        assert c.dc24_stability.completed == completed
+        delay.assert_awaited_once_with(OVERLAP_SECONDS)
 
 
 @pytest.mark.freeze_time(real_asyncio=True)

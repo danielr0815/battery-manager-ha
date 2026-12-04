@@ -36,6 +36,12 @@ Messdaten.
 | **24V-04** | Der Wechsel ist erst abgeschlossen, wenn die Zielquelle belastbar bestätigt ein und die bisherige Quelle nach D2 belastbar bestätigt aus ist. Bei unklarer Rückmeldung zeigt die Diagnose den ausstehenden Schritt und Grund. Folgeaktionen, die eine abgeschlossene Umschaltung voraussetzen, bleiben gesperrt. Dazu gehört die automatische Inverterfreigabe bei unbestätigt ausgeschaltetem, automatisch geführtem Netzteil. Bestehender Schutz bei Netzverlust und die Entladesperre vor einem automatischen Netzteilstart behalten Vorrang. |
 | **24V-05** | Die manuell übernommenen Aktoren bleiben unter Bedienerhoheit. Die Rückgabe an die Automatik wird aus den aktuellen bestätigten Zuständen neu bewertet. Eine alte Überlappungszeit, ein gespeicherter Sollzustand oder ein früherer Schaltauftrag reichen dafür allein nicht aus. |
 
+Eine gleichlautende erneute Zielmeldung setzt abgelaufenen Kanalnachweis
+erst ab ihrem Eingang wieder in Kraft. Eine Frischelücke entwertet die
+Überlappung in beiden Richtungen und auch während der dauerhaften Buchung.
+Der Executor prüft den Besitz beider Aktoren bis zur Übergabe eines nach
+Überlappung gebuchten AUS-Auftrags an den nativen Dienst der Aktordomäne.
+
 ### Freigegebene Betreiberentscheidungen zu 24 V
 
 - **D1 · Gleicher Nachweisvertrag in beiden automatischen Pfaden.** Die

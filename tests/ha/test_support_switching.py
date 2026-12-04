@@ -5,17 +5,29 @@ without a supply. Activation: PSU on -> delay -> DC/DC off. Deactivation:
 DC/DC on -> delay -> PSU off. An unconfirmed new supply aborts the sequence.
 """
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 
 from custom_components.battery_manager.const import (
     CONF_DCDC_SWITCH,
+    CONF_INVERTER_LIMIT_ENTITY,
+    CONF_LOAD_CONTROL_SWITCH,
+    CONF_LOAD_POWER_W,
     CONF_PV_FORECAST_DAY_AFTER,
     CONF_PV_FORECAST_TODAY,
     CONF_PV_FORECAST_TOMORROW,
@@ -24,7 +36,9 @@ from custom_components.battery_manager.const import (
     CONF_SUPPORT_DC48_SWITCH,
     CONF_SUPPORT_SWITCH_DELAY_S,
     DOMAIN,
+    SUBENTRY_TYPE_LOAD,
 )
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.core import HourSlot, PlanInputs, plan
 from custom_components.battery_manager.switch import SupportManualSwitch
 
@@ -65,10 +79,10 @@ async def test_manual_switch_entity_delegates_mode_and_publishes_state():
 
 
 def _register_switch_services(hass, call_log, *, dead_entities=()):
-    """Mock the cross-domain services that update states like real devices.
+    """Mock both HA dispatch paths while leaving physical feedback independent.
 
-    The coordinator switches via `homeassistant.turn_on/turn_off` so that
-    input_boolean entities work as well as switches.
+    Ordinary switches use the generic services. Guarded, booked DCDC OFF
+    uses the native service directly to avoid the generic forwarding step.
     """
 
     async def turn_on(call):
@@ -85,6 +99,7 @@ def _register_switch_services(hass, call_log, *, dead_entities=()):
 
     hass.services.async_register("homeassistant", "turn_on", turn_on)
     hass.services.async_register("homeassistant", "turn_off", turn_off)
+    hass.services.async_register("switch", "turn_off", turn_off)
 
 
 async def _setup(hass, call_log, *, dead_entities=(), extra_data=None):
@@ -737,11 +752,6 @@ async def test_dc24_waits_for_qualified_knx_status(hass, coordinated, activate):
     """D1/D2: no optimistic switch echo can complete either direction."""
     from asyncio import sleep as yield_loop
 
-    from homeassistant.helpers.dispatcher import async_dispatcher_send
-
-    from custom_components.battery_manager.const import CONF_INVERTER_LIMIT_ENTITY
-    from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
-
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -759,6 +769,7 @@ async def test_dc24_waits_for_qualified_knx_status(hass, coordinated, activate):
     calls = []
     _register_switch_services(hass, calls)
     target, old = (PSU, DCDC) if activate else (DCDC, PSU)
+    service_events = async_capture_events(hass, EVENT_CALL_SERVICE)
     groups = {PSU: "2/1/31", DCDC: "2/1/32"}
 
     def status(actor, on, source="1.1.14", direction="Incoming"):
@@ -823,13 +834,241 @@ async def test_dc24_waits_for_qualified_knx_status(hass, coordinated, activate):
             status(old, False)
             assert await coordinator._sequence_dc24(activate, PSU)
             assert calls == [("turn_on", target), ("turn_off", old)]
+            assert [
+                (event.data["domain"], event.data["service"])
+                for event in service_events
+            ] == [
+                ("homeassistant", "turn_on"),
+                ("switch", "turn_off"),
+            ]
     finally:
         await coordinator.async_cancel_actuation_tasks()
 
 
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("knx", [False, True], ids=["independent-sensor", "knx"])
+@pytest.mark.parametrize("activate", [True, False], ids=["to-psu", "to-dcdc"])
+@pytest.mark.parametrize("boundary", ["overlap", "booking"])
+@pytest.mark.parametrize(
+    "report_offsets",
+    [
+        pytest.param((0.5,), id="fresh-renewal"),
+        pytest.param((2,), id="expired"),
+        pytest.param((0.5, 2), id="fresh-chain"),
+        pytest.param((2, 2.5), id="expired-chain"),
+    ],
+)
+async def test_dc24_identical_on_report_preserves_only_unbroken_freshness(
+    hass, freezer, knx, activate, boundary, report_offsets
+):
+    """Identical target status cannot backfill a gap in its own freshness."""
+    psu_witness = "binary_sensor.psu_status"
+    dcdc_witness = "binary_sensor.dcdc_status"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **ENTRY_DATA,
+            CONF_SUPPORT_SWITCH_DELAY_S: 3,
+            "support_dc24_feedback": "2/1/31@1.1.14" if knx else psu_witness,
+            "support_dcdc_feedback": "2/1/32@1.1.14" if knx else dcdc_witness,
+        },
+    )
+    entry.add_to_hass(hass)
+    c = BatteryManagerCoordinator(hass, entry)
+    c._save_persistent_state = Mock()
+    c._schedule_replan = Mock()
+    c.rail_feedback.start()
+    calls = []
+    _register_switch_services(hass, calls)
+    target, old = (PSU, DCDC) if activate else (DCDC, PSU)
+
+    def report(actor):
+        if knx:
+            async_dispatcher_send(
+                hass,
+                "knx_telegram",
+                None,
+                {
+                    "direction": "Incoming",
+                    "source": "1.1.14",
+                    "destination": "2/1/31" if actor == PSU else "2/1/32",
+                    "telegramtype": "GroupValueResponse",
+                    "payload": 1,
+                },
+            )
+        else:
+            hass.states.async_set(psu_witness if actor == PSU else dcdc_witness, "on")
+
+    def tick(seconds):
+        freezer.tick(timedelta(seconds=seconds))
+
+    expired = report_offsets[0] > 1
+    renewed_at = None
+
+    def renew():
+        nonlocal renewed_at
+        previous_offset = 0
+        for offset in report_offsets:
+            tick(offset - previous_offset)
+            if expired and previous_offset == 0:
+                assert c.rail_feedback.report(target) is None
+            else:
+                assert c.rail_feedback.report(target)[0] is True
+            renewed_at = dt_util.utcnow()
+            report(target)
+            assert c.rail_feedback.report(target)[0] is True
+            previous_offset = offset
+
+    async def overlap(seconds):
+        assert calls == []
+        if boundary == "overlap":
+            renew()
+            tick(seconds - report_offsets[-1])
+        else:
+            tick(seconds)
+
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if boundary == "booking":
+            renew()
+        return durable
+
+    try:
+        hass.states.async_set(PSU, "on")
+        hass.states.async_set(DCDC, "on")
+        report(target)
+        # The target proof expires one second into the selected boundary.
+        tick(65 * 60 - (1 if boundary == "overlap" else 4))
+        report(old)
+        with (
+            patch(
+                "custom_components.battery_manager.coordinator.asyncio.sleep",
+                side_effect=overlap,
+            ) as first_delay,
+            patch.object(c._store, "async_book_rail_off", side_effect=book),
+        ):
+            assert not await c._sequence_dc24(activate, PSU)
+        first_delay.assert_awaited_once_with(3)
+
+        assert renewed_at is not None
+        if expired:
+            assert calls == []
+            saved = await c._store.async_load()
+            assert old not in (saved or {}).get("support_commands_pending", {})
+
+            async def new_overlap(seconds):
+                assert calls == []
+                tick(seconds)
+
+            with patch(
+                "custom_components.battery_manager.coordinator.asyncio.sleep",
+                side_effect=new_overlap,
+            ) as new_delay:
+                # The optimistic command state is still awaiting qualified OFF.
+                assert not await c._sequence_dc24(activate, PSU)
+            new_delay.assert_awaited_once_with(3)
+            assert dt_util.utcnow() - renewed_at >= timedelta(seconds=3)
+        else:
+            assert dt_util.utcnow() - renewed_at < timedelta(seconds=3)
+        assert calls == [("turn_off", old)]
+    finally:
+        await c.async_cancel_actuation_tasks()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    "release_at_booking", [False, True], ids=["forwarder-gap", "revoked-at-booking"]
+)
+async def test_legacy_dc24_off_does_not_cross_generic_forwarding_gap(
+    hass, release_at_booking
+):
+    """Legacy guarded OFF avoids yielding to the generic forwarding service."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert hass.services.has_service("homeassistant", "turn_off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **ENTRY_DATA,
+            "support_dc24_feedback": "binary_sensor.psu_status",
+            "support_dcdc_feedback": "binary_sensor.dcdc_status",
+        },
+    )
+    entry.add_to_hass(hass)
+    legacy_load = ConfigSubentry(
+        subentry_type=SUBENTRY_TYPE_LOAD,
+        title="Legacy shared relay",
+        unique_id=None,
+        data=MappingProxyType({CONF_LOAD_CONTROL_SWITCH: DCDC, CONF_LOAD_POWER_W: 100}),
+    )
+    hass.config_entries.async_add_subentry(entry, legacy_load)
+    c = BatteryManagerCoordinator(hass, entry)
+    c._save_persistent_state = Mock()
+    c._schedule_replan = Mock()
+    assert not c.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+    hass.states.async_set(PSU, "on")
+    hass.states.async_set(DCDC, "on")
+    hass.states.async_set("binary_sensor.psu_status", "on")
+    hass.states.async_set("binary_sensor.dcdc_status", "on")
+    domains = []
+    relays = []
+
+    def release():
+        c.set_load_enabled(legacy_load.subentry_id, False)
+        assert DCDC in c.released_load_actors()
+
+    @callback
+    def observe_dispatch(event):
+        if event.data["service"] == "turn_off":
+            domain = event.data["domain"]
+            domains.append(domain)
+            if domain == "homeassistant":
+                # Real HA forwarding yields before the native service call.
+                asyncio.get_running_loop().call_soon(release)
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, observe_dispatch)
+
+    async def switch_off(call):
+        relays.append((call.context.id, DCDC in c.released_load_actors()))
+
+    hass.services.async_register("switch", "turn_off", switch_off)
+    real_book = c._store.async_book_rail_off
+
+    async def book(entity, context, payload):
+        durable = await real_book(entity, context, payload)
+        assert durable
+        if release_at_booking:
+            release()
+        return durable
+
+    try:
+        with (
+            patch(
+                "custom_components.battery_manager.coordinator.asyncio.sleep",
+                new=AsyncMock(),
+            ),
+            patch.object(c._store, "async_book_rail_off", side_effect=book) as booking,
+        ):
+            assert not await c._sequence_dc24(True, PSU)
+
+        booking.assert_awaited_once()
+        saved = await c._store.async_load()
+        if release_at_booking:
+            assert relays == domains == []
+            assert DCDC not in saved["support_commands_pending"]
+        else:
+            command = saved["support_commands_pending"][DCDC]
+            assert relays == [(command["context_id"], False)]
+            assert domains == ["switch"]
+            assert not command["on"]
+    finally:
+        await c.async_cancel_actuation_tasks()
+
+
 async def test_dc24_does_not_confirm_undispatched_shutdown(hass):
     """A valid-looking OFF during persistence must not settle an unsent edge."""
-    from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -952,11 +1191,8 @@ async def test_knx_dcdc_reports_off_after_unconfirmed_on(
 ):
     """An unmet ON allows policy recovery and still blocks manual handover."""
     from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
-    from homeassistant.helpers.dispatcher import async_dispatcher_send
 
     from custom_components.battery_manager.actor_ownership import SUPPLY_OWNER
-    from custom_components.battery_manager.const import CONF_INVERTER_LIMIT_ENTITY
-    from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
     from custom_components.battery_manager.load_actuation import ActorRequest
 
     entry = MockConfigEntry(

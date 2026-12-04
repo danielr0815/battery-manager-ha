@@ -19,6 +19,15 @@ from custom_components.battery_manager.reserve_runtime import ReserveRuntime
 
 
 def configure(c, hass, soc, *, evidence=False, sun=0):
+    # The shared rig publishes its relay states before scenario fixtures move
+    # the clock to a historical date. Publish those states on the test clock.
+    now = dt_util.utcnow()
+    for actor in (PSU24, DCDC):
+        state = hass.states.get(actor)
+        if state is not None and state.last_reported > now:
+            hass.states.async_set(
+                actor, state.state, state.attributes, force_update=True
+            )
     c.raw_config.update(
         {
             **ENTRY_DATA,

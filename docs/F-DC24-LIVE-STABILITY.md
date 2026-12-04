@@ -35,6 +35,46 @@ Das Ziel ist eine stabile Versorgung mit weniger kurzlebigen Umschaltungen.
 
 ## Anforderungen und Abnahme
 
+### Wiederanlauf mit zwei bestätigten Quellen (BM-ENER-344)
+
+Melden 24-V-Netzteil und DC/DC-Wandler beide belastbar EIN und ist kein
+früherer eindeutiger Versorgungspfad bekannt, muss die koordinierte Automatik
+einen gültigen Netzversorgungsplan ausführen können. Der aktuelle Plan muss
+die 24-V-Netzversorgung ausdrücklich anfordern. Bei verfügbarem Netz,
+bestätigter Invertersperre und verifizierter Umschaltung darf der Wandler
+nach einer vollständigen, neu begonnenen Überlappung ausgeschaltet werden.
+Eine exklusive Netzversorgung beginnt mit dem bestätigten Wandler-AUS.
+
+Zur Abnahme gehören der Neustart im Parallelbetrieb, wiederholte Auswertung
+und die verspätete Rückmeldung. Fehlende, alte oder widersprüchliche
+Aktornachweise, ungeklärte gegenläufige Aufträge, manuelle Schalthoheit
+und ein während der Wartezeit widerrufener Plan müssen das Abschalten durch
+diesen Wiederanlauf verhindern. Die vorhandenen Schutzfolgen und die
+Wiederherstellung eines bekannten früheren Versorgungspfads haben Vorrang.
+Ein Wandlerziel allein erteilt keine Freigabe zur Abschaltung des Netzteils
+aus einem Parallelzustand unbekannter Herkunft.
+
+Die Invertersperre muss während der gesamten Überlappung und bis zum
+Versand des Wandler-AUS bestätigt bleiben. Nach einer Unterbrechung zählt
+erst eine neue vollständige Überlappung. Das anfängliche Netzteil-EIN
+begründet bei unbekanntem früherem Versorgungspfad auch über den Schutz-
+oder Netzwiederkehrpfad keine eigenständige Abschaltfreigabe. Ein Schutzgrund
+muss beim Versand weiterhin vorliegen. Einen nachweislich vor Versand
+widerrufenen, bereits gebuchten AUS-Auftrag muss der Manager dauerhaft
+stornieren. Nach Neustart darf dessen Buchung einen neuen gültigen Auftrag
+nicht sperren. Ein möglicherweise versandter Auftrag bleibt bis zur
+qualifizierten Rückmeldung offen.
+
+Die Invertersperre muss bei Beginn der Überlappung qualifiziert sein.
+Eine angenommene oder wiederhergestellte Rückmeldung unterbricht den
+Nachweis. Unmittelbar vor Versand müssen die aktuellen Sperrwerte bereits
+im laufenden Versuch berücksichtigt sein und beide Aktoren weiter unter
+der nötigen Schalthoheit stehen. Ein Reload beendet einen noch nicht
+versandten gebuchten Auftrag durch dieselbe dauerhafte Stornierung. Der
+bewachte gebuchte Wandler-AUS-Auftrag gilt ab Übergabe an den nativen
+Ausschalt-Dienst der Aktordomäne als möglicherweise versandt. Die reale
+Aktorrückmeldung klärt den Auftrag.
+
 | ID | Verpflichtung | Prüfbarer Fall |
 |---|---|---|
 | <a id="bm-ener-327"></a>BM-ENER-327 · Wirtschaftlichen Wechsel sperren | Der Battery Manager muss einen wirtschaftlichen Wechsel während der Mindestlaufzeit der zuletzt bestätigt übernommenen Quelle sperren. | Bei wirtschaftlichem Gegenziel nach 29 min 59 s bleibt die Quelle aktiv. Nach 30 min wird das aktuelle Ziel regulär geprüft. Erneute Planung setzt die Laufzeit nicht zurück. |

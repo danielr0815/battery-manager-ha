@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.74.1] - 2026-12-04
+
+### Fixed
+
+- Sind beim Start das 24-V-Netzteil und der DC/DC-Wandler beide bestätigt
+  eingeschaltet, kann die Automatik einen gültigen Netzversorgungsplan
+  abschließen. Sie wartet die volle Überlappungszeit ab und prüft vor dem
+  Abschalten des Wandlers erneut die Netzversorgung und die Freigabe.
+
 ## [0.74.0] - 2026-12-01
 
 ### Added

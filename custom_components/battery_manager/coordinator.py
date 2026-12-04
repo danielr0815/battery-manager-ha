@@ -18,6 +18,7 @@ from homeassistant.core import (
     Context,
     Event,
     EventStateChangedData,
+    EventStateReportedData,
     HomeAssistant,
     State,
     callback,
@@ -31,6 +32,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_state_change_event,
+    async_track_state_report_event,
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -334,7 +336,7 @@ from .planning import (
     PLANNING_SOC_TOLERANCE_PERCENT,
     PlanningRunner,
 )
-from .rail_feedback import RAIL_FEEDBACK_KEYS, RailFeedback
+from .rail_feedback import RAIL_FEEDBACK_KEYS, RAIL_REPORT_MAX_AGE, RailFeedback
 from .reserve_runtime import (
     RESERVE_POLICY_VERSION,
     ReserveRuntime,
@@ -348,6 +350,21 @@ from .supply_forecast import published_supply_forecast, read_supply_evidence
 from .voltage_gate import CoordinatePlanChanged, VoltageGateRuntime, requested_dc48
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _inverter_report_confirms(state: State | None, target: bool | float) -> bool:
+    if (
+        state is None
+        or state.attributes.get("assumed_state")
+        or state.attributes.get("restored")
+    ):
+        return False
+    if isinstance(target, bool):
+        return state.state == ("on" if target else "off")
+    try:
+        return abs(float(state.state) - target) < 0.1
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -382,11 +399,19 @@ class _RuntimeStore(Store):
     _pending_booking: tuple[str, Callable[[dict[str, Any]], bool]] | None = None
     _written_booking: str | None = None
 
-    async def async_book_feedin(self, context_id: str, data: dict[str, Any]) -> bool:
+    def __init__(
+        self, hass: HomeAssistant, version: int, key: str, *, atomic_writes: bool
+    ) -> None:
+        super().__init__(hass, version, key, atomic_writes=atomic_writes)
+        self._booking_lock = asyncio.Lock()
+
+    async def async_book_feedin(
+        self, context_id: str, payload: Callable[[], dict[str, Any]]
+    ) -> bool:
         """Require a successful Store write with this export before dispatch."""
         return await self._async_book(
             context_id,
-            data,
+            payload,
             lambda payload: any(
                 write["context_id"] == context_id
                 for write in payload.get("feedin_stop", {}).get("open_exports", ())
@@ -394,20 +419,38 @@ class _RuntimeStore(Store):
         )
 
     async def async_book_rail_off(
-        self, entity_id: str, context_id: str, data: dict[str, Any]
+        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
     ) -> bool:
         """Require the same actuator and exact OFF command in the write."""
 
         def contains_command(payload: dict[str, Any]) -> bool:
             command = payload.get("support_commands_pending", {}).get(entity_id, {})
             return (
-                command.get("context_id") == context_id and command.get("on") is False
+                command.get("context_id") == context_id
+                and command.get("on") is False
+                and command.get("state") == "pending"
             )
 
-        return await self._async_book(context_id, data, contains_command)
+        def pending_payload() -> dict[str, Any]:
+            data = payload()
+            data["support_commands_pending"][entity_id]["state"] = "pending"
+            return data
+
+        return await self._async_book(context_id, pending_payload, contains_command)
+
+    async def async_cancel_rail_off(
+        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
+    ) -> bool:
+        """Verify that an undispatched OFF is absent from the durable state."""
+
+        def omits_command(payload: dict[str, Any]) -> bool:
+            command = payload.get("support_commands_pending", {}).get(entity_id, {})
+            return command.get("context_id") != context_id
+
+        return await self._async_book(context_id, payload, omits_command)
 
     async def async_book_knx_on_retry(
-        self, entity_id: str, context_id: str, data: dict[str, Any]
+        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
     ) -> bool:
         """Persist the ambiguous older ON before another ON can be sent."""
 
@@ -419,20 +462,32 @@ class _RuntimeStore(Store):
                 and command.get("knx_on_retried") is True
             )
 
-        return await self._async_book(context_id, data, contains_command)
+        return await self._async_book(context_id, payload, contains_command)
 
     async def _async_book(
         self,
         context_id: str,
-        data: dict[str, Any],
+        payload: Callable[[], dict[str, Any]],
         contains_command: Callable[[dict[str, Any]], bool],
     ) -> bool:
-        self._pending_booking = (context_id, contains_command)
-        try:
-            await self.async_save(data)
-            return self._written_booking == context_id
-        finally:
-            self._pending_booking = None
+        async with self._booking_lock:
+            self._pending_booking = (context_id, contains_command)
+            self._written_booking = None
+            try:
+                # Another checked write may have updated the runtime while
+                # this one waited for the booking lock.
+                write = asyncio.create_task(self.async_save(payload()))
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    # The executor write may outlive its awaiter. Drain it
+                    # before releasing the lock to a compensating write.
+                    with contextlib.suppress(Exception):
+                        await write
+                    raise
+                return self._written_booking == context_id
+            finally:
+                self._pending_booking = None
 
     async def _async_write_data(self, data: dict) -> None:
         booking = self._pending_booking
@@ -7193,15 +7248,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     entity_id,
                 )
 
-    async def _switch_entity(
-        self,
-        entity_id: str,
-        turn_on: bool,
-        *,
-        actor_owner: str | None = None,
-        context: Context | None = None,
-        grid_stop: GridStopEvidence | None = None,
-        may_dispatch: Callable[[], bool] | None = None,
+    def _switch_entity_owned(
+        self, entity_id: str, turn_on: bool, actor_owner: str | None
     ) -> bool:
         # F-CASCADE-STORAGE final physical boundary (live 2026-09-01): the
         # normal load-ID guards correctly exclude cascade members, yet the
@@ -7274,7 +7322,43 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 CONF_LOAD_CONTROL_SWITCH
             ) == entity_id and not input_off_allowed(self, load_id):
                 return False
+        return True
+
+    async def _cancel_unsent_rail_off(
+        self, entity_id: str, context_id: str, previous: ActorRequest | None
+    ) -> None:
+        if previous is not None and previous.knx_on_retried:
+            self._supply_actor_requests[entity_id] = previous
+        else:
+            self._supply_actor_requests.pop(entity_id, None)
+        self.source_phases.cancel_request(entity_id)
+        # A delayed cleanup could make a never-sent command survive restart.
+        try:
+            cancelled = await self._store.async_cancel_rail_off(
+                entity_id, context_id, self._persistent_payload
+            )
+        except Exception:
+            _LOGGER.exception("Could not cancel the pending 24 V OFF")
+            cancelled = False
+        if not cancelled:
+            _LOGGER.error("24 V OFF cancellation is not durable for %s", entity_id)
+            self._save_persistent_state()
+
+    async def _switch_entity(
+        self,
+        entity_id: str,
+        turn_on: bool,
+        *,
+        actor_owner: str | None = None,
+        context: Context | None = None,
+        grid_stop: GridStopEvidence | None = None,
+        may_dispatch: Callable[[], bool] | None = None,
+    ) -> bool:
+        if not self._switch_entity_owned(entity_id, turn_on, actor_owner):
+            return False
         service = "turn_on" if turn_on else "turn_off"
+        service_domain = "homeassistant"
+        native_rail_off = False
         supply_request = None
         previous = None
         retry_unmet = None
@@ -7377,7 +7461,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if retry_unmet is not None:
                 try:
                     durable = await self._store.async_book_knx_on_retry(
-                        entity_id, context.id, self._persistent_payload()
+                        entity_id, context.id, self._persistent_payload
                     )
                 except Exception:
                     _LOGGER.exception("Could not persist the repeated KNX ON")
@@ -7395,11 +7479,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # Book OFF durably before dispatch. Otherwise a hard restart
                 # could reuse an ON report while the old OFF is still in transit.
                 try:
-                    snapshot = self._persistent_payload()
-                    snapshot["support_commands_pending"][entity_id]["state"] = "pending"
                     durable = await self._store.async_book_rail_off(
-                        entity_id, context.id, snapshot
+                        entity_id, context.id, self._persistent_payload
                     )
+                except asyncio.CancelledError:
+                    await self._cancel_unsent_rail_off(entity_id, context.id, previous)
+                    raise
                 except Exception:
                     _LOGGER.exception("Could not persist the pending 24 V OFF")
                     durable = False
@@ -7411,17 +7496,23 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 can_send = not supply_request.knx_on_retried or (
                     report is not None and report[0]
                 )
+                native_rail_off = may_dispatch is not None
+                if native_rail_off:
+                    # The generic forwarder yields before the actual actor
+                    # service accepts OFF. Use the guarded dispatch directly.
+                    service_domain = entity_id.partition(".")[0]
                 if (
                     not durable
                     or not can_send
+                    or self._actuation_shutdown
+                    or (
+                        native_rail_off
+                        and not self.hass.services.has_service(service_domain, service)
+                    )
+                    or not self._switch_entity_owned(entity_id, turn_on, actor_owner)
                     or (may_dispatch is not None and not may_dispatch())
                 ):
-                    if previous is not None and previous.knx_on_retried:
-                        self._supply_actor_requests[entity_id] = previous
-                    else:
-                        self._supply_actor_requests.pop(entity_id, None)
-                    self.source_phases.cancel_request(entity_id)
-                    self._save_persistent_state()
+                    await self._cancel_unsent_rail_off(entity_id, context.id, previous)
                     return False
                 supply_request.state = "pending"
                 supply_request.requested_at = dt_util.now()
@@ -7449,9 +7540,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             record_grid_stop(self, grid_stop, actor_owner.removeprefix("load:"))
         try:
-            # homeassistant.* works across domains (switch, input_boolean, ...)
             await self.hass.services.async_call(
-                "homeassistant",
+                service_domain,
                 service,
                 {"entity_id": entity_id},
                 blocking=True,
@@ -7463,7 +7553,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "pending",
                 "dispatching_on",
             ):
-                if isinstance(err, ServiceNotFound):
+                if isinstance(err, ServiceNotFound) and not native_rail_off:
                     # The service registry rejected the dispatch before a
                     # relay could receive it. A later cycle may try again.
                     if previous is not None and (
@@ -7589,6 +7679,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         *,
         may_remove: Callable[[], bool] | None = None,
         may_start: Callable[[], bool] | None = None,
+        require_inverter_block: bool = False,
     ) -> bool:
         """Switch the 24 V rail supply make-before-break (docs/ALGORITHM.md D-A9).
 
@@ -7656,26 +7747,96 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else None
             )
 
+        target_feedback = self.rail_feedback.binding(first_on)
+        target_is_knx = "@" in (target_feedback or "")
+        target_entity = target_feedback or first_on
         guard_entities = {
             entity
             for entity in (
-                self.rail_feedback.binding(first_on) or first_on,
+                target_entity,
                 self.raw_config.get(CONF_RESERVE_GRID_ENTITY),
                 self.raw_config.get(CONF_SOC_ENTITY),
             )
             if entity and "@" not in entity
         }
         guard_entities.add(first_on)
+        inverter_limit = self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+        inverter_switch = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
+        inverter_targets: dict[str, bool | float] = {}
+        if require_inverter_block:
+            if not inverter_limit:
+                return False
+            inverter_targets[inverter_limit] = 0.0
+            if inverter_switch:
+                inverter_targets[inverter_switch] = True
+            guard_entities.update(inverter_targets)
+        inverter_proofs = {
+            entity: self.hass.states.get(entity) for entity in inverter_targets
+        }
+        if any(
+            not _inverter_report_confirms(state, inverter_targets[entity])
+            for entity, state in inverter_proofs.items()
+        ):
+            return False
         interrupted = False
+        inverter_block_interrupted = False
+        feedback_interrupted = False
+        last_target_report = proof[1]
+        last_target_state = (
+            None if target_is_knx else self.hass.states.get(target_entity)
+        )
+
+        def observe_target(
+            old: State,
+            new: State,
+            previous: datetime,
+            reported: datetime,
+        ) -> None:
+            nonlocal feedback_interrupted, last_target_report, last_target_state
+            if (
+                old is not last_target_state
+                or previous != last_target_report
+                or not timedelta(0) <= reported - previous <= RAIL_REPORT_MAX_AGE
+                or new.state != "on"
+                or new.attributes.get("assumed_state")
+                or new.attributes.get("restored")
+            ):
+                feedback_interrupted = True
+                return
+            last_target_report = reported
+            last_target_state = new
+
+        @callback
+        def observe_target_report(event: Event[EventStateReportedData]) -> None:
+            # Repeated reports update HA's state object in place. The event
+            # preserves the exact times of this link even if it is queued.
+            state = event.data["new_state"]
+            observe_target(
+                state,
+                state,
+                event.data["old_last_reported"],
+                event.data["last_reported"],
+            )
 
         @callback
         def observe_guard(event: Event[EventStateChangedData]) -> None:
-            nonlocal interrupted
+            nonlocal interrupted, inverter_block_interrupted, feedback_interrupted
             old = event.data["old_state"]
             new = event.data["new_state"]
-            if event.data["entity_id"] == first_on and "@" in (
-                self.rail_feedback.binding(first_on) or ""
-            ):
+            entity = event.data["entity_id"]
+            if entity in inverter_targets:
+                if _inverter_report_confirms(new, inverter_targets[entity]):
+                    inverter_proofs[entity] = new
+                else:
+                    inverter_block_interrupted = True
+                return
+            if not target_is_knx and entity == target_entity:
+                if old is None or new is None:
+                    feedback_interrupted = True
+                else:
+                    observe_target(old, new, old.last_reported, new.last_updated)
+                return
+            if entity == first_on and target_is_knx:
                 if new is None or new.state not in ("on", "off"):
                     interrupted = True
                     self.rail_feedback.invalidate_connection(first_on)
@@ -7700,16 +7861,51 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         def may_dispatch() -> bool:
+            nonlocal inverter_block_interrupted, feedback_interrupted
+            # Identical reports preserve HA's state object. Any replacement
+            # needs the matching event to prove validity and advance the proof.
+            inverter_block_interrupted |= require_inverter_block and (
+                self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY) != inverter_limit
+                or self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH) != inverter_switch
+                or any(
+                    self.hass.states.get(entity) is not witness
+                    for entity, witness in inverter_proofs.items()
+                )
+            )
             current = self.rail_feedback.report(first_on)
+            # KNX records continuity on each telegram. For HA entities the
+            # latest report must already be part of the observed chain.
+            if (
+                current is None
+                or not current[0]
+                or self.rail_feedback.binding(first_on) != target_feedback
+                or (
+                    current[2] != proof[2]
+                    if target_is_knx
+                    else (
+                        current[1] != last_target_report
+                        or self.hass.states.get(target_entity) is not last_target_state
+                    )
+                )
+            ):
+                feedback_interrupted = True
+                return False
             return (
                 not interrupted
-                and current is not None
-                and current[0]
-                and current[2] == proof[2]
+                and not inverter_block_interrupted
+                and not feedback_interrupted
+                and self._switch_entity_owned(first_on, True, SUPPLY_OWNER)
                 and (may_remove is None or may_remove())
             )
 
         unsub = async_track_state_change_event(self.hass, guard_entities, observe_guard)
+        unsub_report = (
+            None
+            if target_is_knx
+            else async_track_state_report_event(
+                self.hass, target_entity, observe_target_report
+            )
+        )
         try:
             await asyncio.sleep(delay_s)
             if not may_dispatch():
@@ -7723,6 +7919,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return False
         finally:
             unsub()
+            if unsub_report is not None:
+                unsub_report()
+            if inverter_block_interrupted or feedback_interrupted:
+                self._schedule_replan()
         pending_off = self._supply_actor_requests.get(then_off)
         return (
             self._entity_tristate(first_on) is True
@@ -7784,12 +7984,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """The watt limit is the actuator; Victron's switch is read-only proof."""
         entity = self.raw_config[CONF_INVERTER_LIMIT_ENTITY]
         target = 0.0 if blocked else float(self._effective_inverter_limit_w())
-        value = self._read_float(entity)
         feedback = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
-        return (
-            value is not None
-            and abs(value - target) < 0.1
-            and (not feedback or self._entity_tristate(feedback) is (target == 0))
+        return _inverter_report_confirms(self.hass.states.get(entity), target) and (
+            not feedback
+            or _inverter_report_confirms(self.hass.states.get(feedback), target == 0)
         )
 
     async def _confirm_inverter_limit(self, blocked: bool, diag: dict) -> bool:
@@ -7835,9 +8033,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         feedback = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
         snapshot["confirmed"] = bool(
             target is not None
-            and observed is not None
-            and abs(observed - target) < 0.1
-            and (not feedback or self._entity_tristate(feedback) is (target == 0))
+            and _inverter_report_confirms(state, target)
+            and (
+                not feedback
+                or _inverter_report_confirms(
+                    self.hass.states.get(feedback), target == 0
+                )
+            )
         )
         return snapshot
 
@@ -9843,7 +10045,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._feedin_open_exports[context.id] = request
                 self._feedin_export_history[context.id] = request
                 durable = await self._store.async_book_feedin(
-                    context.id, self._persistent_payload()
+                    context.id, self._persistent_payload
                 )
                 if (
                     not durable
