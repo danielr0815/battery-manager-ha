@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.0] - 2026-12-12
+
+### Changed
+
+- Bei stabiler Netzversorgung wird die bisher experimentelle SOC-Schätzung
+  zur Hauptprognose. Der 48-V-Beitrag kann bis zum Planende gelten.
+  Ein Ablauf nach 24 Stunden allein führt zu keiner Entladung mehr.
+- Karte, Stundenwert, SOC-Extrema und Netzbilanz verwenden dieselbe Prognose.
+  Die Karte zeigt die mit der Zeit zunehmende Unsicherheit an.
+- Bei Last- oder Quellenwechseln und möglichem PV-Überschuss wird ab dem
+  erreichten SOC weitergerechnet. Bei fehlender Messgrundlage greift der
+  Rückfall. Freigaben bleiben an die Sicherheitsplanung gebunden.
+
 ## [0.76.1] - 2026-12-12
 
 ### Fixed

@@ -35,25 +35,31 @@ import {
   stateNotice,
 } from "./reports.js";
 
-// A short observation can end between two hourly safety samples. Interpolate
-// only for visual overlap. The tooltip reports actual published samples.
+// The published supply endpoint can fall between chart samples. Keep the
+// slope change at that time and only show the published SOC in the readout.
+function insertSupplyEndpoint(samples, time, expectedSoc) {
+  const i = samples.findIndex((p) => p.time >= time);
+  if (
+    i > 0 &&
+    time < samples[i].time &&
+    Number.isFinite(expectedSoc) &&
+    expectedSoc >= 0 &&
+    expectedSoc <= 100
+  ) {
+    samples.splice(i, 0, { time, expectedSoc });
+  }
+}
+
 function expectationSamples(plan, expectation) {
   if (expectation?.status !== "available") return [];
   if (expectation.operating_forecast) {
     if (plan.some((p) => p.safetySoc == null)) return [];
     const samples = plan.map((p) => ({ ...p, expectedSoc: p.soc }));
-    const time = Date.parse(expectation.end_at);
-    const expectedSoc = expectation.end_soc;
-    const i = samples.findIndex((p) => p.time >= time);
-    if (
-      i > 0 &&
-      time < samples[i].time &&
-      Number.isFinite(expectedSoc) &&
-      expectedSoc >= 0 &&
-      expectedSoc <= 100
-    ) {
-      samples.splice(i, 0, { time, expectedSoc });
-    }
+    insertSupplyEndpoint(
+      samples,
+      Date.parse(expectation.end_at),
+      expectation.end_soc,
+    );
     return samples;
   }
   if (expectation.evidence_mode !== "grid_import") {
@@ -425,7 +431,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
       return this._message(t("no_data"));
     }
     const outlook = a.soc_outlook;
-    const hasOutlook =
+    const estimated =
       outlook?.status === "estimated" &&
       !["unknown", "unavailable"].includes(stateObj.state) &&
       Array.isArray(outlook.soc) &&
@@ -433,21 +439,22 @@ export class BatteryManagerForecastCard extends HTMLElement {
       points.length === a.forecast.length &&
       outlook.soc.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) &&
       outlook.soc[0] === points[0].soc;
-    const estimated = hasOutlook && a.soc_expectation?.status !== "available";
-    const parallel = hasOutlook && !estimated;
-    if (parallel)
-      points.forEach((point, i) => {
-        point.outlookSoc = outlook.soc[i];
-      });
-    if (estimated)
+    if (estimated) {
       points.forEach((point, i) => {
         point.expectedSoc = outlook.soc[i];
+        point.safetySoc ??= point.soc;
       });
-    const expectation = estimated ? { status: "available" } : a.soc_expectation;
-    const expectationStatus = expectation?.status;
+    }
+    const expectation = a.soc_expectation;
+    const showCurveLegend = estimated || Boolean(expectation?.status);
+    const guardMin = estimated
+      ? points.reduce((min, p) => Math.min(min, p.safetySoc), Infinity)
+      : undefined;
     const operating =
-      expectation?.operating_forecast === true &&
-      points.every((p) => p.safetySoc != null);
+      estimated ||
+      (expectation?.status === "available" &&
+        expectation.operating_forecast === true &&
+        points.every((p) => p.safetySoc != null));
     const expectationCurveKey = estimated
       ? "outlook_curve"
       : operating
@@ -457,6 +464,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
           : expectation?.basis === "battery_net"
             ? "soc_expected_net_curve"
             : "soc_expected_curve";
+    const fullHorizonEnd = points.at(-1).time;
     const horizonMs = Number(this._config.hours) * 3600 * 1000;
     if (horizonMs > 0) {
       const cutoff = points[0].time + horizonMs;
@@ -597,8 +605,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const line = "var(--divider-color, #e0e0e0)";
     const text = "var(--secondary-text-color, #727272)";
     const accent = "var(--primary-color, #03a9f4)";
-    // Fallbacks meet 3:1 against light and dark cards. Dashes keep the
-    // expectation distinguishable without relying on color.
+    // Dashes keep the two curves distinguishable without relying on color.
     const safetyColor = "var(--bmpc-soc-safety-color, #0277bd)";
     const expectationColor = "var(--bmpc-soc-expected-color, #388e3c)";
     const warn = "var(--warning-color, #ff9800)";
@@ -702,25 +709,24 @@ export class BatteryManagerForecastCard extends HTMLElement {
       );
     }
 
-    const expected = expectationSamples(points, expectation);
-    const scenario = parallel
-      ? points.map((p) => ({ ...p, expectedSoc: p.outlookSoc }))
-      : expected;
-    if (
-      hasOutlook &&
-      Number.isFinite(outlook.end_at) &&
-      Number.isFinite(outlook.end_soc) &&
-      outlook.end_soc >= 0 &&
-      outlook.end_soc <= 100
-    ) {
-      const time = outlook.end_at * 1000;
-      const i = scenario.findIndex((p) => p.time >= time);
-      if (i > 0 && scenario[i].time > time)
-        scenario.splice(i, 0, {
-          time,
-          expectedSoc: outlook.end_soc,
-          soc: scenario[i].soc,
-        });
+    const expected = estimated
+      ? [...points]
+      : expectationSamples(points, expectation);
+    if (estimated) {
+      insertSupplyEndpoint(
+        expected,
+        Number.isFinite(outlook.end_at)
+          ? outlook.end_at * 1000
+          : Date.parse(outlook.end_at),
+        outlook.end_soc,
+      );
+      // Anchor uncertainty to elapsed forecast time, even on a flat segment
+      // or when the card's hours setting crops the visible portion.
+      svg.push(`<defs><linearGradient id="soc-outlook-fade" gradientUnits="userSpaceOnUse"
+        x1="${x(t0)}" y1="0" x2="${x(fullHorizonEnd)}" y2="0">
+        <stop offset="0" stop-color="${expectationColor}"/>
+        <stop offset="1" stop-color="${expectationColor}" stop-opacity="0.5"/>
+      </linearGradient></defs>`);
     }
     const showExpectation = expected.length >= 2;
     const coord = (time, soc) => `${x(time).toFixed(1)},${y(soc).toFixed(1)}`;
@@ -732,24 +738,16 @@ export class BatteryManagerForecastCard extends HTMLElement {
     svg.push(
       `<polygon points="${x(t0)},${y(0)} ${primaryCoords.join(" ")} ${x(t1)},${y(0)}"
         fill="${accent}" opacity="0.12"/>`,
-      `<polyline data-soc-curve="safety" points="${safetyCoords.join(" ")}" fill="none" stroke="${expectationStatus ? safetyColor : accent}"
+      `<polyline data-soc-curve="safety" points="${safetyCoords.join(" ")}" fill="none" stroke="${showCurveLegend ? safetyColor : accent}"
         stroke-width="2" ${operating ? 'stroke-dasharray="5 3"' : ""} stroke-linejoin="round"/>`,
     );
     const overlap =
       showExpectation &&
-      (operating
-        ? points.every((p) => Math.abs(y(p.safetySoc) - y(p.soc)) < 1)
-        : expected.every((p) => Math.abs(y(p.expectedSoc) - y(p.soc)) < 1));
+      expected.every((p) => Math.abs(y(p.expectedSoc) - y(p.soc)) < 1);
     if (showExpectation) {
       svg.push(`<polyline data-soc-curve="expected" points="${expectedCoords.join(" ")}"
-        fill="none" stroke="${expectationColor}" stroke-width="2" ${operating ? "" : 'stroke-dasharray="5 3"'}/>`);
-    }
-
-    if (parallel) {
-      const coords = scenario.map((p) => coord(p.time, p.expectedSoc));
-      svg.push(
-        `<polyline data-soc-curve="conditional" points="${coords.join(" ")}" fill="none" stroke="var(--bmpc-soc-estimate-color,#e28b19)" stroke-width="2" stroke-dasharray="2 4" />`,
-      );
+        fill="none" stroke="${estimated ? "url(#soc-outlook-fade)" : expectationColor}"
+        stroke-width="${estimated ? 3 : 2}" ${operating ? "" : 'stroke-dasharray="5 3"'}/>`);
     }
 
     // "now" marker: the curve starts at the current SOC
@@ -822,14 +820,6 @@ export class BatteryManagerForecastCard extends HTMLElement {
         });
       }
     }
-    if (parallel)
-      for (const { time, expectedSoc } of scenario) {
-        interactionPoints.set(time, {
-          ...interactionPoints.get(time),
-          time,
-          outlookSoc: expectedSoc,
-        });
-      }
     for (const lane of switchLanes) {
       for (const b of lane.schedule) {
         for (const time of [b.start, b.end]) {
@@ -852,6 +842,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
       inverterFloor: activeReserve && showInverterFloor ? invMin : undefined,
       expectationCurveKey,
       operating,
+      estimated,
       expectationEndTime: showExpectation ? expected.at(-1).time : undefined,
     };
 
@@ -864,18 +855,20 @@ export class BatteryManagerForecastCard extends HTMLElement {
     // Screen-reader summary: the SVG is announced as one labelled image,
     // so the key figures ride along as text — in the aria-label and, with
     // the stats line appended, in a visually hidden block below the chart.
-    let minP = points[0];
-    let maxP = points[0];
-    for (const p of points) {
-      if (p.soc < minP.soc) minP = p;
-      if (p.soc > maxP.soc) maxP = p;
+    const primary = operating ? expected : points;
+    const soc = (p) => (operating ? p.expectedSoc : p.soc);
+    let minP = primary[0];
+    let maxP = primary[0];
+    for (const p of primary) {
+      if (soc(p) < soc(minP)) minP = p;
+      if (soc(p) > soc(maxP)) maxP = p;
     }
     const summary =
       `${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ` +
-      `${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
+      `${t("sr_min")} ${Math.round(soc(minP))} % (${whenFmt.format(
         minP.time,
       )}), ` +
-      `${t("sr_max")} ${Math.round(maxP.soc)} % (${whenFmt.format(
+      `${t("sr_max")} ${Math.round(soc(maxP))} % (${whenFmt.format(
         maxP.time,
       )})` +
       (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") +
@@ -1007,17 +1000,38 @@ export class BatteryManagerForecastCard extends HTMLElement {
       })
       .join("");
 
+    const safetyLegend = `<span><span aria-hidden="true" style="color:${safetyColor}">${operating ? "┄" : "━"}</span> ${esc(t("soc_safety_curve"))}</span>`;
+    const expectedLegend = showExpectation
+      ? `<span><span aria-hidden="true" style="color:${expectationColor}">${operating ? "━" : "┄"}</span> ${esc(t(expectationCurveKey))}</span>`
+      : "";
+    const curveExplanation = estimated
+      ? outlookExplanation(this._hass, outlook, guardMin)
+      : [
+          expectation?.status
+            ? socExpectationExplanation(
+                this._hass,
+                expectation,
+                showExpectation,
+                overlap,
+              )
+            : "",
+          outlook?.status === "unavailable"
+            ? outlookExplanation(this._hass, outlook)
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
     return `
       ${
-        expectationStatus
+        showCurveLegend
           ? `<div class="legend" data-soc-curve-legend style="color:var(--primary-text-color, inherit)">
-        <span><span aria-hidden="true" style="color:${safetyColor}">${operating ? "┄" : "━"}</span> ${esc(t("soc_safety_curve"))}</span>
-        ${showExpectation ? `<span><span aria-hidden="true" style="color:${expectationColor}">${operating ? "━" : "┄"}</span> ${esc(t(expectationCurveKey))}</span>` : ""}
-        ${parallel ? `<span><span aria-hidden="true" style="color:var(--bmpc-soc-estimate-color,#e28b19)">┈</span> ${esc(t("outlook_curve"))}</span>` : ""}
-      </div><div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(estimated ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.soc))) : [socExpectationExplanation(this._hass, expectation, showExpectation, overlap), parallel ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.safety_soc ?? p.soc))) : outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""].filter(Boolean).join(" "))}</div>`
+        ${estimated ? expectedLegend + safetyLegend : safetyLegend + expectedLegend}
+      </div>`
           : ""
       }
-      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${expectationStatus ? 'aria-describedby="soc-curve-explanation"' : ""}
+      ${curveExplanation ? `<div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(curveExplanation)}</div>` : ""}
+      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
       </svg>
@@ -1177,15 +1191,16 @@ export class BatteryManagerForecastCard extends HTMLElement {
     }
     this._selectedTime = nearest.time;
     const cx = meta.x(nearest.time);
+    const primarySoc = meta.operating ? nearest.expectedSoc : nearest.soc;
     marker.innerHTML = `
       <line x1="${cx}" y1="${meta.margin.top}" x2="${cx}"
         y2="${meta.margin.top + meta.plotH + meta.lanesH}"
         stroke="var(--secondary-text-color)" stroke-width="1"
         stroke-dasharray="3 3"/>
       ${
-        nearest.soc == null
+        primarySoc == null
           ? ""
-          : `<circle cx="${cx}" cy="${meta.y(nearest.soc)}" r="3"
+          : `<circle cx="${cx}" cy="${meta.y(primarySoc)}" r="3"
         fill="var(--primary-color, #03a9f4)"/>`
       }`;
     const fmt = dateTimeFormat(this._hass, {
@@ -1220,17 +1235,22 @@ export class BatteryManagerForecastCard extends HTMLElement {
       nearest.time <= meta.expectationEndTime &&
       nearest.expectedSoc != null;
     const safetySoc = meta.operating ? nearest.safetySoc : nearest.soc;
-    const forecastText = [
-      nearest.outlookSoc != null
-        ? ` · ${t("outlook_curve")} ${nearest.outlookSoc} %`
-        : "",
+    const safetyText =
       safetySoc == null
         ? ""
-        : ` · ${hasExpectation ? t("soc_safety_curve") + " " : ""}${safetySoc} %`,
-      hasExpectation
-        ? ` · ${t(meta.expectationCurveKey)} ${nearest.expectedSoc} %`
-        : "",
-    ].join("");
+        : ` · ${hasExpectation ? t("soc_safety_curve") + " " : ""}${safetySoc} %`;
+    const expectedText = hasExpectation
+      ? ` · ${t(meta.expectationCurveKey)} ${nearest.expectedSoc} %`
+      : "";
+    const leadTime =
+      meta.estimated && hasExpectation
+        ? ` · ${t("outlook_lead_time")} ${new Intl.NumberFormat(meta.lang, {
+            maximumFractionDigits: 2,
+          }).format((nearest.time - meta.t0) / 3600000)} h`
+        : "";
+    const forecastText = meta.estimated
+      ? expectedText + safetyText + leadTime
+      : safetyText + expectedText;
     const when = esc(
       `${selectionTime(
         this._hass,

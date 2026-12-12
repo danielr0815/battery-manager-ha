@@ -907,10 +907,10 @@ export function outlookExplanation(hass, outlook, guardMin) {
     }
     return t("outlook_unavailable");
   };
-  const time = (seconds) =>
-    Number.isFinite(seconds) && Math.abs(seconds) < 8640000000000
-      ? reportTime(hass, new Date(seconds * 1000).toISOString())
-      : "—";
+  const time = (value) =>
+    Number.isFinite(value) && Math.abs(value) < 8640000000000
+      ? reportTime(hass, new Date(value * 1000).toISOString())
+      : reportTime(hass, value);
   const parts = [];
   const measure = (key, value, unit) => {
     if (Number.isFinite(value))
@@ -924,6 +924,7 @@ export function outlookExplanation(hass, outlook, guardMin) {
     parts.push(
       t("outlook_until") + " " + time(outlook.end_at),
       reason(outlook.reason),
+      t("outlook_uncertainty"),
       t("outlook_only"),
     );
   } else {

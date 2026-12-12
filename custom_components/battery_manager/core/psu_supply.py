@@ -135,7 +135,6 @@ def _settle(
     delivery_w = min(native_w, delivery_w)
 
     required_import_w = 0.0
-    maximum_seconds = MAX_PROJECTION_SECONDS
     if evidence.kind in ("grid_import", "estimate"):
         if evidence.grid_import_w is None or evidence.grid_setpoint_w is None:
             return replace(
@@ -151,26 +150,33 @@ def _settle(
         # loss of base demand above the target even without either PSU.
         if evidence.kind == "estimate":
             required_import_w = max(0.0, evidence.grid_setpoint_w)
+
+    expiry_reason = "supply_evidence_ends"
+    if evidence.kind == "estimate":
+        # The observation only starts the scenario. It can continue through
+        # comparable dispatch up to the plan's actual elapsed-time boundary.
+        last_slot = inputs.slots[-1]
+        forecast_end = _utc(last_slot.start) + timedelta(hours=last_slot.duration)
+        if evidence.valid_until >= forecast_end.timestamp():
+            expires = forecast_end
+            expiry_reason = "forecast_ends"
+        else:
+            expires = datetime.fromtimestamp(evidence.valid_until, UTC)
+    else:
         maximum_seconds = (
             GRID_IMPORT_PROJECTION_SECONDS
             if evidence.kind == "grid_import"
-            else 86400.0
+            else MAX_PROJECTION_SECONDS
         )
-    expires = datetime.fromtimestamp(
-        min(
-            evidence.valid_until,
-            evidence.captured_at
-            + (
-                maximum_seconds
-                if evidence.kind == "estimate"
-                else min(evidence.observed_seconds, maximum_seconds)
+        expires = datetime.fromtimestamp(
+            min(
+                evidence.valid_until,
+                evidence.captured_at + min(evidence.observed_seconds, maximum_seconds),
             ),
-        ),
-        UTC,
-    )
+            UTC,
+        )
     if expires <= now:
         return replace(result, psu48_supply_stop_reason="supply_evidence_ends")
-    expiry_reason = "supply_evidence_ends"
     if evidence.kind != "direct" and evidence.power_w > 0:
         # An indirect balance assumes storage still supplies the observed
         # residual at the terminals. Once it cannot, the observations no

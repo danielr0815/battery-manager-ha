@@ -282,6 +282,7 @@ from .core.model import (
     ConsumptionUncertaintySnapshot,
     ReserveParams,
     SocCoordinateSnapshot,
+    Trajectory,
 )
 from .core.optimize import elapsed_to_max
 from .core.policy import DC_SOURCE_START_MARGIN_PERCENT
@@ -5871,150 +5872,202 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ),
             }
 
-        local_now = fixed_local_time(now)
-        soc_forecast = [{"t": local_now.isoformat(), "soc": round(soc, 1)}]
         trajectory = result.trajectory
         soc_expectation = None
         if config.support.adaptive_voltage_gate:
             trajectory, soc_expectation = published_supply_forecast(
                 self, inputs, result, dt_util.now()
             )
-        operating = trajectory is not result.trajectory
         outlook = (
             self.voltage_gate.outlook.publish(
-                inputs, result, config.support, dt_util.now(), operating
+                inputs, result, config.support, dt_util.now()
             )
             if config.support.adaptive_voltage_gate
             else None
         )
-        if operating:
-            soc_forecast[0]["safety_soc"] = round(soc, 1)
-        # F-FEEDIN: the per-slot planned feed-in power rides on each forecast
-        # point (only when the schedule is populated — the card renders its
-        # lane purely on attribute presence, keeping old backends compatible).
-        feedin_schedule = result.feedin_schedule_w
-        for i, (slot, flow) in enumerate(
-            zip(inputs.slots, trajectory.flows, strict=True)
-        ):
-            point = {
-                "t": (slot.start + timedelta(hours=slot.duration)).isoformat(),
-                "soc": round(flow.soc_end_percent, 1),
-            }
+
+        local_now = fixed_local_time(now)
+
+        def forecast_fields(
+            trajectory: Trajectory, expectation: dict[str, Any] | None
+        ) -> dict[str, Any]:
+            """Project a single accepted dispatch consistently across HA entities."""
+            soc_forecast = [{"t": local_now.isoformat(), "soc": round(soc, 1)}]
+            operating = trajectory is not result.trajectory
             if operating:
-                point["safety_soc"] = round(
-                    result.trajectory.flows[i].soc_end_percent, 1
-                )
-            if config.support.coordinated:
-                point["support_mode"] = flow.support_mode
-                point["psu24_wh"] = round(flow.psu24_delivered_wh, 2)
-                point["psu48_wh"] = round(flow.psu48_delivered_wh, 2)
-                point["unserved_dc_wh"] = round(flow.unserved_dc_wh, 2)
-            # Grid-support flags for the slot ending at this point, so the card
-            # can render a 24 V / 48 V support lane. Only emitted when active,
-            # to keep the forecast attribute compact.
-            if flow.support_dc24:
-                point["dc24"] = True
-            if flow.support_dc48:
-                point["dc48"] = True
-            if feedin_schedule:
-                point["feedin"] = round(feedin_schedule[i], 1)
-            soc_forecast.append(point)
-
-        sources = _profile_sources(forecast_predictions)
-
-        def source_at(start: datetime) -> str:
-            return sources.get(
-                fixed_local_time(start).replace(minute=0, second=0, microsecond=0),
-                "S/S",
-            )
-
-        hourly_details = [
-            {
-                "hour": slot.index,
-                "datetime": slot.start.isoformat(),
-                "duration_minutes": int(slot.duration * 60),
-                "initial_soc_percent": flow.soc_start_percent,
-                "final_soc_percent": flow.soc_end_percent,
-                "pv_production_wh": slot.pv_wh,
-                "ac_consumption_wh": slot.ac_wh + flow.extra_ac_wh,
-                "dc_consumption_wh": slot.dc_wh,
-                "surplus_load_wh": flow.extra_ac_wh,
-                "grid_import_wh": flow.grid_import_wh,
-                "grid_export_wh": flow.grid_export_wh,
-                "battery_charge_wh": flow.battery_charge_wh,
-                "battery_discharge_wh": flow.battery_discharge_wh,
-                "inverter_enabled": flow.inverter_on,
-                "support_dc24": flow.support_dc24,
-                "support_dc48": flow.support_dc48,
-                # F-N3 two-bus diagnostics (docs/DC_TOPOLOGY.md).
-                "psu48_delivered_wh": flow.psu48_delivered_wh,
-                "psu24_delivered_wh": flow.psu24_delivered_wh,
-                "psu_grid_import_wh": flow.psu_grid_import_wh,
-                "dcdc_input_wh": flow.dcdc_input_wh,
-                "dcdc_loss_wh": flow.dcdc_loss_wh,
-                "unserved_dc_wh": flow.unserved_dc_wh,
-                "gate_open": flow.gate_open,
-                "support_mode": flow.support_mode,
-                "profile_sources": source_at(slot.start),
-            }
-            for slot, flow in zip(inputs.slots, trajectory.flows, strict=True)
-        ]
-
-        # Consumption forecast for the bundled consumption card (operator
-        # request 2026-08-08): per slot the planned consumption in W, split
-        # by voltage level. ac_w = base profile + appliance runs (slot.ac_wh);
-        # the planned surplus loads ride as their OWN layer (extra_ac_wh).
-        # The DC total splits into 24 V rail / native 48 V exactly like the
-        # kernel (fixed native48 base first, then dc24_share of the
-        # remainder) — an approximation, there is no separate 24 V
-        # measurement. src carries the L(earned)/S(tatic) origin per path so
-        # the card can tint fallback slots.
-        consumption_forecast = []
-        for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
-            dc_w = slot.dc_wh / slot.duration
-            native48_base_w = min(dc_w, config.support.native48_base_w)
-            rail_w = (dc_w - native48_base_w) * config.support.dc24_share
-            consumption_forecast.append(
-                {
-                    "t": slot.start.isoformat(),
-                    "duration_h": slot.duration,
-                    "ac_w": round(slot.ac_wh / slot.duration, 1),
-                    "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
-                    **project_consumption(slot, flow, config.support, profile_diag),
-                    "dc24_w": round(rail_w, 1),
-                    "dc48_w": round(dc_w - rail_w, 1),
-                    "src": source_at(slot.start),
+                soc_forecast[0]["safety_soc"] = round(soc, 1)
+            # F-FEEDIN: the per-slot planned feed-in power rides on each forecast
+            # point (only when the schedule is populated — the card renders its
+            # lane purely on attribute presence, keeping old backends compatible).
+            feedin_schedule = result.feedin_schedule_w
+            for i, (slot, flow) in enumerate(
+                zip(inputs.slots, trajectory.flows, strict=True)
+            ):
+                point = {
+                    "t": (slot.start + timedelta(hours=slot.duration)).isoformat(),
+                    "soc": round(flow.soc_end_percent, 1),
                 }
-            )
+                if operating:
+                    point["safety_soc"] = round(
+                        result.trajectory.flows[i].soc_end_percent, 1
+                    )
+                if config.support.coordinated:
+                    point["support_mode"] = flow.support_mode
+                    point["psu24_wh"] = round(flow.psu24_delivered_wh, 2)
+                    point["psu48_wh"] = round(flow.psu48_delivered_wh, 2)
+                    point["unserved_dc_wh"] = round(flow.unserved_dc_wh, 2)
+                # Grid-support flags for the slot ending at this point, so the card
+                # can render a 24 V / 48 V support lane. Only emitted when active,
+                # to keep the forecast attribute compact.
+                if flow.support_dc24:
+                    point["dc24"] = True
+                if flow.support_dc48:
+                    point["dc48"] = True
+                if feedin_schedule:
+                    point["feedin"] = round(feedin_schedule[i], 1)
+                soc_forecast.append(point)
+
+            sources = _profile_sources(forecast_predictions)
+
+            def source_at(start: datetime) -> str:
+                return sources.get(
+                    fixed_local_time(start).replace(minute=0, second=0, microsecond=0),
+                    "S/S",
+                )
+
+            hourly_details = [
+                {
+                    "hour": slot.index,
+                    "datetime": slot.start.isoformat(),
+                    "duration_minutes": int(slot.duration * 60),
+                    "initial_soc_percent": flow.soc_start_percent,
+                    "final_soc_percent": flow.soc_end_percent,
+                    "pv_production_wh": slot.pv_wh,
+                    "ac_consumption_wh": slot.ac_wh + flow.extra_ac_wh,
+                    "dc_consumption_wh": slot.dc_wh,
+                    "surplus_load_wh": flow.extra_ac_wh,
+                    "grid_import_wh": flow.grid_import_wh,
+                    "grid_export_wh": flow.grid_export_wh,
+                    "battery_charge_wh": flow.battery_charge_wh,
+                    "battery_discharge_wh": flow.battery_discharge_wh,
+                    "inverter_enabled": flow.inverter_on,
+                    "support_dc24": flow.support_dc24,
+                    "support_dc48": flow.support_dc48,
+                    # F-N3 two-bus diagnostics (docs/DC_TOPOLOGY.md).
+                    "psu48_delivered_wh": flow.psu48_delivered_wh,
+                    "psu24_delivered_wh": flow.psu24_delivered_wh,
+                    "psu_grid_import_wh": flow.psu_grid_import_wh,
+                    "dcdc_input_wh": flow.dcdc_input_wh,
+                    "dcdc_loss_wh": flow.dcdc_loss_wh,
+                    "unserved_dc_wh": flow.unserved_dc_wh,
+                    "gate_open": flow.gate_open,
+                    "support_mode": flow.support_mode,
+                    "profile_sources": source_at(slot.start),
+                }
+                for slot, flow in zip(inputs.slots, trajectory.flows, strict=True)
+            ]
+
+            # Consumption forecast for the bundled consumption card (operator
+            # request 2026-08-08): per slot the planned consumption in W, split
+            # by voltage level. ac_w = base profile + appliance runs (slot.ac_wh);
+            # the planned surplus loads ride as their OWN layer (extra_ac_wh).
+            # The DC total splits into 24 V rail / native 48 V exactly like the
+            # kernel (fixed native48 base first, then dc24_share of the
+            # remainder) — an approximation, there is no separate 24 V
+            # measurement. src carries the L(earned)/S(tatic) origin per path so
+            # the card can tint fallback slots.
+            consumption_forecast = []
+            for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
+                dc_w = slot.dc_wh / slot.duration
+                native48_base_w = min(dc_w, config.support.native48_base_w)
+                rail_w = (dc_w - native48_base_w) * config.support.dc24_share
+                consumption_forecast.append(
+                    {
+                        "t": slot.start.isoformat(),
+                        "duration_h": slot.duration,
+                        "ac_w": round(slot.ac_wh / slot.duration, 1),
+                        "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
+                        **project_consumption(slot, flow, config.support, profile_diag),
+                        "dc24_w": round(rail_w, 1),
+                        "dc48_w": round(dc_w - rail_w, 1),
+                        "src": source_at(slot.start),
+                    }
+                )
+
+            grid_forecast = projected_grid(trajectory, consumption_forecast)
+            for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
+                details["grid_import_wh"] = flow.grid_import_wh
+                details["grid_export_wh"] = flow.grid_export_wh
+                details["psu_grid_import_wh"] = flow.psu_grid_import_wh
+            daily_surplus = self._daily_surplus_breakdown(inputs, result, grid_forecast)
+            return {
+                "soc_forecast": soc_forecast,
+                "soc_expectation": expectation,
+                "hourly_details": hourly_details,
+                "consumption_forecast": consumption_forecast,
+                "min_soc_forecast_percent": trajectory.min_soc_percent,
+                "max_soc_forecast_percent": trajectory.max_soc_percent,
+                "hours_to_max_soc": elapsed_to_max(inputs, trajectory)
+                if operating
+                else result.hours_to_max_soc,
+                "grid_import_kwh": round(grid_forecast.total_import_wh / 1000, 3),
+                "grid_export_kwh": round(grid_forecast.total_export_wh / 1000, 3),
+                "lost_surplus_kwh": round(grid_forecast.total_export_wh / 1000, 3),
+                # F-PERDAY-SURPLUS R1: per-calendar-day lost-surplus / import split
+                # (single source for the today/tomorrow sensor attributes and the
+                # dashboard cards); the sums equal the totals above (rounding aside).
+                "daily_surplus": daily_surplus,
+                "coordinated_support": {
+                    **getattr(self, "_coordinated_support_diag", {}),
+                    "enabled": config.support.coordinated,
+                    "forecast_mode": flows[0].support_mode if flows else "unknown",
+                    "forecast_unserved_dc_wh": round(
+                        sum(f.unserved_dc_wh for f in trajectory.flows), 2
+                    ),
+                    "psu48_power_source": (
+                        "estimate"
+                        if trajectory is result.estimated_trajectory
+                        else inputs.psu48_supply.kind
+                        if operating and inputs.psu48_supply
+                        else "unknown"
+                    ),
+                    "manual_requests": dict(self._support_manual),
+                    "migration": dict(self._support_migration),
+                },
+            }
 
         if (
             outlook is not None
             and outlook["status"] == "estimated"
             and result.estimated_trajectory is not None
         ):
-            # Each scenario replaces PSU AC input exactly once. Keep all
-            # published plan totals on their original trajectory.
-            scenario_points = [
-                project_consumption(slot, flow, config.support, profile_diag)
-                for slot, flow in zip(
-                    inputs.slots, result.estimated_trajectory.flows, strict=True
-                )
-            ]
-            for name in ("grid_import", "grid_export"):
-                outlook[name + "_kwh"] = round(
-                    sum(
-                        p[name + "_w"] * slot.duration
-                        for slot, p in zip(inputs.slots, scenario_points, strict=True)
-                    )
-                    / 1000,
-                    3,
-                )
-        grid_forecast = projected_grid(trajectory, consumption_forecast)
-        for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
-            details["grid_import_wh"] = flow.grid_import_wh
-            details["grid_export_wh"] = flow.grid_export_wh
-            details["psu_grid_import_wh"] = flow.psu_grid_import_wh
-        daily_surplus = self._daily_surplus_breakdown(inputs, result, grid_forecast)
+            # The measurement may be revoked between plan publications.
+            # Keep a matching conservative projection with no evidence credit.
+            fallback = forecast_fields(
+                result.trajectory,
+                {
+                    "status": "unqualified",
+                    "reason": "supply_evidence_changed",
+                },
+            )
+            projection = forecast_fields(
+                result.estimated_trajectory,
+                {
+                    "status": "available",
+                    "basis": "conditional",
+                    "operating_forecast": True,
+                    "end_at": dt_util.as_local(
+                        datetime.fromtimestamp(outlook["end_at"], UTC)
+                    ).isoformat(),
+                    "end_soc": outlook["end_soc"],
+                    "stop_reason": outlook["reason"],
+                },
+            )
+            projection["_outlook_fallback"] = fallback
+            for key in ("grid_import_kwh", "grid_export_kwh"):
+                outlook[key] = projection[key]
+        else:
+            projection = forecast_fields(trajectory, soc_expectation)
         # F-REALIZED-SURPLUS: advance the measured day counters (export meter,
         # per-load energy counters, feed-in integral) against the fresh
         # per-day forecast, so the `realized` block below can mix Ist +
@@ -6022,7 +6075,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # meter (the key then stays absent — backend-compat).
         # Telemetry may already have booked newer meter readings while the
         # CPU worker ran. Account live readings at publication, not capture.
-        realized = self._update_realized_surplus(dt_util.now(), daily_surplus)
+        published_at = dt_util.now()
+        realized = self._update_realized_surplus(
+            published_at, projection["daily_surplus"]
+        )
         self._planned_feedin_delivered_wh = feedin_delivered_at_capture
         self._planned_appliance_signature = appliance_signature
         self.appliances.plan_updated(
@@ -6032,7 +6088,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         scores = self.voltage_gate.outlook.scores
         if outlook is not None and outlook["status"] == "estimated":
             scores.record(
-                soc_forecast,
+                projection["soc_forecast"],
                 outlook,
                 dt_util.utcnow().timestamp(),
                 config.battery.capacity_wh,
@@ -6052,18 +6108,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "inverter_recommendation": recommendation,
             # G4 floor guard: surfaced for diagnostics and operator automations.
             "floor_guard_active": floor_guard,
-            "min_soc_forecast_percent": trajectory.min_soc_percent,
-            "max_soc_forecast_percent": trajectory.max_soc_percent,
-            "hours_to_max_soc": elapsed_to_max(inputs, trajectory)
-            if operating
-            else result.hours_to_max_soc,
-            "grid_import_kwh": round(grid_forecast.total_import_wh / 1000, 3),
-            "grid_export_kwh": round(grid_forecast.total_export_wh / 1000, 3),
-            "lost_surplus_kwh": round(grid_forecast.total_export_wh / 1000, 3),
-            # F-PERDAY-SURPLUS R1: per-calendar-day lost-surplus / import split
-            # (single source for the today/tomorrow sensor attributes and the
-            # dashboard cards); the sums equal the totals above (rounding aside).
-            "daily_surplus": daily_surplus,
+            **projection,
             # F-REALIZED-SURPLUS: measured day counters + Ist/forecast mixes
             # (only with an export meter configured — see above).
             **({"realized": realized} if realized is not None else {}),
@@ -6119,8 +6164,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 for run in appliance_runs
                 if run.appliance_id in self.entry.subentries
             ],
-            "soc_forecast": soc_forecast,
-            "soc_expectation": soc_expectation,
             "soc_outlook": outlook,
             "switching_schedule": [
                 {
@@ -6158,27 +6201,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ),
             "support_dc48_controller": dict(self._dc48_ctrl_diag),
             "reserve": dict(self._reserve_diag),
-            "coordinated_support": {
-                **getattr(self, "_coordinated_support_diag", {}),
-                "enabled": config.support.coordinated,
-                "forecast_mode": flows[0].support_mode if flows else "unknown",
-                "forecast_unserved_dc_wh": round(
-                    sum(f.unserved_dc_wh for f in trajectory.flows), 2
-                ),
-                "psu48_power_source": (
-                    inputs.psu48_supply.kind
-                    if operating and inputs.psu48_supply
-                    else "unknown"
-                ),
-                "manual_requests": dict(self._support_manual),
-                "migration": dict(self._support_migration),
-            },
             "live_ac": dict(self.live_ac.diagnostics),
             "load_grid_guard": grid_guard_diagnostic(self),
             "consumption_profile": profile_diag,
             "gate_calibration": self._gate_calibration_diag(config),
-            "hourly_details": hourly_details,
-            "consumption_forecast": consumption_forecast,
         }
 
     def _daily_surplus_breakdown(
@@ -6413,6 +6439,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if not export_entity:
             return None
+        return self._realized_forecast(today, daily)
+
+    def _realized_forecast(
+        self, today: date, daily: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Mix a projection with the same already-booked meter readings."""
+        state = self._realized
         by_date = {entry["date"]: entry for entry in daily}
         today_fc = by_date.get(today.isoformat(), {})
         tomorrow_fc = by_date.get((today + timedelta(days=1)).isoformat(), {})

@@ -357,13 +357,19 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
             {"unit_of_measurement": "kWh"},
             force_update=True,
         )
+    export_meter = "sensor.synthetic_export"
+    c.raw_config["export_meter_entity"] = export_meter
+    c.raw_config.setdefault("pv_max_power_w", 1000)
+    counter = Mock(return_value=125.0)
+    monkeypatch.setattr(c, "_counter_delta", counter)
     c.data = await c._async_update_data_serial()
     c.async_update_listeners()
 
     state = hass.states.get(sensor.entity_id)
-    diagnostic = state.attributes["soc_expectation"]
     forecast = state.attributes["forecast"]
     config, inputs, result = c._last_planner_recording
+    # The strict proof is still short and independent of the primary forecast.
+    _, diagnostic = published_supply_forecast(c, inputs, result, dt_util.now())
     raw_evidence = c.voltage_gate.net_discharge_diagnostic(dt_util.now())
     assert raw_evidence["net_discharge_w"] == 0
     assert raw_evidence.get("evidence_mode") == (
@@ -382,7 +388,7 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
     assert end_at == dt_util.now() + timedelta(seconds=diagnostic["observed_seconds"])
     assert end_at < datetime.fromisoformat(forecast[1]["t"])
     assert diagnostic["end_soc"] == 69
-    assert forecast[1]["safety_soc"] < forecast[1]["soc"] < 69
+    assert forecast[1]["safety_soc"] < forecast[1]["soc"] == 69
     assert float(state.state) == _one_hour(state.attributes)
     assert result.operating_trajectory is not None
 
@@ -392,9 +398,29 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
     assert scenario is not None
     assert outlook["grid_import_kwh"] == round(scenario.total_import_wh / 1000, 3)
     assert outlook["grid_export_kwh"] == round(scenario.total_export_wh / 1000, 3)
-    assert c.data["grid_import_kwh"] == round(
-        result.operating_trajectory.total_import_wh / 1000, 3
+    counter.assert_called_once_with(
+        export_meter, float(c.raw_config["pv_max_power_w"]), dt_util.now()
     )
+    assert c.data["realized"]["lost_surplus_realized_kwh"] == 0.125
+    assert c.data["realized"]["lost_surplus_today_kwh"] == pytest.approx(
+        0.125 + c.data["daily_surplus"][0]["lost_surplus_kwh"]
+    )
+    primary = state.attributes["soc_expectation"]
+    assert primary["basis"] == "conditional"
+    assert datetime.fromisoformat(primary["end_at"]).timestamp() == outlook["end_at"]
+    assert [point["soc"] for point in forecast] == outlook["soc"]
+    assert (
+        inputs.supply_estimate.valid_until
+        == datetime.fromisoformat(forecast[-1]["t"]).timestamp()
+    )
+    assert inputs.supply_estimate.valid_until - inputs.now.timestamp() > 86400
+    assert c.data["grid_import_kwh"] == outlook["grid_import_kwh"]
+    assert c.data["min_soc_forecast_percent"] == scenario.min_soc_percent
+    assert c.data["hourly_details"][-1]["final_soc_percent"] == scenario.end_soc_percent
+    assert sum(
+        day["grid_import_kwh"] for day in state.attributes["daily"]
+    ) == pytest.approx(outlook["grid_import_kwh"], abs=0.002)
+    assert c.data["coordinated_support"]["psu48_power_source"] == "estimate"
     assert state.attributes["outlook_validation"]["pending"]["1"] == 1
 
     # The setpoint can report later than the other channels. Even a long
@@ -424,6 +450,13 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
     assert details["reason"] == "net_grid_plan_margin_not_met"
 
     if measured_pv_w == 0:
+        # A telemetry pass booked more energy since publication. Revocation
+        # must preserve the newer totals without reading the meter again.
+        c.data["realized"] = c._update_realized_surplus(
+            dt_util.now(), c.data["daily_surplus"]
+        )
+        c.data["coordinated_support"]["fresh_feedback"] = True
+        assert c.data["realized"]["true_export_total_kwh"] == 0.250
         hass.states.async_set(grid_power, "30", {"unit_of_measurement": "W"})
         await hass.async_block_till_done()
         trajectory, details = published_supply_forecast(
@@ -431,6 +464,22 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
         )
         assert trajectory is result.trajectory
         assert details["reason"] == "supply_evidence_changed"
+        reverted = hass.states.get(sensor.entity_id)
+        assert reverted.attributes["soc_outlook"]["status"] == "unavailable"
+        assert [p["soc"] for p in reverted.attributes["forecast"]] == [
+            p["safety_soc"] for p in forecast
+        ]
+        assert c.data["min_soc_forecast_percent"] == result.trajectory.min_soc_percent
+        assert float(reverted.state) == _one_hour(reverted.attributes)
+        assert "_outlook_fallback" not in c.data
+        assert counter.call_count == 2
+        assert c.data["coordinated_support"]["fresh_feedback"]
+        assert c.data["coordinated_support"]["psu48_power_source"] == "unknown"
+        assert c.data["realized"]["true_export_total_kwh"] == 0.250
+        assert c.data["realized"]["lost_surplus_realized_kwh"] == 0.250
+        assert c.data["realized"]["lost_surplus_today_kwh"] == pytest.approx(
+            0.250 + c.data["daily_surplus"][0]["lost_surplus_kwh"]
+        )
 
 
 def _one_hour(attrs):

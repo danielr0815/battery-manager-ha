@@ -1,10 +1,10 @@
-"""Experimental, display-only continuation of measured battery residual demand."""
+"""Conditional forecast continuation of measured battery residual demand."""
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import Event, callback
@@ -53,7 +53,7 @@ from .support_meter import compatible_meter
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
 
-# Experimental display limits. These do not modify the strict supply monitor.
+# Measurement qualification limits. These do not modify the strict supply monitor.
 _WINDOW = MIN_OBSERVED_SECONDS
 _MAX_EXCESS_WH = 0.25
 _MAX_PULSE_SECONDS = 30
@@ -160,6 +160,29 @@ class SocOutlook:
                 and (published.get("soc_outlook") or {}).get("status") == "estimated"
             ):
                 # Invalidate the display without changing or rescheduling the plan.
+                # Withdraw all derived readings together, including the +1 h
+                # sensor, day totals and extrema. Never revive stale evidence.
+                if fallback := published.pop("_outlook_fallback", None):
+                    # Fast telemetry and the actuator can have published fresher
+                    # counters and diagnostics since this plan was calculated.
+                    support = fallback["coordinated_support"]
+                    fallback["coordinated_support"] = {
+                        **published["coordinated_support"],
+                        **{
+                            key: support[key]
+                            for key in (
+                                "forecast_mode",
+                                "forecast_unserved_dc_wh",
+                                "psu48_power_source",
+                            )
+                        },
+                    }
+                    if published.get("realized"):
+                        fallback["realized"] = self.owner._realized_forecast(
+                            date.fromisoformat(self.owner._realized["date"]),
+                            fallback["daily_surplus"],
+                        )
+                    published.update(fallback)
                 published["soc_outlook"] = {
                     "status": "unavailable",
                     "reason": reason,
@@ -363,10 +386,15 @@ class SocOutlook:
             excess_wh=round(excess, 3),
         )
         self.reason = "ready"
+        last = inputs.slots[-1]
+        horizon = last.start.timestamp() + last.duration * 3600
+        if horizon <= at:
+            self.reason = "changed"
+            return None
         return SupplyEstimate(
             at,
             span,
-            end + 86400,
+            horizon,
             residual,
             self.start_at,
             self.readings[_GRID_POWER].value,
@@ -379,7 +407,6 @@ class SocOutlook:
         result: PlanResult,
         support: SupportParams,
         now: datetime,
-        qualified: bool,
     ) -> dict[str, Any] | None:
         if self.topology is None:
             return None
@@ -394,13 +421,6 @@ class SocOutlook:
             "native_w": support.native48_base_w,
             **self.detail,
         }
-        # A qualified operating curve remains primary. Show the conditional
-        # continuation alongside it only when its assumption lasts longer.
-        if qualified and (
-            not result.estimate_until
-            or result.estimate_until <= (result.psu48_supply_until or 0)
-        ):
-            return None
         if current is None:
             return data
         if (

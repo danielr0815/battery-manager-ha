@@ -1822,13 +1822,16 @@ Object.assign(STRINGS.de, {
   house_recharge_search_limit: "Suchlimit für den Rückladenachweis erreicht",
 });
 Object.assign(STRINGS.en, {
-  outlook_curve: "Estimated SOC if supply continues · experimental",
+  outlook_curve: "Expected SOC",
   outlook_min: "Estimated minimum",
   outlook_guard: "Safety minimum",
   outlook_demand: "Native load",
   outlook_rest: "Residual battery demand",
   outlook_missing: "Unexplained difference",
   outlook_until: "48 V contribution assumed until",
+  outlook_lead_time: "Forecast lead time",
+  outlook_uncertainty:
+    "The estimate assumes that supply continues while the switching plan permits it. The line fades as the estimate becomes more uncertain farther into the future.",
   outlook_last: "Last interruption",
   outlook_wait: "Observation time still needed",
   outlook_telemetry: "Missing or stale reading",
@@ -1845,18 +1848,21 @@ Object.assign(STRINGS.en, {
   outlook_topology_changed: "Supply state changed",
   outlook_unavailable: "No comparable measurements yet",
   outlook_warming: "Collecting comparable readings",
-  outlook_only: "This scenario cannot enable loads or discharge.",
+  outlook_only: "Control decisions use the dashed safety curve.",
   profile_age_hours: "Measurement age",
   profile_without_band: "Forecast hours without a measured uncertainty band",
 });
 Object.assign(STRINGS.de, {
-  outlook_curve: "Geschätzter SOC bei fortgesetzter Versorgung · experimentell",
+  outlook_curve: "Erwarteter SOC",
   outlook_min: "Geschätztes Minimum",
   outlook_guard: "Sicherheitsminimum",
   outlook_demand: "Grundlast",
   outlook_rest: "Restlast am Akku",
   outlook_missing: "Ungeklärte Differenz",
   outlook_until: "48-V-Beitrag angenommen bis",
+  outlook_lead_time: "Prognosevorlauf",
+  outlook_uncertainty:
+    "Die Schätzung setzt voraus, dass die Versorgung anhält, solange der Schaltplan es zulässt. Die Linie verblasst, weil die Schätzung mit zunehmendem Prognosevorlauf unsicherer wird.",
   outlook_last: "Letzter Abbruch",
   outlook_wait: "Noch erforderliche Messzeit",
   outlook_telemetry: "Fehlender oder veralteter Messwert",
@@ -1873,7 +1879,8 @@ Object.assign(STRINGS.de, {
   outlook_topology_changed: "Versorgungszustand geändert",
   outlook_unavailable: "Noch keine vergleichbaren Messwerte",
   outlook_warming: "Vergleichbare Messwerte werden gesammelt",
-  outlook_only: "Die Schätzung gibt weder Verbraucher noch Entladung frei.",
+  outlook_only:
+    "Für Schaltentscheidungen gilt die gestrichelte Sicherheitskurve.",
   profile_age_hours: "Messalter",
   profile_without_band: "Prognosestunden ohne gemessenes Streuungsband",
 });

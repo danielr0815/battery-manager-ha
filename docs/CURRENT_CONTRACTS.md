@@ -2,12 +2,13 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
-## Netzversorgung und SOC ab 0.76.0
+## Netzversorgung und SOC ab 0.77.0
 
-Die [bedingte SOC-Schätzung](F-SOC-OUTLOOK.md) ergänzt die bestehende
-Betriebsprognose. Für den zeitlich begrenzten Nachweis bleibt die
-bisherige Qualifikation verbindlich. Die zusätzliche Spur gibt keine
-Entladung frei. Schaltfreigaben benötigen aktuelle, bestätigte Zustände.
+Die [SOC-Prognose bei fortgesetzter Versorgung](F-SOC-OUTLOOK.md) ist bei
+geeigneter Messlage die Hauptprognose bis zur ersten Unterbrechung der
+Vergleichbarkeit, höchstens bis zum Planende. Die zeitlichen Grenzen
+für Messnachweise bleiben eigenständig. Schaltfreigaben benötigen die
+Sicherheitsplanung und aktuelle, bestätigte Zustände.
 Testverweise werden mit `python scripts/update_test_references.py` aktualisiert.
 
 ## AC-Messgrenzen und Sensorversorgung ab 0.70.1 und 0.71.0

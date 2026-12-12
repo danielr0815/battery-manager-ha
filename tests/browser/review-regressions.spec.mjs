@@ -1148,7 +1148,7 @@ for (const [language, message] of [
   });
 }
 
-test("conditional SOC overlay preserves the safety line and expires on a source change", async ({
+test("the expected SOC becomes the primary curve on older payloads and expires on a source change", async ({
   page,
 }) => {
   const plan = {
@@ -1173,7 +1173,7 @@ test("conditional SOC overlay preserves the safety line and expires on a source 
   const note = page.locator("[data-soc-curve-explanation]");
   await expect(note).toContainText("Estimated minimum 40 %");
   await expect(page.locator("[data-soc-curve-legend]")).toContainText(
-    "experimental",
+    "Expected SOC",
   );
   const expected = page.locator('[data-soc-curve="expected"]');
   await expect(expected).toHaveCount(1);
@@ -1197,18 +1197,22 @@ test("conditional SOC overlay preserves the safety line and expires on a source 
   );
 });
 
-test("qualified supply stays primary alongside a longer conditional estimate", async ({
+test("the outlook replaces a parallel operating forecast and shows increasing uncertainty", async ({
   page,
 }) => {
   await mount(page, "forecast", {
     ...attributes,
-    forecast: attributes.forecast.map((p, i) => ({ ...p, safety_soc: 40 - i })),
+    forecast: attributes.forecast.map((p, i) => ({
+      ...p,
+      soc: [40, 45, 46][i],
+      safety_soc: 40 - i,
+    })),
     soc_expectation: {
       operating_forecast: true,
       status: "available",
       end_at: "2026-09-26T11:00:00+02:00",
-      end_soc: 60,
-      stop_reason: "forecast_ends",
+      end_soc: 45,
+      stop_reason: "supply_evidence_ends",
     },
     soc_outlook: {
       status: "estimated",
@@ -1220,9 +1224,88 @@ test("qualified supply stays primary alongside a longer conditional estimate", a
       residual_w: 0,
     },
   });
-  await expect(page.locator('[data-soc-curve="expected"]')).toHaveCount(1);
-  await expect(page.locator('[data-soc-curve="conditional"]')).toHaveCount(1);
-  await expect(page.locator("[data-soc-curve-explanation]")).toContainText(
-    "Safety minimum 38 %",
+  const expected = page.locator('[data-soc-curve="expected"]');
+  await expect(expected).toHaveCount(1);
+  await expect(expected).toHaveAttribute("stroke", "url(#soc-outlook-fade)");
+  await expect(page.locator("#soc-outlook-fade stop").last()).toHaveAttribute(
+    "stop-opacity",
+    "0.5",
   );
+  await expect(page.locator('[data-soc-curve="conditional"]')).toHaveCount(0);
+  const legend = page.locator("[data-soc-curve-legend] > span");
+  await expect(legend).toHaveText([
+    "━ Expected SOC",
+    "┄ Planning and safety curve",
+  ]);
+  const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("Safety minimum 38 %");
+  await expect(note).toContainText("more uncertain farther into the future");
+  await expect(note).toContainText("Supply state changed");
+  await expect(note).not.toContainText("The qualified observation ends here");
+  const chart = page.locator("#chart");
+  await expect(chart).toHaveAttribute("aria-label", /Maximum 46 %/i);
+  await chart.focus();
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await chart.press("ArrowRight");
+  const readout = page.locator("#readout");
+  await expect(readout).toContainText("Expected SOC 46 %");
+  await expect(readout).toContainText("Forecast lead time 1.5 h");
+  await expect(readout).not.toContainText("safety curve");
+  await expect(page.locator("#hover-marker circle")).toHaveCount(1);
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("Planning and safety curve 38 %");
+  await expect(readout).toContainText("Forecast lead time 2 h");
+});
+
+test("the outlook reaches a plan end beyond 24 hours and falls back for invalid data", async ({
+  page,
+}) => {
+  const end = "2026-09-27T13:00:00+02:00";
+  const plan = {
+    ...attributes,
+    forecast: attributes.forecast.map((p, i) => ({
+      ...p,
+      t: i === 2 ? end : p.t,
+      safety_soc: 40 - i,
+    })),
+    soc_expectation: {
+      operating_forecast: true,
+      status: "available",
+      end_at: "2026-09-26T11:00:00+02:00",
+      end_soc: 60,
+      stop_reason: "supply_evidence_ends",
+    },
+    soc_outlook: {
+      status: "estimated",
+      soc: [40, 60, 50],
+      end_at: Date.parse(end) / 1000,
+      end_soc: 50,
+      min_soc: 40,
+      reason: "forecast_ends",
+    },
+  };
+  await mount(page, "forecast", plan);
+  const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("The plan ends here.");
+  await expect(note).toContainText("01:00:00 PM");
+  const expected = page.locator('[data-soc-curve="expected"]');
+  const points = await expected.getAttribute("points");
+  expect(points.split(" ")).toHaveLength(3);
+  const chart = page.locator("#chart");
+  await chart.focus();
+  await chart.press("End");
+  await expect(page.locator("#readout")).toContainText(
+    "Forecast lead time 27 h",
+  );
+  await refresh(page, {
+    ...plan,
+    soc_outlook: { ...plan.soc_outlook, soc: [40, 60] },
+  });
+  await expect(expected).toHaveAttribute("points", points);
+  await expect(page.locator("[data-soc-curve-legend]")).toContainText(
+    "Expected operating SOC",
+  );
+  await expect(note).toContainText("The qualified observation ends here.");
+  await expect(note).not.toContainText("The plan ends here.");
 });

@@ -1,7 +1,7 @@
 """Regression cases for time, data identity and conditional storage outlook."""
 
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -118,6 +118,9 @@ async def test_conditional_scenario_from_original_reports_is_revoked(
         soc_coordinate=None,
         psu48_supply=None,
         supply_estimate=None,
+        slots=[
+            SimpleNamespace(start=dt_util.utcnow() + timedelta(hours=47), duration=0.25)
+        ],
     )
 
     def capture():
@@ -143,12 +146,14 @@ async def test_conditional_scenario_from_original_reports_is_revoked(
     assert estimate.power_w == pytest.approx(0.15)
     assert estimate.observed_seconds == 1800
     now = dt_util.utcnow()
+    assert estimate.valid_until == inputs.slots[-1].start.timestamp() + 900
+    assert estimate.valid_until > now.timestamp() + 24 * 3600
     result = SimpleNamespace(
         estimated_trajectory=None, estimate_stop="pv_window", estimate_until=None
     )
 
     def publish():
-        return outlook.publish(inputs, result, support, dt_util.utcnow(), False)
+        return outlook.publish(inputs, result, support, dt_util.utcnow())
 
     assert publish()["reason"] == "changed"
     inputs.supply_estimate = estimate
@@ -159,10 +164,10 @@ async def test_conditional_scenario_from_original_reports_is_revoked(
     result.estimate_until = now.timestamp() + 3600
     result.estimate_end_soc = 68.9
     assert publish()["soc"] == [69, 68.9]
-    result.psu48_supply_until = result.estimate_until
-    assert outlook.publish(inputs, result, support, now, True) is None
-    result.psu48_supply_until -= 60
-    assert outlook.publish(inputs, result, support, now, True)["status"] == "estimated"
+    inputs.slots[-1].start = now - timedelta(minutes=15)
+    assert capture() is None
+    assert outlook.reason == "changed"
+    inputs.slots[-1].start = now + timedelta(hours=45)
     await report(-9)
     assert publish()["reason"] == "pulse"
     runtime.owner.data = {"soc_outlook": {"status": "estimated"}}
