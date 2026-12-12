@@ -15,7 +15,7 @@ four-day window produces bins — the recorder path itself is untouched.
 """
 
 from datetime import date, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun import freeze_time
@@ -38,6 +38,8 @@ from custom_components.battery_manager.const import (
     CONF_APPLIANCE_DETECTION_ENTITY,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
     CONF_BATTERY_VOLTAGE_ENTITY,
+    CONF_DC_BALANCE_IN,
+    CONF_DC_BALANCE_OUT,
     CONF_DC_LOAD_ENTITY,
     CONF_DCDC_SWITCH,
     CONF_INVERTER_LIMIT_ENTITY,
@@ -45,10 +47,17 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_CONTROL_SWITCH,
     CONF_LOAD_IN_HOUSE,
     CONF_LOAD_POWER_ENTITY,
+    CONF_PSU24_EFFICIENCY,
+    CONF_PSU24_MAX_CURRENT_A,
+    CONF_PSU24_OUTPUT_VOLTAGE_V,
+    CONF_PSU48_EFFICIENCY,
+    CONF_PSU48_MAX_CURRENT_A,
     CONF_PSU48_OUTPUT_VOLTAGE_V,
+    CONF_SUPPORT_DC24_ENERGY_ENTITY,
     CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY,
     CONF_SUPPORT_DC24_POWER_ENTITY,
     CONF_SUPPORT_DC24_SWITCH,
+    CONF_SUPPORT_DC48_ENERGY_ENTITY,
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
     CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_POWER_W,
@@ -552,6 +561,260 @@ async def test_measured_psu_input_and_output_learn_during_coordinated_operation(
         assert ac[17] is None and dc[17] == 292
         assert dc[18] is None
     assert learner.data["diagnostics"]["missing_statistics"] == []
+
+
+async def test_psu_learning_prefers_hourly_energy_and_falls_back_to_power(hass):
+    """Keep measured AC Wh and ON coverage per rail even without load history."""
+    day = DAYS[-1]
+    learner = _learner(
+        hass,
+        **{
+            CONF_SUPPORT_DC24_ENERGY_ENTITY: "sensor.e24",
+            CONF_SUPPORT_DC24_POWER_ENTITY: "sensor.p24",
+            CONF_SUPPORT_DC24_SWITCH: "switch.psu24",
+            CONF_SUPPORT_DC48_ENERGY_ENTITY: "sensor.e48",
+            CONF_SUPPORT_DC48_POWER_ENTITY: "sensor.p48",
+            CONF_SUPPORT_DC48_SWITCH: "switch.psu48",
+        },
+    )
+    for entity, increments in (
+        ("sensor.e24", {(day, 0): 0.08, (day, 1): 0.005, (day, 2): 0.0}),
+        ("sensor.e48", {(day, 0): 0.12, (day, 1): 0.0}),
+    ):
+        await _import(hass, _energy_meta(entity), _counter_rows(increments))
+    for entity, means in (
+        (
+            "sensor.p24",
+            {(day, 0): 300, (day, 2): 300, (day, 3): 45, (day, 4): 100, (day, 5): 50},
+        ),
+        ("sensor.p48", {(day, 0): 400, (day, 1): 400, (day, 2): -10}),
+    ):
+        await _import(hass, _power_meta(entity), _power_rows(means))
+    for hour, minute, entity, state in (
+        (0, 0, "switch.psu24", "on"),
+        (0, 0, "switch.psu48", "off"),
+        (1, 0, "switch.psu24", "off"),
+        (3, 30, "switch.psu24", "on"),
+        (5, 0, "switch.psu24", "unavailable"),
+    ):
+        with freeze_time(_at(day, hour, minute)):
+            hass.states.async_set(entity, state)
+            await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        diag = learner.diagnostics()["psu_learning"]
+        rows = learner.export_snapshot()["support_hours"][day]
+    assert diag["24"]["hours"] == 6
+    assert diag["24"]["ac_wh"] == pytest.approx(280)
+    assert diag["24"]["on_hours"] == 2.5
+    assert diag["24"]["on_w"] == pytest.approx(90)
+    assert diag["48"]["hours"] == 2
+    assert diag["48"]["ac_wh"] == pytest.approx(120)
+    assert diag["48"]["on_hours"] == 0
+    assert diag["48"]["on_w"] is None
+    _assert_series(rows["24"], [80, 5, 0, 45, 100, 50] + [None] * 18)
+    _assert_series(rows["48"], [120, 0] + [None] * 22)
+    assert rows["on24"][:6] == [1, 0, 0, 0.5, 1, None]
+
+
+@pytest.mark.parametrize(
+    ("use_direct_dc", "direct_output", "expected_dc_w"),
+    [
+        (False, False, 114),
+        (True, False, 54),
+        (True, True, None),
+    ],
+)
+async def test_dc_estimate_uses_signed_raw_load_and_respects_output_meter(
+    hass, use_direct_dc, direct_output, expected_dc_w
+):
+    """Derive a separate DC estimate from AC input and physical output caps."""
+    day = DAYS[-1]
+    config = {
+        CONF_DC_BALANCE_IN: ["sensor.dc_in"],
+        CONF_DC_BALANCE_OUT: ["sensor.dc_out"],
+        CONF_SUPPORT_DC24_POWER_ENTITY: "sensor.p24",
+        CONF_SUPPORT_DC48_POWER_ENTITY: "sensor.p48",
+        CONF_SUPPORT_DC24_SWITCH: "switch.psu24",
+        CONF_SUPPORT_DC48_SWITCH: "switch.psu48",
+        CONF_DCDC_SWITCH: "switch.dcdc",
+        CONF_INVERTER_LIMIT_ENTITY: "number.limit",
+        CONF_PSU24_EFFICIENCY: 0.8,
+        CONF_PSU24_MAX_CURRENT_A: 1.0,
+        CONF_PSU24_OUTPUT_VOLTAGE_V: 24.0,
+        CONF_PSU48_EFFICIENCY: 0.9,
+        CONF_PSU48_MAX_CURRENT_A: 1.0,
+        CONF_PSU48_OUTPUT_VOLTAGE_V: 50.0,
+    }
+    if use_direct_dc:
+        config[CONF_DC_LOAD_ENTITY] = "sensor.dc_shunt"
+    if direct_output:
+        config[CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY] = "sensor.p48_out"
+    learner = _learner(hass, **config)
+    for entity, watts in (
+        ("sensor.p24", 50),
+        ("sensor.p48", 100),
+        ("sensor.dc_shunt", -20),
+        ("sensor.p48_out", 35),
+    ):
+        await _import(
+            hass,
+            _power_meta(entity),
+            _power_rows({(day, hour): watts for hour in range(3)}),
+        )
+    for entity, kwh in (("sensor.dc_in", 0.06), ("sensor.dc_out", 0.02)):
+        await _import(
+            hass,
+            _energy_meta(entity),
+            _counter_rows({(day, hour): kwh for hour in range(3)}),
+        )
+    with freeze_time(_at(DAYS[0], 0) - timedelta(days=1)):
+        hass.states.async_set("switch.psu24", "on")
+        hass.states.async_set("switch.psu48", "on")
+        hass.states.async_set("switch.dcdc", "off")
+        await async_wait_recording_done(hass)
+    with freeze_time(_at(day, 1, 30)):
+        hass.states.async_set("switch.dcdc", "on")
+        await async_wait_recording_done(hass)
+    with freeze_time(_at(day, 2)):
+        hass.states.async_set("switch.dcdc", "off")
+        hass.states.async_set("switch.psu48", "on", {"assumed_state": True})
+        await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        diag = learner.diagnostics()["dc_estimate"]
+        estimate = learner.export_snapshot()["support_hours"][day]["dc"]
+    # At midnight the caps allow 24 + 50 W. At 01:30 the parallel 24 V
+    # sources no longer establish which one supplies the rail. At 02:00
+    # the 48 V relay state is assumed.
+    _assert_series(estimate, [expected_dc_w] + [None] * 23)
+    if expected_dc_w is None:
+        assert diag["hours"] == 0
+        assert diag.get("mean_w") is None
+        assert diag["last_usable_at"] is None
+    else:
+        assert diag["hours"] == 1
+        assert diag["mean_w"] == pytest.approx(expected_dc_w)
+        assert diag["last_usable_at"] == _at(day, 0).isoformat()
+        assert learner.export_snapshot()["daily_hours"][day]["dc"][0] is None
+
+
+async def test_psu_learning_keeps_historical_attribution_through_source_change(hass):
+    """Use the original meter for past hours and only compatible rows for the forecast."""
+    day = DAYS[-1]
+    learner = _learner(
+        hass,
+        **{
+            CONF_SUPPORT_DC48_POWER_ENTITY: "sensor.old_psu",
+            CONF_SUPPORT_DC48_SWITCH: "switch.psu48",
+        },
+    )
+    for entity, watts in (("sensor.old_psu", 100), ("sensor.new_psu", 160)):
+        await _import(
+            hass,
+            _power_meta(entity),
+            _power_rows({(day, hour): watts for hour in range(9, 14)}),
+        )
+    with freeze_time(_at(DAYS[0], 0) - timedelta(days=1)):
+        hass.states.async_set("switch.psu48", "on")
+        await async_wait_recording_done(hass)
+    with patch.object(dt_util, "now", return_value=_at(DAYS[0], 0)):
+        learner._capture_configuration(learner._raw_config())
+    with patch.object(dt_util, "now", return_value=_at(day, 10, 30)):
+        hass.config_entries.async_update_entry(
+            learner.entry,
+            data={
+                **learner.entry.data,
+                CONF_SUPPORT_DC48_POWER_ENTITY: "sensor.new_psu",
+            },
+        )
+        learner._capture_configuration(learner._raw_config())
+
+    await _run_pinned(learner)
+
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        diag = learner.diagnostics()["psu_learning"]["48"]
+        rows = learner.export_snapshot()["support_hours"][day]["48"]
+    _assert_series(rows, [None] * 9 + [100, None, 160, 160, 160] + [None] * 10)
+    assert diag["hours"] == 3
+    assert diag["ac_wh"] == pytest.approx(480)
+    assert diag["on_w"] == pytest.approx(160)
+
+
+@pytest.mark.parametrize(
+    ("counter_unit", "has_power", "expected_ac", "expected_dc", "expected_intake"),
+    [
+        ("kWh", True, 420, 60, 80),
+        ("kWh", False, 420, None, 80),
+        ("m³", True, 480, 60, 20),
+    ],
+)
+async def test_psu24_counter_feeds_ac_cleaning_without_becoming_dc_measurement(
+    hass, counter_unit, has_power, expected_ac, expected_dc, expected_intake
+):
+    day = DAYS[-1]
+    config = {
+        CONF_AC_LOAD_ENTITY: "sensor.house",
+        CONF_DC_LOAD_ENTITY: "sensor.dc_shunt",
+        CONF_SUPPORT_DC24_ENERGY_ENTITY: "sensor.counter24",
+        CONF_SUPPORT_DC24_SWITCH: "switch.psu24",
+        CONF_DCDC_SWITCH: "switch.dcdc",
+    }
+    if has_power:
+        config[CONF_SUPPORT_DC24_POWER_ENTITY] = "sensor.p24"
+    learner = _learner(hass, **config)
+    for entity, watts in (
+        ("sensor.house", 500),
+        ("sensor.dc_shunt", 40),
+        ("sensor.p24", 20),
+    ):
+        await _import(hass, _power_meta(entity), _power_rows({(day, 0): watts}))
+    counter = _energy_meta("sensor.counter24")
+    if counter_unit != "kWh":
+        counter.update(unit_class="volume", unit_of_measurement=counter_unit)
+    await _import(
+        hass,
+        counter,
+        _counter_rows({(DAYS[-2], 23): 0, (day, 0): 0.08}),
+    )
+    with freeze_time(_at(DAYS[0], 0) - timedelta(days=1)):
+        hass.states.async_set("switch.psu24", "on")
+        hass.states.async_set("switch.dcdc", "off")
+        await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    snapshot = learner.export_snapshot()
+    assert snapshot["support_hours"][day]["24"][0] == pytest.approx(expected_intake)
+    assert snapshot["daily_hours"][day]["ac"][0] == pytest.approx(expected_ac)
+    if expected_dc is None:
+        assert snapshot["daily_hours"][day]["dc"][0] is None
+    else:
+        assert snapshot["daily_hours"][day]["dc"][0] == pytest.approx(expected_dc)
+
+
+@pytest.mark.parametrize("damaged", [None, [], {"2026-07-14": {"24": [80]}}])
+async def test_damaged_support_store_retains_primary_profile_and_history(
+    hass, _min_samples_2, damaged
+):
+    learner = _learner(hass, **{CONF_AC_LOAD_ENTITY: "sensor.house"})
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(125)))
+    await _run_pinned(learner)
+    stored = {**learner.data, "support_hours": damaged}
+    loaded = ProfileLearner(hass, learner.entry)
+
+    with patch.object(loaded._store, "async_load", AsyncMock(return_value=stored)):
+        await loaded.async_load()
+
+    assert loaded.data["support_hours"] == {}
+    assert loaded.data["profiles"]["ac"]["weekday"]["p50"] == [125] * 24
+    assert loaded.data["daily_hours"] == stored["daily_hours"]
+    assert loaded.data["configuration_epochs"] == stored["configuration_epochs"]
+    assert loaded.data["computed_at"] == stored["computed_at"]
 
 
 async def test_appliance_exclusion_and_coverage_rule(hass, _min_samples_2):

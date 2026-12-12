@@ -19,6 +19,7 @@ from collections.abc import Callable
 from copy import copy, deepcopy
 from datetime import date, datetime, time, timedelta, tzinfo
 from functools import partial
+from statistics import median
 from typing import Any
 
 from homeassistant.components.recorder import get_instance, history
@@ -60,10 +61,17 @@ from .const import (
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_POWER_W,
     CONF_PROFILE_HALF_LIFE_DAYS,
+    CONF_PSU24_EFFICIENCY,
+    CONF_PSU24_MAX_CURRENT_A,
+    CONF_PSU24_OUTPUT_VOLTAGE_V,
+    CONF_PSU48_EFFICIENCY,
+    CONF_PSU48_MAX_CURRENT_A,
     CONF_PSU48_OUTPUT_VOLTAGE_V,
+    CONF_SUPPORT_DC24_ENERGY_ENTITY,
     CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY,
     CONF_SUPPORT_DC24_POWER_ENTITY,
     CONF_SUPPORT_DC24_SWITCH,
+    CONF_SUPPORT_DC48_ENERGY_ENTITY,
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
     CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_POWER_W,
@@ -93,6 +101,7 @@ from .const import (
     SUPPORT_POWER_ENTITY_KEYS,
     VALIDATION_HISTORY_DAYS,
 )
+from .consumption_projection import conflicting_meters
 from .core import (
     DAY_TYPE_ABSENCE,
     DAY_TYPE_WEEKDAY,
@@ -144,6 +153,31 @@ _AGGREGATION_POLICY = "measured_p50_v1"
 # Retry recent gaps while recorder switch history is still likely present.
 # Accepted measurements remain immutable across retries.
 _GAP_RETRY_DAYS = 7
+_SUPPORT_VERSION = 1
+_INPUT_KEYS = {
+    "24": CONF_SUPPORT_DC24_POWER_ENTITY,
+    "48": CONF_SUPPORT_DC48_POWER_ENTITY,
+}
+_ENERGY_KEYS = {
+    "24": CONF_SUPPORT_DC24_ENERGY_ENTITY,
+    "48": CONF_SUPPORT_DC48_ENERGY_ENTITY,
+}
+_INTAKE_KEYS = (*_INPUT_KEYS.values(), *_ENERGY_KEYS.values())
+_SWITCH_KEYS = {"24": CONF_SUPPORT_DC24_SWITCH, "48": CONF_SUPPORT_DC48_SWITCH}
+_PSU_PARAMS = {
+    "24": (
+        CONF_PSU24_EFFICIENCY,
+        CONF_PSU24_OUTPUT_VOLTAGE_V,
+        CONF_PSU24_MAX_CURRENT_A,
+    ),
+    "48": (
+        CONF_PSU48_EFFICIENCY,
+        CONF_PSU48_OUTPUT_VOLTAGE_V,
+        CONF_PSU48_MAX_CURRENT_A,
+    ),
+}
+_SUPPORT_SERIES = ("24", "48", "on24", "on48", "dc", "missing_eta", "duration")
+
 
 # Original forecasts survive recent recorder retries; never invent old bands
 # from today's profile. Seven past days plus at most four future days are kept.
@@ -170,6 +204,8 @@ def _default_data() -> dict[str, Any]:
         "daily_hours": {},  # date -> {"ac": [24 x Wh|None]|None, "dc": ...}
         "daily_durations": {},  # date -> path -> 24 real-hour durations
         "hour_duration_version": 1,
+        "support_hours": {},  # recent Wh and elapsed ON hours, never planner evidence
+        "support_version": None,
         "profiles": {"ac": None, "dc": None},
         "samples": {"ac": None, "dc": None},
         # Daily watchdog entries (D-C9): [{day, bias_w, mae_w, hours}]
@@ -281,6 +317,15 @@ def _valid_learned_data(data: Any) -> bool:
             )
         )
 
+    for day, rows in data.get("support_hours", {}).items():
+        try:
+            date.fromisoformat(day)
+        except ValueError, TypeError:
+            return False
+        if not isinstance(rows, dict) or not all(
+            series(rows.get(key)) for key in _SUPPORT_SERIES
+        ):
+            return False
     for profile in data.get("profiles", {}).values():
         if profile is None:
             continue
@@ -480,6 +525,14 @@ class ProfileLearner:
                 "not be read; the window is relearned from recorder history"
             )
             return
+        if (
+            isinstance(stored, dict)
+            and "support_hours" in stored
+            and not _valid_learned_data({"support_hours": stored["support_hours"]})
+        ):
+            # A damaged optional observation must not erase the original
+            # configuration timeline and let today's wiring rewrite history.
+            stored = {**stored, "support_hours": {}, "support_version": None}
         if stored and (
             not isinstance(stored, dict)
             or (
@@ -568,6 +621,9 @@ class ProfileLearner:
         cleaning_changed = changed or self.data.get(
             "cleaning_fingerprint"
         ) != self._cleaning_fingerprint(cfg)
+        support_pending = self.data.get("support_version") != _SUPPORT_VERSION and any(
+            cfg.get(key) for key in _INTAKE_KEYS
+        )
         aggregation_changed = (
             self.data["diagnostics"].get("aggregation_policy") != _AGGREGATION_POLICY
         )
@@ -587,7 +643,13 @@ class ProfileLearner:
             self._binding_changed()
             or (
                 self._learning_configured()
-                and (stale or window_changed or cleaning_changed or aggregation_changed)
+                and (
+                    stale
+                    or window_changed
+                    or cleaning_changed
+                    or aggregation_changed
+                    or support_pending
+                )
             )
         ):
             self._start_run()
@@ -701,6 +763,7 @@ class ProfileLearner:
             for path, entries in (self.data.get("validation") or {}).items()
         }
         diag["measurement_freshness"] = self._measurement_freshness()
+        diag["psu_learning"], diag["dc_estimate"] = self._support_diagnostics()
         return diag
 
     def export_snapshot(self) -> dict[str, Any]:
@@ -718,6 +781,8 @@ class ProfileLearner:
             "hour_duration_version": self.data.get("hour_duration_version"),
             "configuration_epochs": self.data.get("configuration_epochs"),
             "daily_hours": self.data.get("daily_hours"),
+            "support_hours": self.data["support_hours"],
+            "support_version": self.data["support_version"],
             "forecast_hours": self.data.get("forecast_hours"),
             "measurement_freshness": self._measurement_freshness(),
         }
@@ -927,7 +992,10 @@ class ProfileLearner:
         return sources
 
     def _learning_configured(self) -> bool:
-        return any(src["active"] for src in self._sources().values())
+        cfg = self._raw_config()
+        return any(src["active"] for src in self._sources().values()) or any(
+            cfg.get(key) for key in _INTAKE_KEYS
+        )
 
     # ------------------------------------------------------------------
     # Learning run
@@ -977,7 +1045,7 @@ class ProfileLearner:
         cfg = self._raw_config()
         self._capture_configuration(cfg)
         sources = self._sources()
-        if not any(src["active"] for src in _paths_of(sources)):
+        if not self._learning_configured():
             # Nothing configured: drop learned state, planner stays static.
             self.data["profiles"] = {"ac": None, "dc": None}
             self.data["samples"] = {"ac": None, "dc": None}
@@ -1048,7 +1116,18 @@ class ProfileLearner:
             ]
             for path in _PATHS
         }
-        all_missing = sorted(set(missing["ac"]) | set(missing["dc"]))
+        # A complete primary measurement says nothing about the presence of
+        # separate PSU observations. Revisit only the last seven closed days.
+        recent = wanted_days[-_GAP_RETRY_DAYS:]
+        self.data["support_hours"] = {
+            day: values
+            for day, values in self.data["support_hours"].items()
+            if day in recent
+        }
+        missing["support"] = recent if any(cfg.get(key) for key in _INTAKE_KEYS) else []
+        all_missing = sorted(
+            set(missing["ac"]) | set(missing["dc"]) | set(missing["support"])
+        )
         # Per-run metric (not accumulated forever): suspicious residuals of
         # the days fetched in THIS run.
         self.data["diagnostics"]["negative_residuals"] = 0
@@ -1197,6 +1276,7 @@ class ProfileLearner:
         await self._update_future_daytypes(cfg, today)
         self.data["diagnostics"]["coverage"] = coverage
         self.data["diagnostics"]["aggregation_policy"] = _AGGREGATION_POLICY
+        self.data["support_version"] = _SUPPORT_VERSION
         self.data["computed_at"] = dt_util.now().isoformat()
         self.data["window_days"] = window_days
         # Only now (successful run) does the fingerprint become current.
@@ -1522,13 +1602,19 @@ class ProfileLearner:
                 CONF_SUPPORT_DC48_POWER_W,
                 CONF_INVERTER_LIMIT_ENTITY,
                 CONF_SUPPORT_DC24_SWITCH,
-                *SUPPORT_POWER_ENTITY_KEYS,
+                *(
+                    key
+                    for key in SUPPORT_POWER_ENTITY_KEYS
+                    if key not in _ENERGY_KEYS.values()
+                ),
                 CONF_DCDC_SWITCH,
                 # Gate attribution is also pinned to the hour's configuration.
                 CONF_BATTERY_VOLTAGE_ENTITY,
                 CONF_PSU48_OUTPUT_VOLTAGE_V,
             )
         )
+        # Empty optional counter bindings preserve pre-upgrade fingerprints.
+        parts.extend((key, cfg[key]) for key in _ENERGY_KEYS.values() if cfg.get(key))
         return repr(parts)
 
     def _capture_configuration(self, cfg: dict[str, Any]) -> bool:
@@ -1545,7 +1631,17 @@ class ProfileLearner:
         while len(epochs) > 1 and _stored_datetime(epochs[1]["start"]) <= cutoff:
             epochs.pop(0)
             pruned = True
-        if epochs and epochs[-1]["fingerprint"] == fingerprint:
+        # Earlier fingerprints did not include conversion parameters. Compare
+        # the historical snapshot directly to avoid a spurious upgrade epoch.
+        if (
+            epochs
+            and epochs[-1]["fingerprint"] == fingerprint
+            and all(
+                epochs[-1]["config"].get(key) == cfg.get(key)
+                for params in _PSU_PARAMS.values()
+                for key in params
+            )
+        ):
             if pruned:
                 self._save()
             return False
@@ -1646,6 +1742,8 @@ class ProfileLearner:
                 self.data["profiles"]["dc"] = previous["profiles"]["dc"]
                 self.data["samples"]["dc"] = previous["samples"]["dc"]
                 self.data["validation"] = previous["validation"]
+                for key in ("support_hours", "support_version"):
+                    self.data[key] = previous[key]
                 # Keep the ordinary timeline. The explicit exception applies
                 # only to this AC repair, not to future missing DC history.
                 self.data["configuration_epochs"] = previous[
@@ -1770,6 +1868,21 @@ class ProfileLearner:
             entity_id: _rows_to_hour_map(rows, meta_by_id.get(entity_id))
             for entity_id, rows in stats.items()
         }
+        # A wrong counter assignment may still have statistics (e.g. m³).
+        # Discard only the PSU view so independent house readings survive.
+        psu_maps = hour_maps.copy()
+        for entity in conflicting_meters(cfg):
+            psu_maps.pop(entity, None)
+        for key in _ENERGY_KEYS.values():
+            counter_id = cfg.get(key)
+            if counter_id:
+                meta = meta_by_id.get(counter_id)
+                if (
+                    not meta
+                    or not meta.get("has_sum")
+                    or meta.get("statistics_unit_of_measurement") not in ("Wh", "kWh")
+                ):
+                    psu_maps.pop(counter_id, None)
         # Hourly min/max of the battery voltage (gauge): a DST-folded local hour
         # takes the min-of-mins and max-of-maxes. Used to gate 48 V PSU energy
         # attribution (Rev. 4, §9).
@@ -1777,6 +1890,21 @@ class ProfileLearner:
             _rows_to_minmax_map(stats.get(voltage_entity, []))
             if voltage_entity in available
             else {}
+        )
+
+        # One fold above the threshold cannot establish gating for both
+        # occurrences of a repeated local hour. Require complete min/max rows.
+        voltage_coverage = (
+            _rows_to_hour_map(
+                [
+                    {"start": row.get("start"), "mean": row["min"]}
+                    for row in stats.get(voltage_entity, [])
+                    if row.get("min") is not None and row.get("max") is not None
+                ],
+                None,
+            )
+            if voltage_entity
+            else HourMap()
         )
 
         # --- Switch/state histories (on-fractions) ---
@@ -1810,9 +1938,22 @@ class ProfileLearner:
         fractions: dict[str, dict[tuple[str, int], float]] = {}
         coverage_start: dict[str, datetime | None] = {}
         unknown_fractions: dict[str, dict[tuple[str, int], float]] = {}
+        support_switches = {
+            cfg.get(key)
+            for key in (
+                CONF_SUPPORT_DC24_SWITCH,
+                CONF_SUPPORT_DC48_SWITCH,
+                CONF_DCDC_SWITCH,
+            )
+        }
+
         for entity_id, predicate in switch_specs:
             changes, first_known = await self._state_changes(
-                entity_id, start_local, end_local, predicate
+                entity_id,
+                start_local,
+                end_local,
+                predicate,
+                confirmed=entity_id in support_switches,
             )
             fractions[entity_id] = on_fractions(
                 [(at, value is True) for at, value in changes], start_local, end_local
@@ -1862,15 +2003,6 @@ class ProfileLearner:
             if missing["ac"]
             else {}
         )
-        support_switches = {
-            cfg.get(key)
-            for key in (
-                CONF_SUPPORT_DC24_SWITCH,
-                CONF_SUPPORT_DC48_SWITCH,
-                CONF_DCDC_SWITCH,
-            )
-        }
-
         negatives = 0
         for day in days:
             durations = local_hour_durations(date.fromisoformat(day), tz)
@@ -1896,7 +2028,7 @@ class ProfileLearner:
             )
             meters = {
                 key: self._psu_meter_series(
-                    day, cfg, key, switch, hour_maps, fractions, coverage_start, tz
+                    day, cfg, key, switch, psu_maps, fractions, coverage_start, tz
                 )
                 for key, switch in (
                     (CONF_SUPPORT_DC24_POWER_ENTITY, CONF_SUPPORT_DC24_SWITCH),
@@ -1912,6 +2044,26 @@ class ProfileLearner:
                 for entity, values in unknown_fractions.items()
                 if entity not in (vacation_entity, workday_entity)
             }
+            if day in missing.get("support", []):
+                self._record_support_day(
+                    day,
+                    valid_hours,
+                    durations,
+                    cfg,
+                    sources["dc"],
+                    psu_maps,
+                    fractions,
+                    coverage_start,
+                    unknown_by_entity,
+                    tz,
+                    {
+                        h
+                        for h in valid_hours
+                        if voltage_coverage.durations.get((day, h)) == durations[h]
+                        and voltage_minmax[(day, h)][0]
+                        > cfg.get(CONF_PSU48_OUTPUT_VOLTAGE_V, math.inf)
+                    },
+                )
             appliances_today = appliance_series.get(day, [])
             appliance_excluded = {
                 hour
@@ -1930,14 +2082,28 @@ class ProfileLearner:
                     if path == "ac"
                     else meters[CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY]
                     if cfg.get(CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY)
-                    else meters[CONF_SUPPORT_DC24_POWER_ENTITY]
+                    # Preserve the legacy W correction without promoting
+                    # the newly configured AC counter to measured DC output.
+                    else self._psu_meter_series(
+                        day,
+                        cfg,
+                        CONF_SUPPORT_DC24_POWER_ENTITY,
+                        CONF_SUPPORT_DC24_SWITCH,
+                        psu_maps,
+                        fractions,
+                        coverage_start,
+                        tz,
+                        include_counter=False,
+                    )
                 )
                 psu48_key = (
                     CONF_SUPPORT_DC48_POWER_ENTITY
                     if path == "ac"
                     else CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY
                 )
-                psu48_draw = meters[psu48_key] if cfg.get(psu48_key) else psu48_legacy
+                psu48_draw = (
+                    meters[psu48_key] if meters[psu48_key] is not None else psu48_legacy
+                )
                 unknown_hours = set().union(
                     *(
                         hours
@@ -2016,6 +2182,254 @@ class ProfileLearner:
             int(self.data["diagnostics"].get("negative_residuals", 0)) + negatives
         )
 
+    def _support_diagnostics(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Only use observations from the current uninterrupted meter binding."""
+        instant = dt_util.now()
+        now = instant.date()
+        stale_before = dt_util.as_utc(instant) - timedelta(
+            hours=_MEASUREMENT_STALE_HOURS
+        )
+        cfg = self._raw_config()
+        epochs = self.data["configuration_epochs"]
+        cutoffs: dict[str, datetime] = {}
+        bindings: dict[str, tuple[str, ...]] = {
+            rail: (key, _ENERGY_KEYS[rail], _SWITCH_KEYS[rail])
+            for rail, key in _INPUT_KEYS.items()
+        }
+        bindings["24"] = (*bindings["24"], CONF_DCDC_SWITCH)
+        dc_source = self._sources()["dc"]
+        for path, keys in {
+            **bindings,
+            "dc": (
+                *SUPPORT_POWER_ENTITY_KEYS,
+                *_SWITCH_KEYS.values(),
+                CONF_DCDC_SWITCH,
+                CONF_BATTERY_VOLTAGE_ENTITY,
+                *_PSU_PARAMS["24"],
+                *_PSU_PARAMS["48"],
+            ),
+        }.items():
+            for epoch in reversed(epochs):
+                if any(epoch["config"].get(k) != cfg.get(k) for k in keys) or (
+                    path == "dc" and epoch["sources"]["dc"] != dc_source
+                ):
+                    break
+                cutoffs[path] = _stored_datetime(epoch["start"])
+
+        psu: dict[str, Any] = {
+            rail: {"hours": 0.0, "ac_wh": 0.0, "on_hours": 0.0, "stale": True}
+            for rail in _INPUT_KEYS
+        }
+        bins: dict[str, list[list[float]]] = {
+            rail: [[] for _ in range(24)] for rail in psu
+        }
+        exposure = {rail: [0.0] * 24 for rail in psu}
+        dc_wh = [0.0] * 24
+        dc_hours = [0.0] * 24
+        missing_eta = 0.0
+        last = None
+        stale = True
+        for day, rows in sorted(self.data["support_hours"].items()):
+            if not 1 <= (now - date.fromisoformat(day)).days <= _GAP_RETRY_DAYS:
+                continue
+            for hour, duration in enumerate(rows["duration"]):
+                if not duration:
+                    continue
+                at = self._hour_start(day, hour)
+                end = dt_util.as_utc(at) + timedelta(hours=duration)
+                for rail, totals in psu.items():
+                    energy = rows[rail][hour]
+                    if energy is None or rail not in cutoffs or at < cutoffs[rail]:
+                        continue
+                    totals["hours"] += duration
+                    totals["ac_wh"] += energy
+                    # A short switching edge can turn a standby component
+                    # into arbitrarily high W. Only learn a rate from at
+                    # least half an hour of observed operation.
+                    on = rows["on" + rail][hour]
+                    if on is not None and on >= 0.5:
+                        totals["on_hours"] += on
+                        totals["stale"] = end <= stale_before
+                        exposure[rail][hour] += on
+                        bins[rail][hour].append(energy / on)
+                if (
+                    "dc" in cutoffs
+                    and at >= cutoffs["dc"]
+                    and rows["missing_eta"][hour]
+                ):
+                    missing_eta += duration
+                if (
+                    "dc" in cutoffs
+                    and at >= cutoffs["dc"]
+                    and (estimate := rows["dc"][hour]) is not None
+                ):
+                    dc_wh[hour] += estimate
+                    dc_hours[hour] += duration
+                    last = at.isoformat()
+                    stale = end <= stale_before
+        for rail, totals in psu.items():
+            samples = [value for values in bins[rail] for value in values]
+            totals["on_w"] = median(samples) if samples else None
+            totals["on_w_by_hour"] = [
+                median(values) if exposure[rail][hour] >= 3 else None
+                for hour, values in enumerate(bins[rail])
+            ]
+        hours = sum(dc_hours)
+        return psu, {
+            "hours": hours,
+            "last_usable_at": last,
+            "stale": stale,
+            "missing_efficiency_hours": missing_eta,
+            "mean_w": sum(dc_wh) / hours if hours else None,
+            "mean_w_by_hour": [
+                wh / duration if duration else None
+                for wh, duration in zip(dc_wh, dc_hours, strict=True)
+            ],
+        }
+
+    def _record_support_day(
+        self,
+        day: str,
+        valid_hours: set[int],
+        durations: list[float],
+        cfg: dict[str, Any],
+        source: dict[str, Any],
+        hour_maps: dict[str, HourMap],
+        fractions: dict[str, dict[tuple[str, int], float]],
+        coverage_start: dict[str, datetime | None],
+        unknown: dict[str, set[int]],
+        tz: tzinfo,
+        gated_hours: set[int],
+    ) -> None:
+        """Learn AC intake independently; never put inferred delivery into DC bins."""
+        rows = self.data["support_hours"].setdefault(
+            day, {name: [None] * 24 for name in _SUPPORT_SERIES}
+        )
+        series = {
+            entity: _day_series(hour_maps.get(entity, HourMap()), day)
+            for entity in (
+                *source["all"],
+                *(cfg.get(k) for k in SUPPORT_POWER_ENTITY_KEYS),
+            )
+            if entity
+        }
+        switches = [
+            cfg[k] for k in (*_SWITCH_KEYS.values(), CONF_DCDC_SWITCH) if cfg.get(k)
+        ]
+        meters = [cfg[k] for k in SUPPORT_POWER_ENTITY_KEYS if cfg.get(k)]
+        unambiguous = len(set(meters + source["all"])) == len(meters) + len(
+            source["all"]
+        ) and len(set(switches)) == len(switches)
+
+        def known(entity: str, hour: int) -> bool:
+            return _hour_covered(coverage_start.get(entity), day, hour, tz) and (
+                hour not in unknown.get(entity, set())
+            )
+
+        for hour in valid_hours:
+            duration = durations[hour]
+            if not duration:
+                continue
+            rows["duration"][hour] = duration
+            switch24 = cfg.get(CONF_SUPPORT_DC24_SWITCH) or ""
+            dcdc = cfg.get(CONF_DCDC_SWITCH) or ""
+            on24 = fractions.get(switch24, {}).get((day, hour), 0.0)
+            off = fractions.get(dcdc, {}).get((day, hour), 0.0)
+            for rail, key in _INPUT_KEYS.items():
+                wh = next(
+                    (
+                        sample
+                        for k in (_ENERGY_KEYS[rail], key)
+                        if (meter := cfg.get(k))
+                        and meters.count(meter) == 1
+                        and (sample := series[meter][hour]) is not None
+                        and sample >= 0
+                    ),
+                    None,
+                )
+                if wh is None:
+                    continue
+                # Preserve actual OFF readings, including standby. A missing
+                # meter row remains missing even if the relay was off.
+                if rows[rail][hour] is None:
+                    rows[rail][hour] = wh
+                switch = cfg.get(_SWITCH_KEYS[rail])
+                # With both 24 V sources energized, AC standby cannot teach
+                # us the draw of the PSU supplying the rail on its own.
+                if (
+                    rail == "24"
+                    and dcdc
+                    and on24
+                    and (not known(dcdc, hour) or off != duration)
+                ):
+                    continue
+                if switch and known(switch, hour) and rows["on" + rail][hour] is None:
+                    rows["on" + rail][hour] = fractions[switch].get((day, hour), 0.0)
+            if (
+                rows["dc"][hour] is not None
+                or not source["active"]
+                or not unambiguous
+                or cfg.get(CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY)
+                or not rows["on48"][hour]
+                or not all(known(switch, hour) for switch in switches)
+                or any(series[meter][hour] is None for meter in source["all"])
+            ):
+                continue
+            # A signed raw balance can go negative when the PSU charges the
+            # battery. Reject negative residuals only AFTER adding delivery.
+            raw = sum(
+                (-value if m in source["out"] else value)
+                for m in source["all"]
+                if (value := series[m][hour]) is not None
+            )
+            # Equal partial shares cannot prove that the relay and converter
+            # were complementary. Require a stable 24 V supply topology.
+            if (dcdc and (on24 != off or off not in (0, duration))) or (
+                not on24 and rows["24"][hour]
+            ):
+                continue
+            total = raw
+            for rail in ("48", "24") if on24 else ("48",):
+                if rail == "24" and (
+                    output := cfg.get(CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY)
+                ):
+                    value = series[output][hour]
+                    if value is None or value < 0:
+                        break
+                    total += value
+                    continue
+                intake = rows[rail][hour]
+                if intake is None:
+                    break
+                if rail == "48" and hour in gated_hours:
+                    # An energized but gated PSU may still draw AC standby.
+                    continue
+                eta_key, voltage_key, current_key = _PSU_PARAMS[rail]
+                eta = cfg.get(eta_key)
+                if not isinstance(eta, (int, float)) or not 0 < eta <= 1:
+                    rows["missing_eta"][hour] = 1.0
+                    break
+                delivery = intake * eta
+                current = cfg.get(current_key, 0)
+                if current:
+                    voltage = cfg.get(voltage_key)
+                    if (
+                        not isinstance(voltage, (float, int))
+                        or voltage <= 0
+                        or current < 0
+                    ):
+                        break
+                    delivery = min(
+                        delivery,
+                        current
+                        * voltage
+                        * (on24 if rail == "24" else rows["on48"][hour]),
+                    )
+                total += delivery
+            else:
+                if 0 <= total <= LEARNING_CLAMP_DC_W * duration:
+                    rows["dc"][hour] = total
+
     def _psu_meter_series(
         self,
         day: str,
@@ -2026,6 +2440,8 @@ class ProfileLearner:
         fractions: dict[str, dict[tuple[str, int], float]],
         coverage_start: dict[str, datetime | None],
         tz: tzinfo,
+        *,
+        include_counter: bool = True,
     ) -> list[float | None] | None:
         """Measured intake/output Wh; missing ON measurements remain unknown.
 
@@ -2033,9 +2449,23 @@ class ProfileLearner:
         accepted service or a partial ON hour cannot provide that evidence.
         """
         entity = cfg.get(key)
-        if not entity:
+        counter = next(
+            (
+                cfg.get(_ENERGY_KEYS[rail])
+                for rail, power_key in _INPUT_KEYS.items()
+                if include_counter and key == power_key
+            ),
+            None,
+        )
+        if not entity and not counter:
             return None
-        values = _day_series(hour_maps.get(entity, HourMap()), day)
+        values = _day_series(hour_maps.get(entity or "", HourMap()), day)
+        if counter:
+            for hour, energy in enumerate(
+                _day_series(hour_maps.get(counter, HourMap()), day)
+            ):
+                if energy is not None and energy >= 0:
+                    values[hour] = energy
         switch = cfg.get(switch_key)
         for hour, value in enumerate(values):
             if value is not None and value < 0:
@@ -2385,8 +2815,19 @@ class ProfileLearner:
             query_start = dt_util.as_utc(cursor)
             if confirmed:
                 query_start -= timedelta(microseconds=1)
+            # A relay may keep the same state while HA marks its value
+            # assumed or restored. State-only history hides that loss of proof.
             states = await self._recorder_job(
                 partial(
+                    history.get_significant_states,
+                    self.hass,
+                    query_start,
+                    dt_util.as_utc(chunk_end),
+                    entity_ids=[entity_id],
+                    significant_changes_only=False,
+                )
+                if confirmed
+                else partial(
                     history.state_changes_during_period,
                     self.hass,
                     query_start,
@@ -2473,10 +2914,6 @@ class ProfileLearner:
 # ----------------------------------------------------------------------
 # Module helpers (no self-state)
 # ----------------------------------------------------------------------
-
-
-def _paths_of(sources: dict[str, dict[str, Any]]):
-    return (sources[path] for path in _PATHS)
 
 
 def _is_on(state: str) -> bool:

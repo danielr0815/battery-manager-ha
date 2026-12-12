@@ -242,6 +242,7 @@ from .const import (
     UPDATE_INTERVAL_SECONDS,
     UPPER_PV_RESERVE_DEFAULT,
 )
+from .consumption_projection import project_consumption, projected_grid
 from .coordinated_supply import (
     capture_supply_request,
     execute_coordinated_support,
@@ -5941,6 +5942,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "duration_h": slot.duration,
                     "ac_w": round(slot.ac_wh / slot.duration, 1),
                     "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
+                    **project_consumption(slot, flow, config.support, profile_diag),
                     "dc24_w": round(rail_w, 1),
                     "dc48_w": round(dc_w - rail_w, 1),
                     "src": f"{_series_source(ac_series, slot.index)}"
@@ -5948,7 +5950,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 }
             )
 
-        daily_surplus = self._daily_surplus_breakdown(inputs, result, trajectory)
+        grid_forecast = projected_grid(trajectory, consumption_forecast)
+        for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
+            details["grid_import_wh"] = flow.grid_import_wh
+            details["grid_export_wh"] = flow.grid_export_wh
+            details["psu_grid_import_wh"] = flow.psu_grid_import_wh
+        daily_surplus = self._daily_surplus_breakdown(inputs, result, grid_forecast)
         # F-REALIZED-SURPLUS: advance the measured day counters (export meter,
         # per-load energy counters, feed-in integral) against the fresh
         # per-day forecast, so the `realized` block below can mix Ist +
@@ -5988,9 +5995,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if operating
                 else result.hours_to_max_soc
             ),
-            "grid_import_kwh": round(trajectory.total_import_wh / 1000, 3),
-            "grid_export_kwh": round(trajectory.total_export_wh / 1000, 3),
-            "lost_surplus_kwh": round(trajectory.total_export_wh / 1000, 3),
+            "grid_import_kwh": round(grid_forecast.total_import_wh / 1000, 3),
+            "grid_export_kwh": round(grid_forecast.total_export_wh / 1000, 3),
+            "lost_surplus_kwh": round(grid_forecast.total_export_wh / 1000, 3),
             # F-PERDAY-SURPLUS R1: per-calendar-day lost-surplus / import split
             # (single source for the today/tomorrow sensor attributes and the
             # dashboard cards); the sums equal the totals above (rounding aside).

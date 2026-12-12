@@ -158,6 +158,28 @@ test("PSU observation shows actual zero and refuses a fabricated efficiency", ()
   assert.equal(psuObservationReport(hass, [{ source_id: "unknown" }]), "");
 });
 
+test("PSU observation displays only finite DC estimates separately from measurements", () => {
+  for (const [language, label] of [
+    ["en", "Estimated DC output from AC"],
+    ["de", "Geschätzte DC-Abgabe aus AC"],
+  ]) {
+    const render = (estimated_dc_output_w) =>
+      psuObservationReport({ ...hass, language }, [
+        {
+          source_id: "dc24",
+          ac_input_w: 100,
+          dc_output_w: null,
+          estimated_dc_output_w,
+        },
+      ]);
+    assert.ok(render(81).includes(`<dt>${label}</dt><dd>81 W</dd>`));
+    assert.ok(render(0).includes(`<dt>${label}</dt><dd>0 W</dd>`));
+    assert.match(render(81), /<dd>100 W<\/dd>.*<dd>— W<\/dd>/s);
+    for (const missing of [undefined, null, "81", Infinity, NaN])
+      assert.ok(!render(missing).includes(label));
+  }
+});
+
 test("PSU quality codes match actual runtime vocabulary in both languages", () => {
   for (const [language, expected] of [
     [

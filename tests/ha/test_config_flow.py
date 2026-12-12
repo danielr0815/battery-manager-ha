@@ -2064,6 +2064,24 @@ def test_standalone_config_validators_pin_cross_field_requirements():
     )
 
 
+@pytest.mark.parametrize(
+    "other_binding",
+    [
+        {"ac_balance_in_entities": ["sensor.energy"]},
+        {"dc_load_entity": "sensor.energy"},
+        {"support_dc48_power_entity": "sensor.energy"},
+        {"support_dc48_energy_entity": "sensor.energy"},
+    ],
+)
+def test_support_counter_cannot_reuse_another_meter_role(other_binding):
+    from custom_components.battery_manager import config_flow
+
+    config = {"support_dc24_energy_entity": "sensor.energy", **other_binding}
+
+    assert config_flow._validate_learning_sources(config) == "support_meter_conflict"
+    assert config_flow._validate_support_entities(config) == "support_meter_conflict"
+
+
 def test_cascade_validator_rejects_each_unsafe_topology_contract():
     """F-CASCADE-STORAGE configuration is fail-closed: every topology rule
     reports a specific operator-facing error before any actor can be owned."""

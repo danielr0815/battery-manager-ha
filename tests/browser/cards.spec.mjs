@@ -39,6 +39,10 @@ for (const kind of ["forecast", "consumption"])
     );
     const chart = page.locator("svg#chart");
     await expect(chart).toBeVisible();
+    if (kind === "consumption")
+      await expect(page.getByRole("button", { name: "AC demand" })).toHaveCount(
+        0,
+      );
     await expect(chart).toHaveAttribute("aria-label", /11:00|10:00/);
     await chart.focus();
     await chart.press("Home");
@@ -519,6 +523,130 @@ test("consumption distinguishes mixed sources and explains excluded hours", asyn
     "",
   );
   await expect(page.locator("#consumption-learning summary")).toBeFocused();
+});
+
+test("consumption switches between end use and AC demand with a separate grid forecast", async ({
+  page,
+}) => {
+  const [first, second] = attributes.consumption_forecast;
+  const attrs = {
+    ...attributes,
+    consumption_forecast: [
+      {
+        ...first,
+        loads_w: 30,
+        psu24_ac_w: 50,
+        psu48_ac_w: 40,
+        ac_total_w: 220,
+        grid_import_w: 0,
+        dc_estimate_w: 75,
+        psu_source: "mixed",
+      },
+      { ...second, ac_total_w: 240, psu_source: "profile" },
+      {
+        ...second,
+        t: "2026-09-26T12:00:00+02:00",
+        ac_total_w: 280,
+        grid_import_w: 330,
+        psu_source: "model",
+      },
+    ],
+    consumption_profile: {
+      measurement_freshness: { dc: { configured: true, stale: true } },
+      psu_learning: {
+        24: { hours: 10, on_hours: 5, on_w: 50, ac_wh: 250, stale: true },
+      },
+      dc_estimate: {
+        hours: 3.5,
+        last_usable_at: "2026-09-26T06:00:00Z",
+        mean_w: 70,
+        stale: true,
+      },
+    },
+  };
+  await page.evaluate((attrs) => window.mount("consumption", attrs), attrs);
+  const chart = page.locator("svg#chart");
+  const end = page.getByRole("button", { name: "End-use consumption" });
+  const ac = page.getByRole("button", { name: "AC demand" });
+  const grid = page.locator('[data-series="grid-import"]');
+  const readout = page.locator("#readout");
+  await expect(end).toHaveAttribute("aria-pressed", "true");
+  const dcWarning = page.locator('[data-learning-warning="dc"]');
+  await expect(dcWarning).toContainText(
+    "Hours with usable DC estimates: 3.5 h (stale)",
+  );
+  await expect(grid).toHaveCount(0);
+  await chart.press("Home");
+  await expect(readout).toContainText("total 180 W");
+  await expect(readout).toContainText("Estimated DC demand: 75 W");
+
+  await ac.press("Enter");
+  await expect(ac).toBeFocused();
+  await expect(ac).toHaveAttribute("aria-pressed", "true");
+  await expect(grid).toHaveAttribute("d", /^M[^M]+M[^M]+$/);
+  await expect(chart.locator('[data-layer="dc24"]')).toHaveCount(0);
+  await expect(chart.locator('[data-layer="psu24"]')).toHaveCount(1);
+  await expect(chart.locator('[data-layer="psu48"]')).toHaveCount(1);
+  await expect(readout).toContainText("total 220 W");
+  await expect(readout).toContainText("Grid import: 0 W");
+  await expect(readout).toContainText("measurement profile and planning model");
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("Grid import: —");
+  await expect(readout).toContainText(
+    "Power supply forecast source: measurement profile",
+  );
+  await chart.press("End");
+  await expect(readout).toContainText("Grid import: 330 W");
+  await expect(readout).toContainText(
+    "Power supply forecast source: planning model",
+  );
+
+  const diagnosis = page.getByText(
+    "Power supply measurements and DC estimates",
+  );
+  await diagnosis.click();
+  await expect(
+    page.getByRole("row", {
+      name: "24 V power supply 10 h 5 h 50 W (stale) 250 Wh",
+    }),
+  ).toBeVisible();
+  await expect(page.locator("[data-dc-estimate]")).toContainText(
+    "Hours with usable DC estimates",
+  );
+  await expect(page.locator("[data-dc-estimate]")).toContainText("3.5 h");
+  await expect(page.locator("[data-dc-estimate]")).toContainText("(stale)");
+
+  await page.evaluate((attributes) => {
+    const card = window.card;
+    card.hass = {
+      ...card._hass,
+      states: {
+        "sensor.plan": { ...card._hass.states["sensor.plan"], attributes },
+      },
+    };
+  }, attrs);
+  await expect(ac).toHaveAttribute("aria-pressed", "true");
+  await expect(readout).toContainText("Grid import: 330 W");
+  await expect(diagnosis).toBeFocused();
+  await expect(page.locator("[data-dc-estimate]")).toBeVisible();
+  await page.evaluate(() => {
+    const card = window.card;
+    card.hass = { ...card._hass, language: "de" };
+  });
+  await expect(page.getByRole("button", { name: "AC-Bedarf" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(readout).toContainText("Netzbezug: 330 W");
+  await expect(readout).toContainText(
+    "Herkunft der Netzteilprognose: Planmodell",
+  );
+  await expect(dcWarning).toContainText(
+    "Stunden mit nutzbarer DC-Schätzung: 3,5 h (veraltet)",
+  );
+  await expect(page.locator("[data-dc-estimate]")).toContainText(
+    "Stunden mit nutzbarer DC-Schätzung",
+  );
 });
 
 test("DC source reasons and shifted budget remain visible in both languages", async ({

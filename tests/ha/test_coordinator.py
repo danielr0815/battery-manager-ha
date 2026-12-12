@@ -2316,9 +2316,23 @@ async def test_real_consumption_payload_obeys_card_horizon(hass):
     import subprocess
     from pathlib import Path
 
+    import pytest
+
     entry = await _setup_entry(hass)
     coordinator = hass.data[DOMAIN][entry.entry_id]
     points = coordinator.data["consumption_forecast"]
+    hourly = coordinator.data["hourly_details"]
+    for point, details in zip(points, hourly, strict=True):
+        assert point["ac_total_w"] == pytest.approx(
+            sum(point[key] for key in ("ac_w", "loads_w", "psu24_ac_w", "psu48_ac_w")),
+            abs=0.2,
+        )
+        assert point["grid_import_w"] * point["duration_h"] == pytest.approx(
+            details["grid_import_wh"]
+        )
+    assert coordinator.data["grid_import_kwh"] == pytest.approx(
+        sum(details["grid_import_wh"] for details in hourly) / 1000, abs=0.0005
+    )
     remaining = 6.0
     expected = 0.0
     for point in points:

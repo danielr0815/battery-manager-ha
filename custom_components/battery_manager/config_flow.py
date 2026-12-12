@@ -170,6 +170,7 @@ from .const import (
     SUBENTRY_TYPE_LOAD,
     SUPPORT_POWER_ENTITY_KEYS,
 )
+from .consumption_projection import conflicting_meters
 from .coordinator import ordered_load_subentries
 from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
@@ -254,6 +255,10 @@ def _energy_sensor():
     )
 
 
+def _support_sensor(key: str):
+    return _energy_sensor() if key.endswith("_energy_entity") else _entity("sensor")
+
+
 def _notify_services(hass) -> list[str]:
     """Registered `notify` service names, minus the ones that are not push
     targets: `send_message` needs an entity_id (would raise) and the
@@ -319,6 +324,8 @@ _PROFILE_KEYS = (
 
 def _validate_learning_sources(data: dict[str, Any]) -> str | None:
     """A counter balance needs at least one inflow entity (D-C1)."""
+    if conflicting_meters(data):
+        return "support_meter_conflict"
     for in_key, out_key in (
         (CONF_AC_BALANCE_IN, CONF_AC_BALANCE_OUT),
         (CONF_DC_BALANCE_IN, CONF_DC_BALANCE_OUT),
@@ -815,6 +822,8 @@ def _validate_support_entities(data: dict[str, Any]) -> str | None:
     A shared entity would make the make-before-break sequence switch the
     rail's only supply off (review finding, docs/ALGORITHM.md D-A9).
     """
+    if conflicting_meters(data):
+        return "support_meter_conflict"
     feedback = [data[key] for key in RAIL_FEEDBACK_KEYS.values() if data.get(key)]
     if any(not valid_binding(value) for value in feedback) or len(feedback) != len(
         set(feedback)
@@ -1036,7 +1045,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             data = _flatten_sections(user_input)
             error = (
-                _validate_support_entities(data)
+                _validate_support_entities({**self._data, **data})
                 or _validate_controller_voltages(data)
                 or _validate_support_hysteresis(data)
             )
@@ -1092,7 +1101,10 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         support.update(_rail_feedback_fields(d))
         support.update(
-            {vol.Optional(key): _entity("sensor") for key in SUPPORT_POWER_ENTITY_KEYS}
+            {
+                vol.Optional(key): _support_sensor(key)
+                for key in SUPPORT_POWER_ENTITY_KEYS
+            }
         )
         return self.async_show_form(
             step_id="control",
@@ -1252,7 +1264,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
         for key in SUPPORT_POWER_ENTITY_KEYS:
             support[
                 vol.Optional(key, description={"suggested_value": current.get(key)})
-            ] = _entity("sensor")
+            ] = _support_sensor(key)
 
         learning = dict(_learning_schema_fields(current))
         learning[

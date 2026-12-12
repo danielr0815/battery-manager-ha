@@ -187,7 +187,7 @@ function switchingDetails(lanes, hass, showSupplies, t) {
 var forecast_card_style_0 = "<style>\n        ha-card { display: block; padding: 12px 16px; }\n        .error { color: var(--error-color, #db4437); }\n      </style>";
 var forecast_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .forecast-note { font-size: 0.8em; color: var(--secondary-text-color); padding: 2px 4px 4px; overflow-wrap: anywhere; }\n        .msg {\n          padding: 24px 8px; color: var(--secondary-text-color);\n        }\n        svg { display: block; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .legend .active {\n          color: var(--primary-color); font-weight: 500;\n        }\n        .legend .off {\n          font-style: italic; opacity: 0.8;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .switching-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:6px 4px; font-size:.8em; color:var(--secondary-text-color); }\n        .switching-controls label { display:flex; align-items:center; min-height:36px; cursor:pointer; }\n        .switching-details { padding:4px; font-size:.85em; color:var(--secondary-text-color); }\n        .switching-details summary { cursor:pointer; min-height:32px; }\n        .switching-details section { margin:8px 0; }\n        .switching-details ul { padding-left:20px; margin:4px 0 12px; }\n        .switching-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
 var consumption_card_style_0 = "<style>\n        ha-card { display: block; padding: 12px 16px; }\n        .error { color: var(--error-color, #db4437); }\n        #consumption-learning { margin-top: 12px; color: var(--secondary-text-color); }\n        #consumption-learning summary { cursor: pointer; padding: 8px 0; }\n        #consumption-learning table { width: 100%; border-collapse: collapse; font-size: .85em; }\n        #consumption-learning td, #consumption-learning th { text-align: left; padding: 4px; border-bottom: 1px solid var(--divider-color); overflow-wrap: anywhere; }\n      </style>";
-var consumption_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .msg { padding: 24px 8px; color: var(--secondary-text-color); }\n        svg { display: block; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
+var consumption_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .msg { padding: 24px 8px; color: var(--secondary-text-color); }\n        svg { display: block; max-width: 100%; height: auto; }\n        .consumption-views { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px; }\n        .consumption-views button { font: inherit; font-size: .9em; cursor: pointer; min-height: 36px; border: 1px solid var(--divider-color, #bdbdbd); border-radius: 8px; padding: 3px 12px; background: transparent; color: var(--primary-text-color); }\n        .consumption-views button[aria-pressed=true] { border-color: var(--primary-color, #039be5); background: color-mix(in srgb, var(--primary-color, #039be5) 12%, transparent); font-weight: 600; }\n        .consumption-views button:focus-visible { outline: 2px solid var(--primary-color, #039be5); outline-offset: 2px; }\n        .grid-swatch { display: inline-block; vertical-align: middle; width: 14px; margin-right: 4px; border-top: 2px dashed var(--primary-text-color, #212121); }\n        .supply-learning { margin-top: 8px; font-size: .85em; }\n        .supply-learning summary { cursor: pointer; padding: 8px 4px; }\n        .supply-learning table { width: 100%; border-collapse: collapse; }\n        .supply-learning caption { text-align: left; padding: 4px; }\n        .supply-learning td, .supply-learning th { text-align: left; padding: 4px; border-bottom: 1px solid var(--divider-color, #e0e0e0); overflow-wrap: anywhere; }\n        .supply-learning dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 0 4px; }\n        .supply-learning dd { margin: 0; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
 var cascade_card_style_0 = "<style>\n      :host{display:block;min-width:0}*{box-sizing:border-box}.wrap{container-type:inline-size;padding:0 16px 16px;color:var(--primary-text-color,#eee);font-size:14px;line-height:1.5;overflow-wrap:anywhere}\n      .cascade{border-top:1px solid var(--divider-color,#444);padding-top:16px}.cascade+.cascade{margin-top:24px}h2,h3,h4,p{margin:0}h2{font-size:1.4em}h3{font-size:1.1em}h4{margin-top:16px}.muted,.readout,small{color:var(--secondary-text-color,#aaa);font-size:.86em}.muted{margin:8px 0}.fault{color:var(--error-color,#f66)}\n      .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.section-heading>*{min-width:0}.badge{padding:3px 9px;border:1px solid var(--divider-color,#444);border-radius:12px;color:var(--secondary-text-color,#aaa);font-size:.85em}\n      button{font:inherit;white-space:normal;overflow-wrap:anywhere;text-align:left;cursor:pointer;border:1px solid var(--divider-color,#444);border-radius:9px;background:var(--secondary-background-color,#222);color:var(--primary-text-color,#eee);padding:9px 12px;min-height:44px;max-width:100%}button:hover,button[aria-pressed=true]{border-color:var(--primary-color,#039be5);background:color-mix(in srgb,var(--primary-color,#039be5) 12%,transparent)}button:focus-visible,svg:focus-visible{outline:2px solid var(--primary-color,#039be5);outline-offset:2px}nav,.period{display:flex;gap:6px;flex-wrap:wrap}.period{margin:16px 0}\n      .topology{color:var(--secondary-text-color,#aaa);margin:8px 0 16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px}.metric{display:grid;gap:5px;padding:10px;border:1px solid var(--divider-color,#444);border-radius:9px}.metric>button{font-size:.85em}.metrics strong{font-size:1.35em}.metrics span{color:var(--secondary-text-color,#aaa)}.members{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-top:16px}.member,.terminal,.details{padding:14px;border:1px solid var(--divider-color,#444);border-radius:12px;min-width:0}.terminal{margin-top:12px}.member-energy{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;font-size:.85em}.member-energy span{flex:1;min-width:85px;color:var(--secondary-text-color,#aaa)}.member-energy b{display:block;color:var(--primary-text-color,#eee)}\n      .plot{overflow-x:auto;padding:3px}svg{display:block;width:100%;min-width:300px;height:auto;touch-action:pan-y}.axis{fill:var(--secondary-text-color,#aaa);font:12px sans-serif}.grid{stroke:var(--divider-color,#444)}.forecast-line{stroke-width:2.5;stroke-dasharray:6 3;stroke-linejoin:round}.soc-target{stroke:var(--warning-color,#ffb300);stroke-width:1;stroke-dasharray:3 5}.marker{stroke:var(--primary-text-color,#eee);stroke-width:1;stroke-dasharray:3 3}.readout{min-height:1.5em;margin-top:4px;white-space:normal;overflow-wrap:anywhere}.details{border-color:var(--primary-color,#039be5);margin:16px 0}.details:focus{outline:none}\n      .agenda{list-style:none;padding:0;margin:12px 0}.event{display:grid;grid-template-columns:minmax(110px,150px) minmax(0,1fr);gap:12px;margin-bottom:12px}.event time{font-size:.88em;color:var(--primary-color,#039be5);padding-top:12px}.event-body{border:1px solid var(--divider-color,#444);border-radius:12px;padding:12px}.event-title{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.flows{list-style:none;margin:8px 0;padding:0}.flows li{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--divider-color,#444)}.flow-label{flex:1;min-width:min(180px,100%)}.flows strong{font-variant-numeric:tabular-nums}.flow-label i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}\n      .history{display:inline;padding:0;min-height:0;border:0;background:none;text-decoration:underline;text-decoration-style:dotted}.history:hover{background:none}.activity-tracks{max-width:600px;margin:8px 0 12px}.activity-row{position:relative;margin:4px 0}.activity-row>span{display:block;min-height:18px;margin-bottom:2px;font-size:.8em;color:var(--secondary-text-color)}.activity-axis{position:relative;height:10px;margin-left:8%;margin-right:2.667%;background:var(--divider-color,#444);border-radius:3px}.activity-marker{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--primary-text-color,#eee);transform:translateX(-1px);z-index:1;pointer-events:none}.activity-axis:focus-visible{outline:2px solid var(--primary-color,#039be5);outline-offset:3px}.activity-bar{position:absolute;height:100%;border-radius:3px;min-width:2px}.activity-bar.estimated{background-image:repeating-linear-gradient(45deg,transparent,transparent 3px,#777 3px,#777 5px)}.activity-tip{display:none;position:absolute;bottom:calc(100% + 6px);left:0;right:0;z-index:2;padding:6px;background:var(--card-background-color,#222);border:1px solid var(--divider-color,#444);border-radius:4px;font-size:12px;white-space:normal;overflow-wrap:anywhere;pointer-events:none}.activity-bar:hover + .activity-tip,.activity-axis:not(:has(.activity-bar:hover)) .activity-bar:focus + .activity-tip{display:block}.balance-residual{font-size:.85em;color:var(--secondary-text-color)}.pause{color:var(--secondary-text-color);font-size:.85em}.pause>span{padding-top:12px}\n      .chart-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;margin-top:16px}.chart-grid>.members{display:contents}.chart-grid>.terminal,.chart-grid>.details{margin:0}.chart-grid>.details{grid-column:span 1}\n      @container(min-width:740px){.chart-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\n      @container(min-width:1180px){.chart-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.chart-grid>.details{grid-column:span 2}}\n      @container(min-width:1600px){.chart-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.chart-grid>.details{grid-column:span 1}}\n      /* Bound SVG scaling on wide dashboards; keep wrapping readouts outside scrolling. */\n      .plot,.readout{width:100%;max-width:600px}.details .plot,.details .readout,.details .activity-tracks{max-width:900px}\n      @media(max-width:480px){.event{grid-template-columns:1fr;gap:4px}.wrap{padding:0 12px 12px}.member,.terminal,.details{padding:10px}}\n    </style>";
 
 // frontend/translations.js
@@ -330,6 +330,7 @@ var STRINGS = {
     report_psu_confirmed_state: "Confirmed switch state",
     report_psu_ac_input: "Observed AC input",
     report_psu_dc_output: "Observed DC output",
+    report_psu_estimated_dc_output: "Estimated DC output from AC",
     report_psu_present_delivery: "Qualified present DC delivery",
     report_psu_observed_efficiency: "Efficiency from overlapping measurements",
     report_psu_ac_input_status: "AC input measurement status",
@@ -626,6 +627,29 @@ var STRINGS = {
     kbd_hint: "Use the arrow keys to step through the forecast.",
     // Consumption card
     chart_label_consumption: "Consumption forecast",
+    consumption_view: "Consumption forecast view",
+    consumption_view_end: "End-use consumption",
+    consumption_view_ac: "AC demand",
+    consumption_ac_load: "AC consumption",
+    consumption_grid_import: "Grid import",
+    consumption_psu24: "24 V power supply",
+    consumption_psu48: "48 V power supply",
+    consumption_psu_source: "Power supply forecast source",
+    consumption_psu_profile: "measurement profile",
+    consumption_psu_model: "planning model",
+    consumption_psu_mixed: "measurement profile and planning model",
+    consumption_dc_estimate: "Estimated DC demand",
+    consumption_supply_learning: "Power supply measurements and DC estimates",
+    consumption_psu_learning: "Power supply AC input over seven days",
+    consumption_psu_name: "Power supply",
+    consumption_psu_valid_hours: "Valid hours",
+    consumption_psu_on_hours: "Hours on",
+    consumption_psu_on_power: "Median power when on",
+    consumption_psu_energy: "AC energy",
+    consumption_dc_estimate_hours: "Hours with usable DC estimates",
+    consumption_dc_estimate_last: "Last usable DC estimate",
+    consumption_dc_estimate_mean: "Mean estimated DC demand",
+    consumption_learning_stale: "stale",
     level_ac: "230 V AC",
     level_dc48: "48 V DC",
     level_dc24: "24 V DC",
@@ -823,6 +847,7 @@ var STRINGS = {
     report_psu_confirmed_state: "Best\xE4tigter Schaltzustand",
     report_psu_ac_input: "Beobachtete AC-Aufnahme",
     report_psu_dc_output: "Beobachtete DC-Abgabe",
+    report_psu_estimated_dc_output: "Gesch\xE4tzte DC-Abgabe aus AC",
     report_psu_present_delivery: "Qualifizierte momentane DC-Lieferung",
     report_psu_observed_efficiency: "Wirkungsgrad aus zeitlich \xFCberdeckten Messungen",
     report_psu_ac_input_status: "Status der AC-Aufnahmemessung",
@@ -1119,6 +1144,29 @@ var STRINGS = {
     kbd_hint: "Mit den Pfeiltasten durch die Prognose gehen.",
     // Verbrauchs-Card
     chart_label_consumption: "Verbrauchsprognose",
+    consumption_view: "Ansicht der Verbrauchsprognose",
+    consumption_view_end: "Endverbrauch",
+    consumption_view_ac: "AC-Bedarf",
+    consumption_ac_load: "AC-Verbrauch",
+    consumption_grid_import: "Netzbezug",
+    consumption_psu24: "24-V-Netzteil",
+    consumption_psu48: "48-V-Netzteil",
+    consumption_psu_source: "Herkunft der Netzteilprognose",
+    consumption_psu_profile: "Messprofil",
+    consumption_psu_model: "Planmodell",
+    consumption_psu_mixed: "Messprofil und Planmodell",
+    consumption_dc_estimate: "Gesch\xE4tzter DC-Bedarf",
+    consumption_supply_learning: "Netzteilmessungen und DC-Sch\xE4tzungen",
+    consumption_psu_learning: "AC-Aufnahme der Netzteile \xFCber sieben Tage",
+    consumption_psu_name: "Netzteil",
+    consumption_psu_valid_hours: "G\xFCltige Stunden",
+    consumption_psu_on_hours: "Stunden mit Netzteilbetrieb",
+    consumption_psu_on_power: "Median im Betrieb",
+    consumption_psu_energy: "AC-Energie",
+    consumption_dc_estimate_hours: "Stunden mit nutzbarer DC-Sch\xE4tzung",
+    consumption_dc_estimate_last: "Letzte nutzbare DC-Sch\xE4tzung",
+    consumption_dc_estimate_mean: "Mittlerer gesch\xE4tzter DC-Bedarf",
+    consumption_learning_stale: "veraltet",
     level_ac: "230 V AC",
     level_dc48: "48 V DC",
     level_dc24: "24 V DC",
@@ -2143,6 +2191,12 @@ function psuObservationReport(hass, observations) {
         t("report_psu_dc_output"),
         `${reportNumber(hass, item.dc_output_w)} W`
       ],
+      ...Number.isFinite(item.estimated_dc_output_w) ? [
+        [
+          t("report_psu_estimated_dc_output"),
+          `${reportNumber(hass, item.estimated_dc_output_w)} W`
+        ]
+      ] : [],
       [
         t("report_psu_present_delivery"),
         `${reportNumber(hass, item.present_delivery_w)} W`
@@ -3243,6 +3297,52 @@ if (!customElements.get(CARD_TYPE)) {
 }
 
 // frontend/consumption-card.js
+var TOTAL_COLOR = "var(--primary-text-color, #212121)";
+var GRID_COLOR = "var(--battery-manager-grid-import-color, #a149bc)";
+function stepPath(points, values, x, y) {
+  let previousEnd = null;
+  return points.map((point, index) => {
+    const value = values[index];
+    if (value == null) {
+      previousEnd = null;
+      return "";
+    }
+    const height = y(value).toFixed(1);
+    const start = previousEnd === point.time ? `V${height}` : `M${x(point.time).toFixed(1)},${height}`;
+    previousEnd = point.end;
+    return `${start}H${x(point.end).toFixed(1)}`;
+  }).join("");
+}
+function learningQuantity(hass, value, unit) {
+  const number = num(value);
+  if (number == null) return "\u2014";
+  const formatted = new Intl.NumberFormat(hass?.language || "en", {
+    maximumFractionDigits: 1
+  }).format(number);
+  return `${formatted} ${unit}`;
+}
+function firstInstantOfDay(start, end, dayKey, day) {
+  while (start < end) {
+    const midpoint = Math.floor((start + end) / 2);
+    if (dayKey(midpoint) < day) start = midpoint + 1;
+    else end = midpoint;
+  }
+  return start;
+}
+function daySegments(points, start, end) {
+  if (start >= end) return [];
+  const segments = [];
+  let cursor = start;
+  for (const [index, point] of points.entries()) {
+    const from = Math.max(cursor, point.time);
+    const to = Math.min(end, point.end);
+    if (to <= from) continue;
+    if (from > cursor) return [];
+    segments.push([index, (to - from) / 36e5]);
+    cursor = to;
+  }
+  return cursor === end ? segments : [];
+}
 function isConsumptionEntity(stateObj) {
   const cf = stateObj?.attributes?.consumption_forecast;
   return Array.isArray(cf) && cf.length > 1 && typeof cf[0] === "object" && cf[0] !== null && "t" in cf[0] && "ac_w" in cf[0];
@@ -3267,6 +3367,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     this._shownSlot = null;
     this._rafId = null;
     this._pointerEv = null;
+    this._view = "end";
     this._resizeObserver = new ResizeObserver(() => {
       const width = this.getBoundingClientRect().width;
       if (width && Math.abs(width - this._width) > 4) {
@@ -3297,6 +3398,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       );
     }
     this._config = { hours: 48, ...config };
+    this._view = "end";
     this._selectedTime = null;
     this._lastState = void 0;
     this._render();
@@ -3392,7 +3494,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       body = this._message(t("no_consumption"));
     } else {
       header = this._config.title ?? t("chart_label_consumption");
-      body = this._renderChart(stateObj, t) + this._renderLearning(stateObj.attributes.consumption_profile, t);
+      body = this._renderChart(stateObj, t) + this._renderSupplyLearning(stateObj.attributes.consumption_profile, t) + this._renderLearning(stateObj.attributes.consumption_profile, t);
     }
     replaceCardHTML(
       this,
@@ -3408,12 +3510,21 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     `
     );
     this._attachChartHandlers();
+    for (const button of this.shadowRoot.querySelectorAll(
+      "[data-consumption-view]"
+    )) {
+      button.addEventListener("click", () => {
+        if (button.dataset.consumptionView === this._view) return;
+        this._view = button.dataset.consumptionView;
+        this._cancelPendingFrame();
+        this._render();
+      });
+    }
     bindEntityButtons(this);
     restoreChartSelection(this);
   }
   _renderChart(stateObj, t) {
     const a = stateObj.attributes;
-    const lang = this._hass?.language || "en";
     let points = a.consumption_forecast.filter((p) => p && p.t != null).map((p) => ({
       time: new Date(p.t).getTime(),
       duration: num(p.duration_h),
@@ -3421,14 +3532,19 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       dc48: num(p.dc48_w) ?? 0,
       dc24: num(p.dc24_w) ?? 0,
       loads: num(p.loads_w) ?? 0,
-      learned: typeof p.src === "string" && p.src === "L/L",
+      psu24: num(p.psu24_ac_w),
+      psu48: num(p.psu48_ac_w),
+      acTotal: num(p.ac_total_w),
+      grid: num(p.grid_import_w),
+      dcEstimate: num(p.dc_estimate_w),
+      psuSource: p.psu_source,
       acLearned: typeof p.src === "string" && p.src.split("/")[0] === "L",
       dcLearned: typeof p.src === "string" && p.src.split("/")[1] === "L"
     })).filter((p) => Number.isFinite(p.time));
     points.sort((a2, b) => a2.time - b.time);
     points = points.map((p, i) => ({
       ...p,
-      end: p.time + (p.duration > 0 ? p.duration * 36e5 : i + 1 < points.length ? points[i + 1].time - p.time : 36e5)
+      end: p.time + (p.duration > 0 ? Math.round(p.duration * 36e5) : i + 1 < points.length ? points[i + 1].time - p.time : 36e5)
     }));
     if (!points.length) return this._message(t("no_data"));
     const horizonMs = Number(this._config.hours) * 36e5;
@@ -3446,22 +3562,52 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const plotH = 120;
     const height = margin.top + plotH + margin.bottom;
     const plotW = width - margin.left - margin.right;
-    const totals = points.map((p) => p.ac + p.dc48 + p.dc24 + p.loads);
-    const yMax = Math.max(
-      100,
-      Math.ceil(Math.max(...totals) * 1.1 / 100) * 100
+    const hasAc = points.some((p) => p.acTotal != null);
+    const acView = hasAc && this._view === "ac";
+    const viewLabel = t(
+      acView ? "consumption_view_ac" : "consumption_view_end"
     );
+    const totals = points.map(
+      (p) => acView ? p.acTotal : p.ac + p.dc48 + p.dc24 + p.loads
+    );
+    const gridValues = acView ? points.map((p) => p.grid) : [];
+    const showGrid = gridValues.some((power) => power != null);
+    const layers = [
+      {
+        key: "ac",
+        name: t(acView ? "consumption_ac_load" : "level_ac"),
+        color: AC_COLOR
+      },
+      ...acView ? [
+        {
+          key: "psu48",
+          name: t("consumption_psu48"),
+          color: DC48_LAYER_COLOR
+        },
+        {
+          key: "psu24",
+          name: t("consumption_psu24"),
+          color: DC24_LAYER_COLOR
+        }
+      ] : [
+        { key: "dc48", name: t("level_dc48"), color: DC48_LAYER_COLOR },
+        { key: "dc24", name: t("level_dc24"), color: DC24_LAYER_COLOR }
+      ],
+      { key: "loads", name: t("planned_loads"), color: PLANNED_LAYER_COLOR }
+    ];
+    const stackTotals = points.map(
+      (point) => layers.reduce((sum, { key }) => sum + (point[key] ?? 0), 0)
+    );
+    const peak = Math.max(
+      ...stackTotals,
+      ...totals.filter((v) => v != null),
+      ...gridValues.filter((v) => v != null)
+    );
+    const yMax = Math.max(100, Math.ceil(peak * 1.1 / 100) * 100);
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * plotW;
     const y = (w) => margin.top + (1 - w / yMax) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
     const text = "var(--secondary-text-color, #727272)";
-    const totalColor = "var(--primary-text-color, #212121)";
-    const layers = [
-      { key: "ac", name: t("level_ac"), color: AC_COLOR },
-      { key: "dc48", name: t("level_dc48"), color: DC48_LAYER_COLOR },
-      { key: "dc24", name: t("level_dc24"), color: DC24_LAYER_COLOR },
-      { key: "loads", name: t("planned_loads"), color: PLANNED_LAYER_COLOR }
-    ];
     const svg = [];
     for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
       const w = Math.round(yMax * frac);
@@ -3510,9 +3656,9 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       svg.push(`<g>`);
       let cum = 0;
       for (const layer of layers) {
-        const v = p[layer.key];
+        const v = p[layer.key] ?? 0;
         if (v > 0.05) {
-          const learned = layer.key === "ac" ? p.acLearned : layer.key === "loads" || p.dcLearned;
+          const learned = layer.key === "ac" ? p.acLearned : acView || layer.key === "loads" || p.dcLearned;
           svg.push(
             `<rect data-layer="${layer.key}" opacity="${learned ? 0.88 : 0.35}" x="${x0.toFixed(1)}" y="${y(cum + v).toFixed(1)}"
               width="${bw.toFixed(1)}" height="${(y(cum) - y(cum + v)).toFixed(
@@ -3524,17 +3670,29 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       }
       svg.push("</g>");
     });
-    const totalCoords = points.map((p, i) => `${barMeta[i].cx.toFixed(1)},${y(totals[i]).toFixed(1)}`).join(" ");
-    svg.push(
-      `<polyline points="${totalCoords}" fill="none" stroke="${totalColor}"
+    if (acView) {
+      svg.push(`<path data-series="ac-total" d="${stepPath(points, totals, x, y)}" fill="none"
+        stroke="${TOTAL_COLOR}" stroke-width="1.5" stroke-linejoin="round"/>`);
+    } else {
+      const totalCoords = totals.map((total, i) => `${barMeta[i].cx.toFixed(1)},${y(total).toFixed(1)}`).join(" ");
+      svg.push(
+        `<polyline points="${totalCoords}" fill="none" stroke="${TOTAL_COLOR}"
         stroke-width="1.5" stroke-linejoin="round"/>`
-    );
+      );
+    }
+    if (showGrid) {
+      const path = stepPath(points, gridValues, x, y);
+      svg.push(
+        `<path data-series="grid-import" d="${path}" fill="none" stroke="${GRID_COLOR}"
+          stroke-width="2.5" stroke-dasharray="4 3" stroke-linejoin="round"/>`
+      );
+    }
     svg.push(
       `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
         y2="${margin.top + plotH}" stroke="${text}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
       `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="9"
-        fill="${text}">${t("now")} ${Math.round(totals[0])} W</text>`
+        fill="${text}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
     );
     svg.push(
       `<rect id="hover-target" x="${margin.left}" y="${margin.top}"
@@ -3551,63 +3709,74 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       plotH,
       t0,
       t1,
-      lang
+      layers,
+      acView
     };
-    const dateFmt = new Intl.DateTimeFormat("en-CA", {
+    const dateFmt = new Intl.DateTimeFormat("sv-SE", {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-      timeZone
+      timeZone: timeZone || "UTC"
     });
     const dayKey = (time) => dateFmt.format(time);
-    const day0 = dayKey(t0);
-    let day1 = null;
-    const sums = {};
-    points.forEach((p, i) => {
-      const key = dayKey(p.time);
-      if (key !== day0 && day1 === null) {
-        day1 = key;
+    const calendarDay = Date.parse(dayKey(t0));
+    const boundary = (days) => firstInstantOfDay(
+      t0,
+      Math.floor(t1),
+      dayKey,
+      new Date(calendarDay + days * 864e5).toISOString().slice(0, 10)
+    );
+    const tomorrow = boundary(1);
+    const dailySegments = [
+      daySegments(points, t0, tomorrow),
+      daySegments(points, tomorrow, boundary(2))
+    ];
+    const perDay = (powerAt) => dailySegments.map((segments) => {
+      if (!segments.length) return "\u2014";
+      let energy = 0;
+      for (const [index, duration] of segments) {
+        const power = powerAt(index);
+        if (power == null) return "\u2014";
+        energy += power * duration / 1e3;
       }
-      const bucket = key === day0 ? "today" : key === day1 ? "tomorrow" : null;
-      if (!bucket) {
-        return;
-      }
-      for (const layer of layers) {
-        sums[`${layer.key}_${bucket}`] = (sums[`${layer.key}_${bucket}`] || 0) + p[layer.key] * durs[i] / 1e3;
-      }
-      sums[`total_${bucket}`] = (sums[`total_${bucket}`] || 0) + totals[i] * durs[i] / 1e3;
-    });
-    const perDay = (key) => `${(sums[`${key}_today`] || 0).toFixed(1)}/${(sums[`${key}_tomorrow`] || 0).toFixed(1)}`;
-    this._statsText = `${t("total")} ${perDay("total")} kWh ${t(
+      return energy.toFixed(1);
+    }).join("/");
+    const totalPerDay = perDay((i) => totals[i]);
+    const gridPerDay = showGrid ? perDay((i) => gridValues[i]) : "";
+    this._statsText = `${esc(hasAc ? viewLabel : t("total"))} ${totalPerDay} kWh ${t(
       "today_tomorrow"
     )}`;
-    const anyStatic = points.some((p) => !p.learned);
+    const anyStatic = points.some(
+      (p) => !p.acLearned || !acView && !p.dcLearned
+    );
     const legend = layers.map(
       (layer) => `<span><span class="dot" style="background:${layer.color}"></span>${esc(
         layer.name
-      )} (${perDay(layer.key)})</span>`
-    ).join("") + `<span><span class="dot" style="background:${totalColor}"></span>${esc(
+      )} (${perDay((i) => points[i][layer.key])})</span>`
+    ).join("") + `<span><span class="dot" style="background:${TOTAL_COLOR}"></span>${esc(
       t("total")
-    )} (${perDay("total")}) kWh</span>` + (anyStatic ? `<span class="off">${esc(t("static_hint"))}</span>` : "");
+    )} (${totalPerDay}) kWh</span>` + (showGrid ? `<span><span class="grid-swatch" style="border-color:${GRID_COLOR}"></span>${esc(t("consumption_grid_import"))} (${gridPerDay}) kWh</span>` : "") + (anyStatic ? `<span class="off">${esc(t("static_hint"))}</span>` : "");
     let maxP = points[0];
-    let maxTotal = totals[0];
+    let maxTotal = -Infinity;
     const whenFmt = dateTimeFormat(this._hass, {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit"
     });
     points.forEach((p, i) => {
-      if (totals[i] > maxTotal) {
+      if (totals[i] != null && totals[i] > maxTotal) {
         maxTotal = totals[i];
         maxP = p;
       }
     });
-    const summary = `${t("chart_label_consumption")}: ${t("now")} ${Math.round(
-      totals[0]
-    )} W, ${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
+    const summary = `${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}, ${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
       maxP.time
-    )}).`;
+    )}).` + (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}) kWh.` : "");
     return `
+      ${hasAc ? `<div class="consumption-views" role="group" aria-label="${esc(t("consumption_view"))}">
+        <button type="button" data-consumption-view="end" data-focus-key="consumption-end" aria-pressed="${!acView}">${esc(t("consumption_view_end"))}</button>
+        <button type="button" data-consumption-view="ac" data-focus-key="consumption-ac" aria-pressed="${acView}">${esc(t("consumption_view_ac"))}</button>
+      </div>` : ""}
       <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}"
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
@@ -3618,6 +3787,49 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
+  }
+  _renderSupplyLearning(profile, t) {
+    const psus = profile?.psu_learning;
+    const estimate = profile?.dc_estimate;
+    const rails = ["24", "48"].filter((rail) => psus?.[rail]);
+    if (!rails.length && !estimate) return "";
+    const quantity = (value, unit) => esc(learningQuantity(this._hass, value, unit));
+    const stale = (flag) => flag === true ? ` (${esc(t("consumption_learning_stale"))})` : "";
+    const psuRows = rails.map((rail) => {
+      const entry = psus[rail];
+      return `<tr><th scope="row">${esc(t(`consumption_psu${rail}`))}</th>
+        <td>${quantity(entry.hours, "h")}</td>
+        <td>${quantity(entry.on_hours, "h")}</td>
+        <td>${quantity(entry.on_w, "W")}${stale(entry.stale)}</td>
+        <td>${quantity(entry.ac_wh, "Wh")}</td></tr>`;
+    });
+    const lastUsable = Date.parse(estimate?.last_usable_at);
+    const lastAt = Number.isFinite(lastUsable) ? dateTimeFormat(this._hass, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(lastUsable) : "\u2014";
+    return `
+      <details class="supply-learning" data-view-key="consumption-supply-learning">
+        <summary>${esc(t("consumption_supply_learning"))}</summary>
+        ${rails.length ? `
+          <table><caption>${esc(t("consumption_psu_learning"))}</caption>
+            <thead><tr><th scope="col">${esc(t("consumption_psu_name"))}</th>
+              <th scope="col">${esc(t("consumption_psu_valid_hours"))}</th>
+              <th scope="col">${esc(t("consumption_psu_on_hours"))}</th>
+              <th scope="col">${esc(t("consumption_psu_on_power"))}</th>
+              <th scope="col">${esc(t("consumption_psu_energy"))}</th></tr></thead>
+            <tbody>${psuRows.join("")}</tbody>
+          </table>` : ""}
+        ${estimate ? `
+          <dl data-dc-estimate>
+            <dt>${esc(t("consumption_dc_estimate_hours"))}</dt><dd>${quantity(estimate.hours, "h")}</dd>
+            <dt>${esc(t("consumption_dc_estimate_last"))}</dt><dd>${esc(lastAt)}${stale(estimate.stale)}</dd>
+            <dt>${esc(t("consumption_dc_estimate_mean"))}</dt><dd>${quantity(estimate.mean_w, "W")}</dd>
+          </dl>` : ""}
+      </details>`;
   }
   _renderLearning(profile, t) {
     if (!profile || !profile.samples && !profile.coverage_detail && !profile.measurement_freshness)
@@ -3654,9 +3866,11 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     }
     return `${Object.entries(profile.measurement_freshness || {}).filter(
       ([, detail]) => detail.configured && (detail.stale || detail.yesterday_empty)
-    ).map(
-      ([path, detail]) => `<p role="status" data-learning-warning="${esc(path)}"><strong>${esc(path.toUpperCase())}: ${esc(t(detail.stale ? "profile_measurements_stale" : "profile_yesterday_empty"))}</strong></p>`
-    ).join("")}
+    ).map(([path, detail]) => {
+      const estimate = path === "dc" ? profile.dc_estimate : null;
+      const estimateNote = estimate ? ` <span>${esc(t("consumption_dc_estimate_hours"))}: ${esc(learningQuantity(this._hass, estimate.hours, "h"))}${estimate.stale === true ? ` (${esc(t("consumption_learning_stale"))})` : ""}</span>` : "";
+      return `<p role="status" data-learning-warning="${esc(path)}"><strong>${esc(path.toUpperCase())}: ${esc(t(detail.stale ? "profile_measurements_stale" : "profile_yesterday_empty"))}</strong>${estimateNote}</p>`;
+    }).join("")}
       <details id="consumption-learning" data-view-key="consumption-learning"><summary>${esc(t("profile_details"))}</summary>
       <p>${esc(t("profile_samples_note"))}</p>
       ${Object.entries(profile.measurement_freshness || {}).filter(([, detail]) => detail.configured).map(([path, detail]) => {
@@ -3769,7 +3983,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       return;
     }
     const px = (ev.clientX - rect.left) / rect.width * svg.viewBox.baseVal.width;
-    const time = meta.t0 + (px - meta.margin.left) / (svg.viewBox.baseVal.width - meta.margin.left - 10) * (meta.t1 - meta.t0);
+    const time = meta.t0 + (px - meta.margin.left) / (svg.viewBox.baseVal.width - meta.margin.left - meta.margin.right) * (meta.t1 - meta.t0);
     const index = meta.points.findIndex((p) => p.time <= time && time < p.end);
     if (index >= 0) this._showSlot(index);
     else {
@@ -3805,11 +4019,8 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         stroke-dasharray="3 3"/>`;
     const t = (key) => localize(this._hass, key);
     const chips = [
-      [t("level_ac"), AC_COLOR, p.ac],
-      [t("level_dc48"), DC48_LAYER_COLOR, p.dc48],
-      [t("level_dc24"), DC24_LAYER_COLOR, p.dc24],
-      [t("planned_loads"), PLANNED_LAYER_COLOR, p.loads],
-      [t("total"), "var(--primary-text-color, #212121)", meta.totals[index]]
+      ...meta.layers.map(({ key, name, color }) => [name, color, p[key]]),
+      [t("total"), TOTAL_COLOR, meta.totals[index]]
     ].filter(([, , v]) => v > 0.05).map(
       ([name, color, v]) => `<span class="chip"><span class="dot" style="background:${color}"></span>${esc(
         name
@@ -3822,8 +4033,29 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         meta.points.map((point) => point.time)
       )
     );
-    const sources = `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")} \xB7 DC: ${t(p.dcLearned ? "profile_learned" : "profile_static")}`;
-    readout.innerHTML = `${when} \xB7 ${chips} \xB7 ${esc(sources)}`;
+    const details = [
+      `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")}`
+    ];
+    if (meta.acView) {
+      details.push(
+        `${t("consumption_grid_import")}: ${p.grid == null ? "\u2014" : `${Math.round(p.grid)} W`}`
+      );
+      if (["profile", "model", "mixed"].includes(p.psuSource)) {
+        details.push(
+          `${t("consumption_psu_source")}: ${t(`consumption_psu_${p.psuSource}`)}`
+        );
+      }
+      if (p.acTotal == null) details.push(`${t("consumption_view_ac")}: \u2014`);
+    } else {
+      details.push(
+        `DC: ${t(p.dcLearned ? "profile_learned" : "profile_static")}`
+      );
+      if (p.dcEstimate != null)
+        details.push(
+          `${t("consumption_dc_estimate")}: ${Math.round(p.dcEstimate)} W`
+        );
+    }
+    readout.innerHTML = [when, chips, ...details.map(esc)].filter(Boolean).join(" \xB7 ");
   }
   _clearSlot() {
     this._selectedTime = null;

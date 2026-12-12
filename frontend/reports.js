@@ -629,6 +629,14 @@ export function psuObservationReport(hass, observations) {
           t("report_psu_dc_output"),
           `${reportNumber(hass, item.dc_output_w)} W`,
         ],
+        ...(Number.isFinite(item.estimated_dc_output_w)
+          ? [
+              [
+                t("report_psu_estimated_dc_output"),
+                `${reportNumber(hass, item.estimated_dc_output_w)} W`,
+              ],
+            ]
+          : []),
         [
           t("report_psu_present_delivery"),
           `${reportNumber(hass, item.present_delivery_w)} W`,

@@ -152,3 +152,77 @@ def test_stale_ac_is_not_fabricated_but_fresh_dc_stays_independently_valid(rig):
     assert diag["present_delivery_w"] == 40
     assert diag["efficiency"] is None
     assert diag["channel_reasons"]["ac_input"] == "stale"
+
+
+@pytest.mark.parametrize(
+    (
+        "input_w",
+        "input_at",
+        "output_configured",
+        "bus_voltage",
+        "voltage_at",
+        "expected_w",
+    ),
+    [
+        (50, 100, False, None, None, 40),
+        (130, 100, False, None, None, 100),  # AC can exceed the DC output rating.
+        (None, 100, False, None, None, None),
+        (50, 69, False, None, None, None),
+        (50, 100, True, None, None, None),
+        (50, 100, False, 51, 100, 0),
+        (50, 100, False, 51, 99, None),
+    ],
+)
+def test_ac_based_live_estimate_is_diagnostic_only(
+    rig, input_w, input_at, output_configured, bus_voltage, voltage_at, expected_w
+):
+    owner, states, adapter = rig
+    if not output_configured:
+        del owner.raw_config["support_dc48_output_power_entity"]
+    # A configured output channel owns its missing observations too.
+    del states["sensor.output"]
+    if input_w is None:
+        del states["sensor.input"]
+    else:
+        states["sensor.input"] = state(input_w, input_at, "W")
+    if bus_voltage is not None:
+        owner.raw_config["battery_voltage_entity"] = "sensor.volt"
+        states["sensor.volt"] = state(bus_voltage, voltage_at, "V")
+
+    snapshot = capture(rig, 100)
+
+    diag = adapter.diagnostic()[1]
+    assert diag["estimated_dc_output_w"] == expected_w
+    assert diag["dc_output_w"] is None
+    assert snapshot.dc_output is None
+    assert (
+        present_delivery_w(
+            snapshot, 100, snapshot.source_generation, snapshot.topology_fingerprint
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("converter_state", "changed", "expected_w"),
+    [("off", 100, 40), ("off", 101, None), ("on", 100, None), ("unknown", 100, None)],
+)
+def test_24v_estimate_requires_converter_off_at_ac_publication(
+    rig, converter_state, changed, expected_w
+):
+    owner, states, adapter = rig
+    owner.raw_config.update(
+        support_dc24_switch_entity="switch.rail",
+        support_dc24_power_entity="sensor.rail_ac",
+        psu24_efficiency=0.8,
+        dcdc_switch_entity="switch.converter",
+    )
+    states["switch.rail"] = state("on", 100)
+    states["sensor.rail_ac"] = state(50, 100, "W")
+    states["switch.converter"] = state(converter_state, 101, changed=changed)
+    adapter.capture(owner, datetime.fromtimestamp(100, UTC))
+
+    rail, _ = adapter.capture(owner, datetime.fromtimestamp(101, UTC))
+
+    assert adapter.diagnostic()[0]["estimated_dc_output_w"] == expected_w
+    assert rail.dc_output is None

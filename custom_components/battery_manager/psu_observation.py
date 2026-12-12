@@ -290,6 +290,7 @@ class PsuObservationCapture:
     def __init__(self) -> None:
         self._sources: dict[Source, _Source] = {}
         self._snapshots: tuple[PsuDeliverySnapshot, ...] = ()
+        self._estimated_output: dict[Source, float | None] = {}
         self._channel_reasons: dict[Source, dict[str, str]] = {}
         self._on_topology: _OnTopology | None = None
         self._on_unsub: list[Callable[[], None]] = []
@@ -566,10 +567,14 @@ class PsuObservationCapture:
                 if meter is not None:
                     published = meter.last_reported.timestamp()
                     limit = volts * amps if volts > 0 and amps > 0 else None
-                    if role == "ac_input" and limit is not None and 0 < eta <= 1:
-                        limit /= eta
+                    # U × I bounds delivered DC. A lower actual efficiency can
+                    # legitimately make AC draw exceed the nominal conversion.
+                    if role == "ac_input":
+                        limit = None
                     watts, invalid = _meter_power(meter, limit)
-                    if invalid is not None:
+                    if _unconfirmed(meter):
+                        reason = "unconfirmed"
+                    elif invalid is not None:
                         reason = invalid
                     elif not 0 <= captured_at - published <= _MAX_AGE:
                         reason = "stale"
@@ -617,6 +622,53 @@ class PsuObservationCapture:
                     source_id=source_id,
                 )
             )
+            # A configured output channel owns even its gaps. Keep estimates
+            # outside the snapshots consumed by the supply controller.
+            estimated = None
+            ac = channels["ac_input"]
+            if (
+                ac is not None
+                and not cfg.get(f"support_{source}_output_power_entity")
+                and 0 < eta <= 1
+                and state is not None
+                and not _unconfirmed(state)
+            ):
+                estimated = ac.power_w * eta
+                if volts > 0 and amps > 0:
+                    estimated = min(estimated, volts * amps)
+                if source == "dc24" and (converter_id := cfg.get(CONF_DCDC_SWITCH)):
+                    converter = owner.hass.states.get(converter_id)
+                    if (
+                        converter is None
+                        or converter.state != "off"
+                        or _unconfirmed(converter)
+                        or converter.last_changed.timestamp() > ac.published_at
+                    ):
+                        estimated = None
+                if source == "dc48" and (
+                    voltage_id := cfg.get(CONF_BATTERY_VOLTAGE_ENTITY)
+                ):
+                    bus = owner.hass.states.get(voltage_id)
+                    if (
+                        bus is None
+                        or _unconfirmed(bus)
+                        or bus.attributes.get("unit_of_measurement") != "V"
+                        or bus.last_reported.timestamp() < previous.since
+                        or not 0
+                        <= captured_at - bus.last_reported.timestamp()
+                        <= _MAX_AGE
+                    ):
+                        estimated = None
+                    else:
+                        try:
+                            voltage = float(bus.state)
+                        except TypeError, ValueError:
+                            voltage = float("nan")
+                        if not isfinite(voltage) or voltage <= 0 or volts <= 0:
+                            estimated = None
+                        elif voltage > volts:
+                            estimated = 0.0
+            self._estimated_output[source_id] = estimated
             self._channel_reasons[source_id] = reasons
         self._snapshots = tuple(result)
         return self._snapshots
@@ -633,6 +685,7 @@ class PsuObservationCapture:
                 if snapshot.dc_output
                 else None,
                 "ac_input_w": snapshot.ac_input.power_w if snapshot.ac_input else None,
+                "estimated_dc_output_w": self._estimated_output.get(snapshot.source_id),
                 "dc_published_at": snapshot.dc_output.published_at
                 if snapshot.dc_output
                 else None,

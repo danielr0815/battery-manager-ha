@@ -22,6 +22,64 @@ import {
 } from "./dom.js";
 import { stateNotice, sourceHealthReport } from "./reports.js";
 
+const TOTAL_COLOR = "var(--primary-text-color, #212121)";
+const GRID_COLOR = "var(--battery-manager-grid-import-color, #a149bc)";
+
+// Each value applies to an interval. Start a new segment after missing data.
+function stepPath(points, values, x, y) {
+  let previousEnd = null;
+  return points
+    .map((point, index) => {
+      const value = values[index];
+      if (value == null) {
+        previousEnd = null;
+        return "";
+      }
+      const height = y(value).toFixed(1);
+      const start =
+        previousEnd === point.time
+          ? `V${height}`
+          : `M${x(point.time).toFixed(1)},${height}`;
+      previousEnd = point.end;
+      return `${start}H${x(point.end).toFixed(1)}`;
+    })
+    .join("");
+}
+
+function learningQuantity(hass, value, unit) {
+  const number = num(value);
+  if (number == null) return "—";
+  const formatted = new Intl.NumberFormat(hass?.language || "en", {
+    maximumFractionDigits: 1,
+  }).format(number);
+  return `${formatted} ${unit}`;
+}
+
+function firstInstantOfDay(start, end, dayKey, day) {
+  // Find the local date boundary without assuming a 24-hour day.
+  while (start < end) {
+    const midpoint = Math.floor((start + end) / 2);
+    if (dayKey(midpoint) < day) start = midpoint + 1;
+    else end = midpoint;
+  }
+  return start;
+}
+
+function daySegments(points, start, end) {
+  if (start >= end) return [];
+  const segments = [];
+  let cursor = start;
+  for (const [index, point] of points.entries()) {
+    const from = Math.max(cursor, point.time);
+    const to = Math.min(end, point.end);
+    if (to <= from) continue;
+    if (from > cursor) return [];
+    segments.push([index, (to - from) / 3600000]);
+    cursor = to;
+  }
+  return cursor === end ? segments : [];
+}
+
 export function isConsumptionEntity(stateObj) {
   const cf = stateObj?.attributes?.consumption_forecast;
   return (
@@ -57,6 +115,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     this._shownSlot = null;
     this._rafId = null;
     this._pointerEv = null;
+    this._view = "end";
     this._resizeObserver = new ResizeObserver(() => {
       const width = this.getBoundingClientRect().width;
       if (width && Math.abs(width - this._width) > 4) {
@@ -93,6 +152,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       );
     }
     this._config = { hours: 48, ...config };
+    this._view = "end";
     this._selectedTime = null;
     this._lastState = undefined;
     this._render();
@@ -207,6 +267,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       header = this._config.title ?? t("chart_label_consumption");
       body =
         this._renderChart(stateObj, t) +
+        this._renderSupplyLearning(stateObj.attributes.consumption_profile, t) +
         this._renderLearning(stateObj.attributes.consumption_profile, t);
     }
 
@@ -224,14 +285,22 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     `,
     );
     this._attachChartHandlers();
+    for (const button of this.shadowRoot.querySelectorAll(
+      "[data-consumption-view]",
+    )) {
+      button.addEventListener("click", () => {
+        if (button.dataset.consumptionView === this._view) return;
+        this._view = button.dataset.consumptionView;
+        this._cancelPendingFrame();
+        this._render();
+      });
+    }
     bindEntityButtons(this);
     restoreChartSelection(this);
   }
 
   _renderChart(stateObj, t) {
     const a = stateObj.attributes;
-    const lang = this._hass?.language || "en";
-
     let points = a.consumption_forecast
       .filter((p) => p && p.t != null)
       .map((p) => ({
@@ -241,7 +310,12 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         dc48: num(p.dc48_w) ?? 0,
         dc24: num(p.dc24_w) ?? 0,
         loads: num(p.loads_w) ?? 0,
-        learned: typeof p.src === "string" && p.src === "L/L",
+        psu24: num(p.psu24_ac_w),
+        psu48: num(p.psu48_ac_w),
+        acTotal: num(p.ac_total_w),
+        grid: num(p.grid_import_w),
+        dcEstimate: num(p.dc_estimate_w),
+        psuSource: p.psu_source,
         acLearned: typeof p.src === "string" && p.src.split("/")[0] === "L",
         dcLearned: typeof p.src === "string" && p.src.split("/")[1] === "L",
       }))
@@ -252,7 +326,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       end:
         p.time +
         (p.duration > 0
-          ? p.duration * 3600000
+          ? Math.round(p.duration * 3600000)
           : i + 1 < points.length
             ? points[i + 1].time - p.time
             : 3600000),
@@ -277,27 +351,58 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     const height = margin.top + plotH + margin.bottom;
     const plotW = width - margin.left - margin.right;
 
-    const totals = points.map((p) => p.ac + p.dc48 + p.dc24 + p.loads);
-    // Nice ceiling in 100 W steps so the y labels stay round.
-    const yMax = Math.max(
-      100,
-      Math.ceil((Math.max(...totals) * 1.1) / 100) * 100,
+    const hasAc = points.some((p) => p.acTotal != null);
+    const acView = hasAc && this._view === "ac";
+    const viewLabel = t(
+      acView ? "consumption_view_ac" : "consumption_view_end",
     );
+    const totals = points.map((p) =>
+      acView ? p.acTotal : p.ac + p.dc48 + p.dc24 + p.loads,
+    );
+    const gridValues = acView ? points.map((p) => p.grid) : [];
+    const showGrid = gridValues.some((power) => power != null);
 
+    const layers = [
+      {
+        key: "ac",
+        name: t(acView ? "consumption_ac_load" : "level_ac"),
+        color: AC_COLOR,
+      },
+      ...(acView
+        ? [
+            {
+              key: "psu48",
+              name: t("consumption_psu48"),
+              color: DC48_LAYER_COLOR,
+            },
+            {
+              key: "psu24",
+              name: t("consumption_psu24"),
+              color: DC24_LAYER_COLOR,
+            },
+          ]
+        : [
+            { key: "dc48", name: t("level_dc48"), color: DC48_LAYER_COLOR },
+            { key: "dc24", name: t("level_dc24"), color: DC24_LAYER_COLOR },
+          ]),
+      { key: "loads", name: t("planned_loads"), color: PLANNED_LAYER_COLOR },
+    ];
+
+    // Keep the whole stack visible when the supplied total is missing.
+    const stackTotals = points.map((point) =>
+      layers.reduce((sum, { key }) => sum + (point[key] ?? 0), 0),
+    );
+    const peak = Math.max(
+      ...stackTotals,
+      ...totals.filter((v) => v != null),
+      ...gridValues.filter((v) => v != null),
+    );
+    const yMax = Math.max(100, Math.ceil((peak * 1.1) / 100) * 100);
     const x = (time) => margin.left + ((time - t0) / (t1 - t0)) * plotW;
     const y = (w) => margin.top + (1 - w / yMax) * plotH;
 
     const line = "var(--divider-color, #e0e0e0)";
     const text = "var(--secondary-text-color, #727272)";
-    const totalColor = "var(--primary-text-color, #212121)";
-
-    const layers = [
-      { key: "ac", name: t("level_ac"), color: AC_COLOR },
-      { key: "dc48", name: t("level_dc48"), color: DC48_LAYER_COLOR },
-      { key: "dc24", name: t("level_dc24"), color: DC24_LAYER_COLOR },
-      { key: "loads", name: t("planned_loads"), color: PLANNED_LAYER_COLOR },
-    ];
-
     const svg = [];
 
     // Horizontal grid + y labels (W)
@@ -352,12 +457,12 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       svg.push(`<g>`);
       let cum = 0;
       for (const layer of layers) {
-        const v = p[layer.key];
+        const v = p[layer.key] ?? 0;
         if (v > 0.05) {
           const learned =
             layer.key === "ac"
               ? p.acLearned
-              : layer.key === "loads" || p.dcLearned;
+              : acView || layer.key === "loads" || p.dcLearned;
           svg.push(
             `<rect data-layer="${layer.key}" opacity="${learned ? 0.88 : 0.35}" x="${x0.toFixed(1)}" y="${y(cum + v).toFixed(1)}"
               width="${bw.toFixed(1)}" height="${(y(cum) - y(cum + v)).toFixed(
@@ -370,14 +475,26 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       svg.push("</g>");
     });
 
-    // Total line through the bar-top midpoints.
-    const totalCoords = points
-      .map((p, i) => `${barMeta[i].cx.toFixed(1)},${y(totals[i]).toFixed(1)}`)
-      .join(" ");
-    svg.push(
-      `<polyline points="${totalCoords}" fill="none" stroke="${totalColor}"
+    if (acView) {
+      svg.push(`<path data-series="ac-total" d="${stepPath(points, totals, x, y)}" fill="none"
+        stroke="${TOTAL_COLOR}" stroke-width="1.5" stroke-linejoin="round"/>`);
+    } else {
+      // Total line through the bar-top midpoints.
+      const totalCoords = totals
+        .map((total, i) => `${barMeta[i].cx.toFixed(1)},${y(total).toFixed(1)}`)
+        .join(" ");
+      svg.push(
+        `<polyline points="${totalCoords}" fill="none" stroke="${TOTAL_COLOR}"
         stroke-width="1.5" stroke-linejoin="round"/>`,
-    );
+      );
+    }
+    if (showGrid) {
+      const path = stepPath(points, gridValues, x, y);
+      svg.push(
+        `<path data-series="grid-import" d="${path}" fill="none" stroke="${GRID_COLOR}"
+          stroke-width="2.5" stroke-dasharray="4 3" stroke-linejoin="round"/>`,
+      );
+    }
 
     // "now" marker at the left edge of slot 0.
     svg.push(
@@ -385,7 +502,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         y2="${margin.top + plotH}" stroke="${text}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
       `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="9"
-        fill="${text}">${t("now")} ${Math.round(totals[0])} W</text>`,
+        fill="${text}">${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}</text>`,
     );
 
     // Hover overlay target (events attached after innerHTML assignment)
@@ -405,83 +522,100 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       plotH,
       t0,
       t1,
-      lang,
+      layers,
+      acView,
     };
 
     // Per-day kWh sums (today / tomorrow) per layer, from W x slot hours.
-    const dateFmt = new Intl.DateTimeFormat("en-CA", {
+    const dateFmt = new Intl.DateTimeFormat("sv-SE", {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-      timeZone,
+      timeZone: timeZone || "UTC",
     });
     const dayKey = (time) => dateFmt.format(time);
-    const day0 = dayKey(t0);
-    let day1 = null;
-    const sums = {};
-    points.forEach((p, i) => {
-      const key = dayKey(p.time);
-      if (key !== day0 && day1 === null) {
-        day1 = key;
-      }
-      const bucket = key === day0 ? "today" : key === day1 ? "tomorrow" : null;
-      if (!bucket) {
-        return;
-      }
-      for (const layer of layers) {
-        sums[`${layer.key}_${bucket}`] =
-          (sums[`${layer.key}_${bucket}`] || 0) +
-          (p[layer.key] * durs[i]) / 1000;
-      }
-      sums[`total_${bucket}`] =
-        (sums[`total_${bucket}`] || 0) + (totals[i] * durs[i]) / 1000;
-    });
-    const perDay = (key) =>
-      `${(sums[`${key}_today`] || 0).toFixed(1)}/${(
-        sums[`${key}_tomorrow`] || 0
-      ).toFixed(1)}`;
-    this._statsText = `${t("total")} ${perDay("total")} kWh ${t(
+    const calendarDay = Date.parse(dayKey(t0));
+    const boundary = (days) =>
+      firstInstantOfDay(
+        t0,
+        Math.floor(t1),
+        dayKey,
+        new Date(calendarDay + days * 86400000).toISOString().slice(0, 10),
+      );
+    const tomorrow = boundary(1);
+    const dailySegments = [
+      daySegments(points, t0, tomorrow),
+      daySegments(points, tomorrow, boundary(2)),
+    ];
+    const perDay = (powerAt) =>
+      dailySegments
+        .map((segments) => {
+          if (!segments.length) return "—";
+          let energy = 0;
+          for (const [index, duration] of segments) {
+            const power = powerAt(index);
+            if (power == null) return "—";
+            energy += (power * duration) / 1000;
+          }
+          return energy.toFixed(1);
+        })
+        .join("/");
+    const totalPerDay = perDay((i) => totals[i]);
+    const gridPerDay = showGrid ? perDay((i) => gridValues[i]) : "";
+    this._statsText = `${esc(hasAc ? viewLabel : t("total"))} ${totalPerDay} kWh ${t(
       "today_tomorrow",
     )}`;
 
-    const anyStatic = points.some((p) => !p.learned);
+    const anyStatic = points.some(
+      (p) => !p.acLearned || (!acView && !p.dcLearned),
+    );
     const legend =
       layers
         .map(
           (layer) =>
             `<span><span class="dot" style="background:${layer.color}"></span>${esc(
               layer.name,
-            )} (${perDay(layer.key)})</span>`,
+            )} (${perDay((i) => points[i][layer.key])})</span>`,
         )
         .join("") +
-      `<span><span class="dot" style="background:${totalColor}"></span>${esc(
+      `<span><span class="dot" style="background:${TOTAL_COLOR}"></span>${esc(
         t("total"),
-      )} (${perDay("total")}) kWh</span>` +
+      )} (${totalPerDay}) kWh</span>` +
+      (showGrid
+        ? `<span><span class="grid-swatch" style="border-color:${GRID_COLOR}"></span>${esc(t("consumption_grid_import"))} (${gridPerDay}) kWh</span>`
+        : "") +
       (anyStatic ? `<span class="off">${esc(t("static_hint"))}</span>` : "");
 
     // Screen-reader summary (same pattern as the SOC chart).
     let maxP = points[0];
-    let maxTotal = totals[0];
+    let maxTotal = -Infinity;
     const whenFmt = dateTimeFormat(this._hass, {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit",
     });
     points.forEach((p, i) => {
-      if (totals[i] > maxTotal) {
+      if (totals[i] != null && totals[i] > maxTotal) {
         maxTotal = totals[i];
         maxP = p;
       }
     });
     const summary =
-      `${t("chart_label_consumption")}: ${t("now")} ${Math.round(
-        totals[0],
-      )} W, ` +
+      `${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}, ` +
       `${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
         maxP.time,
-      )}).`;
+      )}).` +
+      (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}) kWh.` : "");
 
     return `
+      ${
+        hasAc
+          ? `<div class="consumption-views" role="group" aria-label="${esc(t("consumption_view"))}">
+        <button type="button" data-consumption-view="end" data-focus-key="consumption-end" aria-pressed="${!acView}">${esc(t("consumption_view_end"))}</button>
+        <button type="button" data-consumption-view="ac" data-focus-key="consumption-ac" aria-pressed="${acView}">${esc(t("consumption_view_ac"))}</button>
+      </div>`
+          : ""
+      }
       <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}"
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
@@ -492,6 +626,62 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
+  }
+
+  _renderSupplyLearning(profile, t) {
+    const psus = profile?.psu_learning;
+    const estimate = profile?.dc_estimate;
+    const rails = ["24", "48"].filter((rail) => psus?.[rail]);
+    if (!rails.length && !estimate) return "";
+    const quantity = (value, unit) =>
+      esc(learningQuantity(this._hass, value, unit));
+    const stale = (flag) =>
+      flag === true ? ` (${esc(t("consumption_learning_stale"))})` : "";
+    const psuRows = rails.map((rail) => {
+      const entry = psus[rail];
+      return `<tr><th scope="row">${esc(t(`consumption_psu${rail}`))}</th>
+        <td>${quantity(entry.hours, "h")}</td>
+        <td>${quantity(entry.on_hours, "h")}</td>
+        <td>${quantity(entry.on_w, "W")}${stale(entry.stale)}</td>
+        <td>${quantity(entry.ac_wh, "Wh")}</td></tr>`;
+    });
+    const lastUsable = Date.parse(estimate?.last_usable_at);
+    const lastAt = Number.isFinite(lastUsable)
+      ? dateTimeFormat(this._hass, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(lastUsable)
+      : "—";
+    return `
+      <details class="supply-learning" data-view-key="consumption-supply-learning">
+        <summary>${esc(t("consumption_supply_learning"))}</summary>
+        ${
+          rails.length
+            ? `
+          <table><caption>${esc(t("consumption_psu_learning"))}</caption>
+            <thead><tr><th scope="col">${esc(t("consumption_psu_name"))}</th>
+              <th scope="col">${esc(t("consumption_psu_valid_hours"))}</th>
+              <th scope="col">${esc(t("consumption_psu_on_hours"))}</th>
+              <th scope="col">${esc(t("consumption_psu_on_power"))}</th>
+              <th scope="col">${esc(t("consumption_psu_energy"))}</th></tr></thead>
+            <tbody>${psuRows.join("")}</tbody>
+          </table>`
+            : ""
+        }
+        ${
+          estimate
+            ? `
+          <dl data-dc-estimate>
+            <dt>${esc(t("consumption_dc_estimate_hours"))}</dt><dd>${quantity(estimate.hours, "h")}</dd>
+            <dt>${esc(t("consumption_dc_estimate_last"))}</dt><dd>${esc(lastAt)}${stale(estimate.stale)}</dd>
+            <dt>${esc(t("consumption_dc_estimate_mean"))}</dt><dd>${quantity(estimate.mean_w, "W")}</dd>
+          </dl>`
+            : ""
+        }
+      </details>`;
   }
 
   _renderLearning(profile, t) {
@@ -545,10 +735,13 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         ([, detail]) =>
           detail.configured && (detail.stale || detail.yesterday_empty),
       )
-      .map(
-        ([path, detail]) =>
-          `<p role="status" data-learning-warning="${esc(path)}"><strong>${esc(path.toUpperCase())}: ${esc(t(detail.stale ? "profile_measurements_stale" : "profile_yesterday_empty"))}</strong></p>`,
-      )
+      .map(([path, detail]) => {
+        const estimate = path === "dc" ? profile.dc_estimate : null;
+        const estimateNote = estimate
+          ? ` <span>${esc(t("consumption_dc_estimate_hours"))}: ${esc(learningQuantity(this._hass, estimate.hours, "h"))}${estimate.stale === true ? ` (${esc(t("consumption_learning_stale"))})` : ""}</span>`
+          : "";
+        return `<p role="status" data-learning-warning="${esc(path)}"><strong>${esc(path.toUpperCase())}: ${esc(t(detail.stale ? "profile_measurements_stale" : "profile_yesterday_empty"))}</strong>${estimateNote}</p>`;
+      })
       .join("")}
       <details id="consumption-learning" data-view-key="consumption-learning"><summary>${esc(t("profile_details"))}</summary>
       <p>${esc(t("profile_samples_note"))}</p>
@@ -688,7 +881,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     const time =
       meta.t0 +
       ((px - meta.margin.left) /
-        (svg.viewBox.baseVal.width - meta.margin.left - 10)) *
+        (svg.viewBox.baseVal.width - meta.margin.left - meta.margin.right)) *
         (meta.t1 - meta.t0);
     // Bars represent intervals, not samples nearest to their start boundary.
     const index = meta.points.findIndex((p) => p.time <= time && time < p.end);
@@ -727,11 +920,8 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         stroke-dasharray="3 3"/>`;
     const t = (key) => localize(this._hass, key);
     const chips = [
-      [t("level_ac"), AC_COLOR, p.ac],
-      [t("level_dc48"), DC48_LAYER_COLOR, p.dc48],
-      [t("level_dc24"), DC24_LAYER_COLOR, p.dc24],
-      [t("planned_loads"), PLANNED_LAYER_COLOR, p.loads],
-      [t("total"), "var(--primary-text-color, #212121)", meta.totals[index]],
+      ...meta.layers.map(({ key, name, color }) => [name, color, p[key]]),
+      [t("total"), TOTAL_COLOR, meta.totals[index]],
     ]
       .filter(([, , v]) => v > 0.05)
       .map(
@@ -748,8 +938,31 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         meta.points.map((point) => point.time),
       ),
     );
-    const sources = `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")} · DC: ${t(p.dcLearned ? "profile_learned" : "profile_static")}`;
-    readout.innerHTML = `${when} · ${chips} · ${esc(sources)}`;
+    const details = [
+      `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")}`,
+    ];
+    if (meta.acView) {
+      details.push(
+        `${t("consumption_grid_import")}: ${p.grid == null ? "—" : `${Math.round(p.grid)} W`}`,
+      );
+      if (["profile", "model", "mixed"].includes(p.psuSource)) {
+        details.push(
+          `${t("consumption_psu_source")}: ${t(`consumption_psu_${p.psuSource}`)}`,
+        );
+      }
+      if (p.acTotal == null) details.push(`${t("consumption_view_ac")}: —`);
+    } else {
+      details.push(
+        `DC: ${t(p.dcLearned ? "profile_learned" : "profile_static")}`,
+      );
+      if (p.dcEstimate != null)
+        details.push(
+          `${t("consumption_dc_estimate")}: ${Math.round(p.dcEstimate)} W`,
+        );
+    }
+    readout.innerHTML = [when, chips, ...details.map(esc)]
+      .filter(Boolean)
+      .join(" · ");
   }
 
   _clearSlot() {

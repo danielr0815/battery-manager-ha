@@ -232,6 +232,8 @@
               "inverter_block_switch_entity": "Inverter blocked status (optional feedback)",
               "inverter_discharge_limit_entity": "Inverter discharge limit (number entity, W)",
               "support_dc24_output_power_entity": "24 V PSU delivered DC power sensor (optional)",
+              "support_dc24_energy_entity": "24 V PSU AC energy meter (optional)",
+              "support_dc48_energy_entity": "48 V PSU AC energy meter (optional)",
               "support_dc48_power_entity": "48 V PSU AC intake power sensor (optional)",
               "support_dc48_output_power_entity": "48 V PSU delivered DC power sensor (optional)"
             },
@@ -251,6 +253,8 @@
               "inverter_block_switch_entity": "Read only, never switched. Victron updates this status from the power limit. ON confirms blocked AC discharge; OFF confirms release.",
               "inverter_discharge_limit_entity": "Enables coordinated direct control. BM writes 0 W to block discharge and the configured maximum inverter power to release it (default 2300 W), then verifies readback. Disable existing discharge-limit and PSU automations at takeover.",
               "support_dc24_output_power_entity": "Measures delivered DC power separately from AC intake. Consumption learning adds only the actual DC output; losses stay outside household DC consumption. Missing operating-hour samples exclude that hour.",
+              "support_dc24_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
+              "support_dc48_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_power_entity": "Measures actual AC intake. Makes AC hours during 48 V support learnable without assuming delivery from switch state or bus voltage.",
               "support_dc48_output_power_entity": "Measures actual delivery into the DC bus. Makes DC consumption learnable during regulation and battery charging. This must be PSU output, not net battery power."
             }
@@ -306,6 +310,7 @@
       "pv_windows_out_of_order": "The PV windows must be strictly ordered: morning start < morning end < afternoon end.",
       "invalid_rail_feedback": "Use a different binary sensor or a valid KNX group address and sender for each source.",
       "support_entities_not_distinct": "The 24 V PSU, 48 V PSU and DC/DC converter must use different switch entities.",
+      "support_meter_conflict": "Each PSU channel needs a distinct sensor separate from the household meters.",
       "balance_out_without_in": "Outflow counters without inflow counters: the balance needs at least one inflow entity.",
       "buffer_min_above_max": "The dynamic buffer minimum must be below the maximum.",
       "controller_off_below_on": "The 48 V controller turn-off voltage must be above the turn-on voltage.",
@@ -618,6 +623,7 @@
       "pv_windows_out_of_order": "The PV windows must be strictly ordered: morning start < morning end < afternoon end.",
       "invalid_rail_feedback": "Use a different binary sensor or a valid KNX group address and sender for each source.",
       "support_entities_not_distinct": "The 24 V PSU, 48 V PSU and DC/DC converter must use different switch entities.",
+      "support_meter_conflict": "Each PSU channel needs a distinct sensor separate from the household meters.",
       "balance_out_without_in": "Outflow counters without inflow counters: the balance needs at least one inflow entity.",
       "buffer_min_above_max": "The dynamic buffer minimum must be below the maximum.",
       "controller_off_below_on": "The 48 V controller turn-off voltage must be above the turn-on voltage.",
@@ -847,6 +853,8 @@
               "inverter_block_switch_entity": "Inverter blocked status (optional feedback)",
               "inverter_discharge_limit_entity": "Inverter discharge limit (number entity, W)",
               "support_dc24_output_power_entity": "24 V PSU delivered DC power sensor (optional)",
+              "support_dc24_energy_entity": "24 V PSU AC energy meter (optional)",
+              "support_dc48_energy_entity": "48 V PSU AC energy meter (optional)",
               "support_dc48_power_entity": "48 V PSU AC intake power sensor (optional)",
               "support_dc48_output_power_entity": "48 V PSU delivered DC power sensor (optional)"
             },
@@ -866,6 +874,8 @@
               "inverter_block_switch_entity": "Read only, never switched. Victron updates this status from the power limit. ON confirms blocked AC discharge; OFF confirms release.",
               "inverter_discharge_limit_entity": "Enables coordinated direct control. BM writes 0 W to block discharge and the configured maximum inverter power to release it (default 2300 W), then verifies readback. Disable existing discharge-limit and PSU automations at takeover.",
               "support_dc24_output_power_entity": "Measures delivered DC power separately from AC intake. Consumption learning adds only the actual DC output; losses stay outside household DC consumption. Missing operating-hour samples exclude that hour.",
+              "support_dc24_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
+              "support_dc48_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_power_entity": "Measures actual AC intake. Makes AC hours during 48 V support learnable without assuming delivery from switch state or bus voltage.",
               "support_dc48_output_power_entity": "Measures actual delivery into the DC bus. Makes DC consumption learnable during regulation and battery charging. This must be PSU output, not net battery power."
             }

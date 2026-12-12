@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.75.0] - 2026-12-12
+
+### Added
+
+- Für das 24-V- und das 48-V-Netzteil lassen sich separate AC-Energiezähler
+  für das Verbrauchslernen hinterlegen. Die Verbrauchskarte zeigt die
+  beobachtete Netzteilaufnahme und die Stichprobe der DC-Schätzung. Bei
+  ausreichender, frischer Stichprobe berücksichtigt die veröffentlichte
+  AC- und Netzprognose die gelernte Aufnahme während geplanter Netzteilzeiten.
+
 ## [0.74.1] - 2026-12-04
 
 ### Fixed

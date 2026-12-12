@@ -1,5 +1,9 @@
 # Specification: Learned consumption forecast from measurement data (v0.5)
 
+> **Update 0.75.0:** [Netzteilmessung und Verbrauchsprognose](#netzteilmessung-und-verbrauchsprognose-v0750)
+> beschreibt die aktuellen Messoptionen, die Netzteilprognose und die
+> Zuordnung historischer Stunden.
+
 > **Update 0.60.0:** [Profile continuity](F-PROFILE-CONTINUITY.md) supersedes
 > the minimum-sample fallback rule for P50: sparse cleaned observations give
 > provisional estimates; empty bins retain their previous estimate. P80 still
@@ -760,3 +764,80 @@ AC-Historiengrenze wird in der HA-Zeitzone angezeigt. Ein `S/L`-Slot dunkelt nur
 AC ab, `L/S` nur DC; geplante Lasten bleiben unabhängig davon sichtbar. Die
 DC-Markierung bezieht sich auf das gemeinsame gelernte DC-Profil, nicht auf
 getrennte Messprofile für 24 V und 48 V.
+
+## Netzteilmessung und Verbrauchsprognose (v0.75.0)
+
+In den Optionen für die DC-Stützpfade lassen sich für 24 V und 48 V jeweils
+eigene Messkanäle zuordnen. Jeder Kanal braucht eine eigene Entität außerhalb
+der als Verbrauchsquelle oder Bilanzglied eingerichteten Entitäten.
+
+| Option je Netzteil | Recorder-Wert und Verwendung |
+|---|---|
+| AC-Energiezähler (`support_dc24_energy_entity`, `support_dc48_energy_entity`) | Stündlicher Zuwachs des kumulierten Zählers in Wh oder kWh. Ein gültiger Zuwachs hat Vorrang. |
+| AC-Aufnahmeleistung (`support_dc24_power_entity`, `support_dc48_power_entity`) | Bei fehlendem oder negativem Zählerwert dient das stündliche Leistungsmittel als Rückfall. |
+| DC-Ausgangsleistung (`support_dc24_output_power_entity`, `support_dc48_output_power_entity`) | Getrennt gemessene Netzteilabgabe in den DC-Pfad. Der Messpunkt liegt am Netzteilausgang. |
+
+Die Profilbereinigung zieht die AC-Aufnahme vom AC-Verbrauch ab und ergänzt
+die DC-Abgabe im DC-Pfad. Bei getrennter Messung gehen Umwandlungsverluste
+in die Netzteilaufnahme ein.
+Fehlen während des Betriebs verwertbare Werte für einen benötigten
+Messkanal, fällt die betroffene Stunde aus dem Profillernen. Eine
+nachweislich vollständig ausgeschaltete Stunde darf in der Bereinigung als
+Null eingehen. Bei fehlender Messzuordnung greifen die bisherigen
+Näherungs- und Ausschlussregeln des jeweiligen Pfads.
+
+Die Verbrauchskarte zeigt im aufklappbaren Abschnitt zur Netzteilmessung
+gültige Messstunden, beobachtete Betriebsstunden, typische AC-Aufnahme und
+gemessene AC-Energie je Netzteil. Die Projektion verwendet Daten aus den
+letzten sieben abgeschlossenen lokalen Kalendertagen mit durchgehend
+gleicher Messzuordnung. Eine Stunde trägt erst ab einer halben beobachteten
+Betriebsstunde zur typischen Aufnahme bei. Beim 24-V-Netzteil zählt bei
+konfiguriertem DC/DC-Schalter nur Betrieb mit ausgeschaltetem Wandler. Ab
+drei gültigen Betriebsstunden kann die Prognose den Median der Aufnahme
+auf die geplanten Einschaltzeiten anwenden. Ein Stundenmedian hat ab drei
+Betriebsstunden zur gleichen Ortsstunde Vorrang. Bei zu kleiner Stichprobe,
+fehlender Messung oder seit mindestens 48 Stunden fehlender verwertbarer
+Beobachtung greift die modellierte Aufnahme. Die veröffentlichte Prognose
+für AC-Verbrauch, Netzbezug und Netzeinspeisung berücksichtigt die Korrektur
+je Slot. Die Schaltzeiten und Reserveberechnung stammen aus dem Planner.
+Die Projektion ersetzt die im Plan bereits angesetzte Netzteilaufnahme.
+Mehrbedarf reduziert zunächst den Export desselben Slots, Minderbedarf
+zunächst dessen Bezug. Die Saldierung je Slot ist eine Näherung, wenn
+Bezug und Export in unterschiedlichen Teilintervallen auftreten.
+
+Die Netzteildiagnose zeigt bei fehlender Zuordnung eines DC-Ausgangsmessers
+die geschätzte momentane Abgabe aus frischer AC-Leistung und Wirkungsgrad.
+Sie ist durch die eingestellte Ausgangsleistung aus Spannung und Strom begrenzt.
+Bei zugeordnetem DC/DC-Schalter braucht die 24-V-Schätzung bestätigtes AUS
+und eine dazu passende Leistungsmeldung. Bei zugeordneter Batteriespannung
+benötigt die 48-V-Schätzung einen frischen Messwert seit dem Einschalten.
+Oberhalb der Ausgangsspannung zeigt sie 0 W DC bei weiterhin gemessener
+AC-Aufnahme. Ein konfigurierter Ausgangsmesser hat auch bei Lücken Vorrang.
+
+Fehlt die 48-V-Ausgangsmessung, kann bei vollständiger, eindeutiger
+DC-Messung und nachvollziehbarem Schaltverlauf eine separate DC-Schätzung
+angezeigt werden. Sie ergänzt die DC-Bilanz um die aus AC-Aufnahme und
+konfiguriertem Wirkungsgrad geschätzte Abgabe. Hinterlegte Strom- und
+Spannungsgrenzen begrenzen die Schätzung. Fehlende Wirkungsgrade und
+unklare Betriebszustände lassen die betroffenen Stunden ausfallen. Die
+Karte zeigt zu dieser Schätzung Stichprobe und letzten verwertbaren
+Messzeitpunkt. Die Schätzung dient der Anzeige. Der 48-V-Liefernachweis
+für die Reserve nutzt einen eigenen DC-Ausgangssensor und eine
+durchgehende Folge frischer Meldungen bei bestätigter Versorgungstopologie.
+Ab 30 Minuten Beobachtung liefert das kleinste bestätigte Leistungsniveau
+eine zeitlich begrenzte Erwartung. Messlücken oder Zustandswechsel können
+den Nachweis unterbrechen.
+
+Änderungen an Messzuordnungen wirken für nachfolgende vollständige
+Stunden. Bereits bereinigte Stunden bleiben erhalten, und Wiederholungen
+für offene Stunden verwenden die gespeicherte Konfigurationsepoche.
+Eine Erstinstallation kann mit ihrer eingerichteten Konfiguration über
+das Lernfenster zurücklesen. Beim Upgrade ohne frühere Konfigurationsstände
+bleiben vorhandene Werte erhalten, und ältere Lücken bleiben offen.
+`battery_manager.repair_consumption_history` ist die ausdrückliche
+Ausnahme für AC. `since` bezeichnet einen abgeschlossenen Tag innerhalb des
+aktuellen Lernfensters, seit dem Verkabelung und Messpunkte nachweislich
+unverändert sind. Die Aktion benötigt eine AC-Messquelle und Recorder-Daten.
+Sie berechnet AC ab diesem lokalen Datum neu und verwirft den Versuch,
+falls der Zeitraum keine verwertbare AC-Historie liefert. Frühere Tage,
+DC-Historie und originale Recorder-Messungen bleiben erhalten.

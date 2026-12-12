@@ -496,7 +496,7 @@ test("consumption horizon clips boundary and partial slots without adding an hou
       (key) => key,
     );
     assert.equal((c._chartMeta.t1 - c._chartMeta.t0) / 3600000, hours);
-    assert.ok(c._statsText.includes(`${hours.toFixed(1)}/0.0`));
+    assert.ok(c._statsText.includes(`${hours.toFixed(1)}/—`));
   }
 });
 
@@ -517,6 +517,30 @@ test("consumption day totals follow HA timezone across the repeated autumn hour"
     (key) => key,
   );
   assert.ok(c._statsText.includes("25.0/23.0"));
+});
+
+test("consumption day totals mark missing intervals and skip dates beyond tomorrow", () => {
+  const C = definitions.get("battery-manager-consumption-card");
+  const c = new C();
+  c._config = { hours: 96 };
+  c._hass = { language: "en", config: { time_zone: "UTC" } };
+  const start = Date.parse("2026-09-26T22:00:00Z");
+  const slot = (offset, duration) => ({
+    t: new Date(start + offset * 3600000).toISOString(),
+    duration_h: duration,
+    ac_w: 1000,
+  });
+  const render = (points) =>
+    c._renderChart(
+      { attributes: { consumption_forecast: points } },
+      (key) => key,
+    );
+  render([slot(0, 1), slot(26, 1)]);
+  assert.match(c._statsText, /—\/— kWh/);
+  render([slot(0, 2), slot(26, 1)]);
+  assert.match(c._statsText, /2\.0\/— kWh/);
+  render([slot(0, 3)]);
+  assert.match(c._statsText, /2\.0\/1\.0 kWh/);
 });
 
 test("rounded partial slots merge without hiding actual power changes or gaps", () => {

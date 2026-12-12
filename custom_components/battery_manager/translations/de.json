@@ -232,6 +232,8 @@
               "inverter_block_switch_entity": "Inverter-Sperrstatus (optionale Rückmeldung)",
               "inverter_discharge_limit_entity": "Inverter-Entladelimit (number-Entity, W)",
               "support_dc24_output_power_entity": "DC-Ausgangsleistung 24-V-Netzteil (optional)",
+              "support_dc24_energy_entity": "AC-Energiezähler 24-V-Netzteil (optional)",
+              "support_dc48_energy_entity": "AC-Energiezähler 48-V-Netzteil (optional)",
               "support_dc48_power_entity": "AC-Aufnahmeleistung 48-V-Netzteil (optional)",
               "support_dc48_output_power_entity": "DC-Ausgangsleistung 48-V-Netzteil (optional)"
             },
@@ -251,6 +253,8 @@
               "inverter_block_switch_entity": "Wird ausschließlich gelesen, niemals geschaltet. Victron setzt diesen Status abhängig vom Leistungslimit. AN bestätigt gesperrte AC-Entladung; AUS bestätigt Freigabe.",
               "inverter_discharge_limit_entity": "Aktiviert die gemeinsame direkte Steuerung. Der BM setzt 0 W zum Sperren und die konfigurierte maximale Inverterleistung zum Freigeben (Standard 2300 W). Er liest den gesetzten Wert zurück. Bisherige Automationen für das Entladelimit und die Netzteile bei Übernahme deaktivieren.",
               "support_dc24_output_power_entity": "Misst die abgegebene DC-Leistung getrennt von der AC-Aufnahme. Beim Verbrauchslernen wird nur die tatsächliche DC-Abgabe hinzugefügt; Netzteilverluste zählen nicht zum DC-Hausverbrauch. Fehlende Betriebsstundenwerte schließen die Stunde aus.",
+              "support_dc24_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
+              "support_dc48_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_power_entity": "Misst die tatsächliche AC-Aufnahme. Macht AC-Stunden während der 48-V-Stützung lernbar, ohne die Leistung aus Schaltzustand oder Busspannung zu schätzen.",
               "support_dc48_output_power_entity": "Misst die tatsächliche Abgabe in den DC-Bus. Macht den DC-Verbrauch auch während Regelung und Batterieladung lernbar. Hier gehört die Netzteilabgabe hin, nicht die saldierte Batterieleistung."
             }
@@ -306,6 +310,7 @@
       "pv_windows_out_of_order": "Die PV-Fenster müssen aufsteigend geordnet sein: Morgen-Start < Morgen-Ende < Nachmittag-Ende.",
       "invalid_rail_feedback": "Je Quelle einen unterschiedlichen Binärsensor oder eine gültige KNX-Statusgruppe mit Absender angeben.",
       "support_entities_not_distinct": "24-V-Netzteil, 48-V-Netzteil und DC/DC-Wandler müssen unterschiedliche Schalter-Entitäten verwenden.",
+      "support_meter_conflict": "Jeder Netzteil-Messkanal benötigt einen eigenen Sensor außerhalb der Verbrauchsbilanz.",
       "balance_out_without_in": "Abfluss-Zähler ohne Zufluss-Zähler: Die Zählerbilanz braucht mindestens eine Zufluss-Entität.",
       "buffer_min_above_max": "Das Minimum des dynamischen Puffers muss unter dem Maximum liegen.",
       "controller_off_below_on": "Die Ausschalt-Spannung des 48-V-Reglers muss über der Einschalt-Spannung liegen.",
@@ -618,6 +623,7 @@
       "pv_windows_out_of_order": "Die PV-Fenster müssen aufsteigend geordnet sein: Morgen-Start < Morgen-Ende < Nachmittag-Ende.",
       "invalid_rail_feedback": "Je Quelle einen unterschiedlichen Binärsensor oder eine gültige KNX-Statusgruppe mit Absender angeben.",
       "support_entities_not_distinct": "24-V-Netzteil, 48-V-Netzteil und DC/DC-Wandler müssen unterschiedliche Schalter-Entitäten verwenden.",
+      "support_meter_conflict": "Jeder Netzteil-Messkanal benötigt einen eigenen Sensor außerhalb der Verbrauchsbilanz.",
       "balance_out_without_in": "Abfluss-Zähler ohne Zufluss-Zähler: Die Zählerbilanz braucht mindestens eine Zufluss-Entität.",
       "buffer_min_above_max": "Das Minimum des dynamischen Puffers muss unter dem Maximum liegen.",
       "controller_off_below_on": "Die Ausschalt-Spannung des 48-V-Reglers muss über der Einschalt-Spannung liegen.",
@@ -847,6 +853,8 @@
               "inverter_block_switch_entity": "Inverter-Sperrstatus (optionale Rückmeldung)",
               "inverter_discharge_limit_entity": "Inverter-Entladelimit (number-Entity, W)",
               "support_dc24_output_power_entity": "DC-Ausgangsleistung 24-V-Netzteil (optional)",
+              "support_dc24_energy_entity": "AC-Energiezähler 24-V-Netzteil (optional)",
+              "support_dc48_energy_entity": "AC-Energiezähler 48-V-Netzteil (optional)",
               "support_dc48_power_entity": "AC-Aufnahmeleistung 48-V-Netzteil (optional)",
               "support_dc48_output_power_entity": "DC-Ausgangsleistung 48-V-Netzteil (optional)"
             },
@@ -866,6 +874,8 @@
               "inverter_block_switch_entity": "Wird ausschließlich gelesen, niemals geschaltet. Victron setzt diesen Status abhängig vom Leistungslimit. AN bestätigt gesperrte AC-Entladung; AUS bestätigt Freigabe.",
               "inverter_discharge_limit_entity": "Aktiviert die gemeinsame direkte Steuerung. Der BM setzt 0 W zum Sperren und die konfigurierte maximale Inverterleistung zum Freigeben (Standard 2300 W). Er liest den gesetzten Wert zurück. Bisherige Automationen für das Entladelimit und die Netzteile bei Übernahme deaktivieren.",
               "support_dc24_output_power_entity": "Misst die abgegebene DC-Leistung getrennt von der AC-Aufnahme. Beim Verbrauchslernen wird nur die tatsächliche DC-Abgabe hinzugefügt; Netzteilverluste zählen nicht zum DC-Hausverbrauch. Fehlende Betriebsstundenwerte schließen die Stunde aus.",
+              "support_dc24_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
+              "support_dc48_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_power_entity": "Misst die tatsächliche AC-Aufnahme. Macht AC-Stunden während der 48-V-Stützung lernbar, ohne die Leistung aus Schaltzustand oder Busspannung zu schätzen.",
               "support_dc48_output_power_entity": "Misst die tatsächliche Abgabe in den DC-Bus. Macht den DC-Verbrauch auch während Regelung und Batterieladung lernbar. Hier gehört die Netzteilabgabe hin, nicht die saldierte Batterieleistung."
             }

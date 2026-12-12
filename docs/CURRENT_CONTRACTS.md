@@ -358,6 +358,16 @@ die bisherige Bereinigung erhalten; nicht auflösbare Netzteilstunden bleiben
 ungelernt. Neue Zuordnungen gelten ab ihrer Konfigurationsepoche und erfinden
 keine rückwirkenden Messwerte.
 
+Ab 0.75.0 hat je Netzteil ein gültiger Recorder-Zuwachs des optionalen
+AC-Energiezählers Vorrang vor der AC-Leistungsmessung. Messkanäle müssen
+eindeutig zugeordnet sein. Die veröffentlichte Verbrauchs- und Netzprognose
+verwendet eine ausreichend frische beobachtete AC-Aufnahme ausschließlich
+für geplante Einschaltzeiten und fällt sonst auf die modellierte Aufnahme
+zurück. Die separate DC-Schätzung bei fehlender 48-V-Ausgangsmessung dient
+der Anzeige. Profillernen, Schaltplan, Reserve und der kurzzeitige
+48-V-Nachweis behalten ihre jeweiligen Messverträge.
+[Messoptionen, Ausfälle und Epochen](CONSUMPTION_FORECAST.md#netzteilmessung-und-verbrauchsprognose-v0750)
+
 Vor Stundenbeginn werden die tatsächlich verwendeten Verbrauchsprognosen mit P50,
 verfügbarem P80, Tagesart und Quelle gespeichert. Sieben vergangene und bis zu vier
 zukünftige Kalendertage begrenzen den Speicher. Wiederhergestellte Recorderstunden

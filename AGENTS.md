@@ -123,9 +123,10 @@ uv run mypy                     # gesamte Integration, siehe [tool.mypy]
 
 ## Modellregeln und kompakte Prüfungen
 
-Die globale Policy aus `danielr0815/codex-model-policy` steuert Modellrouting,
-Eskalation, unabhängige Reviews und Verbrauchsmessung. Kritische Energie- und
-Schaltlogik benötigt weiterhin Astra / High; Git/Release bleibt Sol / Low.
+Vor der ersten Aufgabenverteilung [MODELLE.md](MODELLE.md) lesen und für
+jede Phase anwenden. Die Tabelle ersetzt das automatische Standardrouting
+der globalen Policy aus `danielr0815/codex-model-policy` für die genannten
+Aufgaben. Eskalation, unabhängige Reviews und Verbrauchsmessung gelten weiter.
 Ohne globale Installation zuerst die explizite portable Variante einbinden;
 siehe [Framework-Anleitung](docs/CODEX_FRAMEWORK.md).
 
