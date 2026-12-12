@@ -1604,6 +1604,62 @@ Object.assign(STRINGS.en, {
 Object.assign(STRINGS.de, {
   house_recharge_search_limit: "Suchlimit f\xFCr den R\xFCckladenachweis erreicht"
 });
+Object.assign(STRINGS.en, {
+  outlook_curve: "Estimated SOC if supply continues \xB7 experimental",
+  outlook_min: "Estimated minimum",
+  outlook_guard: "Safety minimum",
+  outlook_demand: "Native load",
+  outlook_rest: "Residual battery demand",
+  outlook_missing: "Unexplained difference",
+  outlook_until: "48 V contribution assumed until",
+  outlook_last: "Last interruption",
+  outlook_wait: "Observation time still needed",
+  outlook_telemetry: "Missing or stale reading",
+  outlook_overflow: "Too many reports",
+  outlook_voltage: "Bus voltage exceeds PSU voltage",
+  outlook_coordinate_changed: "Battery reference changed",
+  outlook_charging: "Battery charging",
+  outlook_ac_change: "AC input changed",
+  outlook_sustained_draw: "Sustained battery discharge",
+  outlook_grid_margin: "Insufficient grid import",
+  outlook_power_budget: "Power outside the plausible range",
+  outlook_pulse: "Waiting for the discharge pulse to end",
+  outlook_changed: "Observation changed during planning",
+  outlook_topology_changed: "Supply state changed",
+  outlook_unavailable: "No comparable measurements yet",
+  outlook_warming: "Collecting comparable readings",
+  outlook_only: "This scenario cannot enable loads or discharge.",
+  profile_age_hours: "Measurement age",
+  profile_without_band: "Forecast hours without a measured uncertainty band"
+});
+Object.assign(STRINGS.de, {
+  outlook_curve: "Gesch\xE4tzter SOC bei fortgesetzter Versorgung \xB7 experimentell",
+  outlook_min: "Gesch\xE4tztes Minimum",
+  outlook_guard: "Sicherheitsminimum",
+  outlook_demand: "Grundlast",
+  outlook_rest: "Restlast am Akku",
+  outlook_missing: "Ungekl\xE4rte Differenz",
+  outlook_until: "48-V-Beitrag angenommen bis",
+  outlook_last: "Letzter Abbruch",
+  outlook_wait: "Noch erforderliche Messzeit",
+  outlook_telemetry: "Fehlender oder veralteter Messwert",
+  outlook_overflow: "Zu viele Meldungen",
+  outlook_voltage: "Busspannung \xFCber Netzteilspannung",
+  outlook_coordinate_changed: "Batteriereferenz ge\xE4ndert",
+  outlook_charging: "Batterie l\xE4dt",
+  outlook_ac_change: "AC-Aufnahme ge\xE4ndert",
+  outlook_sustained_draw: "Anhaltende Entladung",
+  outlook_grid_margin: "Zu geringer Netzbezug",
+  outlook_power_budget: "Leistungsbilanz unplausibel",
+  outlook_pulse: "Entladeimpuls dauert an",
+  outlook_changed: "Messphase w\xE4hrend der Planung ge\xE4ndert",
+  outlook_topology_changed: "Versorgungszustand ge\xE4ndert",
+  outlook_unavailable: "Noch keine vergleichbaren Messwerte",
+  outlook_warming: "Vergleichbare Messwerte werden gesammelt",
+  outlook_only: "Die Sch\xE4tzung gibt weder Verbraucher noch Entladung frei.",
+  profile_age_hours: "Messalter",
+  profile_without_band: "Prognosestunden ohne gemessenes Streuungsband"
+});
 
 // frontend/dom.js
 function replaceCardHTML(card, html) {
@@ -2403,6 +2459,47 @@ function operationReport(hass, report) {
     ${report.dropped_events ? `<p>${text("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
     ${report.last_error ? `<p role="status" data-history-error>${text("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text("report_history_empty"))}</p>`}</details>`;
 }
+function outlookExplanation(hass, outlook, guardMin) {
+  const t = (key) => localize(hass, key);
+  const reason = (code) => {
+    for (const prefix of ["outlook_", "soc_supply_stop_"]) {
+      const key = prefix + code;
+      if (t(key) !== key) return t(key);
+    }
+    return t("outlook_unavailable");
+  };
+  const time = (seconds) => Number.isFinite(seconds) && Math.abs(seconds) < 864e10 ? reportTime(hass, new Date(seconds * 1e3).toISOString()) : "\u2014";
+  const parts = [];
+  const measure = (key, value, unit) => {
+    if (Number.isFinite(value))
+      parts.push(t(key) + " " + reportNumber(hass, value) + " " + unit);
+  };
+  if (outlook.status === "estimated") {
+    measure("outlook_min", outlook.min_soc, "%");
+    measure("outlook_guard", guardMin, "%");
+    measure("outlook_rest", outlook.residual_w, "W");
+    measure("outlook_missing", outlook.missing_w, "W");
+    parts.push(
+      t("outlook_until") + " " + time(outlook.end_at),
+      reason(outlook.reason),
+      t("outlook_only")
+    );
+  } else {
+    parts.push(reason(outlook.reason));
+    measure("outlook_demand", outlook.native_w, "W");
+    measure("outlook_wait", Math.ceil(outlook.remaining_seconds / 60), "min");
+  }
+  measure(
+    "soc_expected_span",
+    Math.floor(outlook.observed_seconds / 60),
+    "min"
+  );
+  if (outlook.last_stop)
+    parts.push(
+      t("outlook_last") + " " + time(outlook.last_stop_at) + " \xB7 " + reason(outlook.last_stop)
+    );
+  return parts.join(" \xB7 ");
+}
 
 // frontend/forecast-card.js
 function expectationSamples(plan, expectation) {
@@ -2699,10 +2796,22 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (points.length < 2) {
       return this._message(t("no_data"));
     }
-    const expectation = a.soc_expectation;
+    const outlook = a.soc_outlook;
+    const hasOutlook = outlook?.status === "estimated" && !["unknown", "unavailable"].includes(stateObj.state) && Array.isArray(outlook.soc) && outlook.soc.length === points.length && points.length === a.forecast.length && outlook.soc.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) && outlook.soc[0] === points[0].soc;
+    const estimated = hasOutlook && a.soc_expectation?.status !== "available";
+    const parallel = hasOutlook && !estimated;
+    if (parallel)
+      points.forEach((point, i) => {
+        point.outlookSoc = outlook.soc[i];
+      });
+    if (estimated)
+      points.forEach((point, i) => {
+        point.expectedSoc = outlook.soc[i];
+      });
+    const expectation = estimated ? { status: "available" } : a.soc_expectation;
     const expectationStatus = expectation?.status;
     const operating = expectation?.operating_forecast === true && points.every((p) => p.safetySoc != null);
-    const expectationCurveKey = operating ? "soc_operating_curve" : expectation?.evidence_mode === "grid_import" ? "soc_expected_grid_curve" : expectation?.basis === "battery_net" ? "soc_expected_net_curve" : "soc_expected_curve";
+    const expectationCurveKey = estimated ? "outlook_curve" : operating ? "soc_operating_curve" : expectation?.evidence_mode === "grid_import" ? "soc_expected_grid_curve" : expectation?.basis === "battery_net" ? "soc_expected_net_curve" : "soc_expected_curve";
     const horizonMs = Number(this._config.hours) * 3600 * 1e3;
     if (horizonMs > 0) {
       const cutoff = points[0].time + horizonMs;
@@ -2879,6 +2988,17 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       );
     }
     const expected = expectationSamples(points, expectation);
+    const scenario = parallel ? points.map((p) => ({ ...p, expectedSoc: p.outlookSoc })) : expected;
+    if (hasOutlook && Number.isFinite(outlook.end_at) && Number.isFinite(outlook.end_soc) && outlook.end_soc >= 0 && outlook.end_soc <= 100) {
+      const time = outlook.end_at * 1e3;
+      const i = scenario.findIndex((p) => p.time >= time);
+      if (i > 0 && scenario[i].time > time)
+        scenario.splice(i, 0, {
+          time,
+          expectedSoc: outlook.end_soc,
+          soc: scenario[i].soc
+        });
+    }
     const showExpectation = expected.length >= 2;
     const coord = (time, soc) => `${x(time).toFixed(1)},${y(soc).toFixed(1)}`;
     const safetyCoords = points.map(
@@ -2896,6 +3016,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (showExpectation) {
       svg.push(`<polyline data-soc-curve="expected" points="${expectedCoords.join(" ")}"
         fill="none" stroke="${expectationColor}" stroke-width="2" ${operating ? "" : 'stroke-dasharray="5 3"'}/>`);
+    }
+    if (parallel) {
+      const coords = scenario.map((p) => coord(p.time, p.expectedSoc));
+      svg.push(
+        `<polyline data-soc-curve="conditional" points="${coords.join(" ")}" fill="none" stroke="var(--bmpc-soc-estimate-color,#e28b19)" stroke-width="2" stroke-dasharray="2 4" />`
+      );
     }
     svg.push(
       `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
@@ -2952,6 +3078,14 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         });
       }
     }
+    if (parallel)
+      for (const { time, expectedSoc } of scenario) {
+        interactionPoints.set(time, {
+          ...interactionPoints.get(time),
+          time,
+          outlookSoc: expectedSoc
+        });
+      }
     for (const lane of switchLanes) {
       for (const b of lane.schedule) {
         for (const time of [b.start, b.end]) {
@@ -3054,7 +3188,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       ${expectationStatus ? `<div class="legend" data-soc-curve-legend style="color:var(--primary-text-color, inherit)">
         <span><span aria-hidden="true" style="color:${safetyColor}">${operating ? "\u2504" : "\u2501"}</span> ${esc(t("soc_safety_curve"))}</span>
         ${showExpectation ? `<span><span aria-hidden="true" style="color:${expectationColor}">${operating ? "\u2501" : "\u2504"}</span> ${esc(t(expectationCurveKey))}</span>` : ""}
-      </div><div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(socExpectationExplanation(this._hass, expectation, showExpectation, overlap))}</div>` : ""}
+        ${parallel ? `<span><span aria-hidden="true" style="color:var(--bmpc-soc-estimate-color,#e28b19)">\u2508</span> ${esc(t("outlook_curve"))}</span>` : ""}
+      </div><div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(estimated ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.soc))) : [socExpectationExplanation(this._hass, expectation, showExpectation, overlap), parallel ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.safety_soc ?? p.soc))) : outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""].filter(Boolean).join(" "))}</div>` : ""}
       <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${expectationStatus ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
@@ -3210,6 +3345,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const hasExpectation = meta.expectationEndTime != null && nearest.time <= meta.expectationEndTime && nearest.expectedSoc != null;
     const safetySoc = meta.operating ? nearest.safetySoc : nearest.soc;
     const forecastText = [
+      nearest.outlookSoc != null ? ` \xB7 ${t("outlook_curve")} ${nearest.outlookSoc} %` : "",
       safetySoc == null ? "" : ` \xB7 ${hasExpectation ? t("soc_safety_curve") + " " : ""}${safetySoc} %`,
       hasExpectation ? ` \xB7 ${t(meta.expectationCurveKey)} ${nearest.expectedSoc} %` : ""
     ].join("");
@@ -3883,12 +4019,12 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         minute: "2-digit"
       }).format(at) : "\u2014";
       const hours = (value) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "\u2014";
-      return `<p data-learning-freshness="${esc(path)}">${esc(path.toUpperCase())} \xB7 ${esc(t("profile_last_measurement"))}: ${esc(last)} \xB7 ${esc(t("profile_recent_hours"))}: ${hours(detail.recent_valid_hours)} / ${hours(detail.recent_window_hours)} h</p>`;
+      return `<p data-learning-freshness="${esc(path)}">${esc(path.toUpperCase())} \xB7 ${esc(t("profile_last_measurement"))}: ${esc(last)} \xB7 ${esc(t("profile_recent_hours"))}: ${hours(detail.recent_valid_hours)} / ${hours(detail.recent_window_hours)} h${Number.isFinite(detail.age_hours) ? ` \xB7 ${esc(t("profile_age_hours"))} ${hours(detail.age_hours)} h` : ""}</p>`;
     }).join("")}
       ${Object.entries(profile.coverage_detail || {}).map(([path, detail]) => {
       const percentage = (value) => typeof value === "number" && Number.isFinite(value) ? `${Math.round(value * 100)} %` : "\u2014";
       const hours = (value) => typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(1)} h` : "\u2014";
-      return `<p data-coverage-path="${esc(path)}">${esc(path.toUpperCase())} \xB7 ${esc(t("profile_window_occupancy"))}: ${percentage(detail.window_occupancy)} \xB7 ${esc(t("profile_measurement_coverage"))}: ${percentage(detail.measurement_coverage)} \xB7 ${esc(t("profile_eligible_hours"))}: ${hours(detail.valid_hours)} / ${hours(detail.eligible_hours)} \xB7 ${esc(t("profile_mature_bins"))}: ${esc(detail.mature_bins ?? "\u2014")} / ${esc(detail.total_bins ?? "\u2014")}</p>`;
+      return `<p data-coverage-path="${esc(path)}">${esc(path.toUpperCase())} \xB7 ${esc(t("profile_window_occupancy"))}: ${percentage(detail.window_occupancy)} \xB7 ${esc(t("profile_measurement_coverage"))}: ${percentage(detail.measurement_coverage)} \xB7 ${esc(t("profile_eligible_hours"))}: ${hours(detail.valid_hours)} / ${hours(detail.eligible_hours)} \xB7 ${esc(t("profile_mature_bins"))}: ${esc(detail.mature_bins ?? "\u2014")} / ${esc(detail.total_bins ?? "\u2014")}${Number.isFinite(detail.uncertainty_unknown_hours) ? ` \xB7 ${esc(t("profile_without_band"))} ${hours(detail.uncertainty_unknown_hours)}` : ""}</p>`;
     }).join("")}
       ${typeof profile.learned_duration_fraction === "number" && Number.isFinite(profile.learned_duration_fraction) ? `<p>${esc(t("profile_learned_duration"))}: ${Math.round(profile.learned_duration_fraction * 100)} %</p>` : ""}
       ${profile.ac_valid_since ? `<p>${esc(t("profile_valid_since"))}: ${esc(dateTimeFormat(this._hass, { year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(profile.ac_valid_since)))}</p>` : ""}

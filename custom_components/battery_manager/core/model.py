@@ -1158,6 +1158,30 @@ class Psu48SupplyEvidence:
 
 
 @dataclass(frozen=True)
+class SupplyEstimate:
+    """Conditional display scenario. Never a source of dispatch permission."""
+
+    captured_at: float
+    observed_seconds: float
+    valid_until: float
+    power_w: float  # residual discharge after AC and hardware caps
+    episode_start: float
+    grid_import_w: float
+    grid_setpoint_w: float
+    kind: Literal["estimate"] = "estimate"
+
+    def __post_init__(self) -> None:
+        _finite_fields(self)
+        _require(
+            self.kind == "estimate"
+            and 0 <= self.episode_start <= self.captured_at <= self.valid_until
+            and self.power_w >= 0
+            and self.observed_seconds >= 0,
+            "Invalid supply estimate",
+        )
+
+
+@dataclass(frozen=True)
 class PlanInputs:
     """Everything a planning run needs, assembled by series.build_slots()."""
 
@@ -1180,6 +1204,7 @@ class PlanInputs:
     pv_daily_credit: tuple[tuple[date, float], ...] | None = None
     pv_hourly_used: bool = False
     psu48_supply: Psu48SupplyEvidence | None = None
+    supply_estimate: SupplyEstimate | None = None
 
     def __post_init__(self) -> None:
         _require(
@@ -1199,6 +1224,11 @@ class PlanInputs:
             self.psu48_supply is None
             or isinstance(self.psu48_supply, Psu48SupplyEvidence),
             "Invalid PSU 48 V supply evidence",
+        )
+        _require(
+            self.supply_estimate is None
+            or isinstance(self.supply_estimate, SupplyEstimate),
+            "Invalid conditional PSU supply estimate",
         )
         _require(0 <= self.start_soc_percent <= 100, "Start SOC must be in [0, 100]")
         _require(
@@ -1528,7 +1558,7 @@ class PlanResult:
     lost_surplus_kwh: float  # export remaining after load allocation
     min_soc_percent: float
     max_soc_percent: float
-    hours_to_max_soc: int
+    hours_to_max_soc: float
     # --- F-PREDRAIN diagnostics (docs/F-PREDRAIN.md §3.5, WP2) ---
     # Simulated grid import the load allocation added over the no-loads base
     # (>= 0 clamp). Since F-STRICT-SURPLUS R1 this is NOT a trade for rescued
@@ -1579,6 +1609,10 @@ class PlanResult:
     psu48_supply_until: float | None = None
     psu48_supply_end_soc: float | None = None
     psu48_supply_stop_reason: str | None = None
+    estimated_trajectory: Trajectory | None = None
+    estimate_until: float | None = None
+    estimate_end_soc: float | None = None
+    estimate_stop: str | None = None
 
     def __post_init__(self) -> None:
         # Copy first: retained caller dictionaries cannot mutate a published plan.

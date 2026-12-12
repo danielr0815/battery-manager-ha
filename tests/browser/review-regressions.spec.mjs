@@ -1147,3 +1147,82 @@ for (const [language, message] of [
     await expect(explanation).not.toContainText(message);
   });
 }
+
+test("conditional SOC overlay preserves the safety line and expires on a source change", async ({
+  page,
+}) => {
+  const plan = {
+    ...attributes,
+    soc_expectation: {
+      status: "unqualified",
+      basis: "battery_net",
+      reason: "net_episode_too_short",
+    },
+    soc_outlook: {
+      status: "estimated",
+      soc: [40, 40, 40],
+      observed_seconds: 1830,
+      end_at: Date.parse("2026-09-26T11:30:00+02:00") / 1000,
+      end_soc: 40,
+      min_soc: 40,
+      reason: "topology_changed",
+      residual_w: 0,
+    },
+  };
+  await mount(page, "forecast", plan);
+  const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("Estimated minimum 40 %");
+  await expect(page.locator("[data-soc-curve-legend]")).toContainText(
+    "experimental",
+  );
+  const expected = page.locator('[data-soc-curve="expected"]');
+  await expect(expected).toHaveCount(1);
+  expect((await expected.getAttribute("points")).split(" ")).toHaveLength(4);
+  const safety = await page
+    .locator('[data-soc-curve="safety"]')
+    .getAttribute("points");
+  await refresh(page, {
+    ...plan,
+    soc_outlook: {
+      status: "unavailable",
+      reason: "topology_changed",
+      remaining_seconds: 1780,
+    },
+  });
+  await expect(expected).toHaveCount(0);
+  await expect(note).toContainText("Supply state changed");
+  await expect(page.locator('[data-soc-curve="safety"]')).toHaveAttribute(
+    "points",
+    safety,
+  );
+});
+
+test("qualified supply stays primary alongside a longer conditional estimate", async ({
+  page,
+}) => {
+  await mount(page, "forecast", {
+    ...attributes,
+    forecast: attributes.forecast.map((p, i) => ({ ...p, safety_soc: 40 - i })),
+    soc_expectation: {
+      operating_forecast: true,
+      status: "available",
+      end_at: "2026-09-26T11:00:00+02:00",
+      end_soc: 60,
+      stop_reason: "forecast_ends",
+    },
+    soc_outlook: {
+      status: "estimated",
+      soc: [40, 45, 46],
+      end_at: Date.parse("2026-09-26T11:30:00+02:00") / 1000,
+      end_soc: 46,
+      min_soc: 40,
+      reason: "topology_changed",
+      residual_w: 0,
+    },
+  });
+  await expect(page.locator('[data-soc-curve="expected"]')).toHaveCount(1);
+  await expect(page.locator('[data-soc-curve="conditional"]')).toHaveCount(1);
+  await expect(page.locator("[data-soc-curve-explanation]")).toContainText(
+    "Safety minimum 38 %",
+  );
+});

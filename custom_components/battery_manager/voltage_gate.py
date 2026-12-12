@@ -35,6 +35,7 @@ from .net_discharge import (
 )
 from .psu_observation import PsuObservationCapture, _unconfirmed
 from .soc_consistency import SocConsistencyMonitor, SocObservation
+from .soc_outlook import SocOutlook
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -69,6 +70,7 @@ class VoltageGateRuntime:
         self.monitor = SocConsistencyMonitor()
         self.psu = PsuObservationCapture()
         self._net_discharge = NetDischargeCapture(owner)
+        self.outlook = SocOutlook(owner)
         self.published_coordinate: SocCoordinateSnapshot | None = None
         self._replan_after_task: Any = None
         self.ready = False
@@ -85,6 +87,7 @@ class VoltageGateRuntime:
         self.psu.start(self.owner)
         if self.ready:
             self._net_discharge.start()
+            self.outlook.start()
         entities = tuple(
             entity.lower()
             for key in BATTERY_COORDINATE_KEYS
@@ -110,6 +113,7 @@ class VoltageGateRuntime:
     def stop_observing(self) -> None:
         self.psu.stop()
         self._net_discharge.stop()
+        self.outlook.stop()
         self._stop_coordinate_observing()
 
     def _stop_coordinate_observing(self) -> None:
@@ -204,6 +208,8 @@ class VoltageGateRuntime:
         c = self.owner
         new_epoch = before[0] != self.monitor.epoch
         resumed = before[1] != "tracking" and self.monitor.phase == "tracking"
+        if new_epoch:
+            self.outlook.reset("coordinate_changed", dt_util.utcnow().timestamp())
         if new_epoch or resumed:
             if appliances := getattr(c, "appliances", None):
                 # Withdraw forecast start advice, not running appliance service.
@@ -278,11 +284,18 @@ class VoltageGateRuntime:
         )
 
     def export(self) -> dict[str, Any]:
-        return {**self.learner.export(), "coordinate": self.monitor.export()}
+        return {
+            **self.learner.export(),
+            "coordinate": self.monitor.export(),
+            "outlook_scores": self.outlook.scores.export(),
+        }
 
     def restore(self, data: Any) -> None:
         self.stop_observing()
         self.learner.restore(data)
+        self.outlook.scores.restore(
+            data.get("outlook_scores") if isinstance(data, dict) else None
+        )
         coordinate = data.get("coordinate") if isinstance(data, dict) else None
         if isinstance(data, dict) and data.get("version") == 2 and coordinate is None:
             coordinate = {}  # Lost v2 provenance cannot revive an old grant.

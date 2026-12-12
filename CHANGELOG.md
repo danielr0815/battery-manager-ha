@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.76.0] - 2026-12-12
+
+### Added
+
+- Die SOC-Karte zeigt bei stabiler Netzversorgung eine experimentelle
+  Schätzung aus Batterieentladung und AC-Aufnahme. Die Steuerung behält
+  ihren Schutzplan. Die Auswertung vergleicht neue Prognosen nach 1, 6,
+  12 und 24 Stunden mit Messwerten.
+- Messalter und Prognosestunden ohne gemessenes Streuungsband sind in
+  der Verbrauchskarte sichtbar.
+
+### Fixed
+
+- Die automatische Wechselrichterfreigabe prüft bestätigte Quellen und
+  aktuellen SOC auch nach verzögerten Schaltvorgängen. Die Beobachtung
+  berücksichtigt physische Rückmeldungen.
+- Netzteilstatistiken prüfen Einheiten und Zählerlücken. Der Urlaubsmodus
+  bleibt bei parallelem Lernen erhalten. Rückrechnungen sind getrennt
+  von ursprünglichen Prognosen ausgewiesen.
+- Gleiche PV-Zeitpunkte, Teilstunden, Zeit zum SOC-Maximum und Herkunft
+  aufgeteilter Lastprofile werden korrekt zugeordnet.
+
 ## [0.75.0] - 2026-12-12
 
 ### Added

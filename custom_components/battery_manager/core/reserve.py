@@ -471,6 +471,7 @@ def _same_recharge_inputs(left: PlanInputs, right: PlanInputs) -> bool:
         and left.soc_coordinate == right.soc_coordinate
         and left.psu_delivery == right.psu_delivery
         and left.psu48_supply == right.psu48_supply
+        and left.supply_estimate == right.supply_estimate
         and left.consumption_uncertainty == right.consumption_uncertainty
         and instants(left) == instants(right)
     )
@@ -1928,7 +1929,9 @@ def _simulate_reserve_policy(
     ]
     for slot, parts in zip(inputs.slots, buckets, strict=True):
         first = parts[0]
-        if inputs.psu48_supply is not None and pv_scale == 1.0:
+        if (
+            inputs.psu48_supply is not None or inputs.supply_estimate is not None
+        ) and pv_scale == 1.0:
             dispatch.append(
                 tuple(
                     (small, part, part.inverter_limit_w)

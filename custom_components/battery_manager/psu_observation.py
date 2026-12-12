@@ -53,6 +53,8 @@ from .const import (
 from .core.model import PsuDeliverySnapshot, PsuPowerObservation
 from .core.psu_expectation import MAX_PROJECTION_SECONDS, MIN_OBSERVED_SECONDS
 from .core.voltage_gate import observed_psu_efficiency, present_delivery_w
+from .rail_feedback import RAIL_FEEDBACK_KEYS
+from .support_meter import compatible_meter
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -130,6 +132,21 @@ class _Source:
     since: float
 
 
+def _observation_actors(config: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    # Watch separate HA feedback too. A brief contradiction between two
+    # meter reports must retire the episode even if the relay never changed.
+    actors = []
+    for key, expected in _ON_ACTORS.items():
+        if not (entity := config.get(key)):
+            continue
+        actors.append((entity.lower(), expected))
+        if key in RAIL_FEEDBACK_KEYS:
+            binding = config.get(RAIL_FEEDBACK_KEYS[key])
+            if binding and "@" not in binding and binding.lower() != entity.lower():
+                actors.append((binding.lower(), expected))
+    return tuple(actors)
+
+
 @dataclass(frozen=True)
 class _OnTopology:
     meter: str
@@ -149,11 +166,7 @@ class _OnTopology:
         if not all(config.get(key) for key in _ON_REQUIRED_ACTORS):
             return "invalid_dc_topology"
         meter = meter.lower()
-        actors = tuple(
-            (entity.lower(), expected)
-            for key, expected in _ON_ACTORS.items()
-            if (entity := config.get(key))
-        )
+        actors = _observation_actors(config)
         actor_entities = {entity for entity, _ in actors}
         # Only a dedicated DC output reading establishes source delivery.
         # A plausible watt reading can also be a site or secondary meter.
@@ -231,6 +244,7 @@ def actor_generation(
     owner: BatteryManagerCoordinator, actors: tuple[tuple[str, str], ...]
 ) -> tuple[float, ...] | None:
     generation = []
+    feedback = getattr(owner, "rail_feedback", None)
     for entity, expected in actors:
         state = owner.hass.states.get(entity)
         if state is None or _unconfirmed(state):
@@ -245,6 +259,14 @@ def actor_generation(
         elif state.state != expected:
             return None
         generation.append(state.last_changed.timestamp())
+        if feedback is not None and feedback.is_rail_actor(entity):
+            # Use the same qualified bus proof as the source owner. Its
+            # continuous value starts anew after KNX loss or an intervening
+            # edge, even if the optimistic switch never changed.
+            report = feedback.report(entity)
+            if report is None or report[0] != (expected == "on"):
+                return None
+            generation.append(report[2].timestamp())
     return tuple(generation)
 
 
@@ -272,7 +294,11 @@ def _meter_power(state: State, limit: float | None) -> tuple[float, str | None]:
         value = float("nan")
     unit = state.attributes.get("unit_of_measurement")
     watts = value * (1000 if unit == "kW" else 1)
-    if not isfinite(watts) or not 0 <= watts <= 100000 or unit not in ("W", "kW"):
+    if (
+        not isfinite(watts)
+        or not 0 <= watts <= 100000
+        or not compatible_meter(state.attributes)
+    ):
         return watts, "incompatible"
     if limit is not None and watts > limit:
         return watts, "hardware_limit"

@@ -116,6 +116,10 @@ async def test_psu_evidence_is_explained_on_forecast_sensor(
     c.voltage_gate.start_observing()
     for i in range(reports):
         freezer.tick(timedelta(seconds=30))
+        # Refresh the physical relay reports after clock jumps and during
+        # episodes longer than their 65-minute validity.
+        for entity, state_value in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state_value)
         hass.states.async_set("binary_sensor.synthetic_grid", "on")
         watts = lowest_w if i == 1 else 40
         hass.states.async_set(DC_OUTPUT, str(watts), {"unit_of_measurement": "W"})
@@ -175,7 +179,7 @@ async def test_psu_evidence_is_explained_on_forecast_sensor(
         inputs.start_soc_percent,
         *(round(f.soc_end_percent, 1) for f in published.flows),
     ]
-    assert float(state.state) == attrs["forecast"][1]["soc"]
+    assert float(state.state) == _one_hour(state.attributes)
     assert "soc_expectation" in sensor._unrecorded_attributes
 
 
@@ -208,6 +212,10 @@ async def test_battery_net_expectation_is_limited_to_observed_night(
             "sensor.converter_output", str(60 + i % 2), {"unit_of_measurement": "W"}
         )
         hass.states.async_set("sensor.site_grid", "130", {"unit_of_measurement": "W"})
+        # Refresh the physical relay reports after clock jumps and during
+        # episodes longer than their 65-minute validity.
+        for entity, state_value in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state_value)
         hass.states.async_set("binary_sensor.synthetic_grid", "on")
         fresh(hass, voltage=49.49, soc=69, power=0)
         await hass.async_block_till_done()
@@ -238,7 +246,7 @@ async def test_battery_net_expectation_is_limited_to_observed_night(
         inputs.start_soc_percent,
         *(round(f.soc_end_percent, 1) for f in result.trajectory.flows),
     ]
-    assert float(state.state) == forecast[1]["soc"]
+    assert float(state.state) == _one_hour(state.attributes)
     assert c.live_ac.measured_demand() == 60
 
     # Replan at the same instant with the same battery, PV and actor evidence.
@@ -329,7 +337,12 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
     c.voltage_gate.start_observing()
     for _ in range(62):
         freezer.tick(timedelta(seconds=30))
+        # Refresh the physical relay reports after clock jumps and during
+        # episodes longer than their 65-minute validity.
+        for entity, state_value in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state_value)
         hass.states.async_set("binary_sensor.synthetic_grid", "on")
+        hass.states.async_set(AC_INPUT, "45", {"unit_of_measurement": "W"})
         hass.states.async_set(grid_power, "400", {"unit_of_measurement": "W"})
         hass.states.async_set(grid_setpoint, "30", {"unit_of_measurement": "W"})
         hass.states.async_set(
@@ -370,8 +383,19 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
     assert end_at < datetime.fromisoformat(forecast[1]["t"])
     assert diagnostic["end_soc"] == 69
     assert forecast[1]["safety_soc"] < forecast[1]["soc"] < 69
-    assert float(state.state) == forecast[1]["soc"]
+    assert float(state.state) == _one_hour(state.attributes)
     assert result.operating_trajectory is not None
+
+    outlook = state.attributes["soc_outlook"]
+    assert outlook and outlook["status"] == "estimated", outlook
+    scenario = result.estimated_trajectory
+    assert scenario is not None
+    assert outlook["grid_import_kwh"] == round(scenario.total_import_wh / 1000, 3)
+    assert outlook["grid_export_kwh"] == round(scenario.total_export_wh / 1000, 3)
+    assert c.data["grid_import_kwh"] == round(
+        result.operating_trajectory.total_import_wh / 1000, 3
+    )
+    assert state.attributes["outlook_validation"]["pending"]["1"] == 1
 
     # The setpoint can report later than the other channels. Even a long
     # qualifying episode cannot extend the hour from its actual last sample.
@@ -407,3 +431,19 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
         )
         assert trajectory is result.trajectory
         assert details["reason"] == "supply_evidence_changed"
+
+
+def _one_hour(attrs):
+    curve = attrs["forecast"]
+    points = {datetime.fromisoformat(p["t"]): p["soc"] for p in curve}
+    target = min(points) + timedelta(hours=1)
+    evidence = attrs["soc_expectation"]
+    if evidence.get("operating_forecast"):
+        points[datetime.fromisoformat(evidence["end_at"])] = evidence["end_soc"]
+    left = max(t for t in points if t < target)
+    right = min(t for t in points if t >= target)
+    return round(
+        points[left]
+        + (points[right] - points[left]) * ((target - left) / (right - left)),
+        1,
+    )

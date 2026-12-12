@@ -43,6 +43,7 @@ async def rig(hass):
         data={
             # This module verifies the original source-transfer policy.
             CONF_RESERVE_MODE: "off",
+            CONF_SOC_ENTITY: "sensor.test_soc",
             CONF_INVERTER_BLOCK_SWITCH: BLOCK,
             CONF_INVERTER_LIMIT_ENTITY: LIMIT,
             CONF_SUPPORT_DC24_SWITCH: PSU24,
@@ -78,6 +79,7 @@ async def rig(hass):
 
     hass.services.async_register("number", "set_value", set_limit)
     hass.states.async_set(LIMIT, "2300")
+    hass.states.async_set("sensor.test_soc", "80")
     c._switch_entity = AsyncMock(side_effect=switch)
     for entity, on in ((BLOCK, False), (PSU24, False), (PSU48, False), (DCDC, True)):
         hass.states.async_set(entity, "on" if on else "off")

@@ -76,6 +76,13 @@ Every ~5 minutes (and on input changes, debounced) the planner runs:
 | `binary_sensor.<appliance>_start_window` | Per appliance: a full run fits into the surplus right now |
 | `binary_sensor.…_24v/48v_grid_support` | State of the emergency support paths (switched directly by the integration) |
 
+The [conditional SOC outlook](docs/F-SOC-OUTLOOK.md) uses existing battery
+and AC measurements. Its experimental curve assumes the same supply remains
+available. It grants no discharge or load permissions. The forecast entity
+exposes the scenario in `soc_outlook` and paired errors in `outlook_validation`.
+The one-hour state is interpolated between published plan points. A shorter
+plan uses its final point. Time to maximum is expressed in elapsed hours.
+
 ## Installation
 
 ### HACS (custom repository)

@@ -447,3 +447,31 @@ async def test_late_and_future_publications_within_meter_cadence_break_evidence(
 async def test_projection_duration_is_bounded_at_48_hours(delivery, hass, freezer):
     await _episode(hass, freezer, reports=5763)
     assert _estimate(delivery) == (40, 48 * 3600)
+
+
+async def test_direct_meter_requires_uninterrupted_rail_feedback(
+    delivery, hass, freezer
+):
+    from custom_components.battery_manager.rail_feedback import RailFeedback
+
+    owner = delivery.owner
+    owner.raw_config.update(
+        support_dcdc_feedback="binary_sensor.converter",
+        support_dc24_feedback="binary_sensor.psu",
+    )
+    owner.rail_feedback = RailFeedback(owner)
+    hass.states.async_set("binary_sensor.converter", "on")
+    hass.states.async_set("binary_sensor.psu", "on")
+    delivery.start_observing()
+    await _episode(hass, freezer)
+    assert _estimate(delivery) is None
+    hass.states.async_set("binary_sensor.converter", "off")
+    await hass.async_block_till_done()
+    await _episode(hass, freezer)
+    assert _estimate(delivery) == (40, 1800)
+    hass.states.async_set("binary_sensor.psu", "off")
+    assert _estimate(delivery) is None
+    hass.states.async_set("binary_sensor.psu", "on")
+    await hass.async_block_till_done()
+    await _report(hass, freezer)
+    assert _estimate(delivery) is None

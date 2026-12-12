@@ -47,6 +47,7 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_CONTROL_SWITCH,
     CONF_LOAD_IN_HOUSE,
     CONF_LOAD_POWER_ENTITY,
+    CONF_LOAD_POWER_W,
     CONF_PSU24_EFFICIENCY,
     CONF_PSU24_MAX_CURRENT_A,
     CONF_PSU24_OUTPUT_VOLTAGE_V,
@@ -581,7 +582,9 @@ async def test_psu_learning_prefers_hourly_energy_and_falls_back_to_power(hass):
         ("sensor.e24", {(day, 0): 0.08, (day, 1): 0.005, (day, 2): 0.0}),
         ("sensor.e48", {(day, 0): 0.12, (day, 1): 0.0}),
     ):
-        await _import(hass, _energy_meta(entity), _counter_rows(increments))
+        await _import(
+            hass, _energy_meta(entity), _counter_rows({(DAYS[-2], 23): 0, **increments})
+        )
     for entity, means in (
         (
             "sensor.p24",
@@ -958,9 +961,24 @@ async def test_bias_watchdog_and_future_daytypes(hass, _min_samples_2):
             "bias_w": -100.0,
             "mae_w": 100.0,
             "hours": 24,
+            "forecast_basis": "published_before_hour",
         }
         for offset in range(13)
     ]
+
+    learner.record_forecasts(
+        [
+            {
+                "start": _at(DAYS[-1], hour).isoformat(),
+                "daytype": "weekday",
+                "ac": {"p50_w": 100, "p80_w": 110, "source": "learned"},
+                "dc": {"p50_w": 50, "p80_w": None, "source": "static"},
+            }
+            for hour in range(24)
+        ],
+        _at(DAYS[-2], 23),
+        None,
+    )
 
     await _run_pinned(learner)
 
@@ -973,6 +991,9 @@ async def test_bias_watchdog_and_future_daytypes(hass, _min_samples_2):
         "hours": 24,
         "learned_hours": 24,
         "static_fallback_hours": 0,
+        "forecast_basis": "published_before_hour",
+        "p80_hours": 24,
+        "p80_covered_hours": 0,
     }
     issue = ir.async_get(hass).async_get_issue(
         DOMAIN, f"learning_bias_{learner.entry.entry_id}"
@@ -995,8 +1016,8 @@ async def test_bias_watchdog_and_future_daytypes(hass, _min_samples_2):
     assert learner.planning_daytype(date(2026, 7, 20)) == "weekday"
 
 
-def test_vacation_static_fallback_is_included_in_bias_watchdog(hass) -> None:
-    """Sparse absence bins still validate the base-only series actually used."""
+def test_vacation_static_fallback_is_reconstruction_only(hass) -> None:
+    """Sparse absence bins reconstruct base load without inventing validation."""
     learner = _learner(
         hass,
         **{
@@ -1020,7 +1041,10 @@ def test_vacation_static_fallback_is_included_in_bias_watchdog(hass) -> None:
         learner._raw_config(),
     )
 
-    assert learner.data["validation"]["ac"][-1] == {
+    assert learner.data["validation"]["ac"] == []
+    assert learner.diagnostics()["validation"]["ac"] is None
+    assert learner.export_snapshot()["reconstruction"]["ac"][-1] == {
+        "forecast_basis": "reconstructed",
         "day": yesterday,
         "bias_w": -20.0,
         "mae_w": 20.0,
@@ -1030,8 +1054,8 @@ def test_vacation_static_fallback_is_included_in_bias_watchdog(hass) -> None:
     }
 
 
-def test_static_fallback_watchdog_honours_window_across_midnight(hass) -> None:
-    """Validation shares the production fallback's wrapped-window semantics."""
+def test_static_reconstruction_honours_window_across_midnight(hass) -> None:
+    """Reconstruction shares the production fallback's wrapped-window semantics."""
     learner = _learner(
         hass,
         **{
@@ -1055,7 +1079,8 @@ def test_static_fallback_watchdog_honours_window_across_midnight(hass) -> None:
         learner._raw_config(),
     )
 
-    validation = learner.data["validation"]["ac"][-1]
+    assert learner.data["validation"]["ac"] == []
+    validation = learner.diagnostics()["reconstruction"]["ac"]
     assert validation["bias_w"] == 0.0
     assert validation["mae_w"] == 0.0
     assert validation["static_fallback_hours"] == 24
@@ -1404,3 +1429,246 @@ async def test_meter_gap_preserves_legacy_or_explicit_suspension(hass, strict):
     assert hour["dc"][:2] == [150, 150]
     epoch = learner.data["configuration_epochs"][-1]
     assert epoch["appliances"][0]["suspend_on_missing"] is strict
+
+
+@pytest.mark.parametrize("with_power", [False, True])
+async def test_psu_counter_gap_reset_and_zero_use_single_physical_hours(
+    hass, with_power
+):
+    """Use only the immediately preceding UTC sum, including at the query edge."""
+    day = DAYS[0]
+    counter, power = "sensor.energy", "sensor.watts"
+    learner = _learner(
+        hass,
+        **{
+            CONF_SUPPORT_DC24_ENERGY_ENTITY: counter,
+            CONF_SUPPORT_DC24_POWER_ENTITY: power if with_power else None,
+            CONF_AC_LOAD_ENTITY: "sensor.house",
+        },
+    )
+    rows = [
+        {"start": _at(day, 0) + timedelta(hours=h), "sum": total, "state": state}
+        for h, total, state in (
+            (-1, 1000, 1000),
+            (0, 1080, 1080),
+            (1, 1180, 1180),
+            # No 02 row. 03's change includes the previous missing hour.
+            (3, 1380, 1380),
+            (4, 1380, 1380),
+            (5, 5, 5),
+            (6, 65, 65),
+            (7, 85, 20),
+            (8, 105, 40),
+        )
+    ]
+    await _import(hass, {**_energy_meta(counter), "unit_of_measurement": "Wh"}, rows)
+    if with_power:
+        await _import(
+            hass,
+            {**_power_meta(power), "unit_of_measurement": "kW"},
+            _power_rows({(day, h): 0.1 for h in range(9)}),
+        )
+    await _import(
+        hass,
+        _power_meta("sensor.house"),
+        _power_rows({(day, h): 500 for h in range(9)}),
+    )
+    await _run_pinned(learner)
+    fallback = 100 if with_power else None
+    expected = [80, 100, fallback, fallback, 0, fallback, 60, fallback, 20]
+    _assert_series(learner.data["support_hours"][day]["24"][:9], expected)
+    _assert_series(
+        learner.data["daily_hours"][day]["ac"][:9],
+        [500 - wh if wh is not None else None for wh in expected],
+    )
+
+
+async def test_psu_first_counter_reading_and_voltage_do_not_become_power(hass):
+    day = DAYS[-1]
+    learner = _learner(
+        hass,
+        **{
+            CONF_SUPPORT_DC24_ENERGY_ENTITY: "sensor.counter",
+            CONF_SUPPORT_DC24_POWER_ENTITY: "sensor.voltage",
+            CONF_SUPPORT_DC48_POWER_ENTITY: "sensor.alt",
+        },
+    )
+    await _import(
+        hass,
+        _energy_meta("sensor.counter"),
+        _counter_rows({(day, 0): 20, (day, 1): 0.06}),
+    )
+    await _import(
+        hass,
+        {
+            **_power_meta("sensor.voltage"),
+            "unit_class": "voltage",
+            "unit_of_measurement": "V",
+        },
+        _power_rows({(day, 0): 52, (day, 1): 52}),
+    )
+    await _import(hass, _power_meta("sensor.alt"), _power_rows({(day, 0): 45}))
+    await _run_pinned(learner)
+    measurements = learner.data["support_hours"][day]
+    _assert_series(measurements["24"][:2], [None, 60])
+    assert measurements["48"][0] == 45
+
+
+@pytest.mark.parametrize(
+    ("day", "hours", "expected"),
+    [
+        ("2026-03-29", (1, 2, 3), [80, None, 100]),
+        ("2026-10-25", (2,), [180]),
+    ],
+)
+async def test_psu_dst_uses_each_counter_or_power_row_once(hass, day, hours, expected):
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    start = _at(day, 0)
+    # First physical hour metered, second replaced by the 100 W mean.
+    rows = [
+        {"start": start - timedelta(hours=1), "sum": 2},
+        {"start": start, "sum": 2.08},
+    ]
+    fallback = [{"start": start + timedelta(hours=h), "mean": 100} for h in (0, 1)]
+    values = history_profile._rows_to_hour_map(
+        rows,
+        {"has_sum": True, "statistics_unit_of_measurement": "kWh"},
+        fallback=fallback,
+    )
+    series = history_profile._day_series(values, day)
+    _assert_series([series[h] for h in hours], expected)
+
+
+@pytest.mark.parametrize("stage", ["fetch", "save", "fetch_error", "save_error"])
+async def test_repair_owns_only_learning_fields_during_runtime_changes(
+    hass, monkeypatch, stage
+):
+    """Both a repair and a rollback must retain independent switch changes."""
+    learner = _learner(hass, **{CONF_AC_LOAD_ENTITY: "sensor.house"})
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(80)))
+    await _run_pinned(learner)
+    day = DAYS[-1]
+    learner.data["daily_hours"][day]["ac"] = [35] * 24
+    old_tag = learner.data["day_log"][day].copy()
+    snapshots = []
+    save = learner._store.async_save
+    fetch = ProfileLearner._fetch_days
+
+    async def change():
+        assert learner.data["daily_hours"][day]["ac"] == [35] * 24
+        await learner.async_set_vacation(True)
+        pred = {"p50_w": 100, "p80_w": None, "source": "static"}
+        learner.record_forecasts(
+            [
+                {
+                    "start": (PINNED_NOW + timedelta(hours=1)).isoformat(),
+                    "daytype": "absence",
+                    "ac": pred,
+                    "dc": pred,
+                }
+            ],
+            PINNED_NOW,
+            None,
+        )
+        if stage.endswith("error"):
+            raise OSError("injected repair failure")
+
+    async def run_fetch(worker, *args):
+        if stage.startswith("fetch"):
+            await change()
+        await fetch(worker, *args)
+
+    async def run_save(data):
+        if stage.startswith("save"):
+            await change()
+        await save(data)
+        snapshots.clear()
+
+    monkeypatch.setattr(
+        learner._store,
+        "async_delay_save",
+        lambda retrieve, delay: snapshots.append(retrieve()),
+    )
+    monkeypatch.setattr(learner._store, "async_save", run_save)
+    monkeypatch.setattr(ProfileLearner, "_fetch_days", run_fetch)
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        if stage.endswith("error"):
+            with pytest.raises(OSError):
+                await learner.async_repair_history(date.fromisoformat(day))
+        else:
+            await learner.async_repair_history(date.fromisoformat(day))
+    if snapshots:
+        await save(snapshots[-1])
+    restored = ProfileLearner(hass, learner.entry)
+    await restored.async_load()
+    for owner in (learner, restored):
+        assert owner.vacation_active
+        assert (
+            owner.data["forecast_hours"]["2026-07-15"]["ac"]["13"]["daytype"]
+            == "absence"
+        )
+        assert owner.data["day_log"][day] == old_tag
+        assert (
+            owner.data["daily_hours"][day]["ac"]
+            == [35 if stage.endswith("error") else 80] * 24
+        )
+
+
+async def test_psu_prior_hour_preserves_household_balance_and_state_fallbacks(hass):
+    """Only PSU counters may use the pre-window row as hourly evidence."""
+    day = DAYS[0]
+    prior = _at(day, 0) - timedelta(hours=1)
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_LOAD_IN_HOUSE: True,
+                    CONF_LOAD_POWER_ENTITY: "sensor.heater",
+                    CONF_LOAD_CONTROL_SWITCH: "switch.heater",
+                    CONF_LOAD_POWER_W: 120,
+                },
+                subentry_type=SUBENTRY_TYPE_LOAD,
+                title="Heater",
+                unique_id=None,
+            ),
+            ConfigSubentryData(
+                data={CONF_APPLIANCE_DETECTION_ENTITY: "sensor.washer"},
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{
+            CONF_AC_BALANCE_IN: ["sensor.house"],
+            CONF_SUPPORT_DC24_ENERGY_ENTITY: "sensor.psu",
+        },
+    )
+    for entity in ("sensor.heater", "sensor.washer"):
+        await _import(hass, _power_meta(entity), [{"start": prior, "mean": 250}])
+    for entity, increment in (("sensor.house", 0.50), ("sensor.psu", 0.08)):
+        await _import(
+            hass,
+            _energy_meta(entity),
+            _counter_rows(
+                {
+                    (prior.date().isoformat(), 23): 50,
+                    (day, 0): increment,
+                    (day, 1): increment,
+                }
+            ),
+        )
+    with freeze_time(prior):
+        hass.states.async_set("switch.heater", "on")
+        hass.states.async_set("sensor.washer", "0")
+        await async_wait_recording_done(hass)
+    with freeze_time(_at(day, 1, 10)):
+        hass.states.async_set("sensor.washer", "running")
+        await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    # HA change uses the house meter's original baseline. The PSU subtracts
+    # another 80 Wh, the nominal switched load 120 Wh. Running hour excluded.
+    _assert_series(learner.data["support_hours"][day]["24"][:2], [80, 80])
+    _assert_series(learner.data["daily_hours"][day]["ac"][:2], [300, None])

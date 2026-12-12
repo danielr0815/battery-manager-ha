@@ -762,7 +762,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
             typeof value === "number" && Number.isFinite(value)
               ? value.toFixed(1)
               : "—";
-          return `<p data-learning-freshness="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_last_measurement"))}: ${esc(last)} · ${esc(t("profile_recent_hours"))}: ${hours(detail.recent_valid_hours)} / ${hours(detail.recent_window_hours)} h</p>`;
+          return `<p data-learning-freshness="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_last_measurement"))}: ${esc(last)} · ${esc(t("profile_recent_hours"))}: ${hours(detail.recent_valid_hours)} / ${hours(detail.recent_window_hours)} h${Number.isFinite(detail.age_hours) ? ` · ${esc(t("profile_age_hours"))} ${hours(detail.age_hours)} h` : ""}</p>`;
         })
         .join("")}
       ${Object.entries(profile.coverage_detail || {})
@@ -775,7 +775,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
             typeof value === "number" && Number.isFinite(value)
               ? `${value.toFixed(1)} h`
               : "—";
-          return `<p data-coverage-path="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_window_occupancy"))}: ${percentage(detail.window_occupancy)} · ${esc(t("profile_measurement_coverage"))}: ${percentage(detail.measurement_coverage)} · ${esc(t("profile_eligible_hours"))}: ${hours(detail.valid_hours)} / ${hours(detail.eligible_hours)} · ${esc(t("profile_mature_bins"))}: ${esc(detail.mature_bins ?? "—")} / ${esc(detail.total_bins ?? "—")}</p>`;
+          return `<p data-coverage-path="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_window_occupancy"))}: ${percentage(detail.window_occupancy)} · ${esc(t("profile_measurement_coverage"))}: ${percentage(detail.measurement_coverage)} · ${esc(t("profile_eligible_hours"))}: ${hours(detail.valid_hours)} / ${hours(detail.eligible_hours)} · ${esc(t("profile_mature_bins"))}: ${esc(detail.mature_bins ?? "—")} / ${esc(detail.total_bins ?? "—")}${Number.isFinite(detail.uncertainty_unknown_hours) ? ` · ${esc(t("profile_without_band"))} ${hours(detail.uncertainty_unknown_hours)}` : ""}</p>`;
         })
         .join("")}
       ${typeof profile.learned_duration_fraction === "number" && Number.isFinite(profile.learned_duration_fraction) ? `<p>${esc(t("profile_learned_duration"))}: ${Math.round(profile.learned_duration_fraction * 100)} %</p>` : ""}

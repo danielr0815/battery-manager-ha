@@ -30,6 +30,7 @@ import {
   inverterControlReport,
   loadGridGuardReport,
   socExpectationExplanation,
+  outlookExplanation,
   sourceHealthReport,
   stateNotice,
 } from "./reports.js";
@@ -423,18 +424,39 @@ export class BatteryManagerForecastCard extends HTMLElement {
     if (points.length < 2) {
       return this._message(t("no_data"));
     }
-    const expectation = a.soc_expectation;
+    const outlook = a.soc_outlook;
+    const hasOutlook =
+      outlook?.status === "estimated" &&
+      !["unknown", "unavailable"].includes(stateObj.state) &&
+      Array.isArray(outlook.soc) &&
+      outlook.soc.length === points.length &&
+      points.length === a.forecast.length &&
+      outlook.soc.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) &&
+      outlook.soc[0] === points[0].soc;
+    const estimated = hasOutlook && a.soc_expectation?.status !== "available";
+    const parallel = hasOutlook && !estimated;
+    if (parallel)
+      points.forEach((point, i) => {
+        point.outlookSoc = outlook.soc[i];
+      });
+    if (estimated)
+      points.forEach((point, i) => {
+        point.expectedSoc = outlook.soc[i];
+      });
+    const expectation = estimated ? { status: "available" } : a.soc_expectation;
     const expectationStatus = expectation?.status;
     const operating =
       expectation?.operating_forecast === true &&
       points.every((p) => p.safetySoc != null);
-    const expectationCurveKey = operating
-      ? "soc_operating_curve"
-      : expectation?.evidence_mode === "grid_import"
-        ? "soc_expected_grid_curve"
-        : expectation?.basis === "battery_net"
-          ? "soc_expected_net_curve"
-          : "soc_expected_curve";
+    const expectationCurveKey = estimated
+      ? "outlook_curve"
+      : operating
+        ? "soc_operating_curve"
+        : expectation?.evidence_mode === "grid_import"
+          ? "soc_expected_grid_curve"
+          : expectation?.basis === "battery_net"
+            ? "soc_expected_net_curve"
+            : "soc_expected_curve";
     const horizonMs = Number(this._config.hours) * 3600 * 1000;
     if (horizonMs > 0) {
       const cutoff = points[0].time + horizonMs;
@@ -681,6 +703,25 @@ export class BatteryManagerForecastCard extends HTMLElement {
     }
 
     const expected = expectationSamples(points, expectation);
+    const scenario = parallel
+      ? points.map((p) => ({ ...p, expectedSoc: p.outlookSoc }))
+      : expected;
+    if (
+      hasOutlook &&
+      Number.isFinite(outlook.end_at) &&
+      Number.isFinite(outlook.end_soc) &&
+      outlook.end_soc >= 0 &&
+      outlook.end_soc <= 100
+    ) {
+      const time = outlook.end_at * 1000;
+      const i = scenario.findIndex((p) => p.time >= time);
+      if (i > 0 && scenario[i].time > time)
+        scenario.splice(i, 0, {
+          time,
+          expectedSoc: outlook.end_soc,
+          soc: scenario[i].soc,
+        });
+    }
     const showExpectation = expected.length >= 2;
     const coord = (time, soc) => `${x(time).toFixed(1)},${y(soc).toFixed(1)}`;
     const safetyCoords = points.map((p) =>
@@ -702,6 +743,13 @@ export class BatteryManagerForecastCard extends HTMLElement {
     if (showExpectation) {
       svg.push(`<polyline data-soc-curve="expected" points="${expectedCoords.join(" ")}"
         fill="none" stroke="${expectationColor}" stroke-width="2" ${operating ? "" : 'stroke-dasharray="5 3"'}/>`);
+    }
+
+    if (parallel) {
+      const coords = scenario.map((p) => coord(p.time, p.expectedSoc));
+      svg.push(
+        `<polyline data-soc-curve="conditional" points="${coords.join(" ")}" fill="none" stroke="var(--bmpc-soc-estimate-color,#e28b19)" stroke-width="2" stroke-dasharray="2 4" />`,
+      );
     }
 
     // "now" marker: the curve starts at the current SOC
@@ -774,6 +822,14 @@ export class BatteryManagerForecastCard extends HTMLElement {
         });
       }
     }
+    if (parallel)
+      for (const { time, expectedSoc } of scenario) {
+        interactionPoints.set(time, {
+          ...interactionPoints.get(time),
+          time,
+          outlookSoc: expectedSoc,
+        });
+      }
     for (const lane of switchLanes) {
       for (const b of lane.schedule) {
         for (const time of [b.start, b.end]) {
@@ -957,7 +1013,8 @@ export class BatteryManagerForecastCard extends HTMLElement {
           ? `<div class="legend" data-soc-curve-legend style="color:var(--primary-text-color, inherit)">
         <span><span aria-hidden="true" style="color:${safetyColor}">${operating ? "┄" : "━"}</span> ${esc(t("soc_safety_curve"))}</span>
         ${showExpectation ? `<span><span aria-hidden="true" style="color:${expectationColor}">${operating ? "━" : "┄"}</span> ${esc(t(expectationCurveKey))}</span>` : ""}
-      </div><div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(socExpectationExplanation(this._hass, expectation, showExpectation, overlap))}</div>`
+        ${parallel ? `<span><span aria-hidden="true" style="color:var(--bmpc-soc-estimate-color,#e28b19)">┈</span> ${esc(t("outlook_curve"))}</span>` : ""}
+      </div><div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(estimated ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.soc))) : [socExpectationExplanation(this._hass, expectation, showExpectation, overlap), parallel ? outlookExplanation(this._hass, outlook, Math.min(...a.forecast.map((p) => p.safety_soc ?? p.soc))) : outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""].filter(Boolean).join(" "))}</div>`
           : ""
       }
       <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${expectationStatus ? 'aria-describedby="soc-curve-explanation"' : ""}
@@ -1164,6 +1221,9 @@ export class BatteryManagerForecastCard extends HTMLElement {
       nearest.expectedSoc != null;
     const safetySoc = meta.operating ? nearest.safetySoc : nearest.soc;
     const forecastText = [
+      nearest.outlookSoc != null
+        ? ` · ${t("outlook_curve")} ${nearest.outlookSoc} %`
+        : "",
       safetySoc == null
         ? ""
         : ` · ${hasExpectation ? t("soc_safety_curve") + " " : ""}${safetySoc} %`,

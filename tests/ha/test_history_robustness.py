@@ -348,7 +348,13 @@ async def test_complete_learned_store_roundtrip_and_corrupt_nested_sections(
     learner.data["samples"]["ac"] = {"weekday": [7] * 24}
     learner.data["day_log"] = {"2026-09-01": {"daytype": "weekday", "vacation": False}}
     learner.data["validation"]["ac"] = [
-        {"day": "2026-09-01", "bias_w": -1, "mae_w": 2, "hours": 24}
+        {
+            "day": "2026-09-01",
+            "bias_w": -1,
+            "mae_w": 2,
+            "hours": 24,
+            "forecast_basis": "published_before_hour",
+        }
     ]
     valid = deepcopy(learner.data)
     loaded = ProfileLearner(hass, learner.entry)
@@ -410,3 +416,76 @@ async def test_cancelled_learning_keeps_the_committed_profile(hass, monkeypatch)
     assert task.cancelled()
     assert learner.data == before
     assert not learner._lock.locked()
+
+
+async def test_legacy_reconstruction_never_becomes_a_published_forecast(hass):
+    learner = ProfileLearner(hass, _entry(hass))
+    legacy = {"day": "2026-09-01", "bias_w": -30.0, "mae_w": 30.0, "hours": 24}
+    real = {**legacy, "day": "2026-09-02", "forecast_basis": "published_before_hour"}
+    learner.data["validation"]["ac"] = [legacy, real]
+    learner.data.pop("reconstruction")
+    await learner._store.async_save(learner.data)
+
+    restored = ProfileLearner(hass, learner.entry)
+    await restored.async_load()
+
+    assert restored.data["validation"]["ac"] == [real]
+    assert restored.diagnostics()["reconstruction"]["ac"] == {
+        **legacy,
+        "forecast_basis": "reconstructed",
+    }
+
+
+async def test_forecast_validation_rejects_profile_computed_after_publication(hass):
+    learner = ProfileLearner(hass, _entry(hass))
+    now = dt_util.now()
+    start = now + timedelta(hours=2)
+    day = start.date().isoformat()
+    values = {"p50_w": 10, "p80_w": 12, "source": "learned"}
+    predictions = [
+        {"start": start.isoformat(), "daytype": "weekday", "ac": values, "dc": values}
+    ]
+    future = (now + timedelta(minutes=5)).isoformat()
+    learner.record_forecasts(predictions, now, future)
+    assert learner.data["forecast_hours"] == {}
+    learner.record_forecasts(predictions, now, now.isoformat())
+    learner.data["daily_hours"][day] = {"ac": [10] * 24}
+    assert learner._recorded_validation(day, "ac")["hours"] == 1
+    learner.data["forecast_hours"][day]["ac"][str(start.hour)][
+        "profile_computed_at"
+    ] = future
+    assert learner._recorded_validation(day, "ac") is None
+
+
+async def test_vacation_change_survives_learning_and_restart(hass, monkeypatch):
+    learner = ProfileLearner(hass, _entry(hass))
+    entered, finish = asyncio.Event(), asyncio.Event()
+    snapshots = []
+
+    async def hold(worker):
+        worker.data["day_log"]["2026-09-01"] = {"daytype": "weekday", "vacation": False}
+        entered.set()
+        await finish.wait()
+
+    monkeypatch.setattr(
+        learner._store,
+        "async_delay_save",
+        lambda retrieve, delay: snapshots.append(retrieve()),
+    )
+    monkeypatch.setattr(ProfileLearner, "_run_learning_working_copy", hold)
+    task = asyncio.create_task(learner.async_run_learning())
+    await entered.wait()
+    await learner.async_set_vacation(True)
+    assert learner.data["day_log"] == {}
+    finish.set()
+    await task
+    assert learner.vacation_active
+    assert snapshots[-1] == learner.data
+    await learner._store.async_save(snapshots[-1])
+    restored = ProfileLearner(hass, learner.entry)
+    await restored.async_load()
+    assert restored.vacation_active
+    assert restored.data["day_log"]["2026-09-01"] == {
+        "daytype": "weekday",
+        "vacation": False,
+    }

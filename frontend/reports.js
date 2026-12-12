@@ -897,3 +897,52 @@ export function operationReport(hass, report) {
     ${report.dropped_events ? `<p>${text("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
     ${report.last_error ? `<p role="status" data-history-error>${text("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text("report_history_empty"))}</p>`}</details>`;
 }
+
+export function outlookExplanation(hass, outlook, guardMin) {
+  const t = (key) => localize(hass, key);
+  const reason = (code) => {
+    for (const prefix of ["outlook_", "soc_supply_stop_"]) {
+      const key = prefix + code;
+      if (t(key) !== key) return t(key);
+    }
+    return t("outlook_unavailable");
+  };
+  const time = (seconds) =>
+    Number.isFinite(seconds) && Math.abs(seconds) < 8640000000000
+      ? reportTime(hass, new Date(seconds * 1000).toISOString())
+      : "—";
+  const parts = [];
+  const measure = (key, value, unit) => {
+    if (Number.isFinite(value))
+      parts.push(t(key) + " " + reportNumber(hass, value) + " " + unit);
+  };
+  if (outlook.status === "estimated") {
+    measure("outlook_min", outlook.min_soc, "%");
+    measure("outlook_guard", guardMin, "%");
+    measure("outlook_rest", outlook.residual_w, "W");
+    measure("outlook_missing", outlook.missing_w, "W");
+    parts.push(
+      t("outlook_until") + " " + time(outlook.end_at),
+      reason(outlook.reason),
+      t("outlook_only"),
+    );
+  } else {
+    parts.push(reason(outlook.reason));
+    measure("outlook_demand", outlook.native_w, "W");
+    measure("outlook_wait", Math.ceil(outlook.remaining_seconds / 60), "min");
+  }
+  measure(
+    "soc_expected_span",
+    Math.floor(outlook.observed_seconds / 60),
+    "min",
+  );
+  if (outlook.last_stop)
+    parts.push(
+      t("outlook_last") +
+        " " +
+        time(outlook.last_stop_at) +
+        " · " +
+        reason(outlook.last_stop),
+    );
+  return parts.join(" · ");
+}

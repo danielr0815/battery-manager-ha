@@ -118,7 +118,9 @@ def simulate_support(
             dc48 = flow.support_dc48
             soc = flow.soc_end_percent
         first = parts[0]
-        if inputs.psu48_supply is not None and pv_scale == 1.0:
+        if (
+            inputs.psu48_supply is not None or inputs.supply_estimate is not None
+        ) and pv_scale == 1.0:
             dispatch.append(
                 tuple(
                     (

@@ -45,10 +45,10 @@ from .psu_observation import (
     _BALANCE_KEYS,
     _GRID_SOURCES,
     _MAX_AGE,
-    _ON_ACTORS,
     _ON_REQUIRED_ACTORS,
     _OTHER_POWER_ROLES,
     _load_meter_entities,
+    _observation_actors,
     _unconfirmed,
     actor_generation,
 )
@@ -218,11 +218,7 @@ class _Topology:
             cfg.get(key) for key in (*_ON_REQUIRED_ACTORS, *BATTERY_COORDINATE_KEYS)
         ):
             return "net_topology_unavailable"
-        actors = tuple(
-            (entity.lower(), expected)
-            for key, expected in _ON_ACTORS.items()
-            if (entity := cfg.get(key))
-        )
+        actors = _observation_actors(cfg)
         inputs = tuple(
             (key, entity.lower())
             for key in (*BATTERY_COORDINATE_KEYS, *_OPTIONAL_INPUTS)

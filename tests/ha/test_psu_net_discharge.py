@@ -1007,3 +1007,75 @@ async def test_grid_fallback_is_available_alongside_pv_zero_evidence(
     fallback = runtime._net_discharge.diagnostic(dt_util.utcnow(), grid_only=True)
     assert fallback == {"reason": "net_grid_margin_not_met"}
     assert _diagnostic(runtime)["observed_seconds"] == 1800
+
+
+@pytest.mark.parametrize("daylight", [False, True])
+@pytest.mark.parametrize(
+    ("physical", "raw"),
+    [("on", "off"), ("off", "on"), ("unavailable", "off")],
+)
+async def test_rail_disagreement_prevents_net_evidence(
+    runtime, hass, freezer, daylight, physical, raw
+):
+    from custom_components.battery_manager.rail_feedback import RailFeedback
+
+    owner = runtime.owner
+    owner.raw_config.update(
+        support_dcdc_feedback="binary_sensor.converter",
+        support_dc24_feedback="binary_sensor.psu",
+    )
+    owner.rail_feedback = RailFeedback(owner)
+    if daylight:
+        _bind_grid_observation(runtime, freezer)
+    else:
+        runtime.start_observing()
+    _set(hass, "binary_sensor.converter", physical)
+    _set(hass, "binary_sensor.psu", "on")
+    _set(hass, _DCDC, raw)
+    inputs = _DAY_INPUTS if daylight else {}
+    await _episode(hass, freezer, watts=0, **inputs)
+    assert _reason(runtime) == "net_mode_unconfirmed"
+
+    _set(hass, _DCDC, "off")
+    _set(hass, "binary_sensor.converter", "off")
+    await hass.async_block_till_done()
+    await _episode(hass, freezer, watts=0, **inputs)
+    assert _diagnostic(runtime)["net_discharge_w"] == 0
+    # A short loss of confidence can leave both last_changed values intact.
+    _set(hass, "binary_sensor.psu", "on", restored=True)
+    _set(hass, "binary_sensor.psu", "on")
+    await hass.async_block_till_done()
+    await _report(hass, freezer, watts=0, **inputs)
+    assert _diagnostic(runtime)["observed_seconds"] == 0
+
+
+async def test_knx_reconnect_requires_a_new_episode(runtime, hass, freezer):
+    from custom_components.battery_manager.rail_feedback import RailFeedback
+
+    owner = runtime.owner
+    owner.raw_config.update(
+        support_dcdc_feedback="2/1/2@1.1.14",
+        support_dc24_feedback="binary_sensor.psu",
+    )
+    owner._supply_actor_requests = {}
+    owner._rail_feedback_updated = lambda actor, changed: None
+    rail = owner.rail_feedback = RailFeedback(owner)
+    _set(hass, "binary_sensor.psu", "on")
+    runtime.start_observing()
+    telegram = {
+        "direction": "Incoming",
+        "telegramtype": "GroupValueWrite",
+        "source": "1.1.14",
+        "destination": "2/1/2",
+        "payload": 0,
+    }
+    rail._telegram(None, telegram)
+    await _episode(hass, freezer)
+    assert _diagnostic(runtime)["net_discharge_w"] == 4
+    # No sample, diagnosis or raw switch change between outage and recovery.
+    assert rail.invalidate_connection(_DCDC)
+    rail._telegram(None, telegram)
+    await _report(hass, freezer)
+    assert _diagnostic(runtime)["observed_seconds"] == 0
+    assert rail.invalidate_connection(_DCDC)
+    assert _reason(runtime) == "net_mode_unconfirmed"

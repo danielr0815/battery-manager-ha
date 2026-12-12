@@ -3,7 +3,16 @@
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 
-from .model import HourFlows, HourSlot, PlanInputs, PlanResult, SystemConfig, Trajectory
+from .model import (
+    HourFlows,
+    HourSlot,
+    PlanInputs,
+    PlanResult,
+    Psu48SupplyEvidence,
+    SupplyEstimate,
+    SystemConfig,
+    Trajectory,
+)
 from .planning_control import check_cancelled
 from .psu_expectation import (
     GRID_IMPORT_MARGIN_W,
@@ -64,9 +73,34 @@ def operating_supply(
     and export at the battery ceiling. The conservative trajectory still owns
     every permission, comparison, stress proof and reserve budget.
     """
-    evidence = inputs.psu48_supply
-    if evidence is None:
-        return result
+    primary = (
+        _settle(config, inputs, result, inputs.psu48_supply)
+        if inputs.psu48_supply is not None
+        else result
+    )
+    estimate = inputs.supply_estimate
+    if estimate is None or (
+        inputs.psu48_supply is not None and inputs.psu48_supply.kind == "direct"
+    ):
+        return primary
+    scenario = _settle(config, inputs, result, estimate)
+    # Copy only the display fields, never promote this to qualified delivery.
+    return replace(
+        primary,
+        trajectory=scenario.trajectory,
+        estimated_trajectory=scenario.operating_trajectory,
+        estimate_until=scenario.psu48_supply_until,
+        estimate_end_soc=scenario.psu48_supply_end_soc,
+        estimate_stop=scenario.psu48_supply_stop_reason,
+    )
+
+
+def _settle(
+    config: SystemConfig,
+    inputs: PlanInputs,
+    result: PlanResult,
+    evidence: Psu48SupplyEvidence | SupplyEstimate,
+) -> PlanResult:
     accepted_dispatch = result.trajectory._dispatch
     if accepted_dispatch:
         result = replace(result, trajectory=replace(result.trajectory, _dispatch=()))
@@ -102,7 +136,7 @@ def operating_supply(
 
     required_import_w = 0.0
     maximum_seconds = MAX_PROJECTION_SECONDS
-    if evidence.kind == "grid_import":
+    if evidence.kind in ("grid_import", "estimate"):
         if evidence.grid_import_w is None or evidence.grid_setpoint_w is None:
             return replace(
                 result, psu48_supply_stop_reason="net_grid_plan_margin_not_met"
@@ -112,11 +146,25 @@ def operating_supply(
             return replace(
                 result, psu48_supply_stop_reason="net_grid_plan_margin_not_met"
             )
-        maximum_seconds = GRID_IMPORT_PROJECTION_SECONDS
+        # The strict import proof needs 50 W headroom. The conditional
+        # scenario requires that margin live, but ends at the first forecast
+        # loss of base demand above the target even without either PSU.
+        if evidence.kind == "estimate":
+            required_import_w = max(0.0, evidence.grid_setpoint_w)
+        maximum_seconds = (
+            GRID_IMPORT_PROJECTION_SECONDS
+            if evidence.kind == "grid_import"
+            else 86400.0
+        )
     expires = datetime.fromtimestamp(
         min(
             evidence.valid_until,
-            evidence.captured_at + min(evidence.observed_seconds, maximum_seconds),
+            evidence.captured_at
+            + (
+                maximum_seconds
+                if evidence.kind == "estimate"
+                else min(evidence.observed_seconds, maximum_seconds)
+            ),
         ),
         UTC,
     )
@@ -193,7 +241,7 @@ def operating_supply(
             ):
                 stop = "topology_changed"
             elif (
-                evidence.kind == "grid_import"
+                evidence.kind in ("grid_import", "estimate")
                 and base_ac_wh - upper_pv_wh <= required_import_w * slot.duration
             ):
                 stop = "net_grid_plan_margin_not_met"

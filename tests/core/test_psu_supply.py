@@ -451,3 +451,112 @@ def test_invalid_evidence_contract(change):
         evidence(**change)
     with pytest.raises(ValueError):
         make_inputs(supply=True)
+
+
+@pytest.mark.parametrize("reserve", [True, False])
+def test_estimated_supply_is_separate_and_replays_the_same_dispatch(reserve):
+    from core.model import SupplyEstimate
+
+    config = plant(reserve=reserve)
+    before = make_inputs(hours=5, first_seconds=1200)
+    estimate = SupplyEstimate(AT, 1800, AT + 7200, 2.5, AT - 1800, 180, 0)
+    with pytest.raises(ValueError, match="conditional PSU"):
+        replace(before, supply_estimate=evidence())
+    original = plan(config, before)
+    current = plan(config, replace(before, supply_estimate=estimate))
+    assert current.trajectory == original.trajectory
+    assert current.load_plans == original.load_plans
+    assert current.operating_trajectory is None
+    assert current.estimate_until == AT + 7200
+    assert current.estimate_end_soc == pytest.approx(68 - 5 / 48.5)
+    assert (
+        current.estimated_trajectory.end_soc_percent
+        - original.trajectory.end_soc_percent
+        == pytest.approx(65 / 48.5)
+    )
+    assert (
+        current.estimated_trajectory.total_import_wh
+        - original.trajectory.total_import_wh
+        == pytest.approx(65 / 0.89)
+    )
+    assert current.hours_to_max_soc == pytest.approx(1 / 3, abs=1e-6)
+    assert decode(encode(estimate)) == estimate
+    real = plan(
+        config, replace(before, supply_estimate=estimate, psu48_supply=evidence())
+    )
+    assert real.operating_trajectory and real.estimated_trajectory is not None
+    direct = plan(
+        config,
+        replace(
+            before,
+            supply_estimate=estimate,
+            psu48_supply=evidence(kind="direct", power_w=35),
+        ),
+    )
+    assert direct.operating_trajectory and direct.estimated_trajectory is None
+    with pytest.raises(ValueError):
+        replace(estimate, power_w=-1)
+
+
+@pytest.mark.parametrize("month,pv", [(12, 0.5), (4, 5.5), (7, 13), (10, 4)])
+def test_seasonal_outlook_keeps_accepted_commands_and_budget(month, pv):
+    import json
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    from core.model import SupplyEstimate
+
+    raw = json.loads(
+        (Path(__file__).parent / "fixtures/reserve_oct05_evening.json").read_text()
+    )
+    original = decode(raw["config"])
+    now = datetime(2026, month, 1, 18, tzinfo=ZoneInfo("Europe/Berlin"))
+    at = now.timestamp()
+    cfg = replace(
+        original,
+        support=replace(
+            original.support,
+            adaptive_voltage_gate=True,
+            dc24_active=True,
+            dc48_active=True,
+            psu48_bus_voltage_v=49.45,
+            psu48_live_until=at + 300,
+        ),
+    )
+    before = build_slots(cfg, now, 22, [0, pv, pv])
+    before = replace(before, slots=before.slots[:24])
+    guard = plan(cfg, before)
+    estimate = SupplyEstimate(at, 1800, at + 86400, 2.5, at - 1800, 200, 0)
+    after = plan(cfg, replace(before, supply_estimate=estimate))
+    assert (
+        replace(
+            after,
+            estimated_trajectory=None,
+            estimate_stop=None,
+            estimate_until=None,
+            estimate_end_soc=None,
+        )
+        == guard
+    )
+    assert after.operating_trajectory is None
+    if month == 7:
+        assert (
+            after.estimated_trajectory is None
+            and after.estimate_stop == "topology_changed"
+        )
+    else:
+        scenario = after.estimated_trajectory
+        assert scenario is not None
+        assert all(
+            5 <= f.soc_end_percent <= 95 and f.psu48_battery_charge_wh == 0
+            for f in scenario.flows
+        )
+        assert [f.switching_schedule for f in scenario.flows] == [
+            f.switching_schedule for f in guard.trajectory.flows
+        ]
+        if month == 12:
+            assert guard.trajectory.end_soc_percent == 5
+            assert scenario.end_soc_percent == pytest.approx(22 - 24 * 2.5 / 48.5)
+        else:
+            assert after.estimate_until < at + 86400
+            assert after.estimate_stop == "net_grid_plan_margin_not_met"

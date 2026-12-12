@@ -1191,10 +1191,7 @@ def _plan_legacy(
 
     if traj.flows:
         max_soc = traj.max_soc_percent
-        hours_to_max = (
-            next(i for i, f in enumerate(traj.flows) if f.soc_end_percent >= max_soc)
-            + 1
-        )
+        hours_to_max = elapsed_to_max(inputs, traj)
         inverter_on = (
             traj.flows[0].inverter_start
             if config.support.coordinated
@@ -1426,18 +1423,21 @@ def _finalize_joint_plan(
         if trajectory.flows
         else inputs.start_soc_percent,
         max_soc_percent=max_soc,
-        hours_to_max_soc=next(
-            (
-                index + 1
-                for index, flow in enumerate(trajectory.flows)
-                if flow.soc_end_percent >= max_soc
-            ),
-            0,
-        ),
+        hours_to_max_soc=elapsed_to_max(inputs, trajectory),
         appliance_windows=windows,
         appliance_advisories=advisories,
         stressed_min_soc_percent=stressed_min_soc,
     )
+
+
+def elapsed_to_max(inputs: PlanInputs, trajectory: Trajectory) -> float:
+    """A load release can split a physical hour into several dispatch slots."""
+    elapsed = 0.0
+    for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
+        elapsed += slot.duration
+        if flow.soc_end_percent >= trajectory.max_soc_percent:
+            break
+    return round(elapsed, 6)
 
 
 def plan(config: SystemConfig, inputs: PlanInputs) -> PlanResult:

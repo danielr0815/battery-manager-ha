@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -551,6 +551,8 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             "coordinated_support",
             "gate_calibration",
             "soc_expectation",
+            "soc_outlook",
+            "outlook_validation",
         }
     )
     _attr_native_unit_of_measurement = PERCENTAGE
@@ -565,7 +567,43 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
         data = self.coordinator.data or {}
         curve = data.get("soc_forecast") or []
         if len(curve) > 1:
-            return curve[1]["soc"]
+            # Partial hours, release splits and DST folds require elapsed time.
+            if not all("t" in point for point in curve):
+                return curve[1]["soc"]
+            previous = curve[0]
+            start = datetime.fromisoformat(previous["t"]).timestamp()
+            target = start + 3600
+            expectation = data.get("soc_expectation") or {}
+            if (
+                expectation.get("operating_forecast")
+                and expectation.get("end_at")
+                and expectation.get("end_soc") is not None
+            ):
+                # The qualified interval often ends inside the second slot.
+                # Preserve that turn just as the dashboard curve does.
+                endpoint = datetime.fromisoformat(expectation["end_at"]).timestamp()
+                for i, point in enumerate(curve[1:], 1):
+                    end = datetime.fromisoformat(point["t"]).timestamp()
+                    if endpoint <= end:
+                        if start < endpoint < end:
+                            curve = [
+                                *curve[:i],
+                                {
+                                    "t": expectation["end_at"],
+                                    "soc": expectation["end_soc"],
+                                },
+                                *curve[i:],
+                            ]
+                        break
+            for point in curve[1:]:
+                end = datetime.fromisoformat(point["t"]).timestamp()
+                if end >= target:
+                    fraction = (target - start) / (end - start)
+                    return round(
+                        previous["soc"] + fraction * (point["soc"] - previous["soc"]), 1
+                    )
+                previous, start = point, end
+            return curve[-1]["soc"]
         if curve:
             return curve[0]["soc"]
         return None
@@ -617,6 +655,8 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
         return {
             "forecast": data.get("soc_forecast") or [],
             "soc_expectation": data.get("soc_expectation"),
+            "soc_outlook": data.get("soc_outlook"),
+            "outlook_validation": data.get("outlook_validation"),
             "load_grid_guard": data.get("load_grid_guard"),
             "switching_schedule": data.get("switching_schedule") or [],
             "soc_threshold_percent": data.get("soc_threshold_percent"),

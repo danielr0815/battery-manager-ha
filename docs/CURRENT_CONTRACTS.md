@@ -2,6 +2,14 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## Netzversorgung und SOC ab 0.76.0
+
+Die [bedingte SOC-Schätzung](F-SOC-OUTLOOK.md) ergänzt die bestehende
+Betriebsprognose. Für den zeitlich begrenzten Nachweis bleibt die
+bisherige Qualifikation verbindlich. Die zusätzliche Spur gibt keine
+Entladung frei. Schaltfreigaben benötigen aktuelle, bestätigte Zustände.
+Testverweise werden mit `python scripts/update_test_references.py` aktualisiert.
+
 ## AC-Messgrenzen und Sensorversorgung ab 0.70.1 und 0.71.0
 
 | Anforderung | Verbindliches Verhalten | Regressionstest |
@@ -224,7 +232,7 @@ Einzelheiten und Messgrenzen stehen in der
 ## Installation und Migration
 
 Home Assistant **2026.8.0** oder neuer ist erforderlich. Manifest und
-Projektmetadaten tragen gemeinsam **0.62.0**. Entity-IDs, Subentries, Services,
+Projektmetadaten tragen dieselbe Releaseversion. Entity-IDs, Subentries, Services,
 Konfiguration und die bestehende Karten-URL bleiben erhalten. Python benötigt
 weiterhin keine zusätzlichen Laufzeitpakete. Node-Werkzeuge sind reine
 Entwicklungsabhängigkeiten; ausgeliefert wird eine eingecheckte Bundle-Datei.

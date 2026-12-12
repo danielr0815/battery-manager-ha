@@ -283,6 +283,7 @@ from .core.model import (
     ReserveParams,
     SocCoordinateSnapshot,
 )
+from .core.optimize import elapsed_to_max
 from .core.policy import DC_SOURCE_START_MARGIN_PERCENT
 from .core.series import fixed_local_time
 from .core.simulation_steps import switching_schedule
@@ -519,11 +520,16 @@ class _RuntimeStore(Store):
         return None
 
 
-def _series_source(series: tuple[float | None, ...] | None, index: int) -> str:
-    """Per-slot consumption source: L = learned series, S = static profile."""
-    if series is not None and index < len(series) and series[index] is not None:
-        return "L"
-    return "S"
+def _profile_sources(predictions: Sequence[Mapping[str, Any]]) -> dict[datetime, str]:
+    """The original local hour and offset survive splits and the autumn fold."""
+    return {
+        datetime.fromisoformat(item["start"]).replace(
+            minute=0, second=0, microsecond=0
+        ): "/".join(
+            "L" if item[path]["source"] == "learned" else "S" for path in ("ac", "dc")
+        )
+        for item in predictions
+    }
 
 
 def _power_cap(voltage_v: Any, current_a: Any) -> float | None:
@@ -1066,6 +1072,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.operation_recorder = OperationRecorder(self)
         self._plan_metadata: dict[str, str] = {}
         self._inverter_control: dict[str, Any] = {}
+        self._inverter_release_pending = False
+        self._inverter_revoke_witnesses: dict[str, tuple[State, datetime]] | None = None
         self._last_planner_recording: (
             tuple[SystemConfig, PlanInputs, PlanResult] | None
         ) = None
@@ -2501,7 +2509,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         raw = state.attributes.get(attr)
         if not isinstance(raw, dict):
             return []
-        entries: list[tuple[datetime, float]] = []
+        # Fixed offsets distinguish the two autumn hours. Different ISO
+        # spellings of a single instant must never create energy.
+        entries: dict[datetime, float | None] = {}
         for key, value in raw.items():
             try:
                 ts = dt_util.parse_datetime(str(key), raise_on_error=True)
@@ -2525,8 +2535,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if wh < 0.0:  # a negative forecast bucket is physically meaningless
                 wh = 0.0
                 problems["negative_value_clamped"] += 1
-            entries.append((ts, wh))
-        return entries
+            if ts in entries:
+                if entries[ts] != wh:
+                    entries[ts] = None
+                    problems["conflicting_timestamp"] += 1
+                else:
+                    problems["duplicate_timestamp"] += 1
+            else:
+                entries[ts] = wh
+        return [(ts, value) for ts, value in entries.items() if value is not None]
 
     def _pv_publication_curves(
         self, state: State, target: date, problems: Counter[str]
@@ -5356,7 +5373,16 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if config.support.adaptive_voltage_gate:
             supply, _ = read_supply_evidence(self, inputs, now)
-            inputs = replace(inputs, psu48_supply=supply)
+            self.voltage_gate.outlook.scores.mark(now.timestamp())
+            inputs = replace(
+                inputs,
+                psu48_supply=supply,
+                supply_estimate=self.voltage_gate.outlook.capture(
+                    inputs, config.support, now
+                )
+                if supply is None or supply.kind != "direct"
+                else None,
+            )
         # Snapshot SOC, weather and supply evidence without yielding between
         # the reads. A recovery notification may yield to newer HA reports.
         await self._note_data_recovered()
@@ -5854,6 +5880,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self, inputs, result, dt_util.now()
             )
         operating = trajectory is not result.trajectory
+        outlook = (
+            self.voltage_gate.outlook.publish(
+                inputs, result, config.support, dt_util.now(), operating
+            )
+            if config.support.adaptive_voltage_gate
+            else None
+        )
         if operating:
             soc_forecast[0]["safety_soc"] = round(soc, 1)
         # F-FEEDIN: the per-slot planned feed-in power rides on each forecast
@@ -5887,6 +5920,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 point["feedin"] = round(feedin_schedule[i], 1)
             soc_forecast.append(point)
 
+        sources = _profile_sources(forecast_predictions)
+
+        def source_at(start: datetime) -> str:
+            return sources.get(
+                fixed_local_time(start).replace(minute=0, second=0, microsecond=0),
+                "S/S",
+            )
+
         hourly_details = [
             {
                 "hour": slot.index,
@@ -5914,10 +5955,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "unserved_dc_wh": flow.unserved_dc_wh,
                 "gate_open": flow.gate_open,
                 "support_mode": flow.support_mode,
-                "profile_sources": (
-                    f"{_series_source(ac_series, slot.index)}"
-                    f"/{_series_source(dc_series, slot.index)}"
-                ),
+                "profile_sources": source_at(slot.start),
             }
             for slot, flow in zip(inputs.slots, trajectory.flows, strict=True)
         ]
@@ -5945,11 +5983,32 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     **project_consumption(slot, flow, config.support, profile_diag),
                     "dc24_w": round(rail_w, 1),
                     "dc48_w": round(dc_w - rail_w, 1),
-                    "src": f"{_series_source(ac_series, slot.index)}"
-                    f"/{_series_source(dc_series, slot.index)}",
+                    "src": source_at(slot.start),
                 }
             )
 
+        if (
+            outlook is not None
+            and outlook["status"] == "estimated"
+            and result.estimated_trajectory is not None
+        ):
+            # Each scenario replaces PSU AC input exactly once. Keep all
+            # published plan totals on their original trajectory.
+            scenario_points = [
+                project_consumption(slot, flow, config.support, profile_diag)
+                for slot, flow in zip(
+                    inputs.slots, result.estimated_trajectory.flows, strict=True
+                )
+            ]
+            for name in ("grid_import", "grid_export"):
+                outlook[name + "_kwh"] = round(
+                    sum(
+                        p[name + "_w"] * slot.duration
+                        for slot, p in zip(inputs.slots, scenario_points, strict=True)
+                    )
+                    / 1000,
+                    3,
+                )
         grid_forecast = projected_grid(trajectory, consumption_forecast)
         for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
             details["grid_import_wh"] = flow.grid_import_wh
@@ -5970,9 +6029,18 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             result, inputs, floor_guard, config, appliance_signature
         )
 
+        scores = self.voltage_gate.outlook.scores
+        if outlook is not None and outlook["status"] == "estimated":
+            scores.record(
+                soc_forecast,
+                outlook,
+                dt_util.utcnow().timestamp(),
+                config.battery.capacity_wh,
+            )
         return {
             "valid": True,
             "last_update": now,
+            "outlook_validation": scores.report(),
             "plan_metadata": dict(self._plan_metadata),
             "inverter_control": self.inverter_control_snapshot(),
             # Publications can arrive during CPU work. Their age is measured
@@ -5986,15 +6054,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "floor_guard_active": floor_guard,
             "min_soc_forecast_percent": trajectory.min_soc_percent,
             "max_soc_forecast_percent": trajectory.max_soc_percent,
-            "hours_to_max_soc": (
-                max(
-                    range(len(trajectory.flows)),
-                    key=lambda i: trajectory.flows[i].soc_end_percent,
-                )
-                + 1
-                if operating
-                else result.hours_to_max_soc
-            ),
+            "hours_to_max_soc": elapsed_to_max(inputs, trajectory)
+            if operating
+            else result.hours_to_max_soc,
             "grid_import_kwh": round(grid_forecast.total_import_wh / 1000, 3),
             "grid_export_kwh": round(grid_forecast.total_export_wh / 1000, 3),
             "lost_surplus_kwh": round(grid_forecast.total_export_wh / 1000, 3),
@@ -6059,6 +6121,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ],
             "soc_forecast": soc_forecast,
             "soc_expectation": soc_expectation,
+            "soc_outlook": outlook,
             "switching_schedule": [
                 {
                     "start": interval.start.isoformat(),
@@ -7973,6 +8036,32 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return False
         return None
 
+    def _soc_permits_ac_release(self) -> bool:
+        # A cached planning SOC cannot authorize a physical discharge. Use
+        # the same live reading and age bound as protective source removal.
+        entity = self.raw_config.get(CONF_SOC_ENTITY)
+        state = self.hass.states.get(entity) if entity else None
+        soc = self.voltage_gate._soc(dt_util.utcnow())
+        return bool(
+            state is not None
+            and state.attributes.get("unit_of_measurement") in (None, "", "%")
+            and not state.attributes.get("assumed_state")
+            and not state.attributes.get("restored")
+            and soc is not None
+            and soc > float(self.raw_config["inverter_min_soc_percent"])
+        )
+
+    def _ac_release_block_reason(self) -> str | None:
+        if not self._soc_permits_ac_release():
+            return "soc_protection"
+        if self.automatic_support_active_or_unknown() or (
+            not self.support_handed_over("dc24")
+            and (dcdc := self.raw_config.get(CONF_DCDC_SWITCH))
+            and self._entity_tristate(dcdc) is not True
+        ):
+            return "source_unconfirmed"
+        return None
+
     def _effective_inverter_limit_w(self) -> int | float:
         if self._reserve_inverter_limit_w is None:
             return float(self.raw_config["inverter_max_power_w"])
@@ -7989,8 +8078,23 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _inverter_limit_confirmed(self, blocked: bool) -> bool:
         """The watt limit is the actuator; Victron's switch is read-only proof."""
-        entity = self.raw_config[CONF_INVERTER_LIMIT_ENTITY]
         target = 0.0 if blocked else float(self._effective_inverter_limit_w())
+        return self._inverter_target_confirmed(target)
+
+    def _inverter_target_confirmed(self, target: float) -> bool:
+        entity = self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+        if not entity:
+            return False
+        if not target:
+            if self._inverter_release_pending:
+                return False
+            for actor, (before, reported) in (
+                self._inverter_revoke_witnesses or {}
+            ).items():
+                # HA may mutate last_reported in place for an identical value.
+                current = self.hass.states.get(actor)
+                if current is before and current.last_reported <= reported:
+                    return False
         feedback = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
         return _inverter_report_confirms(self.hass.states.get(entity), target) and (
             not feedback
@@ -7998,8 +8102,29 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _confirm_inverter_limit(self, blocked: bool, diag: dict) -> bool:
-        entity = self.raw_config[CONF_INVERTER_LIMIT_ENTITY]
         target = 0.0 if blocked else float(self._effective_inverter_limit_w())
+        if not target:
+            return await self._write_inverter_limit(0.0, diag)
+        if self._inverter_revoke_witnesses is not None:
+            if not self._inverter_limit_confirmed(True):
+                await self._write_inverter_limit(0.0, diag)
+                return False
+            self._inverter_revoke_witnesses = None
+        # Live and planned starts share this boundary. A service can yield
+        # while the battery falls through the floor or an external PSU starts.
+        reason = self._ac_release_block_reason()
+        if reason is None:
+            confirmed = await self._write_inverter_limit(target, diag)
+            reason = self._ac_release_block_reason()
+            if reason is None:
+                return confirmed
+        self._inverter_recommendation = False
+        if await self._write_inverter_limit(0.0, diag):
+            diag["reason"] = reason
+        return False
+
+    async def _write_inverter_limit(self, target: float, diag: dict) -> bool:
+        entity = self.raw_config[CONF_INVERTER_LIMIT_ENTITY]
         diag["discharge_limit_target_w"] = target
         if self._inverter_control.get("requested_limit_w") != target:
             self._inverter_control = {
@@ -8011,19 +8136,36 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Do not hammer an already accepted number while waiting for the
         # separate Victron feedback. Its state event resumes confirmation.
         value = self._read_float(entity)
-        if (
-            value is None or abs(value - target) >= 0.1
-        ) and not await self._set_number_value(
-            entity, target, actor_owner=SUPPLY_OWNER
-        ):
-            diag["reason"] = "inverter_limit_command_failed"
-            self._inverter_control["confirmed"] = False
-            return False
-        if not self._inverter_limit_confirmed(blocked):
+        revoke = not target and self._inverter_release_pending
+        if revoke or value is None or abs(value - target) >= 0.1:
+            if target:
+                self._inverter_release_pending = True
+            elif revoke or self._inverter_revoke_witnesses is not None:
+                # An accepted enable may still arrive after the service
+                # returns. Countermand it even if HA still shows the old 0 W.
+                self._inverter_revoke_witnesses = {
+                    actor: (state, state.last_reported)
+                    for actor in (
+                        entity,
+                        self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH),
+                    )
+                    if actor and (state := self.hass.states.get(actor)) is not None
+                }
+            if not await self._set_number_value(
+                entity, target, actor_owner=SUPPLY_OWNER
+            ):
+                diag["reason"] = "inverter_limit_command_failed"
+                self._inverter_control["confirmed"] = False
+                return False
+            if not target:
+                self._inverter_release_pending = False
+        if not self._inverter_limit_confirmed(target == 0):
             diag["reason"] = "inverter_limit_unconfirmed"
             self._inverter_control["confirmed"] = False
             return False
         self._inverter_control["confirmed"] = True
+        self._inverter_release_pending = False
+        self._inverter_revoke_witnesses = None
         return True
 
     def inverter_control_snapshot(self) -> dict[str, Any]:
@@ -8037,16 +8179,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "observed_at": state.last_reported.isoformat() if state else None,
         }
         target = snapshot.get("requested_limit_w")
-        feedback = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
         snapshot["confirmed"] = bool(
-            target is not None
-            and _inverter_report_confirms(state, target)
-            and (
-                not feedback
-                or _inverter_report_confirms(
-                    self.hass.states.get(feedback), target == 0
-                )
-            )
+            target is not None and self._inverter_target_confirmed(target)
         )
         return snapshot
 
@@ -8466,6 +8600,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return report[0] if report else None
         state = self.hass.states.get(entity_id)
         if state is None or state.state not in ("on", "off"):
+            return None
+        if (
+            entity_id == getattr(self, "raw_config", {}).get(CONF_SUPPORT_DC48_SWITCH)
+            and self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+            and (
+                state.attributes.get("assumed_state")
+                or state.attributes.get("restored")
+            )
+        ):
             return None
         return state.state == "on"
 

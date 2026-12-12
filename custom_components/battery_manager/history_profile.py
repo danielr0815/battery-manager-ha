@@ -115,6 +115,7 @@ from .core import (
     profile_value,
 )
 from .core.load_profile import Bins, local_hour_durations
+from .support_meter import compatible_meter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ _AGGREGATION_POLICY = "measured_p50_v1"
 # Retry recent gaps while recorder switch history is still likely present.
 # Accepted measurements remain immutable across retries.
 _GAP_RETRY_DAYS = 7
-_SUPPORT_VERSION = 1
+_SUPPORT_VERSION = 2
 _INPUT_KEYS = {
     "24": CONF_SUPPORT_DC24_POWER_ENTITY,
     "48": CONF_SUPPORT_DC48_POWER_ENTITY,
@@ -210,6 +211,7 @@ def _default_data() -> dict[str, Any]:
         "samples": {"ac": None, "dc": None},
         # Daily watchdog entries (D-C9): [{day, bias_w, mae_w, hours}]
         "validation": {"ac": [], "dc": []},
+        "reconstruction": {"ac": [], "dc": []},
         "forecast_hours": {},
         # Planning-side day types for the horizon (workday.check_date cache)
         "future_daytypes": {},
@@ -370,7 +372,10 @@ def _valid_learned_data(data: Any) -> bool:
             or not isinstance(entry.get("vacation", False), bool)
         ):
             return False
-    for rows in data.get("validation", {}).values():
+    for rows in (
+        *data.get("validation", {}).values(),
+        *data.get("reconstruction", {}).values(),
+    ):
         if not isinstance(rows, list):
             return False
         for row in rows:
@@ -548,6 +553,19 @@ class ProfileLearner:
             merged = _default_data()
             merged.update(stored)
             self.data = merged
+            # Legacy watchdog rows without a publication marker compared
+            # actuals with a reconstruction from the bins available on retry.
+            for path, rows in merged["validation"].items():
+                for row in list(rows):
+                    if row.get("forecast_basis") != "published_before_hour":
+                        self._store_validation(
+                            path, {**row, "forecast_basis": "reconstructed"}
+                        )
+                        rows.remove(row)
+            if merged["support_version"] != _SUPPORT_VERSION:
+                # Earlier versions accepted voltages and multi-hour changes.
+                # Only this bounded cache is relearned, using the original epochs.
+                merged["support_hours"] = {}
             self._migrate_hour_durations(stored.get("hour_duration_version") == 1)
         elif stored:
             # Was silently dropped before; surface it — an unexpected inner
@@ -758,10 +776,11 @@ class ProfileLearner:
             for path, bins in self.data["profiles"].items()
         }
         # Latest watchdog entry per path (full history in the export).
-        diag["validation"] = {
-            path: (entries[-1] if entries else None)
-            for path, entries in (self.data.get("validation") or {}).items()
-        }
+        for key in ("validation", "reconstruction"):
+            diag[key] = {
+                path: (entries[-1] if entries else None)
+                for path, entries in self.data[key].items()
+            }
         diag["measurement_freshness"] = self._measurement_freshness()
         diag["psu_learning"], diag["dc_estimate"] = self._support_diagnostics()
         return diag
@@ -775,6 +794,7 @@ class ProfileLearner:
             "samples": self.data.get("samples"),
             "diagnostics": self.data.get("diagnostics"),
             "validation": self.data.get("validation"),
+            "reconstruction": self.data["reconstruction"],
             "day_log": self.data.get("day_log"),
             "ac_valid_since": self.data.get("ac_valid_since"),
             "daily_durations": self.data.get("daily_durations"),
@@ -869,6 +889,10 @@ class ProfileLearner:
             dt_util.as_local(published_at).date()
             - timedelta(days=_FORECAST_HISTORY_DAYS)
         ).isoformat()
+        if profile_computed_at is not None and dt_util.as_utc(
+            _stored_datetime(profile_computed_at)
+        ) > dt_util.as_utc(published_at):
+            return
         forecasts = self.data["forecast_hours"]
         changed = False
         for prediction in predictions:
@@ -918,6 +942,13 @@ class ProfileLearner:
             if value is not None
             and durations[hour] > 0
             and str(hour) in forecasts
+            and _stored_datetime(forecasts[str(hour)]["published_at"])
+            < _stored_datetime(forecasts[str(hour)]["hour_start"])
+            and (
+                (computed := forecasts[str(hour)].get("profile_computed_at")) is None
+                or _stored_datetime(computed)
+                <= _stored_datetime(forecasts[str(hour)]["published_at"])
+            )
             and dt_util.as_utc(_stored_datetime(forecasts[str(hour)]["hour_start"]))
             == dt_util.as_utc(self._hour_start(day, hour))
         ]
@@ -958,7 +989,12 @@ class ProfileLearner:
         }
 
     def _store_validation(self, path: str, entry: dict[str, Any]) -> None:
-        history_list = self.data["validation"].setdefault(path, [])
+        key = (
+            "validation"
+            if entry["forecast_basis"] == "published_before_hour"
+            else "reconstruction"
+        )
+        history_list = self.data[key].setdefault(path, [])
         history_list[:] = [row for row in history_list if row["day"] != entry["day"]]
         history_list.append(entry)
         history_list.sort(key=lambda row: row["day"])
@@ -1027,17 +1063,24 @@ class ProfileLearner:
         except Exception:  # noqa: BLE001 - learning must never break setup
             _LOGGER.exception("Consumption-profile learning run failed")
 
-    async def _run_learning(self) -> None:
-        # All profile fields, source bindings and timestamps commit together.
-        # A failed/cancelled Recorder request cannot publish a new binding for
-        # old bins. A shallow worker shares HA services, never mutable data.
+    def _working_copy(self) -> ProfileLearner:
+        # Share HA services but keep incomplete profiles out of readers and
+        # delayed saves, even during a manual repair.
         worker = copy(self)
         worker.data = deepcopy(self.data)
         worker._repairing = True
+        return worker
+
+    def _merge_runtime_state(self, worker: ProfileLearner) -> None:
+        # These fields belong to the switch and planner. Both can change
+        # while a Recorder query or the final storage write is pending.
+        for key in ("forecast_hours", "vacation_mode_active"):
+            worker.data[key] = self.data[key]
+
+    async def _run_learning(self) -> None:
+        worker = self._working_copy()
         await worker._run_learning_working_copy()
-        # Planning can publish while Recorder awaits. Those future forecasts
-        # belong to the runtime owner and must survive the atomic profile swap.
-        worker.data["forecast_hours"] = self.data["forecast_hours"]
+        self._merge_runtime_state(worker)
         self.data = worker.data
         self._save()
 
@@ -1191,8 +1234,8 @@ class ProfileLearner:
             day: entry.get("daytype", DAY_TYPE_WEEKDAY)
             for day, entry in self.data["day_log"].items()
         }
-        # Watchdog (D-C9) BEFORE the update: yesterday's actuals against the
-        # profile that actually forecast them (the previous night's bins).
+        # Repairs can fill old gaps. Compare against frozen predictions only.
+        # Yesterday's optional reconstruction still uses the previous bins.
         for day in sorted(self.data["forecast_hours"]):
             if day >= (today - timedelta(days=1)).isoformat():
                 continue
@@ -1402,8 +1445,8 @@ class ProfileLearner:
     ) -> None:
         """Daily watchdog (D-C9): P50 forecast vs. cleaned actuals.
 
-        Runs BEFORE the profile update, so yesterday is judged by the bins
-        that actually forecast it. A one-sided bias over
+        Only archived forecasts qualify for the watchdog. A retrospective
+        comparison is reported separately. A one-sided bias over
         LEARNING_BIAS_ALERT_DAYS days beyond LEARNING_BIAS_ALERT_SHARE of
         the mean load raises a repair issue instead of learning on silently
         (measuring-point / cleaning errors surface here).
@@ -1473,8 +1516,7 @@ class ProfileLearner:
                 if forecast is None:
                     # Use the exact same static fallback as the coordinator,
                     # including absence suppression and windows crossing
-                    # midnight.  The watchdog must validate what was planned,
-                    # not a merely similar reconstruction.
+                    # midnight. This reconstruction is never a forecast.
                     forecast = (
                         static_profile.base_w
                         if dt_key == DAY_TYPE_ABSENCE
@@ -1489,25 +1531,17 @@ class ProfileLearner:
             hours = sum(duration for _, _, duration in pairs)
             bias = sum(p * duration - a for p, a, duration in pairs) / hours
             mae = sum(abs(p * duration - a) for p, a, duration in pairs) / hours
-            history_list = self.data["validation"].setdefault(path, [])
-            if not any(entry["day"] == yesterday for entry in history_list):
-                history_list.append(
-                    {
-                        "day": yesterday,
-                        "bias_w": round(bias, 1),
-                        "mae_w": round(mae, 1),
-                        "hours": hours,
-                        "learned_hours": learned_hours,
-                        "static_fallback_hours": static_fallback_hours,
-                    }
-                )
-                del history_list[:-VALIDATION_HISTORY_DAYS]
-            alert = alert or self._bias_alert(
+            self._store_validation(
                 path,
-                [
-                    value / duration if value is not None and duration > 0 else None
-                    for value, duration in zip(series, durations, strict=True)
-                ],
+                {
+                    "day": yesterday,
+                    "bias_w": round(bias, 1),
+                    "mae_w": round(mae, 1),
+                    "hours": hours,
+                    "learned_hours": learned_hours,
+                    "static_fallback_hours": static_fallback_hours,
+                    "forecast_basis": "reconstructed",
+                },
             )
         issue_id = f"learning_bias_{self.entry.entry_id}"
         if alert:
@@ -1703,58 +1737,69 @@ class ProfileLearner:
                 or "recorder" not in self.hass.config.components
             ):
                 raise ValueError("AC measurement and Recorder must be available")
-            previous = deepcopy(self.data)
+            worker = self._working_copy()
+            await worker._repair_working_copy(since, cfg, now, self.data)
+            self._merge_runtime_state(worker)
+            snapshot = deepcopy(worker.data)
+            # Store has one pending slot. Avoid scheduling the old AC
+            # profile over the immediate write while it is in flight.
             self._repairing = True
             try:
-                self._capture_configuration(cfg)
-                start = self._hour_start(since.isoformat(), 0)
-                epoch = deepcopy(self.data["configuration_epochs"][-1])
-                epoch["start"] = start.isoformat()
-                self.data["configuration_epochs"] = [
-                    e
-                    for e in self.data["configuration_epochs"]
-                    if _stored_datetime(e["start"]) < start
-                ] + [epoch]
-                for day, values in self.data["daily_hours"].items():
-                    if day >= since.isoformat():
-                        values["ac"] = None
-                if self.data.get("ac_valid_since"):
-                    self.data["ac_valid_since"] = min(
-                        start, _stored_datetime(self.data["ac_valid_since"])
-                    ).isoformat()
-                # A correction must not be damped by the known-bad old bins.
-                self.data["profiles"]["ac"] = None
-                await self._run_learning()
-                repaired = [
-                    value
-                    for day, values in self.data["daily_hours"].items()
-                    if day >= since.isoformat()
-                    for value in (values.get("ac") or [])
-                    if value is not None
-                ]
-                if not repaired:
-                    raise ValueError("No usable AC history in the selected period")
-                # The action repairs AC only; do not change DC attribution or
-                # historical DC profiles as a side effect of a manual rebuild.
-                for day, values in previous["daily_hours"].items():
-                    if day in self.data["daily_hours"]:
-                        self.data["daily_hours"][day]["dc"] = values.get("dc")
-                self.data["profiles"]["dc"] = previous["profiles"]["dc"]
-                self.data["samples"]["dc"] = previous["samples"]["dc"]
-                self.data["validation"] = previous["validation"]
-                for key in ("support_hours", "support_version"):
-                    self.data[key] = previous[key]
-                # Keep the ordinary timeline. The explicit exception applies
-                # only to this AC repair, not to future missing DC history.
-                self.data["configuration_epochs"] = previous[
-                    "configuration_epochs"
-                ] or [{**epoch, "start": now.isoformat()}]
-                await self._store.async_save(self.data)
-            except BaseException:
-                self.data = previous
-                raise
+                await self._store.async_save(snapshot)
+                self._merge_runtime_state(worker)
+                self.data = worker.data
             finally:
                 self._repairing = False
+                if self.data != snapshot:
+                    self._save()
+
+    async def _repair_working_copy(
+        self, since: date, cfg: dict[str, Any], now: datetime, previous: dict[str, Any]
+    ) -> None:
+        self._capture_configuration(cfg)
+        start = self._hour_start(since.isoformat(), 0)
+        epoch = deepcopy(self.data["configuration_epochs"][-1])
+        epoch["start"] = start.isoformat()
+        self.data["configuration_epochs"] = [
+            e
+            for e in self.data["configuration_epochs"]
+            if _stored_datetime(e["start"]) < start
+        ] + [epoch]
+        for day, values in self.data["daily_hours"].items():
+            if day >= since.isoformat():
+                values["ac"] = None
+        if self.data.get("ac_valid_since"):
+            self.data["ac_valid_since"] = min(
+                start, _stored_datetime(self.data["ac_valid_since"])
+            ).isoformat()
+        # A correction must not be damped by the known-bad old bins.
+        self.data["profiles"]["ac"] = None
+        await self._run_learning_working_copy()
+        repaired = [
+            value
+            for day, values in self.data["daily_hours"].items()
+            if day >= since.isoformat()
+            for value in (values.get("ac") or [])
+            if value is not None
+        ]
+        if not repaired:
+            raise ValueError("No usable AC history in the selected period")
+        # The action repairs AC only; do not change DC attribution or
+        # historical DC profiles as a side effect of a manual rebuild.
+        for day, values in previous["daily_hours"].items():
+            if day in self.data["daily_hours"]:
+                self.data["daily_hours"][day]["dc"] = values.get("dc")
+        self.data["profiles"]["dc"] = previous["profiles"]["dc"]
+        self.data["samples"]["dc"] = previous["samples"]["dc"]
+        self.data["validation"] = previous["validation"]
+        self.data["reconstruction"] = previous["reconstruction"]
+        for key in ("support_hours", "support_version"):
+            self.data[key] = previous[key]
+        # Keep the ordinary timeline. The explicit exception applies
+        # only to this AC repair, not to future missing DC history.
+        self.data["configuration_epochs"] = previous["configuration_epochs"] or [
+            {**epoch, "start": now.isoformat()}
+        ]
 
     @staticmethod
     def _hour_start(day: str, hour: int) -> datetime:
@@ -1861,28 +1906,59 @@ class ProfileLearner:
                     available,
                     "hour",
                     {"energy": "kWh", "power": "W"},
-                    {"mean", "min", "max", "change"},
+                    {"mean", "min", "max", "change", "sum", "state", "last_reset"},
                 )
             )
+        # A lone reading before the window must not suppress a load's
+        # switch fallback or an appliance's state history. Only PSU counters
+        # need a preceding physical hour to establish their first delta.
+        counters = {cfg[k] for k in _ENERGY_KEYS.values() if cfg.get(k) in stats}
+        prior: dict[str, list[dict[str, Any]]] = {}
+        if counters:
+            prior = await self._recorder_job(
+                lambda: statistics_during_period(
+                    self.hass,
+                    dt_util.as_utc(start_local) - timedelta(hours=1),
+                    dt_util.as_utc(start_local),
+                    counters,
+                    "hour",
+                    {"energy": "kWh"},
+                    {"sum", "state", "last_reset"},
+                )
+            )
+        # Keep household balance semantics independent of PSU assignments.
         hour_maps = {
-            entity_id: _rows_to_hour_map(rows, meta_by_id.get(entity_id))
+            entity_id: _rows_to_hour_map(
+                rows, meta_by_id.get(entity_id), household=True
+            )
             for entity_id, rows in stats.items()
         }
-        # A wrong counter assignment may still have statistics (e.g. m³).
-        # Discard only the PSU view so independent house readings survive.
         psu_maps = hour_maps.copy()
-        for entity in conflicting_meters(cfg):
-            psu_maps.pop(entity, None)
-        for key in _ENERGY_KEYS.values():
-            counter_id = cfg.get(key)
-            if counter_id:
-                meta = meta_by_id.get(counter_id)
-                if (
-                    not meta
-                    or not meta.get("has_sum")
-                    or meta.get("statistics_unit_of_measurement") not in ("Wh", "kWh")
-                ):
-                    psu_maps.pop(counter_id, None)
+        conflicts = conflicting_meters(cfg)
+        # Recorder returns the requested W/kWh, regardless of the native
+        # unit in metadata. Reject a wrong quantity before using any row.
+        for key in SUPPORT_POWER_ENTITY_KEYS:
+            if not (entity := cfg.get(key)):
+                continue
+            meta = meta_by_id.get(entity)
+            energy = key in _ENERGY_KEYS.values()
+            if (
+                entity in conflicts
+                or not meta
+                or bool(meta.get("has_sum")) != energy
+                or not compatible_meter(meta, energy=energy)
+            ):
+                psu_maps.pop(entity, None)
+            elif not energy:
+                psu_maps[entity] = _rows_to_hour_map(stats.get(entity, []), meta)
+        for rail, key in _ENERGY_KEYS.items():
+            if (entity := cfg.get(key)) in psu_maps:
+                power = cfg.get(_INPUT_KEYS[rail])
+                psu_maps[entity] = _rows_to_hour_map(
+                    [*prior.get(entity, []), *stats[entity]],
+                    meta_by_id[entity],
+                    fallback=stats.get(power, []) if power in psu_maps else [],
+                )
         # Hourly min/max of the battery voltage (gauge): a DST-folded local hour
         # takes the min-of-mins and max-of-maxes. Used to gate 48 V PSU energy
         # attribution (Rev. 4, §9).
@@ -2983,42 +3059,73 @@ def _running_predicate(threshold_w: float) -> Callable[[str], bool | None]:
     return _running
 
 
-def _rows_to_hour_map(
-    rows: list[dict[str, Any]], meta: dict[str, Any] | None
-) -> HourMap:
-    """Map LTS rows to Wh per local (date, hour).
+def _finite_reading(value: Any) -> float | None:
+    try:
+        reading = float(value)
+    except TypeError, ValueError, OverflowError:
+        return None
+    return reading if math.isfinite(reading) else None
 
-    Energy counters (has_sum) use the hourly `change` (kWh -> Wh); power
-    sensors use the hourly `mean` (W over one hour = Wh numerically).
-    Both folds contribute energy and real observation duration. Bins later
-    divide Wh by that duration to forecast W for each real planner interval.
-    """
-    use_change = bool(meta and meta.get("has_sum"))
-    sums = HourMap()
-    seen: set[float] = set()
+
+def _physical_rows(rows: list[dict[str, Any]]) -> dict[float, dict[str, Any]]:
+    indexed: dict[float, dict[str, Any]] = {}
     for row in rows:
-        raw = row.get("change") if use_change else row.get("mean")
-        if raw is None:
-            continue
-        try:
-            wh = float(raw) * 1000.0 if use_change else float(raw)
-        except TypeError, ValueError:
-            continue
-        if not math.isfinite(wh):
-            continue
         start = row.get("start")
-        if not isinstance(start, (datetime, int, float)):
+        stamp = start.timestamp() if isinstance(start, datetime) else start
+        if isinstance(stamp, (int, float)) and math.isfinite(stamp):
+            indexed.setdefault(stamp, row)
+    return indexed
+
+
+def _counter_wh(row: dict[str, Any], prior: dict[str, Any] | None) -> float | None:
+    # HA's change spans any gap back to the last available sum and uses
+    # zero before the first one. Neither is a measured single-hour delta.
+    if prior is None or row.get("last_reset") != prior.get("last_reset"):
+        return None
+    before, after = _finite_reading(prior.get("sum")), _finite_reading(row.get("sum"))
+    if before is None or after is None or after < before:
+        return None
+    # A reset of a total_increasing meter may be hidden by HA's adjusted sum.
+    old, new = _finite_reading(prior.get("state")), _finite_reading(row.get("state"))
+    if old is not None and new is not None and new < old:
+        return None
+    return (after - before) * 1000
+
+
+def _rows_to_hour_map(
+    rows: list[dict[str, Any]],
+    meta: dict[str, Any] | None,
+    *,
+    household: bool = False,
+    fallback: list[dict[str, Any]] | None = None,
+) -> HourMap:
+    """Choose one W/kWh sample per physical hour, then fold local Wh."""
+    counter = bool(meta and meta.get("has_sum"))
+    sums = HourMap()
+    if (
+        not household
+        and meta
+        and "statistics_unit_of_measurement" in meta
+        and not compatible_meter(meta, energy=counter)
+    ):
+        return sums
+    by_time = _physical_rows(rows)
+    power = _physical_rows(fallback or [])
+    for stamp in by_time.keys() | power.keys():
+        row = by_time.get(stamp, {})
+        if counter and not household:
+            wh = _counter_wh(row, by_time.get(stamp - 3600))
+            if wh is None:
+                wh = _finite_reading(power.get(stamp, {}).get("mean"))
+        elif counter:
+            change = _finite_reading(row.get("change"))
+            wh = change * 1000 if change is not None else None
+        else:
+            wh = _finite_reading(row.get("mean"))
+        if wh is None or not math.isfinite(wh) or (not household and wh < 0):
             continue
-        local = dt_util.as_local(
-            dt_util.utc_from_timestamp(start)
-            if isinstance(start, (int, float))
-            else start
-        )
+        local = dt_util.as_local(dt_util.utc_from_timestamp(stamp))
         key = (local.date().isoformat(), local.hour)
-        stamp = local.timestamp()
-        if stamp in seen:
-            continue
-        seen.add(stamp)
         sums[key] = sums.get(key, 0.0) + wh
         sums.durations[key] = sums.durations.get(key, 0.0) + 1.0
     return sums

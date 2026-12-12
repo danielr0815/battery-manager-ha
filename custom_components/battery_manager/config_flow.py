@@ -14,7 +14,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
     SubentryFlowResult,
 )
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
@@ -176,6 +176,7 @@ from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
+from .support_meter import compatible_meter
 
 # Collapsible section groups for the options flow (visual grouping only;
 # their fields are nested under the section key in the submitted data and
@@ -256,7 +257,28 @@ def _energy_sensor():
 
 
 def _support_sensor(key: str):
-    return _energy_sensor() if key.endswith("_energy_entity") else _entity("sensor")
+    energy = key.endswith("_energy_entity")
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(
+            filter={
+                "domain": "sensor",
+                "unit_of_measurement": ["Wh", "kWh"] if energy else ["W", "kW"],
+            }
+        )
+    )
+
+
+def _validate_support_meters(hass: HomeAssistant, data: dict[str, Any]) -> str | None:
+    for key in SUPPORT_POWER_ENTITY_KEYS:
+        if not (entity := data.get(key)):
+            continue
+        # A temporarily absent sensor is checked again when it reports.
+        state = hass.states.get(entity)
+        if state is not None and not compatible_meter(
+            state.attributes, energy=key.endswith("_energy_entity")
+        ):
+            return "invalid_support_meter"
+    return None
 
 
 def _notify_services(hass) -> list[str]:
@@ -1046,6 +1068,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             data = _flatten_sections(user_input)
             error = (
                 _validate_support_entities({**self._data, **data})
+                or _validate_support_meters(self.hass, data)
                 or _validate_controller_voltages(data)
                 or _validate_support_hysteresis(data)
             )
@@ -1146,6 +1169,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 _validate_soc_bounds(data)
                 or _validate_pv_windows(data)
                 or _validate_support_entities(data)
+                or _validate_support_meters(self.hass, data)
                 or _validate_learning_sources(data)
                 or _validate_buffer_clamps(data)
                 or _validate_controller_voltages(data)

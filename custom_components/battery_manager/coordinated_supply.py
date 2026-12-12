@@ -468,9 +468,11 @@ async def execute_coordinated_support(
                     "dc24": desired["dc24"] or protect24,
                     "dc48": desired["dc48"] or protect48,
                 }
-                if soc is None or soc <= config.control.inverter_min_soc_percent:
-                    inverter = False
                 diag["desired"] = dict(desired)
+
+            if inverter and not self._soc_permits_ac_release():
+                inverter = False
+                diag["reason"] = "soc_protection"
 
             planned_desired = dict(desired)
             diag["requested"] = dict(planned_desired)
@@ -887,13 +889,11 @@ async def execute_coordinated_support(
                 saw_grid_return = not grid_unavailable()
                 # A full-power reserve permission also needs fresh protection
                 # evidence. The final actuator guard can revoke an old proposal.
-                soc = self._get_soc(dt_util.now())
                 blocked = (
                     not shed
                     or self._reserve_grid_available() is False
                     or not inverter
-                    or soc is None
-                    or soc <= config.control.inverter_min_soc_percent
+                    or not self._soc_permits_ac_release()
                 )
                 confirmed_limit = await self._confirm_inverter_limit(blocked, diag)
                 if not grid_unavailable():
@@ -1065,6 +1065,16 @@ async def execute_coordinated_support(
                     return
             if waiting_for_rail:
                 await restore_dcdc_without_shedding()
+                return
+            if (
+                psu48
+                and not desired["dc48"]
+                and self.hass.states.is_state(psu48, "off")
+                and self._entity_tristate(psu48) is None
+            ):
+                # An optimistic/restored OFF is neither confirmation nor a
+                # new switching edge. Do not start a minimum dwell on it.
+                diag["reason"] = "awaiting_confirmation"
                 return
 
             # Blocking/confirmation above may have consumed real time.
@@ -1248,34 +1258,25 @@ async def execute_coordinated_support(
             ):
                 if dcdc and not await confirmed(dcdc, True):
                     return
-                if config.reserve.enabled:
-                    # Device confirmations can themselves be delayed. Re-read
-                    # SOC at the last possible point before releasing AC.
-                    soc = self._get_soc(dt_util.now())
-                    if soc is None or soc <= config.control.inverter_min_soc_percent:
-                        await self._confirm_inverter_limit(True, diag)
-                        self._inverter_recommendation = False
-                        diag["reason"] = "soc_protection"
-                        return
+                if reason := self._ac_release_block_reason():
+                    self._inverter_recommendation = False
+                    if await self._confirm_inverter_limit(True, diag):
+                        diag["reason"] = reason
+                    return
                 if not may_remove():
                     await restore_required()
                     return
                 released = await self._confirm_inverter_limit(False, diag)
-                current_soc = (
-                    self._get_soc(dt_util.now()) if config.reserve.enabled else None
-                )
-                safe = may_remove() and (
-                    not config.reserve.enabled
-                    or (
-                        current_soc is not None
-                        and current_soc > config.control.inverter_min_soc_percent
-                    )
-                )
-                if not released or not safe:
+                # The shared limit guard already revoked a lost physical
+                # permission. Only a change of plan or protection can justify
+                # restoring sources here, bypassing normal switching dwell.
+                plan_valid = may_remove()
+                if not released or not plan_valid:
                     # A number-service confirmation can itself outlive the
                     # permission. Revoke physically before leaving this owner.
+                    self._inverter_recommendation = False
                     await self._confirm_inverter_limit(True, diag)
-                    if not safe:
+                    if not plan_valid:
                         await restore_required()
                     return
                 self._inverter_recommendation = bool(

@@ -2690,3 +2690,60 @@ async def test_load_requires_mapped_power_sensor_when_outage_blocks_load(hass):
     assert result["type"] == "create_entry"
     assert sub.data[CONF_LOAD_REQUIRE_POWER_FEEDBACK] is True
     assert sub.data[CONF_LOAD_POWER_ENTITY] == "sensor.meter"
+
+
+@pytest.mark.parametrize(
+    ("unit", "device_class", "valid", "watts"),
+    [
+        ("W", "power", True, 52),
+        ("kW", None, True, 52000),
+        ("W", "voltage", False, None),
+        ("V", "voltage", False, None),
+        ("Wh", "energy", False, None),
+    ],
+)
+async def test_support_meter_validation_matches_live_meter(
+    hass, unit, device_class, valid, watts
+):
+    from custom_components.battery_manager.config_flow import _validate_support_meters
+    from custom_components.battery_manager.psu_observation import _meter_power
+
+    entity = "sensor.rail"
+    hass.states.async_set(
+        entity, "52", {"unit_of_measurement": unit, "device_class": device_class}
+    )
+    for key in ("support_dc24_power_entity", "support_dc48_output_power_entity"):
+        error = _validate_support_meters(hass, {key: entity})
+        assert error == (None if valid else "invalid_support_meter")
+    value, error = _meter_power(hass.states.get(entity), None)
+    if valid:
+        assert (value, error) == (watts, None)
+    else:
+        assert error == "incompatible"
+
+
+@pytest.mark.parametrize(
+    ("unit", "device_class", "valid"),
+    [
+        ("Wh", "energy", True),
+        ("kWh", "energy", True),
+        ("Wh", "power", False),
+        ("W", "power", False),
+    ],
+)
+async def test_support_counter_options_require_energy(hass, unit, device_class, valid):
+    entity = "sensor.counter"
+    hass.states.async_set(
+        entity, "52", {"unit_of_measurement": unit, "device_class": device_class}
+    )
+    entry = await _setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    payload = _no_change_options_payload(result["data_schema"].schema)
+    payload["support_paths"]["support_dc24_energy_entity"] = entity
+    updated = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input=payload
+    )
+    if valid:
+        assert updated["type"] == "create_entry"
+    else:
+        assert updated["errors"] == {"base": "invalid_support_meter"}
