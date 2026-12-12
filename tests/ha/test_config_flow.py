@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-import voluptuous as vol
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.battery_manager.const import (
@@ -13,6 +12,7 @@ from custom_components.battery_manager.const import (
     CONF_SOC_ENTITY,
     DOMAIN,
 )
+from custom_components.battery_manager.schema_compat import vol
 
 
 @pytest.fixture(autouse=True)
@@ -2562,7 +2562,6 @@ async def test_all_supply_meters_roundtrip_and_clear_entry_data_bindings(hass):
 
 
 def test_storage_recovery_is_an_optional_suggestion_not_a_persisted_default():
-    import voluptuous as vol
 
     from custom_components.battery_manager import const as c
     from custom_components.battery_manager.config_flow import (
@@ -2628,7 +2627,6 @@ def test_storage_finish_keeps_missing_legacy_recovery_disabled(
 
 
 def test_storage_feedback_and_plug_power_are_optional_separate_mappings():
-    import voluptuous as vol
 
     from custom_components.battery_manager import const as c
     from custom_components.battery_manager.config_flow import (
@@ -2747,3 +2745,19 @@ async def test_support_counter_options_require_energy(hass, unit, device_class, 
         assert updated["type"] == "create_entry"
     else:
         assert updated["errors"] == {"base": "invalid_support_meter"}
+
+
+def test_schema_library_matches_host_and_legacy_flow(monkeypatch):
+    """The host must catch errors even if both schema libraries are installed."""
+    import runpy
+
+    import voluptuous
+    from homeassistant import data_entry_flow
+
+    from custom_components.battery_manager import schema_compat
+
+    assert issubclass(data_entry_flow.InvalidData, schema_compat.vol.Invalid)
+    monkeypatch.delattr(data_entry_flow, "probatio", raising=False)
+    legacy = runpy.run_path(schema_compat.__file__)["vol"]
+    with pytest.raises(voluptuous.Invalid):
+        legacy.Schema({legacy.Required("entry_id"): str})({})

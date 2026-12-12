@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -176,6 +175,7 @@ from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
+from .schema_compat import vol
 from .support_meter import compatible_meter
 
 # Collapsible section groups for the options flow (visual grouping only;

@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-import voluptuous as vol
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.lovelace.resources import ResourceStorageCollection
@@ -55,6 +54,7 @@ from .debug_utils import format_hourly_details_table, format_learned_profiles_ta
 from .entity import ensure_devices
 from .localization import message
 from .runtime import BatteryManagerConfigEntry
+from .schema_compat import vol
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -527,7 +527,15 @@ def _migrate_to_subentry_devices(
     """
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
-    main = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    # Identifiers can be shared across entries in newer HA installations.
+    main = next(
+        (
+            device
+            for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+            if (DOMAIN, entry.entry_id) in device.identifiers
+        ),
+        None,
+    )
     if main is None:
         return  # never fully set up — devices are created on first setup
     for subentry_id, subentry in entry.subentries.items():

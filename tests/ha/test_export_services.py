@@ -14,7 +14,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-import voluptuous as vol
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
@@ -44,6 +43,7 @@ from custom_components.battery_manager.const import (
     SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
 )
+from custom_components.battery_manager.schema_compat import vol
 
 ENTRY_DATA = {
     CONF_SOC_ENTITY: "sensor.test_soc",

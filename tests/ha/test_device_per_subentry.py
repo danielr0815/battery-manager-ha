@@ -119,13 +119,15 @@ async def test_entities_survive_setup(hass, caplog):
     assert not missing, f"entities missing from the state machine: {missing}"
 
     # Exactly one main device plus one device per subentry.
-    devices = dev_reg.devices.get_devices_for_config_entry_id(entry.entry_id)
+    devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
     assert len(devices) == 2
-    main = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    main = next(d for d in devices if (DOMAIN, entry.entry_id) in d.identifiers)
     assert main is not None
     assert main.config_subentry_id is None
-    sub_device = dev_reg.async_get_device(
-        identifiers={(DOMAIN, f"{entry.entry_id}_{sub_id}")}
+    sub_device = next(
+        device
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+        if (DOMAIN, f"{entry.entry_id}_{sub_id}") in device.identifiers
     )
     assert sub_device is not None
     assert sub_device.config_subentry_id == sub_id
@@ -175,7 +177,7 @@ def test_cascade_device_model_supports_filtered_action_picker(hass):
     registry = dr.async_get(hass)
     by_subentry = {
         device.config_subentry_id: device
-        for device in registry.devices.get_devices_for_config_entry_id(entry.entry_id)
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
         if device.config_subentry_id is not None
     }
     for subentry_id, subentry in entry.subentries.items():
@@ -249,8 +251,10 @@ async def test_migration_moves_subentry_entities(hass):
     await hass.async_block_till_done()
 
     assert entry.minor_version == 5
-    sub_device = dev_reg.async_get_device(
-        identifiers={(DOMAIN, f"{entry.entry_id}_{sub_id}")}
+    sub_device = next(
+        device
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+        if (DOMAIN, f"{entry.entry_id}_{sub_id}") in device.identifiers
     )
     assert sub_device is not None
     assert sub_device.config_subentry_id == sub_id

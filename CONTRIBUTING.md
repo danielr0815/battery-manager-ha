@@ -49,8 +49,9 @@ requirement since HA 2026.3.
 
 There are no runtime dependencies to install — the integration is pure Python
 and ships `requirements: []` in its manifest. The dev group is only for
-running the tests and the linters. (No uv at hand? `pip install --group dev`
-with pip ≥ 25.1 into a venv works too, but without the lockfile's guarantees.)
+running the tests and the linters. Use the locked uv environment for tests.
+Installing the dev group directly with pip bypasses the Pillow security
+override and restores the older version pinned by the HA test fixture.
 
 ## Running the tests — note the split
 
