@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.1] - 2026-12-12
+
+### Changed
+
+- Die SOC-Karte zeigt eine einzige Prognoselinie. Bei stabiler Versorgung
+  hat der erwartete SOC mit Netzteilunterstützung Vorrang. Andernfalls
+  zeigt die Karte die vollständige SOC-Prognose des Sensors.
+- Die zusätzliche Sicherheitskurve und die Inverter-Untergrenze entfallen
+  in der Anzeige. Schutzplanung und Schaltgrenzen bleiben unverändert.
+
 ## [0.77.0] - 2026-12-12
 
 ### Changed

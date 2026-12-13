@@ -1504,21 +1504,23 @@ function reserveForecastCard(mode, language = "en") {
   return c;
 }
 
-test("active reserve removes legacy threshold from summary, SVG, accessibility and hover", () => {
+test("active reserve omits the inverter floor and legacy threshold from summary, SVG, accessibility and hover", () => {
   for (const language of ["de", "en"]) {
     const c = reserveForecastCard("active", language);
     const floor =
       language === "de" ? "Inverter-Untergrenze" : "Inverter lower limit";
     const html = c.shadowRoot.innerHTML;
     assert.doesNotMatch(html, /T\*|threshold 73|Schwelle 73/);
-    assert.ok(html.includes(`${floor} 20 %`));
-    assert.match(html, /data-marker="inverter-floor"/);
-    assert.match(html, new RegExp(`aria-label="[^"]*${floor} 20 %`));
+    assert.ok(!html.includes(floor));
+    assert.doesNotMatch(html, /data-marker="inverter-floor/);
+    assert.deepEqual(html.match(/data-soc-curve="[^"]+"/g), [
+      'data-soc-curve="expected"',
+    ]);
     const marker = {},
       readout = {};
     c.shadowRoot.getElementById = (id) => (id === "readout" ? readout : marker);
     c._showSlot(0);
-    assert.ok(readout.innerHTML.includes(`${floor} 20 %`));
+    assert.ok(!readout.innerHTML.includes(floor));
     assert.doesNotMatch(readout.innerHTML, /T\*|73/);
   }
 });

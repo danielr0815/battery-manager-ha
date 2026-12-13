@@ -146,7 +146,7 @@ test("DST fallback uses HA wall time through both occurrences of 02:00", async (
   await expect(page.locator("#readout")).toContainText("03:00");
 });
 
-test("active reserve labels the technical inverter floor without displaying a legacy target", async ({
+test("active reserve forecast omits the inverter floor and legacy threshold", async ({
   page,
 }) => {
   await page.evaluate((attrs) => window.mount("forecast", attrs), {
@@ -167,24 +167,29 @@ test("active reserve labels the technical inverter floor without displaying a le
     },
   });
   const chart = page.locator("#chart");
-  await expect(page.locator("ha-card")).not.toContainText("T*");
-  await expect(chart).toHaveAttribute(
-    "aria-label",
-    /Inverter lower limit 20 %/,
+  await expect(page.locator("ha-card")).not.toContainText(
+    /T\*|Inverter lower limit/,
   );
-  await expect(chart).not.toHaveAttribute("aria-label", /threshold/);
-  await expect(page.locator('[data-marker="inverter-floor-label"]')).toHaveText(
-    "Inverter lower limit 20 %",
+  await expect(chart).not.toHaveAttribute(
+    "aria-label",
+    /Inverter lower limit|threshold/,
+  );
+  await expect(page.locator('[data-marker^="inverter-floor"]')).toHaveCount(0);
+  await expect(chart.locator("[data-soc-curve]")).toHaveCount(1);
+  await expect(chart.locator("[data-soc-curve]")).toHaveAttribute(
+    "data-soc-curve",
+    "expected",
   );
   await chart.focus();
   await chart.press("Home");
-  await expect(page.locator("#readout")).toContainText(
-    "Inverter lower limit 20 %",
+  await expect(page.locator("#readout")).not.toContainText(
+    /Inverter lower limit|T\*/,
   );
-  await expect(page.locator("#readout")).not.toContainText("T*");
   const report = page.locator('[data-view-key="reserve-policy"]');
   await report.locator("summary").click();
   await expect(report).toContainText("full available forecast horizon");
+  await expect(report).toContainText("make room for forecast PV");
+  await expect(report).not.toContainText("inverter lower limit");
   await expect(report).toContainText("600 Wh");
   await expect(report).toContainText("250 Wh");
   await expect(report).toContainText("125 W");
@@ -192,12 +197,19 @@ test("active reserve labels the technical inverter floor without displaying a le
   await page.evaluate(() => {
     window.card.hass = { ...window.card._hass, language: "de" };
   });
-  await expect(page.locator('[data-marker="inverter-floor-label"]')).toHaveText(
-    "Inverter-Untergrenze 20 %",
+  await expect(page.locator("ha-card")).not.toContainText(
+    "Inverter-Untergrenze",
+  );
+  await expect(chart).not.toHaveAttribute("aria-label", /Inverter-Untergrenze/);
+  await chart.focus();
+  await chart.press("Home");
+  await expect(page.locator("#readout")).not.toContainText(
+    "Inverter-Untergrenze",
   );
   await expect(report).toContainText("gesamten verfügbaren Prognosehorizont");
   await expect(report).toContainText("28.09.2026, 00:00");
-  await expect(report).toContainText("kein Reserve- oder Entladeziel");
+  await expect(report).toContainText("wie für die erwartete PV-Energie nötig");
+  await expect(report).not.toContainText("Inverter-Untergrenze");
   await expect(report).not.toContainText("Halteziel");
 });
 
@@ -211,6 +223,14 @@ for (const mode of ["off", "shadow"])
       inverter_min_soc_percent: 20,
       reserve: { mode },
     });
+    await expect(page.locator("#chart [data-soc-curve]")).toHaveCount(1);
+    await expect(page.locator("#chart [data-soc-curve]")).toHaveAttribute(
+      "data-soc-curve",
+      "expected",
+    );
+    await expect(page.locator('[data-marker^="inverter-floor"]')).toHaveCount(
+      0,
+    );
     await expect(page.locator("svg")).toContainText("T* 73 %");
     await expect(page.locator("#chart")).toHaveAttribute(
       "aria-label",

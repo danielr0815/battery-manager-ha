@@ -86,9 +86,9 @@ Die HA-Ausgabe unter `reserve` übernimmt daraus:
 | `decision_reason` | Kein Bedarf, nötige Vorbereitung, Schutz, manuelle Unterstützung oder fehlende AC-Restlast |
 
 Die Karte zeigt diese Gründe auf Deutsch/Englisch mit HA-Zeit. Im aktiven Modus
-entfällt T* einschließlich Hover und zugänglicher Beschriftungen. Die technische
-Inverter-Untergrenze wird separat bezeichnet. Alte Haltefelder sind ausschließlich
-historische Diagnose; sie sind keine physischen Zielwerte. Aus/Schatten behalten
+entfällt T* einschließlich Hover und zugänglicher Beschriftungen. Seit 0.77.1
+bleibt die technische Untergrenze des Wechselrichters in der SOC-Karte
+ausgeblendet. Alte Haltefelder dienen nur der historischen Diagnose. Aus/Schatten behalten
 die für den tatsächlich ausgeführten alten Modus relevante T*-Anzeige.
 
 ## Upgrade und Nachweise

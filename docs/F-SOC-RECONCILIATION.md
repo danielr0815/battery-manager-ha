@@ -125,8 +125,8 @@ höchstens 30 Sekunden betragen. Ein gemeldeter Nullwert zählt zum Minimum.
 Wechsel im bestätigten Versorgungsmodus, neue Messbindungen, Lücken und
 ungültige Messwerte trennen die Abschnitte. Nach einem Neustart beginnt die
 Beobachtung neu. Ist der Ausgangsmesser konfiguriert und fehlt der Messnachweis,
-zeigt die Karte die Planungs- und Sicherheitskurve und erklärt den fehlenden
-Nachweis.
+zeigt die Karte den konservativen Plan als einzige Prognose und erklärt den
+fehlenden Nachweis.
 
 ### Betriebsprognose ab 0.69.0
 
@@ -141,12 +141,11 @@ Wirkungsgrad in die Netzbilanz ein. Ein Überschuss der gemessenen DC-Leistung
 Das Fenster endet am ersten unpassenden Teilschritt oder an der zeitlichen
 Gültigkeitsgrenze, auch mitten im Stundenintervall. Die übrigen Schritte
 beginnen beim dann erreichten SOC. Spätere PV-Ladung, Speichergrenzen,
-Batterieentnahme, Import und Export werden neu bilanziert. Der Sensor, seine
-Stundenwerte, Tagesenergien und die durchgezogene Kurve zeigen diesen
-Betriebsverlauf. Die gestrichelte Sicherheitskurve bleibt Grundlage für
-Schaltungen, Reserve und Freigaben. Fehlt der Beleg bei Planung oder
-Veröffentlichung, zeigt die Karte ausschließlich den konservativen Plan und
-erläutert die Ursache.
+Batterieentnahme, Import und Export werden neu bilanziert. Die [bedingte Hauptprognose](F-SOC-OUTLOOK.md) hat seit 0.77.0 bei
+geeigneter Messlage Vorrang. Andernfalls gilt der qualifizierte
+Betriebsverlauf oder bei fehlendem Nachweis der konservative Plan.
+Seit 0.77.1 zeigt die Karte genau diesen ausgewählten Verlauf als einzige
+Linie. Schaltungen, Reserve und Freigaben beruhen auf dem Sicherheitsplan.
 
 Spannung und gelernte SOC-Schwellen beeinflussen die Bereitschaft des Netzteils.
 Für die Lieferleistung zählt der belegte elektrische Betrieb. Bei einer
@@ -174,8 +173,7 @@ DC-Ausgangsmessung, eine fehlende Stromgrenze zur Plausibilitätsprüfung oder
 eine zu kurze Messreihe. Ein bestätigtes Einschalten allein belegt keine
 Lieferung. Bei qualifizierter Messreihe nennt die Karte Mindestleistung und
 Beobachtungsdauer. Sie unterscheidet, ob der geplante Versorgungsmodus abweicht
-oder die Messreihe aufgrund geänderter Bedingungen endet. Sind beide Kurven im dargestellten Abschnitt optisch deckungsgleich,
-weist die Karte darauf hin.
+oder die Messreihe aufgrund geänderter Bedingungen endet.
 
 ### Erwartung aus der gemessenen Batterieentladung
 
@@ -238,7 +236,7 @@ Speichermodells begrenzen die Linie. Die beobachtete Entladung darf höchstens
 der nativen Last entsprechen. Eine konfigurierte Netzteil-Leistungsgrenze
 muss die dafür benötigte Stützung zulassen.
 
-Die Karte kennzeichnet diese Linie und ihren Wattwert als Batterieentladung.
+Die Karte kennzeichnet die gemessene Batterieentladung in Watt.
 Bei konfiguriertem 48-V-Ausgangsmesser gilt weiterhin dessen eigener
 Messvertrag, auch bei einem belegten Nullwert oder einer Messlücke.
 Schaltaufträge, Verbrauchsfreigaben und Reserveplanung verwenden den

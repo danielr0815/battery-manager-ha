@@ -28,10 +28,7 @@ export const STRINGS = {
     report_soc_conservative_forecast:
       "Conservative SOC forecast: future 48 V support is credited only where the model has valid evidence. A switched-on PSU does not guarantee future delivered power.",
     soc_phase_tracking: "Observing the current SOC coordinate",
-    soc_operating_curve: "Expected operating SOC",
     soc_supply_until: "Measured support is projected until",
-    soc_supply_after:
-      "From then on, the forecast follows the planned supply from the SOC reached. Control decisions use the dashed safety curve.",
     soc_supply_stop_supply_evidence_ends:
       "The qualified observation ends here.",
     soc_supply_stop_forecast_ends: "The plan ends here.",
@@ -62,20 +59,13 @@ export const STRINGS = {
       "The plan has no comparable supply interval.",
     soc_supply_stop_no_positive_delivery:
       "The observation provides no positive 48 V support.",
-    soc_safety_curve: "Planning and safety curve",
-    soc_safety_decisions:
-      "The solid curve governs planning and safety decisions.",
-    soc_expected_curve: "With continued 48 V delivery",
-    soc_expected_basis:
-      "The dashed curve assumes continued 48 V delivery under the same switching conditions.",
     soc_expected_unqualified:
-      "The expected curve needs at least 30 minutes of continuous 48 V DC output readings in the current supply mode.",
+      "At least 30 minutes of continuous 48 V DC readings are required in the current supply mode.",
     soc_expected_no_window:
-      "The observed 48 V delivery does not support an expected curve for the current schedule.",
+      "The current plan has no comparable interval for the measured 48 V delivery.",
     soc_expected_measured: "Minimum measured 48 V DC output",
+    soc_expected_net_measured: "Net battery discharge from terminal readings",
     soc_expected_span: "Measurement span",
-    soc_expected_relay_on:
-      "Relay ON is confirmed. The relay state alone cannot establish DC output.",
     soc_expected_reason_missing_dc_meter:
       "No 48 V DC output meter is configured.",
     soc_expected_reason_invalid_dc_topology:
@@ -94,20 +84,8 @@ export const STRINGS = {
       "The measured delivery has no matching period in the current switching schedule.",
     soc_expected_reason_observation_shorter_than_plan_interval:
       "The DC readings do not cover the whole first matching plan interval.",
-    soc_expected_outside_display:
-      "The displayed period contains too few points to draw the expectation curve.",
-    soc_expected_overlap:
-      "The curves overlap within the chart’s resolution over the shared displayed period.",
-    soc_expected_net_curve: "With continued net battery discharge",
-    soc_expected_grid_curve: "Short-term SOC at sustained grid import",
     soc_expected_net_reason_grid_plan_margin_not_met:
       "With the higher PV forecast, the planned household load leaves too little grid import above the setpoint.",
-    soc_expected_grid_basis:
-      "The dashed curve continues the observed battery power while grid import is expected to stay above the effective setpoint.",
-    soc_expected_grid_import: "Measured grid import",
-    soc_expected_grid_setpoint: "Effective grid setpoint",
-    soc_expected_grid_margin: "Required import margin",
-    soc_expected_grid_until: "Short-term expectation ends at",
     soc_expected_net_reason_grid_topology_unavailable:
       "Check that the grid meter and setpoint are assigned to the correct electrical measurements.",
     soc_expected_net_reason_grid_power_unavailable:
@@ -120,12 +98,6 @@ export const STRINGS = {
       "Grid import is too close to zero or to the effective setpoint.",
     soc_expected_net_reason_battery_not_idle:
       "The battery is drawing power or the latest discharge pulse has not yet settled.",
-    soc_expected_net_basis:
-      "The dashed curve uses the measured net discharge rate from the current SOC in comparable plan intervals.",
-    soc_expected_net_purpose:
-      "This scenario uses the net discharge rate measured at the battery terminals.",
-    soc_expected_net_measured: "Net battery discharge from terminal readings",
-    soc_expected_net_until: "Comparable night window ends at",
     soc_expected_net_unqualified:
       "The scenario needs at least 30 minutes of stable net discharge readings in the confirmed supply mode.",
     soc_expected_net_no_window:
@@ -516,7 +488,6 @@ export const STRINGS = {
     cascade_phase_unknown: "unknown status",
     now: "now",
     threshold: "threshold",
-    inverter_floor: "Inverter lower limit",
     import: "grid import",
     lost: "lost surplus",
     prevented: "prevented export",
@@ -671,10 +642,7 @@ export const STRINGS = {
     report_soc_conservative_forecast:
       "Konservative SOC-Prognose: Künftige 48-V-Stützung wird nur bei gültigem Modellnachweis angerechnet. Ein eingeschaltetes Netzteil garantiert keine zukünftige Lieferleistung.",
     soc_phase_tracking: "Aktuelle SOC-Koordinate wird beobachtet",
-    soc_operating_curve: "Erwarteter Betriebs-SOC",
     soc_supply_until: "Beobachteter Betrieb fortgeschrieben bis",
-    soc_supply_after:
-      "Ab dann folgt die Prognose der geplanten Versorgung ab dem erreichten SOC. Für Schaltentscheidungen gilt die gestrichelte Sicherheitskurve.",
     soc_supply_stop_supply_evidence_ends: "Hier endet der belegte Zeitraum.",
     soc_supply_stop_forecast_ends: "Hier endet der Plan.",
     soc_supply_stop_net_storage_limit:
@@ -704,20 +672,14 @@ export const STRINGS = {
       "Im Plan fehlt ein vergleichbarer Versorgungsabschnitt.",
     soc_supply_stop_no_positive_delivery:
       "Die Messung ergibt keine positive 48-V-Stützung.",
-    soc_safety_curve: "Planungs- und Sicherheitskurve",
-    soc_safety_decisions:
-      "Für Planung und Schutzentscheidungen gilt die durchgezogene Kurve.",
-    soc_expected_curve: "Bei anhaltender 48-V-Lieferung",
-    soc_expected_basis:
-      "Die gestrichelte Kurve setzt voraus, dass die 48-V-Lieferung bei gleicher Schaltung anhält.",
     soc_expected_unqualified:
-      "Die Erwartungskurve benötigt mindestens 30 Minuten durchgehende Messwerte der 48-V-DC-Abgabe im aktuellen Versorgungsmodus.",
+      "Im aktuellen Versorgungsmodus sind mindestens 30 Minuten durchgehende Messwerte der 48-V-DC-Abgabe erforderlich.",
     soc_expected_no_window:
-      "Aus der beobachteten 48-V-Lieferung ergibt sich für den aktuellen Schaltplan keine Erwartungskurve.",
+      "Im aktuellen Plan fehlt ein vergleichbares Intervall für die gemessene 48-V-Lieferung.",
     soc_expected_measured: "Kleinste gemessene 48-V-DC-Abgabe",
+    soc_expected_net_measured:
+      "Netto-Entladung aus Messwerten an den Batterieklemmen",
     soc_expected_span: "Messspanne",
-    soc_expected_relay_on:
-      "Relais EIN ist bestätigt. Der Relaiszustand allein belegt keine DC-Abgabe.",
     soc_expected_reason_missing_dc_meter:
       "Für die 48-V-DC-Abgabe ist kein Sensor konfiguriert.",
     soc_expected_reason_invalid_dc_topology:
@@ -736,20 +698,8 @@ export const STRINGS = {
       "Für die gemessene Lieferung gibt es im aktuellen Schaltplan kein passendes Zeitfenster.",
     soc_expected_reason_observation_shorter_than_plan_interval:
       "Die DC-Messwerte decken das erste passende Planintervall nur teilweise ab.",
-    soc_expected_outside_display:
-      "Im dargestellten Zeitraum liegen zu wenige Punkte für die Erwartungskurve vor.",
-    soc_expected_overlap:
-      "Die Kurven liegen im gemeinsam dargestellten Zeitraum bis auf die Anzeigenauflösung übereinander.",
-    soc_expected_net_curve: "Bei anhaltender Netto-Entladung",
-    soc_expected_grid_curve: "Kurzfristiger SOC bei anhaltendem Netzbezug",
     soc_expected_net_reason_grid_plan_margin_not_met:
       "Bei der höheren PV-Prognose lässt die geplante Hauslast zu wenig Netzbezug oberhalb des Sollwerts erwarten.",
-    soc_expected_grid_basis:
-      "Die gestrichelte Kurve schreibt die gemessene Batterieleistung fort, solange der geplante Netzbezug über dem wirksamen Sollwert liegt.",
-    soc_expected_grid_import: "Gemessener Netzbezug",
-    soc_expected_grid_setpoint: "Wirksamer Netzbezugs-Sollwert",
-    soc_expected_grid_margin: "Erforderlicher Abstand",
-    soc_expected_grid_until: "Ende der kurzfristigen Erwartung um",
     soc_expected_net_reason_grid_topology_unavailable:
       "Bitte die Zuordnung von Netzanschlusspunkt und Sollwert zu den Messstellen prüfen.",
     soc_expected_net_reason_grid_power_unavailable:
@@ -762,13 +712,6 @@ export const STRINGS = {
       "Der Netzbezug hat zu wenig Abstand zu null oder zum wirksamen Sollwert.",
     soc_expected_net_reason_battery_not_idle:
       "Die Batterie liefert Leistung oder der jüngste Entladeimpuls ist noch nicht abgeklungen.",
-    soc_expected_net_basis:
-      "Die gestrichelte Kurve schreibt die gemessene Netto-Entladung ab dem aktuellen SOC für vergleichbare Planintervalle fort.",
-    soc_expected_net_purpose:
-      "Das Szenario verwendet die an den Batterieklemmen gemessene Netto-Entladung.",
-    soc_expected_net_measured:
-      "Netto-Entladung aus Messwerten an den Batterieklemmen",
-    soc_expected_net_until: "Ende des vergleichbaren Nachtfensters um",
     soc_expected_net_unqualified:
       "Für das Szenario sind mindestens 30 Minuten stabiler Messwerte zur Netto-Entladung im bestätigten Versorgungsmodus erforderlich.",
     soc_expected_net_no_window:
@@ -1175,7 +1118,6 @@ export const STRINGS = {
     cascade_phase_unknown: "Status unbekannt",
     now: "jetzt",
     threshold: "Schwelle",
-    inverter_floor: "Inverter-Untergrenze",
     import: "Netzimport",
     lost: "verlorener Überschuss",
     prevented: "verhinderter Export",
@@ -1402,7 +1344,7 @@ Object.assign(STRINGS.en, {
   report_preparation_today_tomorrow:
     "PV preparation considers the full available forecast horizon in the Home Assistant time zone.",
   report_reserve_energy_policy:
-    "Retain surplus energy; discharge only as needed to make room for forecast PV. The inverter lower limit is a technical AC discharge limit, not a reserve or discharge target.",
+    "Retain surplus energy. Discharge only as needed to make room for forecast PV.",
   report_unavoidable_export: "Unavoidable forecast export",
   report_reserve_decision: "Current decision",
   report_reserve_decision_unknown: "No decision reason available",
@@ -1560,7 +1502,7 @@ Object.assign(STRINGS.de, {
   report_preparation_today_tomorrow:
     "Die PV-Vorbereitung berücksichtigt den gesamten verfügbaren Prognosehorizont in der Home-Assistant-Zeitzone.",
   report_reserve_energy_policy:
-    "Übrige Energie erhalten; nur so weit entladen, wie für die erwartete PV-Energie nötig. Die Inverter-Untergrenze ist eine technische AC-Entladegrenze, kein Reserve- oder Entladeziel.",
+    "Übrige Energie erhalten. Nur so weit entladen, wie für die erwartete PV-Energie nötig.",
   report_unavoidable_export: "Unvermeidbare prognostizierte Einspeisung",
   report_reserve_decision: "Aktuelle Entscheidung",
   report_reserve_decision_unknown: "Kein Entscheidungsgrund verfügbar",
@@ -1823,15 +1765,11 @@ Object.assign(STRINGS.de, {
 });
 Object.assign(STRINGS.en, {
   outlook_curve: "Expected SOC",
-  outlook_min: "Estimated minimum",
-  outlook_guard: "Safety minimum",
-  outlook_demand: "Native load",
   outlook_rest: "Residual battery demand",
-  outlook_missing: "Unexplained difference",
   outlook_until: "48 V contribution assumed until",
   outlook_lead_time: "Forecast lead time",
   outlook_uncertainty:
-    "The estimate assumes that supply continues while the switching plan permits it. The line fades as the estimate becomes more uncertain farther into the future.",
+    "The line fades as the estimate becomes more uncertain farther into the future.",
   outlook_last: "Last interruption",
   outlook_wait: "Observation time still needed",
   outlook_telemetry: "Missing or stale reading",
@@ -1848,21 +1786,16 @@ Object.assign(STRINGS.en, {
   outlook_topology_changed: "Supply state changed",
   outlook_unavailable: "No comparable measurements yet",
   outlook_warming: "Collecting comparable readings",
-  outlook_only: "Control decisions use the dashed safety curve.",
   profile_age_hours: "Measurement age",
   profile_without_band: "Forecast hours without a measured uncertainty band",
 });
 Object.assign(STRINGS.de, {
   outlook_curve: "Erwarteter SOC",
-  outlook_min: "Geschätztes Minimum",
-  outlook_guard: "Sicherheitsminimum",
-  outlook_demand: "Grundlast",
   outlook_rest: "Restlast am Akku",
-  outlook_missing: "Ungeklärte Differenz",
   outlook_until: "48-V-Beitrag angenommen bis",
   outlook_lead_time: "Prognosevorlauf",
   outlook_uncertainty:
-    "Die Schätzung setzt voraus, dass die Versorgung anhält, solange der Schaltplan es zulässt. Die Linie verblasst, weil die Schätzung mit zunehmendem Prognosevorlauf unsicherer wird.",
+    "Die Linie verblasst, weil die Schätzung mit zunehmendem Prognosevorlauf unsicherer wird.",
   outlook_last: "Letzter Abbruch",
   outlook_wait: "Noch erforderliche Messzeit",
   outlook_telemetry: "Fehlender oder veralteter Messwert",
@@ -1879,8 +1812,6 @@ Object.assign(STRINGS.de, {
   outlook_topology_changed: "Versorgungszustand geändert",
   outlook_unavailable: "Noch keine vergleichbaren Messwerte",
   outlook_warming: "Vergleichbare Messwerte werden gesammelt",
-  outlook_only:
-    "Für Schaltentscheidungen gilt die gestrichelte Sicherheitskurve.",
   profile_age_hours: "Messalter",
   profile_without_band: "Prognosestunden ohne gemessenes Streuungsband",
 });

@@ -39,11 +39,28 @@ async function refresh(page, attrs) {
   }, attrs);
 }
 
-test("the operating forecast stays flat to the measured endpoint and labels the safety curve", async ({
+async function singleSocCurve(page) {
+  const curve = page.locator("[data-soc-curve]");
+  await expect(curve).toHaveCount(1);
+  await expect(curve).toHaveAttribute("data-soc-curve", "expected");
+  expect(await curve.getAttribute("stroke-dasharray")).toBeNull();
+  await expect(page.locator("[data-soc-curve-legend]")).toHaveCount(0);
+  return curve;
+}
+
+test("the published operating forecast stays flat to the measured endpoint", async ({
   page,
 }) => {
   const at = "2026-09-26T10:30:00+02:00";
-  await mount(page, "forecast", {
+  const expectation = {
+    operating_forecast: true,
+    status: "available",
+    observed_seconds: 1837,
+    end_at: at,
+    end_soc: 68,
+    stop_reason: "supply_evidence_ends",
+  };
+  const plan = {
     ...attributes,
     forecast: attributes.forecast.map((point, i) => ({
       ...point,
@@ -51,43 +68,50 @@ test("the operating forecast stays flat to the measured endpoint and labels the 
       safety_soc: [68, 67.3, 66.6][i],
     })),
     soc_expectation: {
-      operating_forecast: true,
-      status: "available",
+      ...expectation,
       basis: "battery_net",
       net_discharge_w: 0,
-      observed_seconds: 1800,
-      end_at: at,
-      end_soc: 68,
-      stop_reason: "supply_evidence_ends",
     },
-  });
-  const safety = page.locator('[data-soc-curve="safety"]');
-  const operating = page.locator('[data-soc-curve="expected"]');
-  await expect(safety).toHaveAttribute("stroke-dasharray", "5 3");
-  expect(await operating.getAttribute("stroke-dasharray")).toBeNull();
+  };
+  await mount(page, "forecast", plan);
+  const operating = await singleSocCurve(page);
   const op = (await operating.getAttribute("points"))
     .split(" ")
     .map((p) => p.split(",").map(Number));
   expect(op).toHaveLength(4);
+  expect(op[1][0]).toBeCloseTo((op[0][0] + op[2][0]) / 2, 0);
   expect(op[0][1]).toBe(op[1][1]);
   expect(op[2][1]).toBeGreaterThan(op[1][1]);
-  await expect(page.locator("[data-soc-curve-explanation]")).toContainText(
-    "10:30:00",
+  const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("10:30:00");
+  await expect(note).toContainText(
+    "Net battery discharge from terminal readings 0 W",
   );
+  await expect(note).toContainText("Measurement span 30 min 37 s");
   const chart = page.locator("#chart");
   await chart.focus();
   await chart.press("Home");
   await chart.press("ArrowRight");
+  await expect(page.locator("#readout")).toContainText("10:30");
+  await expect(page.locator("#readout")).toContainText("Expected SOC 68 %");
   await chart.press("ArrowRight");
-  await expect(page.locator("#readout")).toContainText(
-    "Expected operating SOC 67.65 %",
-  );
-  await expect(page.locator("#readout")).toContainText(
-    "Planning and safety curve 67.3 %",
-  );
+  await expect(page.locator("#readout")).toContainText("Expected SOC 67.65 %");
+  await expect(page.locator("#readout")).not.toContainText("67.3 %");
+  await chart.press("End");
+  await expect(page.locator("#readout")).toContainText("Expected SOC 66.95 %");
+  await refresh(page, {
+    ...plan,
+    soc_expectation: {
+      ...expectation,
+      delivery_w: 35.5,
+    },
+  });
+  await expect(note).toContainText("Minimum measured 48 V DC output 35.5 W");
+  await expect(note).toContainText("Measurement span 30 min 37 s");
+  await expect(note).not.toContainText("Net battery discharge");
 });
 
-test("short grid-import expectation has its own sub-hour endpoint", async ({
+test("legacy grid-import overlays keep the complete published forecast", async ({
   page,
 }) => {
   const at = "2026-09-26T10:30:00+02:00";
@@ -109,33 +133,18 @@ test("short grid-import expectation has its own sub-hour endpoint", async ({
     },
   };
   await mount(page, "forecast", attrs);
-  const safety = page.locator('[data-soc-curve="safety"]');
-  const expected = page.locator('[data-soc-curve="expected"]');
-  const coords = async (el) =>
-    (await el.getAttribute("points"))
-      .split(" ")
-      .map((p) => p.split(",").map(Number));
-  const plan = await coords(safety);
-  const observed = await coords(expected);
-  expect(plan).toHaveLength(3);
-  expect(observed).toHaveLength(2);
-  expect(observed[1][0]).toBeCloseTo((plan[0][0] + plan[1][0]) / 2, 0);
-  expect(observed[1][1]).toBe(observed[0][1]);
+  const curve = await singleSocCurve(page);
+  const points = await curve.getAttribute("points");
+  expect(points.split(" ")).toHaveLength(3);
   const explanation = page.locator("[data-soc-curve-explanation]");
-  await expect(explanation).toContainText("Measured grid import 288 W");
-  await expect(explanation).toContainText("Effective grid setpoint 0 W");
-  await expect(explanation).toContainText("10:30:00");
+  await expect(explanation).toHaveCount(0);
   const chart = page.locator("#chart");
   await chart.focus();
   await chart.press("Home");
   await chart.press("ArrowRight");
-  const readout = page.locator("#readout");
-  await expect(readout).toContainText(
-    "Short-term SOC at sustained grid import 40 %",
-  );
-  await expect(readout).not.toContainText("safety");
-  await chart.press("ArrowRight");
-  await expect(readout).not.toContainText("Short-term SOC");
+  await expect(page.locator("#readout")).toContainText("Expected SOC 60 %");
+  await chart.press("End");
+  await expect(page.locator("#readout")).toContainText("Expected SOC 50 %");
   await refresh(page, {
     ...attrs,
     soc_expectation: {
@@ -144,7 +153,7 @@ test("short grid-import expectation has its own sub-hour endpoint", async ({
       reason: "net_grid_margin_not_met",
     },
   });
-  await expect(expected).toHaveCount(0);
+  await expect(curve).toHaveAttribute("points", points);
   await expect(explanation).toContainText("too close");
 });
 
@@ -770,9 +779,7 @@ for (const [language, copy] of [
     }, language);
     const explanation = page.locator("[data-soc-curve-explanation]");
     await expect(explanation).toContainText(copy.short);
-    await expect(explanation).toContainText("35 W");
-    await expect(explanation).toContainText("30 min");
-    await expect(page.locator('[data-soc-curve="expected"]')).toHaveCount(0);
+    await singleSocCurve(page);
     await refresh(page, {
       ...attributes,
       soc_expectation: {
@@ -796,9 +803,7 @@ for (const [language, copy] of [
   });
 }
 
-test("measured PSU expectation ends separately from the safety curve", async ({
-  page,
-}) => {
+test("legacy PSU overlays preserve the published SOC", async ({ page }) => {
   const attrs = {
     ...attributes,
     forecast: attributes.forecast.map((point, index) =>
@@ -807,40 +812,31 @@ test("measured PSU expectation ends separately from the safety curve", async ({
     soc_expectation: { status: "available", delivery_w: 35 },
   };
   await mount(page, "forecast", attrs);
-  const card = page.locator("battery-manager-forecast-card");
-  const safety = card.locator('[data-soc-curve="safety"]');
-  const expected = card.locator('[data-soc-curve="expected"]');
-  const explanation = card.locator("[data-soc-curve-explanation]");
-  await expect(card.locator("[data-soc-curve-legend]")).toContainText(
-    "Planning and safety curve",
-  );
-  await expect(expected).toHaveAttribute("stroke-dasharray", "5 3");
-  await expect(explanation).toContainText(
-    "Minimum measured 48 V DC output 35 W",
-  );
-  await expect(explanation).toContainText(
-    "The solid curve governs planning and safety decisions.",
-  );
-  await expect(explanation).not.toContainText("curves overlap");
-  expect((await safety.getAttribute("points")).split(" ")).toHaveLength(3);
-  expect((await expected.getAttribute("points")).split(" ")).toHaveLength(2);
-  await card.locator("#chart").focus();
-  await page.keyboard.press("Home");
-  await page.keyboard.press("ArrowRight");
-  await expect(card.locator("#readout")).toContainText(
-    "With continued 48 V delivery 65 %",
-  );
-  await page.keyboard.press("End");
-  await expect(card.locator("#readout")).not.toContainText(
-    "With continued 48 V delivery",
-  );
+  const curve = await singleSocCurve(page);
+  const points = await curve.getAttribute("points");
+  expect(points.split(" ")).toHaveLength(3);
+  const explanation = page.locator("[data-soc-curve-explanation]");
+  await expect(explanation).toHaveCount(0);
+  const chart = page.locator("#chart");
+  const readout = page.locator("#readout");
+  await chart.focus();
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("Expected SOC 60 %");
+  await chart.press("Home");
+  await expect(readout).toContainText("Expected SOC 40 %");
+  const { x, y } = await pointAt(page, attributes.forecast[1].t);
+  await page.mouse.move(x, y);
+  await expect(readout).toContainText("Expected SOC 60 %");
+  await chart.press("End");
+  await expect(readout).toContainText("Expected SOC 50 %");
   await refresh(page, {
     ...attributes,
     soc_expectation: { status: "unqualified" },
   });
-  await expect(expected).toHaveCount(0);
+  await expect(curve).toHaveAttribute("points", points);
   await expect(explanation).toContainText(
-    "30 minutes of continuous 48 V DC output readings",
+    "30 minutes of continuous 48 V DC readings",
   );
   await refresh(page, {
     ...attributes,
@@ -850,13 +846,9 @@ test("measured PSU expectation ends separately from the safety curve", async ({
       relay_confirmed_on: true,
     },
   });
-  await expect(expected).toHaveCount(0);
-  await expect(explanation).toContainText("Relay ON is confirmed");
+  await expect(curve).toHaveAttribute("points", points);
   await expect(explanation).toContainText(
     "No 48 V DC output meter is configured.",
-  );
-  await expect(explanation).toContainText(
-    "The solid curve governs planning and safety decisions.",
   );
   await refresh(page, {
     ...attributes,
@@ -867,8 +859,7 @@ test("measured PSU expectation ends separately from the safety curve", async ({
       observed_seconds: 1799.9,
     },
   });
-  await expect(expected).toHaveCount(0);
-  await expect(explanation).toContainText("Measurement span 29 min 59 s");
+  await expect(curve).toHaveAttribute("points", points);
   await expect(explanation).toContainText("Fewer than 30 minutes");
   await refresh(page, {
     ...attributes,
@@ -879,37 +870,27 @@ test("measured PSU expectation ends separately from the safety curve", async ({
       observed_seconds: 1800,
     },
   });
-  await expect(expected).toHaveCount(0);
+  await expect(curve).toHaveAttribute("points", points);
   await expect(explanation).toContainText(
-    "Minimum measured 48 V DC output 35 W",
-  );
-  await expect(explanation).toContainText("Measurement span 30 min");
-  await expect(explanation).toContainText(
-    "no matching period in the current switching schedule",
+    "The plan has no comparable supply interval.",
   );
   await refresh(page, attributes);
-  await expect(card.locator("[data-soc-curve-legend]")).toHaveCount(0);
-  await expect(safety).toHaveCount(1);
+  await expect(explanation).toHaveCount(0);
+  await expect(curve).toHaveAttribute("points", points);
 });
 
 for (const [language, copy] of [
   [
     "en",
     {
-      netCurve: "With continued net battery discharge",
-      readout: "With continued net battery discharge 40 %",
-      netPower: "Net battery discharge from terminal readings 0 W",
-      span: "Measurement span 75 min",
-      until: "Comparable night window ends at",
-      overlap: "The curves overlap",
       reasons: {
-        no_matching_plan_window: "no interval with comparable native load",
+        no_matching_plan_window: "The plan has no comparable supply interval.",
         observation_shorter_than_plan_interval:
           "measured net discharge span is shorter",
         projection_unsupported: "cannot support this net discharge scenario",
         net_discharge_exceeds_native_load:
           "exceeds the planned native 48 V load",
-        net_storage_limit: "would exceed the configured battery SOC limits",
+        net_storage_limit: "The battery reaches its discharge floor.",
         net_window_ends_before_interval:
           "night window ends before the first matching plan interval",
         net_episode_too_short:
@@ -920,31 +901,23 @@ for (const [language, copy] of [
         net_ac_flow_incompatible:
           "The AC readings do not confirm grid pass-through for this period.",
         net_plan_outside_observation:
-          "plan starts outside the period with a confirmed supply mode",
+          "The measured supply period started after this plan.",
       },
-      safety: "The solid curve governs planning and safety decisions.",
-      direct: "Minimum measured 48 V DC output 0 W",
     },
   ],
   [
     "de",
     {
-      netCurve: "Bei anhaltender Netto-Entladung",
-      readout: "Bei anhaltender Netto-Entladung 40 %",
-      netPower: "Netto-Entladung aus Messwerten an den Batterieklemmen 0 W",
-      span: "Messspanne 75 min",
-      until: "Ende des vergleichbaren Nachtfensters um",
-      overlap: "Die Kurven liegen im gemeinsam dargestellten Zeitraum",
       reasons: {
         no_matching_plan_window:
-          "kein Intervall mit vergleichbarer nativer Last",
+          "Im Plan fehlt ein vergleichbarer Versorgungsabschnitt.",
         observation_shorter_than_plan_interval:
           "Messspanne der Netto-Entladung ist kürzer",
         projection_unsupported:
           "reicht für dieses Netto-Entladungsszenario nicht aus",
         net_discharge_exceeds_native_load:
           "übersteigt die geplante native 48-V-Last",
-        net_storage_limit: "außerhalb der eingestellten Batteriegrenzen",
+        net_storage_limit: "Die Batterie erreicht ihre Entladeuntergrenze.",
         net_window_ends_before_interval:
           "Nachtfenster endet vor dem Ende des ersten passenden Planintervalls",
         net_episode_too_short:
@@ -956,85 +929,21 @@ for (const [language, copy] of [
         net_ac_flow_incompatible:
           "Die AC-Messwerte bestätigen für diesen Zeitraum keine reine Netzdurchleitung.",
         net_plan_outside_observation:
-          "Plan beginnt außerhalb des Zeitraums mit bestätigtem Versorgungsmodus",
+          "Der belegte Versorgungsabschnitt begann nach diesem Plan.",
       },
-      safety:
-        "Für Planung und Schutzentscheidungen gilt die durchgezogene Kurve.",
-      direct: "Kleinste gemessene 48-V-DC-Abgabe 0 W",
     },
   ],
 ]) {
-  test(`Net battery discharge labels, overlap and reasons (${language})`, async ({
+  test(`Net battery discharge reasons retain the published SOC (${language})`, async ({
     page,
   }) => {
-    const attrs = {
-      ...attributes,
-      forecast: [
-        { ...attributes.forecast[0], expected_soc: 40 },
-        { ...attributes.forecast[1], soc: 39, expected_soc: 40 },
-        { ...attributes.forecast[2], soc: 38 },
-      ],
-      soc_expectation: {
-        status: "available",
-        basis: "battery_net",
-        net_discharge_w: 0,
-        observed_seconds: 4500,
-        valid_until: Date.parse(attributes.forecast[2].t) / 1000,
-      },
-    };
-    await mount(page, "forecast", attrs);
+    await mount(page, "forecast", attributes);
     await page.evaluate((language) => {
       window.card.hass = { ...window.card._hass, language };
     }, language);
-    const chart = page.locator("#chart");
-    const legend = page.locator("[data-soc-curve-legend]");
+    const curve = await singleSocCurve(page);
+    const points = await curve.getAttribute("points");
     const explanation = page.locator("[data-soc-curve-explanation]");
-    const safety = page.locator('[data-soc-curve="safety"]');
-    const expected = page.locator('[data-soc-curve="expected"]');
-    const readout = page.locator("#readout");
-    await expect(legend).toContainText(copy.netCurve);
-    await expect(explanation).toContainText(copy.netPower);
-    await expect(explanation).toContainText(copy.span);
-    await expect(explanation).toContainText(copy.until);
-    await expect(explanation).toContainText("12:00:00");
-    await expect(explanation).toContainText(copy.safety);
-    await expect(explanation).not.toContainText(copy.direct);
-    await expect(explanation).not.toContainText(copy.overlap);
-    await expect(expected).toHaveAttribute("stroke-dasharray", "5 3");
-    expect((await expected.getAttribute("points")).split(" ")).toHaveLength(2);
-    expect((await safety.getAttribute("points")).split(" ")).toHaveLength(3);
-    const { x, y } = await pointAt(page, attributes.forecast[1].t);
-    await page.mouse.move(x, y);
-    await expect(readout).toContainText(copy.readout);
-    await chart.focus();
-    await chart.press("Home");
-    await chart.press("ArrowRight");
-    await expect(readout).toContainText(copy.readout);
-    await chart.press("End");
-    await expect(readout).not.toContainText(copy.netCurve);
-
-    await refresh(page, {
-      ...attrs,
-      forecast: [
-        attrs.forecast[0],
-        { ...attrs.forecast[1], soc: 40 },
-        attrs.forecast[2],
-      ],
-    });
-    await expect(expected).toHaveCount(1);
-    await expect(explanation).toContainText(copy.overlap);
-
-    // If the plan expects charging, a measured 0 W continuation lies below it.
-    await refresh(page, {
-      ...attrs,
-      forecast: [
-        attrs.forecast[0],
-        { ...attrs.forecast[1], soc: 41 },
-        attrs.forecast[2],
-      ],
-    });
-    await expect(expected).toHaveCount(1);
-    await expect(explanation).not.toContainText(copy.overlap);
 
     for (const [reason, message] of Object.entries(copy.reasons)) {
       const status = [
@@ -1046,7 +955,7 @@ for (const [language, copy] of [
         ? "unqualified"
         : "no_window";
       await refresh(page, {
-        ...attrs,
+        ...attributes,
         soc_expectation: {
           basis: "battery_net",
           status,
@@ -1054,97 +963,13 @@ for (const [language, copy] of [
           observed_seconds: 1500,
         },
       });
-      await expect(expected).toHaveCount(0);
-      await expect(safety).toHaveCount(1);
+      await expect(curve).toHaveAttribute("points", points);
       await expect(explanation).toContainText(message);
-      await expect(explanation).toContainText("25 min");
-      await expect(explanation).toContainText(copy.safety);
-      await expect(legend).not.toContainText(copy.netCurve);
     }
 
-    await refresh(page, {
-      ...attributes,
-      soc_expectation: {
-        status: "unqualified",
-        reason: "no_positive_delivery",
-        delivery_w: 0,
-      },
-    });
-    await expect(explanation).toContainText(copy.direct);
-    await expect(explanation).not.toContainText(copy.netPower);
     await refresh(page, attributes);
-    await expect(legend).toHaveCount(0);
-    await expect(safety).toHaveCount(1);
-  });
-}
-
-for (const [language, message] of [
-  [
-    "en",
-    "The curves overlap within the chart’s resolution over the shared displayed period.",
-  ],
-  [
-    "de",
-    "Die Kurven liegen im gemeinsam dargestellten Zeitraum bis auf die Anzeigenauflösung übereinander.",
-  ],
-]) {
-  test(`SOC overlap uses the common displayed forecast window and subpixel tolerance (${language})`, async ({
-    page,
-  }) => {
-    const attrs = {
-      ...attributes,
-      forecast: [
-        { ...attributes.forecast[0], expected_soc: 40 },
-        { ...attributes.forecast[1], expected_soc: 60.1 },
-        { ...attributes.forecast[2], expected_soc: 55 },
-      ],
-      soc_expectation: {
-        status: "available",
-        delivery_w: 35,
-        observed_seconds: 1800,
-        relay_confirmed_on: true,
-      },
-    };
-    await mount(page, "forecast", attrs);
-    await page.evaluate((language) => {
-      window.card.hass = { ...window.card._hass, language };
-    }, language);
-    const explanation = page.locator("[data-soc-curve-explanation]");
-    await expect(explanation).not.toContainText(message);
-    await page.evaluate(() => {
-      window.card.setConfig({ entity: "sensor.plan", hours: 1 });
-    });
-    await expect(explanation).toContainText(message);
-    await expect(explanation).toContainText(
-      language === "de"
-        ? "Kleinste gemessene 48-V-DC-Abgabe 35 W"
-        : "Minimum measured 48 V DC output 35 W",
-    );
-    await expect(explanation).toContainText(
-      language === "de" ? "Messspanne 30 min" : "Measurement span 30 min",
-    );
-    await expect(explanation).not.toContainText(
-      language === "de" ? "Relais EIN ist bestätigt" : "Relay ON is confirmed",
-    );
-
-    await page.evaluate(() => {
-      window.card.setConfig({ entity: "sensor.plan", hours: 48 });
-    });
-    await refresh(page, {
-      ...attrs,
-      forecast: [attrs.forecast[0], attrs.forecast[1], attributes.forecast[2]],
-    });
-    await expect(explanation).toContainText(message);
-    await expect(page.locator('[data-soc-curve="expected"]')).toHaveCount(1);
-    await refresh(page, {
-      ...attrs,
-      forecast: [
-        attrs.forecast[0],
-        { ...attributes.forecast[1], expected_soc: 61 },
-        attributes.forecast[2],
-      ],
-    });
-    await expect(explanation).not.toContainText(message);
+    await expect(explanation).toHaveCount(0);
+    await expect(curve).toHaveAttribute("points", points);
   });
 }
 
@@ -1171,16 +996,16 @@ test("the expected SOC becomes the primary curve on older payloads and expires o
   };
   await mount(page, "forecast", plan);
   const note = page.locator("[data-soc-curve-explanation]");
-  await expect(note).toContainText("Estimated minimum 40 %");
-  await expect(page.locator("[data-soc-curve-legend]")).toContainText(
-    "Expected SOC",
-  );
-  const expected = page.locator('[data-soc-curve="expected"]');
-  await expect(expected).toHaveCount(1);
-  expect((await expected.getAttribute("points")).split(" ")).toHaveLength(4);
-  const safety = await page
-    .locator('[data-soc-curve="safety"]')
-    .getAttribute("points");
+  await expect(note).toContainText("Residual battery demand 0 W");
+  await expect(note).toContainText("Measurement span 30 min 30 s");
+  const expected = await singleSocCurve(page);
+  const estimatedPoints = await expected.getAttribute("points");
+  expect(estimatedPoints.split(" ")).toHaveLength(4);
+  const chart = page.locator("#chart");
+  const readout = page.locator("#readout");
+  await chart.focus();
+  await chart.press("End");
+  await expect(readout).toContainText("Expected SOC 40 %");
   await refresh(page, {
     ...plan,
     soc_outlook: {
@@ -1189,15 +1014,17 @@ test("the expected SOC becomes the primary curve on older payloads and expires o
       remaining_seconds: 1780,
     },
   });
-  await expect(expected).toHaveCount(0);
   await expect(note).toContainText("Supply state changed");
-  await expect(page.locator('[data-soc-curve="safety"]')).toHaveAttribute(
-    "points",
-    safety,
-  );
+  const fallback = await singleSocCurve(page);
+  const fallbackPoints = await fallback.getAttribute("points");
+  expect(fallbackPoints.split(" ")).toHaveLength(3);
+  expect(fallbackPoints).not.toBe(estimatedPoints);
+  await chart.focus();
+  await chart.press("End");
+  await expect(readout).toContainText("Expected SOC 50 %");
 });
 
-test("the outlook replaces a parallel operating forecast and shows increasing uncertainty", async ({
+test("the outlook supersedes the published operating forecast and retains its final point", async ({
   page,
 }) => {
   await mount(page, "forecast", {
@@ -1216,45 +1043,48 @@ test("the outlook replaces a parallel operating forecast and shows increasing un
     },
     soc_outlook: {
       status: "estimated",
-      soc: [40, 45, 46],
+      soc: [40, 44, 49],
       end_at: Date.parse("2026-09-26T11:30:00+02:00") / 1000,
-      end_soc: 46,
+      end_soc: 47,
       min_soc: 40,
       reason: "topology_changed",
-      residual_w: 0,
+      residual_w: 52.5,
     },
   });
-  const expected = page.locator('[data-soc-curve="expected"]');
-  await expect(expected).toHaveCount(1);
+  const expected = await singleSocCurve(page);
+  const coords = await expected.getAttribute("points");
+  expect(coords.split(" ")).toHaveLength(4);
+  const fill = (await page.locator("#chart > polygon").getAttribute("points"))
+    .split(" ")
+    .slice(1, -1)
+    .join(" ");
+  expect(fill).toBe(coords);
   await expect(expected).toHaveAttribute("stroke", "url(#soc-outlook-fade)");
   await expect(page.locator("#soc-outlook-fade stop").last()).toHaveAttribute(
     "stop-opacity",
     "0.5",
   );
-  await expect(page.locator('[data-soc-curve="conditional"]')).toHaveCount(0);
-  const legend = page.locator("[data-soc-curve-legend] > span");
-  await expect(legend).toHaveText([
-    "━ Expected SOC",
-    "┄ Planning and safety curve",
-  ]);
   const note = page.locator("[data-soc-curve-explanation]");
-  await expect(note).toContainText("Safety minimum 38 %");
+  await expect(note).not.toContainText("Safety minimum");
+  await expect(note).toContainText("Residual battery demand 52.5 W");
   await expect(note).toContainText("more uncertain farther into the future");
   await expect(note).toContainText("Supply state changed");
   await expect(note).not.toContainText("The qualified observation ends here");
   const chart = page.locator("#chart");
-  await expect(chart).toHaveAttribute("aria-label", /Maximum 46 %/i);
+  await expect(chart).toHaveAttribute("aria-label", /Maximum 49 %/i);
+  await expect(chart).not.toHaveAttribute("aria-label", /38 %/);
   await chart.focus();
   await chart.press("Home");
   await chart.press("ArrowRight");
   await chart.press("ArrowRight");
   const readout = page.locator("#readout");
-  await expect(readout).toContainText("Expected SOC 46 %");
+  await expect(readout).toContainText("Expected SOC 47 %");
   await expect(readout).toContainText("Forecast lead time 1.5 h");
   await expect(readout).not.toContainText("safety curve");
   await expect(page.locator("#hover-marker circle")).toHaveCount(1);
   await chart.press("ArrowRight");
-  await expect(readout).toContainText("Planning and safety curve 38 %");
+  await expect(readout).toContainText("Expected SOC 49 %");
+  await expect(readout).not.toContainText("38 %");
   await expect(readout).toContainText("Forecast lead time 2 h");
 });
 
@@ -1278,9 +1108,9 @@ test("the outlook reaches a plan end beyond 24 hours and falls back for invalid 
     },
     soc_outlook: {
       status: "estimated",
-      soc: [40, 60, 50],
+      soc: [40, 61, 52],
       end_at: Date.parse(end) / 1000,
-      end_soc: 50,
+      end_soc: 52,
       min_soc: 40,
       reason: "forecast_ends",
     },
@@ -1289,7 +1119,7 @@ test("the outlook reaches a plan end beyond 24 hours and falls back for invalid 
   const note = page.locator("[data-soc-curve-explanation]");
   await expect(note).toContainText("The plan ends here.");
   await expect(note).toContainText("01:00:00 PM");
-  const expected = page.locator('[data-soc-curve="expected"]');
+  const expected = await singleSocCurve(page);
   const points = await expected.getAttribute("points");
   expect(points.split(" ")).toHaveLength(3);
   const chart = page.locator("#chart");
@@ -1298,14 +1128,16 @@ test("the outlook reaches a plan end beyond 24 hours and falls back for invalid 
   await expect(page.locator("#readout")).toContainText(
     "Forecast lead time 27 h",
   );
+  await expect(page.locator("#readout")).toContainText("Expected SOC 52 %");
   await refresh(page, {
     ...plan,
     soc_outlook: { ...plan.soc_outlook, soc: [40, 60] },
   });
-  await expect(expected).toHaveAttribute("points", points);
-  await expect(page.locator("[data-soc-curve-legend]")).toContainText(
-    "Expected operating SOC",
-  );
+  await expect(expected).not.toHaveAttribute("points", points);
+  await singleSocCurve(page);
+  await chart.focus();
+  await chart.press("End");
+  await expect(page.locator("#readout")).toContainText("Expected SOC 50 %");
   await expect(note).toContainText("The qualified observation ends here.");
   await expect(note).not.toContainText("The plan ends here.");
 });

@@ -215,9 +215,7 @@ var STRINGS = {
     report_soc_coordinate_explanation: "The reported BMS SOC can drift and be recalibrated near the upper range. An adjustment is not itself a device fault. Measured energy change does not independently determine absolute SOC.",
     report_soc_conservative_forecast: "Conservative SOC forecast: future 48 V support is credited only where the model has valid evidence. A switched-on PSU does not guarantee future delivered power.",
     soc_phase_tracking: "Observing the current SOC coordinate",
-    soc_operating_curve: "Expected operating SOC",
     soc_supply_until: "Measured support is projected until",
-    soc_supply_after: "From then on, the forecast follows the planned supply from the SOC reached. Control decisions use the dashed safety curve.",
     soc_supply_stop_supply_evidence_ends: "The qualified observation ends here.",
     soc_supply_stop_forecast_ends: "The plan ends here.",
     soc_supply_stop_net_storage_limit: "The battery reaches its discharge floor.",
@@ -235,15 +233,11 @@ var STRINGS = {
     soc_supply_stop_net_grid_plan_margin_not_met: "The plan no longer supports sufficient grid import.",
     soc_supply_stop_no_matching_plan_window: "The plan has no comparable supply interval.",
     soc_supply_stop_no_positive_delivery: "The observation provides no positive 48 V support.",
-    soc_safety_curve: "Planning and safety curve",
-    soc_safety_decisions: "The solid curve governs planning and safety decisions.",
-    soc_expected_curve: "With continued 48 V delivery",
-    soc_expected_basis: "The dashed curve assumes continued 48 V delivery under the same switching conditions.",
-    soc_expected_unqualified: "The expected curve needs at least 30 minutes of continuous 48 V DC output readings in the current supply mode.",
-    soc_expected_no_window: "The observed 48 V delivery does not support an expected curve for the current schedule.",
+    soc_expected_unqualified: "At least 30 minutes of continuous 48 V DC readings are required in the current supply mode.",
+    soc_expected_no_window: "The current plan has no comparable interval for the measured 48 V delivery.",
     soc_expected_measured: "Minimum measured 48 V DC output",
+    soc_expected_net_measured: "Net battery discharge from terminal readings",
     soc_expected_span: "Measurement span",
-    soc_expected_relay_on: "Relay ON is confirmed. The relay state alone cannot establish DC output.",
     soc_expected_reason_missing_dc_meter: "No 48 V DC output meter is configured.",
     soc_expected_reason_invalid_dc_topology: "The configured measurement cannot isolate the 48 V power supply\u2019s DC output.",
     soc_expected_reason_missing_dc_power_limit: "A positive, finite DC power limit is required to validate the readings. Check the configured output voltage and maximum current.",
@@ -253,26 +247,13 @@ var STRINGS = {
     soc_expected_reason_projection_unsupported: "The model cannot project this 48 V DC output in the current system configuration.",
     soc_expected_reason_no_matching_plan_window: "The measured delivery has no matching period in the current switching schedule.",
     soc_expected_reason_observation_shorter_than_plan_interval: "The DC readings do not cover the whole first matching plan interval.",
-    soc_expected_outside_display: "The displayed period contains too few points to draw the expectation curve.",
-    soc_expected_overlap: "The curves overlap within the chart\u2019s resolution over the shared displayed period.",
-    soc_expected_net_curve: "With continued net battery discharge",
-    soc_expected_grid_curve: "Short-term SOC at sustained grid import",
     soc_expected_net_reason_grid_plan_margin_not_met: "With the higher PV forecast, the planned household load leaves too little grid import above the setpoint.",
-    soc_expected_grid_basis: "The dashed curve continues the observed battery power while grid import is expected to stay above the effective setpoint.",
-    soc_expected_grid_import: "Measured grid import",
-    soc_expected_grid_setpoint: "Effective grid setpoint",
-    soc_expected_grid_margin: "Required import margin",
-    soc_expected_grid_until: "Short-term expectation ends at",
     soc_expected_net_reason_grid_topology_unavailable: "Check that the grid meter and setpoint are assigned to the correct electrical measurements.",
     soc_expected_net_reason_grid_power_unavailable: "A fresh signed measurement at the grid connection is required.",
     soc_expected_net_reason_grid_setpoint_unavailable: "A fresh readback of the effective grid setpoint is required.",
     soc_expected_net_reason_grid_not_importing: "The meter shows zero grid import or export.",
     soc_expected_net_reason_grid_margin_not_met: "Grid import is too close to zero or to the effective setpoint.",
     soc_expected_net_reason_battery_not_idle: "The battery is drawing power or the latest discharge pulse has not yet settled.",
-    soc_expected_net_basis: "The dashed curve uses the measured net discharge rate from the current SOC in comparable plan intervals.",
-    soc_expected_net_purpose: "This scenario uses the net discharge rate measured at the battery terminals.",
-    soc_expected_net_measured: "Net battery discharge from terminal readings",
-    soc_expected_net_until: "Comparable night window ends at",
     soc_expected_net_unqualified: "The scenario needs at least 30 minutes of stable net discharge readings in the confirmed supply mode.",
     soc_expected_net_no_window: "No comparable plan interval is available for the observed net battery discharge.",
     soc_expected_net_reason_no_matching_plan_window: "The current plan has no interval with comparable native load, switching and energy flows.",
@@ -591,7 +572,6 @@ var STRINGS = {
     cascade_phase_unknown: "unknown status",
     now: "now",
     threshold: "threshold",
-    inverter_floor: "Inverter lower limit",
     import: "grid import",
     lost: "lost surplus",
     prevented: "prevented export",
@@ -732,9 +712,7 @@ var STRINGS = {
     report_soc_coordinate_explanation: "Der gemeldete BMS-SOC kann driften und im oberen Bereich nachkalibriert werden. Eine Nachf\xFChrung ist f\xFCr sich kein Ger\xE4tefehler. Die gemessene Energie\xE4nderung bestimmt keinen unabh\xE4ngig bekannten absoluten SOC.",
     report_soc_conservative_forecast: "Konservative SOC-Prognose: K\xFCnftige 48-V-St\xFCtzung wird nur bei g\xFCltigem Modellnachweis angerechnet. Ein eingeschaltetes Netzteil garantiert keine zuk\xFCnftige Lieferleistung.",
     soc_phase_tracking: "Aktuelle SOC-Koordinate wird beobachtet",
-    soc_operating_curve: "Erwarteter Betriebs-SOC",
     soc_supply_until: "Beobachteter Betrieb fortgeschrieben bis",
-    soc_supply_after: "Ab dann folgt die Prognose der geplanten Versorgung ab dem erreichten SOC. F\xFCr Schaltentscheidungen gilt die gestrichelte Sicherheitskurve.",
     soc_supply_stop_supply_evidence_ends: "Hier endet der belegte Zeitraum.",
     soc_supply_stop_forecast_ends: "Hier endet der Plan.",
     soc_supply_stop_net_storage_limit: "Die Batterie erreicht ihre Entladeuntergrenze.",
@@ -752,15 +730,11 @@ var STRINGS = {
     soc_supply_stop_net_grid_plan_margin_not_met: "Der Plan l\xE4sst k\xFCnftig zu wenig Netzbezug erwarten.",
     soc_supply_stop_no_matching_plan_window: "Im Plan fehlt ein vergleichbarer Versorgungsabschnitt.",
     soc_supply_stop_no_positive_delivery: "Die Messung ergibt keine positive 48-V-St\xFCtzung.",
-    soc_safety_curve: "Planungs- und Sicherheitskurve",
-    soc_safety_decisions: "F\xFCr Planung und Schutzentscheidungen gilt die durchgezogene Kurve.",
-    soc_expected_curve: "Bei anhaltender 48-V-Lieferung",
-    soc_expected_basis: "Die gestrichelte Kurve setzt voraus, dass die 48-V-Lieferung bei gleicher Schaltung anh\xE4lt.",
-    soc_expected_unqualified: "Die Erwartungskurve ben\xF6tigt mindestens 30 Minuten durchgehende Messwerte der 48-V-DC-Abgabe im aktuellen Versorgungsmodus.",
-    soc_expected_no_window: "Aus der beobachteten 48-V-Lieferung ergibt sich f\xFCr den aktuellen Schaltplan keine Erwartungskurve.",
+    soc_expected_unqualified: "Im aktuellen Versorgungsmodus sind mindestens 30 Minuten durchgehende Messwerte der 48-V-DC-Abgabe erforderlich.",
+    soc_expected_no_window: "Im aktuellen Plan fehlt ein vergleichbares Intervall f\xFCr die gemessene 48-V-Lieferung.",
     soc_expected_measured: "Kleinste gemessene 48-V-DC-Abgabe",
+    soc_expected_net_measured: "Netto-Entladung aus Messwerten an den Batterieklemmen",
     soc_expected_span: "Messspanne",
-    soc_expected_relay_on: "Relais EIN ist best\xE4tigt. Der Relaiszustand allein belegt keine DC-Abgabe.",
     soc_expected_reason_missing_dc_meter: "F\xFCr die 48-V-DC-Abgabe ist kein Sensor konfiguriert.",
     soc_expected_reason_invalid_dc_topology: "Die konfigurierte Messung kann die DC-Abgabe des 48-V-Netzteils nicht eindeutig erfassen.",
     soc_expected_reason_missing_dc_power_limit: "Zur Plausibilit\xE4tspr\xFCfung ist eine positive, endliche DC-Leistungsgrenze erforderlich. Ausgangsspannung und Maximalstrom pr\xFCfen.",
@@ -770,26 +744,13 @@ var STRINGS = {
     soc_expected_reason_projection_unsupported: "Das Modell kann diese 48-V-DC-Abgabe mit der aktuellen Anlagenkonfiguration nicht fortschreiben.",
     soc_expected_reason_no_matching_plan_window: "F\xFCr die gemessene Lieferung gibt es im aktuellen Schaltplan kein passendes Zeitfenster.",
     soc_expected_reason_observation_shorter_than_plan_interval: "Die DC-Messwerte decken das erste passende Planintervall nur teilweise ab.",
-    soc_expected_outside_display: "Im dargestellten Zeitraum liegen zu wenige Punkte f\xFCr die Erwartungskurve vor.",
-    soc_expected_overlap: "Die Kurven liegen im gemeinsam dargestellten Zeitraum bis auf die Anzeigenaufl\xF6sung \xFCbereinander.",
-    soc_expected_net_curve: "Bei anhaltender Netto-Entladung",
-    soc_expected_grid_curve: "Kurzfristiger SOC bei anhaltendem Netzbezug",
     soc_expected_net_reason_grid_plan_margin_not_met: "Bei der h\xF6heren PV-Prognose l\xE4sst die geplante Hauslast zu wenig Netzbezug oberhalb des Sollwerts erwarten.",
-    soc_expected_grid_basis: "Die gestrichelte Kurve schreibt die gemessene Batterieleistung fort, solange der geplante Netzbezug \xFCber dem wirksamen Sollwert liegt.",
-    soc_expected_grid_import: "Gemessener Netzbezug",
-    soc_expected_grid_setpoint: "Wirksamer Netzbezugs-Sollwert",
-    soc_expected_grid_margin: "Erforderlicher Abstand",
-    soc_expected_grid_until: "Ende der kurzfristigen Erwartung um",
     soc_expected_net_reason_grid_topology_unavailable: "Bitte die Zuordnung von Netzanschlusspunkt und Sollwert zu den Messstellen pr\xFCfen.",
     soc_expected_net_reason_grid_power_unavailable: "Ein frischer vorzeichenrichtiger Messwert am Netzanschluss fehlt.",
     soc_expected_net_reason_grid_setpoint_unavailable: "Eine frische R\xFCckmeldung des wirksamen Netzbezugs-Sollwerts fehlt.",
     soc_expected_net_reason_grid_not_importing: "Der Z\xE4hler meldet 0 W Netzbezug oder Einspeisung.",
     soc_expected_net_reason_grid_margin_not_met: "Der Netzbezug hat zu wenig Abstand zu null oder zum wirksamen Sollwert.",
     soc_expected_net_reason_battery_not_idle: "Die Batterie liefert Leistung oder der j\xFCngste Entladeimpuls ist noch nicht abgeklungen.",
-    soc_expected_net_basis: "Die gestrichelte Kurve schreibt die gemessene Netto-Entladung ab dem aktuellen SOC f\xFCr vergleichbare Planintervalle fort.",
-    soc_expected_net_purpose: "Das Szenario verwendet die an den Batterieklemmen gemessene Netto-Entladung.",
-    soc_expected_net_measured: "Netto-Entladung aus Messwerten an den Batterieklemmen",
-    soc_expected_net_until: "Ende des vergleichbaren Nachtfensters um",
     soc_expected_net_unqualified: "F\xFCr das Szenario sind mindestens 30 Minuten stabiler Messwerte zur Netto-Entladung im best\xE4tigten Versorgungsmodus erforderlich.",
     soc_expected_net_no_window: "F\xFCr die beobachtete Netto-Entladung der Batterie gibt es kein vergleichbares Planintervall.",
     soc_expected_net_reason_no_matching_plan_window: "Der aktuelle Plan enth\xE4lt kein Intervall mit vergleichbarer nativer Last, Schaltung und Energiefl\xFCssen.",
@@ -1108,7 +1069,6 @@ var STRINGS = {
     cascade_phase_unknown: "Status unbekannt",
     now: "jetzt",
     threshold: "Schwelle",
-    inverter_floor: "Inverter-Untergrenze",
     import: "Netzimport",
     lost: "verlorener \xDCberschuss",
     prevented: "verhinderter Export",
@@ -1287,7 +1247,7 @@ Object.assign(STRINGS.en, {
   report_actual_soc: "Actual SOC",
   report_preparation_horizon_end: "Prepare for PV until",
   report_preparation_today_tomorrow: "PV preparation considers the full available forecast horizon in the Home Assistant time zone.",
-  report_reserve_energy_policy: "Retain surplus energy; discharge only as needed to make room for forecast PV. The inverter lower limit is a technical AC discharge limit, not a reserve or discharge target.",
+  report_reserve_energy_policy: "Retain surplus energy. Discharge only as needed to make room for forecast PV.",
   report_unavoidable_export: "Unavoidable forecast export",
   report_reserve_decision: "Current decision",
   report_reserve_decision_unknown: "No decision reason available",
@@ -1396,7 +1356,7 @@ Object.assign(STRINGS.de, {
   report_actual_soc: "Ist-SOC",
   report_preparation_horizon_end: "PV-Vorbereitung bis",
   report_preparation_today_tomorrow: "Die PV-Vorbereitung ber\xFCcksichtigt den gesamten verf\xFCgbaren Prognosehorizont in der Home-Assistant-Zeitzone.",
-  report_reserve_energy_policy: "\xDCbrige Energie erhalten; nur so weit entladen, wie f\xFCr die erwartete PV-Energie n\xF6tig. Die Inverter-Untergrenze ist eine technische AC-Entladegrenze, kein Reserve- oder Entladeziel.",
+  report_reserve_energy_policy: "\xDCbrige Energie erhalten. Nur so weit entladen, wie f\xFCr die erwartete PV-Energie n\xF6tig.",
   report_unavoidable_export: "Unvermeidbare prognostizierte Einspeisung",
   report_reserve_decision: "Aktuelle Entscheidung",
   report_reserve_decision_unknown: "Kein Entscheidungsgrund verf\xFCgbar",
@@ -1606,14 +1566,10 @@ Object.assign(STRINGS.de, {
 });
 Object.assign(STRINGS.en, {
   outlook_curve: "Expected SOC",
-  outlook_min: "Estimated minimum",
-  outlook_guard: "Safety minimum",
-  outlook_demand: "Native load",
   outlook_rest: "Residual battery demand",
-  outlook_missing: "Unexplained difference",
   outlook_until: "48 V contribution assumed until",
   outlook_lead_time: "Forecast lead time",
-  outlook_uncertainty: "The estimate assumes that supply continues while the switching plan permits it. The line fades as the estimate becomes more uncertain farther into the future.",
+  outlook_uncertainty: "The line fades as the estimate becomes more uncertain farther into the future.",
   outlook_last: "Last interruption",
   outlook_wait: "Observation time still needed",
   outlook_telemetry: "Missing or stale reading",
@@ -1630,20 +1586,15 @@ Object.assign(STRINGS.en, {
   outlook_topology_changed: "Supply state changed",
   outlook_unavailable: "No comparable measurements yet",
   outlook_warming: "Collecting comparable readings",
-  outlook_only: "Control decisions use the dashed safety curve.",
   profile_age_hours: "Measurement age",
   profile_without_band: "Forecast hours without a measured uncertainty band"
 });
 Object.assign(STRINGS.de, {
   outlook_curve: "Erwarteter SOC",
-  outlook_min: "Gesch\xE4tztes Minimum",
-  outlook_guard: "Sicherheitsminimum",
-  outlook_demand: "Grundlast",
   outlook_rest: "Restlast am Akku",
-  outlook_missing: "Ungekl\xE4rte Differenz",
   outlook_until: "48-V-Beitrag angenommen bis",
   outlook_lead_time: "Prognosevorlauf",
-  outlook_uncertainty: "Die Sch\xE4tzung setzt voraus, dass die Versorgung anh\xE4lt, solange der Schaltplan es zul\xE4sst. Die Linie verblasst, weil die Sch\xE4tzung mit zunehmendem Prognosevorlauf unsicherer wird.",
+  outlook_uncertainty: "Die Linie verblasst, weil die Sch\xE4tzung mit zunehmendem Prognosevorlauf unsicherer wird.",
   outlook_last: "Letzter Abbruch",
   outlook_wait: "Noch erforderliche Messzeit",
   outlook_telemetry: "Fehlender oder veralteter Messwert",
@@ -1660,7 +1611,6 @@ Object.assign(STRINGS.de, {
   outlook_topology_changed: "Versorgungszustand ge\xE4ndert",
   outlook_unavailable: "Noch keine vergleichbaren Messwerte",
   outlook_warming: "Vergleichbare Messwerte werden gesammelt",
-  outlook_only: "F\xFCr Schaltentscheidungen gilt die gestrichelte Sicherheitskurve.",
   profile_age_hours: "Messalter",
   profile_without_band: "Prognosestunden ohne gemessenes Streuungsband"
 });
@@ -1785,6 +1735,15 @@ var reportTime = (hass, value) => {
   }).format(at) : "\u2014";
 };
 var reportNumber = (hass, value, options = { maximumFractionDigits: 1 }) => typeof value === "number" && Number.isFinite(value) ? new Intl.NumberFormat(hass?.language || "en", options).format(value) : "\u2014";
+function observationSpan(hass, span) {
+  if (!Number.isFinite(span) || span < 0) return "";
+  const minutes = Math.floor(span / 60);
+  const seconds = Math.floor(span % 60);
+  const parts = [localize(hass, "soc_expected_span")];
+  if (minutes) parts.push(`${reportNumber(hass, minutes)} min`);
+  if (seconds || !minutes) parts.push(`${reportNumber(hass, seconds)} s`);
+  return parts.join(" ");
+}
 function gridGuardMeasurement(hass, snapshot, freshLabel) {
   const t = (key) => localize(hass, key);
   const watts = (value) => reportNumber(hass, value, { maximumSignificantDigits: 21 });
@@ -1827,76 +1786,39 @@ function loadGridGuardReport(hass, state) {
   }
   return `<div class="forecast-note" data-load-grid-guard><strong>${esc(t(guard.active ? "load_grid_guard_active" : "load_grid_guard_inactive"))}</strong> \xB7 ${esc(current)}</div>${stop}`;
 }
-function socExpectationExplanation(hass, expectation, shown, overlap) {
+function socExpectationExplanation(hass, expectation) {
+  if (!expectation?.status) return "";
   const t = (key) => localize(hass, key);
   const isNet = expectation.basis === "battery_net";
-  const fromGrid = expectation.evidence_mode === "grid_import";
   const prefix = isNet ? "soc_expected_net" : "soc_expected";
-  const power = reportNumber(
-    hass,
-    isNet ? expectation.net_discharge_w : expectation.delivery_w,
-    {
-      maximumFractionDigits: 2
-    }
-  );
-  const reasonCode = isNet ? String(expectation.reason).replace(/^net_/, "") : expectation.reason;
-  const reasonKey = `${prefix}_reason_${reasonCode}`;
-  const reason = t(reasonKey);
-  const until = isNet && Number.isFinite(expectation.valid_until) ? reportTime(hass, new Date(expectation.valid_until * 1e3).toJSON()) : "\u2014";
-  const span = expectation.observed_seconds;
-  const duration = [];
-  if (Number.isFinite(span) && span >= 0) {
-    const minutes = Math.floor(span / 60);
-    const seconds = Math.floor(span % 60);
-    if (minutes) duration.push(`${reportNumber(hass, minutes)} min`);
-    if (seconds || !minutes) duration.push(`${reportNumber(hass, seconds)} s`);
-  }
-  const parts = [
-    power === "\u2014" ? "" : `${t(`${prefix}_measured`)} ${power} W.`,
-    duration.length ? `${t("soc_expected_span")} ${duration.join(" ")}.` : "",
-    until === "\u2014" || fromGrid ? "" : `${t("soc_expected_net_until")} ${until}.`,
-    !isNet && expectation.status === "unqualified" && expectation.relay_confirmed_on ? t("soc_expected_relay_on") : ""
-  ];
-  if (fromGrid) {
-    for (const [key, value] of [
-      ["soc_expected_grid_import", expectation.grid_import_w],
-      ["soc_expected_grid_setpoint", expectation.grid_setpoint_w],
-      ["soc_expected_grid_margin", expectation.grid_margin_w]
-    ]) {
-      if (Number.isFinite(value))
-        parts.push(`${t(key)} ${reportNumber(hass, value)} W.`);
-    }
-    if (shown && expectation.points?.length) {
-      const end = reportTime(hass, expectation.points.at(-1).t);
-      if (end !== "\u2014") parts.push(`${t("soc_expected_grid_until")} ${end}.`);
-    }
-  }
-  if (expectation.operating_forecast) {
-    const end = reportTime(hass, expectation.end_at);
-    const stop = t(`soc_supply_stop_${expectation.stop_reason}`);
-    parts.push(
-      `${t("soc_supply_until")} ${end}. ${stop} ${t("soc_supply_after")}`
+  if (expectation.status === "available") {
+    if (expectation.operating_forecast !== true) return "";
+    const power = reportNumber(
+      hass,
+      isNet ? expectation.net_discharge_w : expectation.delivery_w,
+      { maximumFractionDigits: 2 }
     );
-    return parts.filter(Boolean).join(" ");
+    const end = reportTime(hass, expectation.end_at);
+    const stopKey = `soc_supply_stop_${expectation.stop_reason}`;
+    const stop = t(stopKey);
+    return [
+      end === "\u2014" ? "" : `${t("soc_supply_until")} ${end}.`,
+      stop === stopKey ? "" : stop,
+      power === "\u2014" ? "" : `${t(`${prefix}_measured`)} ${power} W`,
+      observationSpan(hass, expectation.observed_seconds)
+    ].filter(Boolean).join(" \xB7 ");
   }
-  const supplyReason = t(`soc_supply_stop_${expectation.reason}`);
-  if (isNet && !shown && !fromGrid) parts.push(t("soc_expected_net_purpose"));
-  if (shown) {
-    parts.push(t(fromGrid ? "soc_expected_grid_basis" : `${prefix}_basis`));
-    if (overlap) parts.push(t("soc_expected_overlap"));
-  } else if (reason !== reasonKey) {
-    parts.push(reason);
-  } else if (supplyReason !== `soc_supply_stop_${expectation.reason}`) {
-    parts.push(supplyReason);
-  } else if (expectation.status === "unqualified") {
-    parts.push(t(`${prefix}_unqualified`));
-  } else if (expectation.status === "available") {
-    parts.push(t("soc_expected_outside_display"));
-  } else {
-    parts.push(t(`${prefix}_no_window`));
+  const reasonCode = isNet ? String(expectation.reason).replace(/^net_/, "") : expectation.reason;
+  for (const key of [
+    `soc_supply_stop_${expectation.reason}`,
+    `${prefix}_reason_${reasonCode}`
+  ]) {
+    const reason = t(key);
+    if (reason !== key) return reason;
   }
-  parts.push(t("soc_safety_decisions"));
-  return parts.filter(Boolean).join(" ");
+  return t(
+    expectation.status === "unqualified" ? `${prefix}_unqualified` : `${prefix}_no_window`
+  );
 }
 function inputControlReport(hass, input) {
   if (!input || typeof input !== "object") return "";
@@ -2463,7 +2385,7 @@ function operationReport(hass, report) {
     ${report.dropped_events ? `<p>${text("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
     ${report.last_error ? `<p role="status" data-history-error>${text("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text("report_history_empty"))}</p>`}</details>`;
 }
-function outlookExplanation(hass, outlook, guardMin) {
+function outlookExplanation(hass, outlook) {
   const t = (key) => localize(hass, key);
   const reason = (code) => {
     for (const prefix of ["outlook_", "soc_supply_stop_"]) {
@@ -2474,81 +2396,40 @@ function outlookExplanation(hass, outlook, guardMin) {
   };
   const time = (value) => Number.isFinite(value) && Math.abs(value) < 864e10 ? reportTime(hass, new Date(value * 1e3).toISOString()) : reportTime(hass, value);
   const parts = [];
-  const measure = (key, value, unit) => {
-    if (Number.isFinite(value))
-      parts.push(t(key) + " " + reportNumber(hass, value) + " " + unit);
-  };
   if (outlook.status === "estimated") {
-    measure("outlook_min", outlook.min_soc, "%");
-    measure("outlook_guard", guardMin, "%");
-    measure("outlook_rest", outlook.residual_w, "W");
-    measure("outlook_missing", outlook.missing_w, "W");
+    const end = time(outlook.end_at);
+    if (end !== "\u2014") parts.push(`${t("outlook_until")} ${end}`);
+    const residual = reportNumber(hass, outlook.residual_w);
     parts.push(
-      t("outlook_until") + " " + time(outlook.end_at),
       reason(outlook.reason),
-      t("outlook_uncertainty"),
-      t("outlook_only")
+      residual === "\u2014" ? "" : `${t("outlook_rest")} ${residual} W`,
+      observationSpan(hass, outlook.observed_seconds),
+      t("outlook_uncertainty")
     );
   } else {
     parts.push(reason(outlook.reason));
-    measure("outlook_demand", outlook.native_w, "W");
-    measure("outlook_wait", Math.ceil(outlook.remaining_seconds / 60), "min");
+    if (Number.isFinite(outlook.remaining_seconds)) {
+      const minutes = reportNumber(
+        hass,
+        Math.ceil(outlook.remaining_seconds / 60)
+      );
+      parts.push(`${t("outlook_wait")} ${minutes} min`);
+    }
   }
-  measure(
-    "soc_expected_span",
-    Math.floor(outlook.observed_seconds / 60),
-    "min"
-  );
-  if (outlook.last_stop)
-    parts.push(
-      t("outlook_last") + " " + time(outlook.last_stop_at) + " \xB7 " + reason(outlook.last_stop)
-    );
-  return parts.join(" \xB7 ");
+  if (outlook.last_stop) {
+    const stoppedAt = time(outlook.last_stop_at);
+    const when = stoppedAt === "\u2014" ? "" : ` ${stoppedAt}`;
+    parts.push(`${t("outlook_last")}${when} \xB7 ${reason(outlook.last_stop)}`);
+  }
+  return parts.filter(Boolean).join(" \xB7 ");
 }
 
 // frontend/forecast-card.js
-function insertSupplyEndpoint(samples, time, expectedSoc) {
+function insertSupplyEndpoint(samples, time, soc) {
   const i = samples.findIndex((p) => p.time >= time);
-  if (i > 0 && time < samples[i].time && Number.isFinite(expectedSoc) && expectedSoc >= 0 && expectedSoc <= 100) {
-    samples.splice(i, 0, { time, expectedSoc });
+  if (i > 0 && time < samples[i].time && Number.isFinite(soc) && soc >= 0 && soc <= 100) {
+    samples.splice(i, 0, { time, soc });
   }
-}
-function expectationSamples(plan, expectation) {
-  if (expectation?.status !== "available") return [];
-  if (expectation.operating_forecast) {
-    if (plan.some((p) => p.safetySoc == null)) return [];
-    const samples2 = plan.map((p) => ({ ...p, expectedSoc: p.soc }));
-    insertSupplyEndpoint(
-      samples2,
-      Date.parse(expectation.end_at),
-      expectation.end_soc
-    );
-    return samples2;
-  }
-  if (expectation.evidence_mode !== "grid_import") {
-    const end = plan.findIndex((p) => p.expectedSoc == null);
-    return plan.slice(0, end < 0 ? plan.length : end);
-  }
-  if (!Array.isArray(expectation.points)) return [];
-  const samples = [];
-  let right = 1;
-  for (const point of expectation.points.slice(0, MAX_POINTS)) {
-    const time = Date.parse(point?.t);
-    const expectedSoc = point?.expected_soc;
-    if (!Number.isFinite(time) || !Number.isFinite(expectedSoc) || expectedSoc < 0 || expectedSoc > 100 || (samples.length ? time <= samples.at(-1).time : time !== plan[0].time))
-      break;
-    while (right < plan.length && plan[right].time < time) right++;
-    if (right === plan.length) break;
-    const a = plan[right - 1];
-    const b = plan[right];
-    const fraction = (time - a.time) / (b.time - a.time);
-    samples.push({
-      time,
-      expectedSoc,
-      soc: a.soc + fraction * (b.soc - a.soc)
-    });
-  }
-  return samples;
 }
 var BatteryManagerForecastCard = class extends HTMLElement {
   constructor() {
@@ -2732,11 +2613,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const a = stateObj.attributes;
     const parts = [];
     const threshold = num(a.soc_threshold_percent);
-    if (a.reserve?.mode === "active") {
-      const floor = num(a.inverter_min_soc_percent);
-      if (floor !== void 0 && floor >= 0 && floor <= 100)
-        parts.push(`${t("inverter_floor")} ${Math.round(floor)} %`);
-    } else if (threshold !== void 0) {
+    if (a.reserve?.mode !== "active" && threshold !== void 0) {
       parts.push(`T* ${Math.round(threshold)} %`);
     }
     const daily = Array.isArray(a.daily) ? a.daily : null;
@@ -2799,8 +2676,6 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     let points = a.forecast.filter((p) => p && p.t != null && p.soc != null).map((p) => ({
       time: new Date(p.t).getTime(),
       soc: Number(p.soc),
-      safetySoc: typeof p.safety_soc === "number" && p.safety_soc >= 0 && p.safety_soc <= 100 ? p.safety_soc : void 0,
-      expectedSoc: typeof p.expected_soc === "number" && p.expected_soc >= 0 && p.expected_soc <= 100 ? p.expected_soc : void 0,
       feedin: num(p.feedin) ?? 0
     })).filter((p) => Number.isFinite(p.time) && Number.isFinite(p.soc));
     if (points.length < 2) {
@@ -2809,16 +2684,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const outlook = a.soc_outlook;
     const estimated = outlook?.status === "estimated" && !["unknown", "unavailable"].includes(stateObj.state) && Array.isArray(outlook.soc) && outlook.soc.length === points.length && points.length === a.forecast.length && outlook.soc.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) && outlook.soc[0] === points[0].soc;
     if (estimated) {
-      points.forEach((point, i) => {
-        point.expectedSoc = outlook.soc[i];
-        point.safetySoc ??= point.soc;
-      });
+      points = points.map((point, i) => ({ ...point, soc: outlook.soc[i] }));
     }
     const expectation = a.soc_expectation;
-    const showCurveLegend = estimated || Boolean(expectation?.status);
-    const guardMin = estimated ? points.reduce((min, p) => Math.min(min, p.safetySoc), Infinity) : void 0;
-    const operating = estimated || expectation?.status === "available" && expectation.operating_forecast === true && points.every((p) => p.safetySoc != null);
-    const expectationCurveKey = estimated ? "outlook_curve" : operating ? "soc_operating_curve" : expectation?.evidence_mode === "grid_import" ? "soc_expected_grid_curve" : expectation?.basis === "battery_net" ? "soc_expected_net_curve" : "soc_expected_curve";
+    const operating = expectation?.status === "available" && expectation.operating_forecast === true;
+    const supply = estimated ? outlook : operating ? expectation : void 0;
+    const supplyEnd = Number.isFinite(supply?.end_at) ? supply.end_at * 1e3 : Date.parse(supply?.end_at);
     const fullHorizonEnd = points.at(-1).time;
     const horizonMs = Number(this._config.hours) * 3600 * 1e3;
     if (horizonMs > 0) {
@@ -2831,7 +2702,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (points.length > MAX_POINTS) {
       const stride = Math.ceil(points.length / MAX_POINTS);
       points = points.filter(
-        (_, i, arr) => i % stride === 0 || i === arr.length - 1
+        (p, i, arr) => i % stride === 0 || i === arr.length - 1 || p.time === supplyEnd
       );
     }
     const t0 = points[0].time;
@@ -2839,6 +2710,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (t1 <= t0) {
       return this._message(t("no_data"));
     }
+    const forecast = [...points];
+    insertSupplyEndpoint(forecast, supplyEnd, supply?.end_soc);
     const loads = (Array.isArray(a.loads) ? a.loads : []).filter((load) => load && typeof load === "object").slice(0, MAX_LANES).map((load, i) => ({
       ...load,
       schedule: (Array.isArray(load.schedule) ? load.schedule : []).filter((b) => b && typeof b === "object").slice(0, MAX_BLOCKS),
@@ -2910,11 +2783,10 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const plotH = 150;
     const height = margin.top + plotH + lanesH + margin.bottom;
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * (width - margin.left - margin.right);
-    const y = (soc2) => margin.top + (1 - soc2 / 100) * plotH;
+    const y = (soc) => margin.top + (1 - soc / 100) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
     const text = "var(--secondary-text-color, #727272)";
     const accent = "var(--primary-color, #03a9f4)";
-    const safetyColor = "var(--bmpc-soc-safety-color, #0277bd)";
     const expectationColor = "var(--bmpc-soc-expected-color, #388e3c)";
     const warn = "var(--warning-color, #ff9800)";
     const err = "var(--error-color, #db4437)";
@@ -2922,7 +2794,6 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const socMin = num(a.battery_min_soc_percent) ?? 0;
     const socMax = num(a.battery_max_soc_percent) ?? 100;
     const buffer = num(a.soc_buffer_percent) ?? 0;
-    const invMin = num(a.inverter_min_soc_percent);
     const plotW = width - margin.left - margin.right;
     const activeReserve = a.reserve?.mode === "active";
     const reserve = Math.max(
@@ -2970,18 +2841,6 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         );
       }
     }
-    const showInverterFloor = invMin !== void 0 && invMin >= 0 && invMin <= 100 && (activeReserve || invMin > reserve);
-    if (showInverterFloor) {
-      svg.push(
-        `<line data-marker="inverter-floor" x1="${margin.left}" y1="${y(invMin)}"
-          x2="${width - margin.right}" y2="${y(invMin)}" stroke="${text}"
-          stroke-width="1" stroke-dasharray="1 3"/>`
-      );
-    }
-    if (activeReserve && showInverterFloor) {
-      svg.push(`<text data-marker="inverter-floor-label" x="${width - margin.right - 2}" y="${y(invMin) - 3}"
-        text-anchor="end" font-size="9" fill="${text}">${esc(t("inverter_floor"))} ${Math.round(invMin)} %</text>`);
-    }
     const threshold = num(a.soc_threshold_percent);
     const showThreshold = !activeReserve && threshold !== void 0 && threshold >= 0 && threshold <= 100;
     if (showThreshold) {
@@ -2995,38 +2854,21 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         )} %</text>`
       );
     }
-    const expected = estimated ? [...points] : expectationSamples(points, expectation);
     if (estimated) {
-      insertSupplyEndpoint(
-        expected,
-        Number.isFinite(outlook.end_at) ? outlook.end_at * 1e3 : Date.parse(outlook.end_at),
-        outlook.end_soc
-      );
       svg.push(`<defs><linearGradient id="soc-outlook-fade" gradientUnits="userSpaceOnUse"
         x1="${x(t0)}" y1="0" x2="${x(fullHorizonEnd)}" y2="0">
         <stop offset="0" stop-color="${expectationColor}"/>
         <stop offset="1" stop-color="${expectationColor}" stop-opacity="0.5"/>
       </linearGradient></defs>`);
     }
-    const showExpectation = expected.length >= 2;
-    const coord = (time, soc2) => `${x(time).toFixed(1)},${y(soc2).toFixed(1)}`;
-    const safetyCoords = points.map(
-      (p) => coord(p.time, operating ? p.safetySoc : p.soc)
-    );
-    const expectedCoords = expected.map((p) => coord(p.time, p.expectedSoc));
-    const primaryCoords = operating ? expectedCoords : safetyCoords;
+    const coords = forecast.map((p) => `${x(p.time).toFixed(1)},${y(p.soc).toFixed(1)}`).join(" ");
     svg.push(
-      `<polygon points="${x(t0)},${y(0)} ${primaryCoords.join(" ")} ${x(t1)},${y(0)}"
+      `<polygon points="${x(t0)},${y(0)} ${coords} ${x(t1)},${y(0)}"
         fill="${accent}" opacity="0.12"/>`,
-      `<polyline data-soc-curve="safety" points="${safetyCoords.join(" ")}" fill="none" stroke="${showCurveLegend ? safetyColor : accent}"
-        stroke-width="2" ${operating ? 'stroke-dasharray="5 3"' : ""} stroke-linejoin="round"/>`
-    );
-    const overlap = showExpectation && expected.every((p) => Math.abs(y(p.expectedSoc) - y(p.soc)) < 1);
-    if (showExpectation) {
-      svg.push(`<polyline data-soc-curve="expected" points="${expectedCoords.join(" ")}"
+      `<polyline data-soc-curve="expected" points="${coords}"
         fill="none" stroke="${estimated ? "url(#soc-outlook-fade)" : expectationColor}"
-        stroke-width="${estimated ? 3 : 2}" ${operating ? "" : 'stroke-dasharray="5 3"'}/>`);
-    }
+        stroke-width="3" stroke-linejoin="round"/>`
+    );
     svg.push(
       `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
@@ -3072,16 +2914,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         width="${plotW}" height="${plotH + lanesH}" fill="transparent"/>`,
       `<g id="hover-marker"></g>`
     );
-    const interactionPoints = new Map(points.map((p) => [p.time, p]));
-    if (showExpectation) {
-      for (const { time, expectedSoc } of expected) {
-        interactionPoints.set(time, {
-          ...interactionPoints.get(time),
-          time,
-          expectedSoc
-        });
-      }
-    }
+    const interactionPoints = new Map(forecast.map((p) => [p.time, p]));
     for (const lane of switchLanes) {
       for (const b of lane.schedule) {
         for (const time of [b.start, b.end]) {
@@ -3101,30 +2934,24 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       t1,
       lang,
       lanes,
-      inverterFloor: activeReserve && showInverterFloor ? invMin : void 0,
-      expectationCurveKey,
-      operating,
-      estimated,
-      expectationEndTime: showExpectation ? expected.at(-1).time : void 0
+      estimated
     };
     const whenFmt = dateTimeFormat(this._hass, {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit"
     });
-    const primary = operating ? expected : points;
-    const soc = (p) => operating ? p.expectedSoc : p.soc;
-    let minP = primary[0];
-    let maxP = primary[0];
-    for (const p of primary) {
-      if (soc(p) < soc(minP)) minP = p;
-      if (soc(p) > soc(maxP)) maxP = p;
+    let minP = forecast[0];
+    let maxP = forecast[0];
+    for (const p of forecast) {
+      if (p.soc < minP.soc) minP = p;
+      if (p.soc > maxP.soc) maxP = p;
     }
-    const summary = `${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ${t("sr_min")} ${Math.round(soc(minP))} % (${whenFmt.format(
+    const summary = `${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
       minP.time
-    )}), ${t("sr_max")} ${Math.round(soc(maxP))} % (${whenFmt.format(
+    )}), ${t("sr_max")} ${Math.round(maxP.soc)} % (${whenFmt.format(
       maxP.time
-    )})` + (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") + (activeReserve && showInverterFloor ? `, ${t("inverter_floor")} ${Math.round(invMin)} %` : "") + ".";
+    )})` + (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") + ".";
     const statsText = this._statsLine(stateObj, t);
     const legend = loads.map((load) => {
       const planned = num(load.planned_energy_kwh) ?? 0;
@@ -3183,21 +3010,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         cascade.name
       )} (${t("root")} ${root} kWh)</span>`;
     }).join("");
-    const safetyLegend = `<span><span aria-hidden="true" style="color:${safetyColor}">${operating ? "\u2504" : "\u2501"}</span> ${esc(t("soc_safety_curve"))}</span>`;
-    const expectedLegend = showExpectation ? `<span><span aria-hidden="true" style="color:${expectationColor}">${operating ? "\u2501" : "\u2504"}</span> ${esc(t(expectationCurveKey))}</span>` : "";
-    const curveExplanation = estimated ? outlookExplanation(this._hass, outlook, guardMin) : [
-      expectation?.status ? socExpectationExplanation(
-        this._hass,
-        expectation,
-        showExpectation,
-        overlap
-      ) : "",
+    const curveExplanation = estimated ? outlookExplanation(this._hass, outlook) : [
+      socExpectationExplanation(this._hass, expectation),
       outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""
     ].filter(Boolean).join(" ");
     return `
-      ${showCurveLegend ? `<div class="legend" data-soc-curve-legend style="color:var(--primary-text-color, inherit)">
-        ${estimated ? expectedLegend + safetyLegend : safetyLegend + expectedLegend}
-      </div>` : ""}
       ${curveExplanation ? `<div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(curveExplanation)}</div>` : ""}
       <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
@@ -3329,13 +3146,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     }
     this._selectedTime = nearest.time;
     const cx = meta.x(nearest.time);
-    const primarySoc = meta.operating ? nearest.expectedSoc : nearest.soc;
     marker.innerHTML = `
       <line x1="${cx}" y1="${meta.margin.top}" x2="${cx}"
         y2="${meta.margin.top + meta.plotH + meta.lanesH}"
         stroke="var(--secondary-text-color)" stroke-width="1"
         stroke-dasharray="3 3"/>
-      ${primarySoc == null ? "" : `<circle cx="${cx}" cy="${meta.y(primarySoc)}" r="3"
+      ${nearest.soc == null ? "" : `<circle cx="${cx}" cy="${meta.y(nearest.soc)}" r="3"
         fill="var(--primary-color, #03a9f4)"/>`}`;
     const fmt = dateTimeFormat(this._hass, {
       weekday: "short",
@@ -3351,21 +3167,16 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const activeLanes = (meta.lanes || []).filter(
       (lane) => lane.kind === "switching" || covering(lane)
     );
-    const floorText = meta.inverterFloor === void 0 ? "" : ` \xB7 ${t("inverter_floor")} ${Math.round(meta.inverterFloor)} %`;
-    const hasExpectation = meta.expectationEndTime != null && nearest.time <= meta.expectationEndTime && nearest.expectedSoc != null;
-    const safetySoc = meta.operating ? nearest.safetySoc : nearest.soc;
-    const safetyText = safetySoc == null ? "" : ` \xB7 ${hasExpectation ? t("soc_safety_curve") + " " : ""}${safetySoc} %`;
-    const expectedText = hasExpectation ? ` \xB7 ${t(meta.expectationCurveKey)} ${nearest.expectedSoc} %` : "";
-    const leadTime = meta.estimated && hasExpectation ? ` \xB7 ${t("outlook_lead_time")} ${new Intl.NumberFormat(meta.lang, {
+    const forecastText = nearest.soc == null ? "" : ` \xB7 ${t("outlook_curve")} ${nearest.soc} %`;
+    const leadTime = meta.estimated && nearest.soc != null ? ` \xB7 ${t("outlook_lead_time")} ${new Intl.NumberFormat(meta.lang, {
       maximumFractionDigits: 2
     }).format((nearest.time - meta.t0) / 36e5)} h` : "";
-    const forecastText = meta.estimated ? expectedText + safetyText + leadTime : safetyText + expectedText;
     const when = esc(
       `${selectionTime(
         this._hass,
         nearest.time,
         meta.points.map((p) => p.time)
-      )}${forecastText}${floorText}`
+      )}${forecastText}${leadTime}`
     );
     const chips = activeLanes.map((lane) => {
       const block = covering(lane);

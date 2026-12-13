@@ -21,6 +21,16 @@ const reportNumber = (hass, value, options = { maximumFractionDigits: 1 }) =>
     ? new Intl.NumberFormat(hass?.language || "en", options).format(value)
     : "—";
 
+function observationSpan(hass, span) {
+  if (!Number.isFinite(span) || span < 0) return "";
+  const minutes = Math.floor(span / 60);
+  const seconds = Math.floor(span % 60);
+  const parts = [localize(hass, "soc_expected_span")];
+  if (minutes) parts.push(`${reportNumber(hass, minutes)} min`);
+  if (seconds || !minutes) parts.push(`${reportNumber(hass, seconds)} s`);
+  return parts.join(" ");
+}
+
 function gridGuardMeasurement(hass, snapshot, freshLabel) {
   const t = (key) => localize(hass, key);
   const watts = (value) =>
@@ -80,86 +90,45 @@ export function loadGridGuardReport(hass, state) {
   return `<div class="forecast-note" data-load-grid-guard><strong>${esc(t(guard.active ? "load_grid_guard_active" : "load_grid_guard_inactive"))}</strong> · ${esc(current)}</div>${stop}`;
 }
 
-export function socExpectationExplanation(hass, expectation, shown, overlap) {
+export function socExpectationExplanation(hass, expectation) {
+  if (!expectation?.status) return "";
   const t = (key) => localize(hass, key);
   const isNet = expectation.basis === "battery_net";
-  const fromGrid = expectation.evidence_mode === "grid_import";
   const prefix = isNet ? "soc_expected_net" : "soc_expected";
-  const power = reportNumber(
-    hass,
-    isNet ? expectation.net_discharge_w : expectation.delivery_w,
-    {
-      maximumFractionDigits: 2,
-    },
-  );
+  if (expectation.status === "available") {
+    if (expectation.operating_forecast !== true) return "";
+    const power = reportNumber(
+      hass,
+      isNet ? expectation.net_discharge_w : expectation.delivery_w,
+      { maximumFractionDigits: 2 },
+    );
+    const end = reportTime(hass, expectation.end_at);
+    const stopKey = `soc_supply_stop_${expectation.stop_reason}`;
+    const stop = t(stopKey);
+    return [
+      end === "—" ? "" : `${t("soc_supply_until")} ${end}.`,
+      stop === stopKey ? "" : stop,
+      power === "—" ? "" : `${t(`${prefix}_measured`)} ${power} W`,
+      observationSpan(hass, expectation.observed_seconds),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const reasonCode = isNet
     ? String(expectation.reason).replace(/^net_/, "")
     : expectation.reason;
-  const reasonKey = `${prefix}_reason_${reasonCode}`;
-  const reason = t(reasonKey);
-  const until =
-    isNet && Number.isFinite(expectation.valid_until)
-      ? reportTime(hass, new Date(expectation.valid_until * 1000).toJSON())
-      : "—";
-  const span = expectation.observed_seconds;
-  const duration = [];
-  if (Number.isFinite(span) && span >= 0) {
-    // Do not round an almost-qualified episode up to 30 minutes.
-    const minutes = Math.floor(span / 60);
-    const seconds = Math.floor(span % 60);
-    if (minutes) duration.push(`${reportNumber(hass, minutes)} min`);
-    if (seconds || !minutes) duration.push(`${reportNumber(hass, seconds)} s`);
+  for (const key of [
+    `soc_supply_stop_${expectation.reason}`,
+    `${prefix}_reason_${reasonCode}`,
+  ]) {
+    const reason = t(key);
+    if (reason !== key) return reason;
   }
-  const parts = [
-    power === "—" ? "" : `${t(`${prefix}_measured`)} ${power} W.`,
-    duration.length ? `${t("soc_expected_span")} ${duration.join(" ")}.` : "",
-    until === "—" || fromGrid ? "" : `${t("soc_expected_net_until")} ${until}.`,
-    !isNet &&
-    expectation.status === "unqualified" &&
-    expectation.relay_confirmed_on
-      ? t("soc_expected_relay_on")
-      : "",
-  ];
-  if (fromGrid) {
-    for (const [key, value] of [
-      ["soc_expected_grid_import", expectation.grid_import_w],
-      ["soc_expected_grid_setpoint", expectation.grid_setpoint_w],
-      ["soc_expected_grid_margin", expectation.grid_margin_w],
-    ]) {
-      if (Number.isFinite(value))
-        parts.push(`${t(key)} ${reportNumber(hass, value)} W.`);
-    }
-    if (shown && expectation.points?.length) {
-      const end = reportTime(hass, expectation.points.at(-1).t);
-      if (end !== "—") parts.push(`${t("soc_expected_grid_until")} ${end}.`);
-    }
-  }
-  if (expectation.operating_forecast) {
-    const end = reportTime(hass, expectation.end_at);
-    const stop = t(`soc_supply_stop_${expectation.stop_reason}`);
-    parts.push(
-      `${t("soc_supply_until")} ${end}. ${stop} ${t("soc_supply_after")}`,
-    );
-    return parts.filter(Boolean).join(" ");
-  }
-  const supplyReason = t(`soc_supply_stop_${expectation.reason}`);
-  if (isNet && !shown && !fromGrid) parts.push(t("soc_expected_net_purpose"));
-  if (shown) {
-    parts.push(t(fromGrid ? "soc_expected_grid_basis" : `${prefix}_basis`));
-    if (overlap) parts.push(t("soc_expected_overlap"));
-  } else if (reason !== reasonKey) {
-    parts.push(reason);
-  } else if (supplyReason !== `soc_supply_stop_${expectation.reason}`) {
-    parts.push(supplyReason);
-  } else if (expectation.status === "unqualified") {
-    parts.push(t(`${prefix}_unqualified`));
-  } else if (expectation.status === "available") {
-    parts.push(t("soc_expected_outside_display"));
-  } else {
-    parts.push(t(`${prefix}_no_window`));
-  }
-  parts.push(t("soc_safety_decisions"));
-  return parts.filter(Boolean).join(" ");
+  return t(
+    expectation.status === "unqualified"
+      ? `${prefix}_unqualified`
+      : `${prefix}_no_window`,
+  );
 }
 
 export function inputControlReport(hass, input) {
@@ -898,7 +867,7 @@ export function operationReport(hass, report) {
     ${report.last_error ? `<p role="status" data-history-error>${text("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text("report_history_empty"))}</p>`}</details>`;
 }
 
-export function outlookExplanation(hass, outlook, guardMin) {
+export function outlookExplanation(hass, outlook) {
   const t = (key) => localize(hass, key);
   const reason = (code) => {
     for (const prefix of ["outlook_", "soc_supply_stop_"]) {
@@ -912,38 +881,30 @@ export function outlookExplanation(hass, outlook, guardMin) {
       ? reportTime(hass, new Date(value * 1000).toISOString())
       : reportTime(hass, value);
   const parts = [];
-  const measure = (key, value, unit) => {
-    if (Number.isFinite(value))
-      parts.push(t(key) + " " + reportNumber(hass, value) + " " + unit);
-  };
   if (outlook.status === "estimated") {
-    measure("outlook_min", outlook.min_soc, "%");
-    measure("outlook_guard", guardMin, "%");
-    measure("outlook_rest", outlook.residual_w, "W");
-    measure("outlook_missing", outlook.missing_w, "W");
+    const end = time(outlook.end_at);
+    if (end !== "—") parts.push(`${t("outlook_until")} ${end}`);
+    const residual = reportNumber(hass, outlook.residual_w);
     parts.push(
-      t("outlook_until") + " " + time(outlook.end_at),
       reason(outlook.reason),
+      residual === "—" ? "" : `${t("outlook_rest")} ${residual} W`,
+      observationSpan(hass, outlook.observed_seconds),
       t("outlook_uncertainty"),
-      t("outlook_only"),
     );
   } else {
     parts.push(reason(outlook.reason));
-    measure("outlook_demand", outlook.native_w, "W");
-    measure("outlook_wait", Math.ceil(outlook.remaining_seconds / 60), "min");
+    if (Number.isFinite(outlook.remaining_seconds)) {
+      const minutes = reportNumber(
+        hass,
+        Math.ceil(outlook.remaining_seconds / 60),
+      );
+      parts.push(`${t("outlook_wait")} ${minutes} min`);
+    }
   }
-  measure(
-    "soc_expected_span",
-    Math.floor(outlook.observed_seconds / 60),
-    "min",
-  );
-  if (outlook.last_stop)
-    parts.push(
-      t("outlook_last") +
-        " " +
-        time(outlook.last_stop_at) +
-        " · " +
-        reason(outlook.last_stop),
-    );
-  return parts.join(" · ");
+  if (outlook.last_stop) {
+    const stoppedAt = time(outlook.last_stop_at);
+    const when = stoppedAt === "—" ? "" : ` ${stoppedAt}`;
+    parts.push(`${t("outlook_last")}${when} · ${reason(outlook.last_stop)}`);
+  }
+  return parts.filter(Boolean).join(" · ");
 }
