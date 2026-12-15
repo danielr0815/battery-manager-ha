@@ -482,6 +482,107 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
         )
 
 
+@pytest.mark.parametrize("bus_voltage", [48.55, 49.56])
+async def test_light_charging_publishes_zero_residual_at_low_soc(
+    forecast_sensor, hass, freezer, bus_voltage
+):
+    """Original HA reports reproduce the low-SOC winter measurements."""
+    c, sensor = forecast_sensor
+    hass.config.latitude = 52.5
+    hass.config.longitude = 13.4
+    freezer.move_to("2026-12-15T19:29:30Z")
+    grid_power = "sensor.synthetic_victron_grid_power"
+    grid_setpoint = "number.synthetic_victron_grid_setpoint"
+    c.raw_config.update(
+        ac_base_load_w=250,
+        psu48_output_voltage_v=49.56,
+        psu48_efficiency=0.89,
+        soc_expectation_grid_power_entity=grid_power,
+        soc_expectation_grid_setpoint_entity=grid_setpoint,
+    )
+    c.voltage_gate.start_observing()
+
+    async def report(sample, *, battery_w=None):
+        freezer.tick(timedelta(seconds=30))
+        for entity, state in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state)
+        hass.states.async_set("binary_sensor.synthetic_grid", "on")
+        for entity, watts in (
+            (AC_INPUT, (66.3, 66.4, 66.5)[sample % 3]),
+            (grid_power, (239, 281, 325)[sample % 3]),
+            (grid_setpoint, 0),
+        ):
+            hass.states.async_set(entity, str(watts), {"unit_of_measurement": "W"})
+        fresh(
+            hass,
+            voltage=bus_voltage,
+            soc=11,
+            power=(4, 7, 14)[sample % 3] if battery_w is None else battery_w,
+        )
+        await hass.async_block_till_done()
+
+    async def publish():
+        for period in ("today", "tomorrow", "day_after"):
+            hass.states.async_set(
+                f"sensor.synthetic_pv_{period}",
+                "0",
+                {"unit_of_measurement": "kWh"},
+                force_update=True,
+            )
+        c.data = await c._async_update_data_serial()
+        c.async_update_listeners()
+        return hass.states.get(sensor.entity_id)
+
+    for sample in range(60):
+        await report(sample)
+
+    warming = await publish()
+    before = warming.attributes["soc_outlook"]
+    assert before["status"] == "unavailable"
+    assert before["reason"] == "warming"
+    assert before["observed_seconds"] == 1770
+    assert float(warming.state) < 11
+
+    await report(60)
+    state = await publish()
+    attrs = state.attributes
+    config, inputs, result = c._last_planner_recording
+    estimate = inputs.supply_estimate
+    assert config.support.psu48_max_power_w == pytest.approx(56.994)
+    assert config.support.native48_base_w == 35
+    assert config.support.psu48_eta == 0.89
+    assert inputs.start_soc_percent == 11
+    assert inputs.psu48_supply is None
+    assert c.voltage_gate.net_discharge_diagnostic(dt_util.now())["reason"] == (
+        "net_charging_detected"
+    )
+    assert estimate is not None
+    assert estimate.observed_seconds == 1800
+    assert estimate.power_w == 0
+    assert attrs["soc_expectation"]["basis"] == "conditional"
+    outlook = attrs["soc_outlook"]
+    assert outlook["status"] == "estimated"
+    assert outlook["ac_w"] == pytest.approx(66.4)
+    assert outlook["rest_w"] == outlook["missing_w"] == outlook["residual_w"] == 0
+    assert outlook["end_soc"] == 11
+    forecast = attrs["forecast"]
+    assert [p["soc"] for p in forecast] == outlook["soc"]
+    assert forecast[1]["safety_soc"] < forecast[1]["soc"] == 11
+    assert float(state.state) == _one_hour(attrs) == 11
+
+    # The next clearly charging report revokes the display before any replan.
+    await report(61, battery_w=16)
+    reverted = hass.states.get(sensor.entity_id)
+    assert reverted.attributes["soc_outlook"]["status"] == "unavailable"
+    assert reverted.attributes["soc_outlook"]["reason"] == "charging"
+    assert [p["soc"] for p in reverted.attributes["forecast"]] == [
+        inputs.start_soc_percent,
+        *(round(f.soc_end_percent, 1) for f in result.trajectory.flows),
+    ]
+    assert float(reverted.state) == _one_hour(reverted.attributes) < 11
+    assert c._last_planner_recording[2] is result
+
+
 def _one_hour(attrs):
     curve = attrs["forecast"]
     points = {datetime.fromisoformat(p["t"]): p["soc"] for p in curve}

@@ -199,6 +199,11 @@ positive Ladeanzeige zählt als null Entladung. Größere Ladung, ein Wechsel
 der Schaltung, Datenlücken oder eine Spannweite der
 Entladewerte über 10 W erfordern einen neuen Messabschnitt.
 
+Die 1-W-Grenze gilt für den strengen Nacht- und Netzbezugsnachweis.
+Die [bedingte SOC-Prognose](F-SOC-OUTLOOK.md#betrieb-und-messgrenzen)
+verwendet ein eigenes 30-Minuten-Fenster. Seit 0.77.3 gelten dort eigene
+Modellannahmen für leichte Ladung und AC-Plausibilität.
+
 Ein konfigurierter PV-Leistungsmesser muss für diesen Zeitraum null melden.
 Fehlt die Zuordnung, verwendet der Manager die astronomische Nacht am
 Anlagenstandort (Sonne mindestens 18° unter dem Horizont). In diesem Fall

@@ -570,6 +570,7 @@ def test_estimated_supply_can_end_inside_a_slot_after_24_hours(limit):
         )
 
 
+@pytest.mark.parametrize("start_soc", [11, 22])
 @pytest.mark.parametrize(
     "slot_changes,reason",
     [
@@ -578,23 +579,27 @@ def test_estimated_supply_can_end_inside_a_slot_after_24_hours(limit):
         ({"pv_wh": 650, "pv_p90_wh": 800}, "net_grid_plan_margin_not_met"),
     ],
 )
-def test_late_change_ends_estimate_and_replays_later_dispatch(slot_changes, reason):
+def test_late_change_ends_estimate_and_replays_later_dispatch(
+    slot_changes, reason, start_soc
+):
     config = plant(psu24_max_power_w=45)
-    inputs = make_inputs(hours=50, soc=22, first_seconds=1200)
+    inputs = make_inputs(hours=50, soc=start_soc, first_seconds=1200)
     index = 37
-    changed = replace(inputs.slots[index], **slot_changes)
-    inputs = replace(
-        inputs, slots=inputs.slots[:index] + (changed,) + inputs.slots[index + 1 :]
-    )
+    slots = list(inputs.slots)
+    slots[index] = replace(slots[index], **slot_changes)
+    if "pv_wh" in slot_changes and start_soc == 11:
+        # A later solar peak must still charge the battery and export surplus.
+        slots[index + 1] = replace(slots[index + 1], pv_wh=8000, pv_p90_wh=8000)
+    inputs = replace(inputs, slots=tuple(slots))
     estimate = SupplyEstimate(AT, 1800, AT + 49 * 3600 + 1200, 0, AT - 1800, 200, 0)
     guard = plan(config, inputs)
     result = plan(config, replace(inputs, supply_estimate=estimate))
     scenario = result.estimated_trajectory
     assert scenario is not None
-    assert result.estimate_until == changed.start.timestamp()
+    assert result.estimate_until == slots[index].start.timestamp()
     assert result.estimate_stop == reason
-    assert result.estimate_end_soc == 22
-    assert scenario.flows[index].soc_start_percent == 22
+    assert result.estimate_end_soc == start_soc
+    assert scenario.flows[index].soc_start_percent == start_soc
     assert scenario.flows[index - 1].psu48_delivered_wh == pytest.approx(35)
     assert all(f.psu48_delivered_wh == 0 for f in scenario.flows[index:])
     assert [f.switching_schedule for f in scenario.flows] == [
@@ -602,11 +607,17 @@ def test_late_change_ends_estimate_and_replays_later_dispatch(slot_changes, reas
     ]
     if "pv_wh" in slot_changes:
         assert scenario.flows[index].battery_charge_wh > 0
-        assert scenario.flows[index].soc_end_percent > 22
+        assert scenario.flows[index].soc_end_percent > start_soc
+        if start_soc == 11:
+            assert scenario.flows[index + 1].battery_charge_wh > 0
+            assert scenario.flows[index + 1].grid_export_wh > 0
 
 
 @pytest.mark.parametrize("month,pv", [(12, 0.5), (4, 5.5), (7, 13), (10, 4)])
-def test_seasonal_outlook_keeps_accepted_commands_and_budget(month, pv):
+@pytest.mark.parametrize(("start_soc", "residual_w"), [(11, 0), (22, 2.5)])
+def test_seasonal_outlook_keeps_accepted_commands_and_budget(
+    month, pv, start_soc, residual_w
+):
     import json
     from pathlib import Path
     from zoneinfo import ZoneInfo
@@ -628,11 +639,11 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(month, pv):
             psu48_live_until=at + 300,
         ),
     )
-    before = build_slots(cfg, now, 22, [0, pv, pv])
+    before = build_slots(cfg, now, start_soc, [0, pv, pv])
     guard = plan(cfg, before)
     last_slot = before.slots[-1]
     end = last_slot.start.timestamp() + last_slot.duration * 3600
-    estimate = SupplyEstimate(at, 1800, end, 2.5, at - 1800, 200, 0)
+    estimate = SupplyEstimate(at, 1800, end, residual_w, at - 1800, 200, 0)
     after = plan(cfg, replace(before, supply_estimate=estimate))
     assert (
         replace(
@@ -645,7 +656,7 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(month, pv):
         == guard
     )
     assert after.operating_trajectory is None
-    if month in (4, 7):
+    if month in (4, 7) and residual_w > 0:
         assert (
             after.estimated_trajectory is None
             and after.estimate_stop == "topology_changed"
@@ -665,7 +676,19 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(month, pv):
             assert end == at + 54 * 3600
             assert after.estimate_until == end
             assert after.estimate_stop == "forecast_ends"
-            assert scenario.end_soc_percent == pytest.approx(22 - 54 * 2.5 / 48.5)
+            assert scenario.end_soc_percent == pytest.approx(
+                start_soc - 54 * residual_w / 48.5
+            )
+            if residual_w == 0:
+                assert all(f.soc_end_percent == start_soc for f in scenario.flows)
         else:
             assert after.estimate_until == at + 13 * 3600
             assert after.estimate_stop == "net_grid_plan_margin_not_met"
+            if residual_w == 0:
+                assert after.estimate_end_soc == start_soc
+                assert all(f.soc_end_percent == start_soc for f in scenario.flows[:13])
+                later = scenario.flows[13:]
+                assert all(f.psu48_delivered_wh == 0 for f in later)
+                if month in (4, 7):
+                    assert any(f.battery_charge_wh > 0 for f in later)
+                    assert scenario.total_export_wh > 0

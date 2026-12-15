@@ -30,4 +30,22 @@ Die Konfiguration benötigt die beiden Netzteilschalter, den DC/DC-Schalter, das
 
 Für die Messgrundlage werden höchstens 30 Sekunden alte Meldungen verwendet, beim Netzsollwert höchstens 65 Sekunden. Entladungen über 4 W dürfen maximal 30 Sekunden am Stück und zusammen 0,25 Wh oberhalb der 4-W-Linie je halbe Stunde erreichen. Der Beitrag ist höchstens die kleinste der drei Leistungen aus nativem Bedarf abzüglich gemessener Entladung, Eingangsleistung mal Wirkungsgrad und Hardwaregrenze. Das Verfahren ist eine bedingte Schätzung ohne garantierte Jahresgenauigkeit.
 
+Seit 0.77.3 setzt die bedingte Schätzung eine Ladeanzeige bis einschließlich
++15 W im betreffenden Teilintervall mit 0 W Entnahme an. Entladungsimpulse
+anderer Teilintervalle gehen vollständig in die zeitgewichtete Entnahme ein.
+Ein Messwert über +15 W beendet die Episode sofort. Die Auswertung der
+tatsächlichen Batterieenergie verwendet weiterhin die vorzeichenrichtigen Werte.
+
+Für die Plausibilitätsprüfung darf die modellierte Ausgangsleistung
+(zeitgewichtete AC-Aufnahme mal Wirkungsgrad) die Hardwaregrenze um
+5 % der Nennleistung überschreiten. Das Band beträgt mindestens 1 W und
+höchstens 3 W. Die Lade- und Leistungsschwellen sind Modellannahmen für diese
+bedingte Schätzung. Beispielsweise ergeben gemessene 66,5 W AC bei einem
+Wirkungsgrad von 0,89 rechnerisch 59,185 W Ausgangsleistung. Bei einer
+Hardwaregrenze von 56,994 W liegt die Differenz von 2,191 W innerhalb des
+Bands von rund 2,85 W. Für die Projektion selbst gilt die Hardwaregrenze
+weiterhin. Bei 35 W nativem Bedarf und 0 W Restentladung bleibt der SOC nach
+einem vollständigen qualifizierten Messfenster von 30 Minuten für die Dauer
+vergleichbarer Versorgung konstant.
+
 Das Attribut `outlook_validation` enthält je Horizont offene und abgeschlossene Vergleiche. `stable` bezeichnet durchgängige Messphasen, `transition` einen Phasenwechsel und `missing` eine unterbrochene Energieerfassung. `mae_pp` und `guard_mae_pp` sind die mittleren absoluten Abweichungen zur BMS-Anzeige in Prozentpunkten. `bias_pp` und `over_fraction` zeigen Richtung und Anteil der Überschätzungen. `mae_wh` vergleicht die aus der SOC-Kurve abgeleitete Speicheränderung mit der integrierten Batterieleistung unter Berücksichtigung der Wirkungsgrade. Nur vor dem Ziel erfasste Vorhersagen zählen. Zeitpunkte zwischen Kurvenpunkten werden interpoliert. Neustarts schließen offene Vergleiche als unterbrochen ab.

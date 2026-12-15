@@ -10,6 +10,7 @@ from test_psu_net_discharge import (
     _DAY_INPUTS,
     _PCC,
     _PSU48,
+    _PV,
     _UNITS,
     _bind_grid_observation,
     _report,
@@ -30,6 +31,7 @@ from custom_components.battery_manager.soc_outlook import (
     ResidualWindow,
     _Reading,
 )
+from custom_components.battery_manager.supply_forecast import read_supply_evidence
 
 
 def test_pv_instant_identity_and_conflict():
@@ -90,14 +92,14 @@ def test_forecast_endpoint_uses_elapsed_hour_and_physical_sources():
 
 def test_residual_window_integrates_impulses_and_rejects_steps():
     window = ResidualWindow()
-    for t, b, a in [(0, 0, 45), (900, -9, 45), (910, 0, 44), (1800, 0, 44)]:
+    for t, b, a in [(0, 4, 45), (900, -9, 45), (910, 15, 44), (1800, 8, 44)]:
         assert window.add(BATTERY, _Reading(t, b)) is None
         assert window.add(AC, _Reading(t, a)) is None
     assert window.average(1800) == pytest.approx(
         (0.05, (45 * 910 + 44 * 890) / 1800, 50 / 3600)
     )
     assert window.add(AC, _Reading(1810, 0)) == "ac_change"
-    assert window.add(BATTERY, _Reading(1810, 5)) == "charging"
+    assert window.add(BATTERY, _Reading(1810, 15.01)) == "charging"
     assert window.add(BATTERY, _Reading(1820, -9)) is None
     assert window.add(BATTERY, _Reading(1851, 0)) == "sustained_draw"
 
@@ -177,7 +179,7 @@ async def test_conditional_scenario_from_original_reports_is_revoked(
     assert updates == [True]
     assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
     assert publish()["reason"] == "grid_margin"
-    await report(watts=9)
+    await report(watts=15.01)
     assert outlook.reason == "charging"
     await report(voltage=50)
     assert capture() is None
@@ -198,6 +200,71 @@ async def test_conditional_scenario_from_original_reports_is_revoked(
     outlook.start()
     assert not outlook.unsub
     assert publish() is None
+
+
+async def test_live_light_charge_supports_only_the_conditional_outlook(
+    runtime, hass, freezer, monkeypatch
+):
+    meter = "sensor.psu_input"
+    monkeypatch.setitem(_UNITS, meter, "W")
+    runtime.owner.voltage_gate = runtime
+    runtime.owner._house_soc_stale = None
+    runtime.owner._read_float = lambda entity: float(hass.states.get(entity).state)
+    _bind_grid_observation(runtime, freezer, **{AC: meter})
+    outlook = runtime.outlook
+    support = SupportParams(
+        native48_base_w=35, psu48_max_power_w=56.994, psu48_eta=0.89
+    )
+
+    async def report(battery_w, ac_w, grid_w):
+        await _report(
+            hass,
+            freezer,
+            seconds=10,
+            watts=battery_w,
+            voltage=49.56,
+            soc=11,
+            **(_DAY_INPUTS | {meter: ac_w, _PCC: grid_w, _PV: 0}),
+        )
+
+    readings = [(4, 66.3, 239), (7, 66.4, 282), (14, 66.5, 325)]
+    for i in range(180):
+        await report(*readings[i % len(readings)])
+    now = dt_util.utcnow()
+    inputs = SimpleNamespace(
+        start_soc_percent=11,
+        soc_coordinate=runtime.coordinate_snapshot(now),
+        slots=[SimpleNamespace(start=now, duration=1)],
+    )
+    assert outlook.capture(inputs, support, now) is None
+    assert outlook.detail["observed_seconds"] == 1790
+    await report(15, 66.5, 280)
+    now = dt_util.utcnow()
+    estimate = outlook.capture(inputs, support, now)
+    assert estimate is not None
+    assert estimate.observed_seconds == 1800
+    assert estimate.power_w == 0
+    assert outlook.detail["rest_w"] == 0
+    assert outlook.detail["ac_w"] == 66.4
+    assert outlook.detail["missing_w"] == 0
+    assert outlook.scores.wh == pytest.approx((4 + 7 + 14) * 60 * 10 / 3600)
+    strict, details = read_supply_evidence(runtime.owner, inputs, now)
+    assert strict is None
+    assert details["reason"] == "net_charging_detected"
+    assert runtime.net_discharge_diagnostic(now, grid_only=True) == {
+        "reason": "net_charging_detected"
+    }
+
+    runtime.owner.data = {"soc_outlook": {"status": "estimated"}}
+    updates = []
+    runtime.owner.async_update_listeners = lambda: updates.append(True)
+    await report(15.01, 66.5, 280)
+    assert outlook.capture(inputs, support, dt_util.utcnow()) is None
+    assert outlook.last_stop == "charging"
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert updates == [True]
+    assert outlook.scores.wh == pytest.approx((25 * 60 + 15) * 10 / 3600)
+    assert outlook.scores.last == (dt_util.utcnow().timestamp(), 15.01)
 
 
 def test_paired_validation_waits_for_real_targets_and_rejects_gaps():
@@ -276,6 +343,56 @@ def test_validation_handles_cutoff_and_out_of_range_targets():
     assert len(scores.targets) == 1
 
 
+@pytest.mark.parametrize(
+    ("ac_w", "eta", "cap", "native", "residual"),
+    [
+        (45, 0.89, 36, 35, None),
+        (45, 0.89, 38.1, 45, None),
+        (45, 0.89, 38.2, 45, 6.8),
+        (45, 0.24, 10, 35, 25),
+        (30, 0.89, 56.994, 35, 8.3),
+        (66.4, 1, 63.3, 35, None),
+    ],
+    ids=[
+        "counterexample",
+        "outside-five-percent",
+        "hardware-limited",
+        "one-watt-floor",
+        "insufficient-intake",
+        "three-watt-ceiling",
+    ],
+)
+async def test_conditional_power_budget(
+    runtime, hass, freezer, monkeypatch, ac_w, eta, cap, native, residual
+):
+    meter = "sensor.intake"
+    monkeypatch.setitem(_UNITS, meter, "W")
+    runtime.owner.voltage_gate = runtime
+    runtime.owner._house_soc_stale = None
+    runtime.owner._read_float = lambda entity: float(hass.states.get(entity).state)
+    _bind_grid_observation(runtime, freezer, **{AC: meter})
+    for _ in range(61):
+        await _report(hass, freezer, watts=0, **(_DAY_INPUTS | {meter: ac_w}))
+    now = dt_util.utcnow()
+    inputs = SimpleNamespace(
+        start_soc_percent=69,
+        soc_coordinate=runtime.coordinate_snapshot(now),
+        slots=[SimpleNamespace(start=now, duration=1)],
+    )
+    support = SupportParams(
+        native48_base_w=native, psu48_max_power_w=cap, psu48_eta=eta
+    )
+    outlook = runtime.outlook
+    estimate = outlook.capture(inputs, support, now)
+    if residual is None:
+        assert estimate is None
+        assert outlook.last_stop == "power_budget"
+    else:
+        assert estimate is not None
+        assert estimate.power_w == pytest.approx(residual)
+        assert outlook.detail["missing_w"] == pytest.approx(residual)
+
+
 async def test_measurement_conflicts_and_unavailable_channels(
     runtime, hass, freezer, monkeypatch
 ):
@@ -286,17 +403,8 @@ async def test_measurement_conflicts_and_unavailable_channels(
     runtime.owner._read_float = lambda entity: float(hass.states.get(entity).state)
     _bind_grid_observation(runtime, freezer, **{AC: meter})
     outlook = runtime.outlook
-    inputs = SimpleNamespace(start_soc_percent=69, soc_coordinate=None)
-    support = SupportParams(native48_base_w=35, psu48_max_power_w=36, psu48_eta=0.89)
-
-    async def report():
-        await _report(hass, freezer, watts=0, **(_DAY_INPUTS | {meter: 45}))
-
-    for _ in range(65):
-        await report()
-    assert outlook.capture(inputs, support, dt_util.utcnow()) is None
-    assert outlook.reason == "power_budget"
-    await report()
+    await _report(hass, freezer, watts=0, **(_DAY_INPUTS | {meter: 45}))
+    assert outlook.start_at is not None
     hass.states.async_set(
         meter, "45", {"unit_of_measurement": "W", "device_class": "voltage"}
     )

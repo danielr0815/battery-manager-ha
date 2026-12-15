@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 
 # Measurement qualification limits. These do not modify the strict supply monitor.
 _WINDOW = MIN_OBSERVED_SECONDS
+_MAX_CHARGE_W = 15
 _MAX_EXCESS_WH = 0.25
 _MAX_PULSE_SECONDS = 30
 _MAX_SAMPLES = 8192
@@ -72,7 +73,7 @@ class ResidualWindow:
         if len(values) >= _MAX_SAMPLES:
             return "overflow"
         if key == BATTERY:
-            if reading.value > 1:
+            if reading.value > _MAX_CHARGE_W:
                 return "charging"
             if self.pulse is not None and reading.at - self.pulse > _MAX_PULSE_SECONDS:
                 return "sustained_draw"
@@ -370,15 +371,18 @@ class SocOutlook:
         draw, intake, excess = self.window.average(end)
         native = support.native48_base_w
         cap = support.psu48_max_power_w
+        modeled_dc = intake * support.psu48_eta
         if (
             excess > _MAX_EXCESS_WH
             or not cap
             or draw >= native
-            or intake * support.psu48_eta > cap + 1
+            # The AC meter and modeled efficiency can slightly overstate
+            # rated DC delivery. Only the plausibility check gets this band.
+            or modeled_dc > cap + max(1.0, min(3.0, 0.05 * cap))
         ):
             self.reset("power_budget", at)
             return None
-        residual = max(draw, native - min(cap, intake * support.psu48_eta))
+        residual = max(draw, native - min(cap, modeled_dc))
         self.detail.update(
             rest_w=round(draw, 2),
             ac_w=round(intake, 2),
