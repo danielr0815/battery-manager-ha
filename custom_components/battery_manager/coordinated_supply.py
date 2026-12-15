@@ -24,6 +24,7 @@ from .voltage_gate import requested_dc48
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
+    from .live_ac import LiveACEnvelope
 
 
 def reconcile_supply_feedback(
@@ -118,6 +119,8 @@ def reconcile_supply_feedback(
         ):
             continue
         self._support_state[key] = psu_request.desired
+    if changed:
+        self.source_phases.observe_handover()
     return changed
 
 
@@ -228,20 +231,28 @@ async def execute_coordinated_support(
     now: datetime,
     *,
     request: SupplyRequest | None = None,
+    expected_envelope: LiveACEnvelope | None = None,
 ) -> None:
     if request is None:
         request = capture_supply_request(self, desired, inverter, now)
     desired = dict(zip(("dc24", "dc48"), request.sources, strict=True))
     inverter = request.inverter
-    self._coordinated_support_diag = {
-        "mode": "coordinated",
-        "reason": "waiting_for_lock",
-    }
+    started = False
     try:
         async with self._switch_lock:
-            reconcile_supply_feedback(self)
             envelope = self.live_ac.envelope
+            if self._actuation_shutdown or (
+                expected_envelope is not None
+                and (
+                    envelope is not expected_envelope
+                    or request.plan_revision != self.live_ac.plan_revision
+                )
+            ):
+                return
+            started = True
+            reconcile_supply_feedback(self)
             forecast_valid = self.published_pv_authority_valid()
+            expired_fallback = False
             if (
                 not forecast_valid
                 or request.plan_revision != self.live_ac.plan_revision
@@ -263,7 +274,8 @@ async def execute_coordinated_support(
                 )
                 inverter = bool(valid and self.live_ac.planned_limit() > 0)
                 if envelope is not None:
-                    config = envelope.config
+                    config = envelope.config if valid else self.build_system_config()
+                    expired_fallback = dt_util.utcnow() >= envelope.expires
                 expires = envelope.expires if envelope is not None and valid else None
                 record = self._last_planner_recording
                 if (
@@ -356,6 +368,8 @@ async def execute_coordinated_support(
                 "reason": "settled",
                 "desired": dict(desired),
                 "grid_restore_pending": [],
+                "dc_expired_fallback": expired_fallback,
+                "plan_handover": None,
             }
             self._coordinated_support_diag = diag
             sources_before_transition = {
@@ -479,7 +493,11 @@ async def execute_coordinated_support(
             startup_parallel = False
 
             def phase_changed() -> bool:
-                if not config.reserve.enabled or diag.get("pv_priority"):
+                if (
+                    not config.reserve.enabled
+                    or expired_fallback
+                    or diag.get("pv_priority")
+                ):
                     return False
                 soc = self._get_soc(dt_util.now())
                 protective = support_state(
@@ -514,7 +532,20 @@ async def execute_coordinated_support(
                 self._schedule_replan()
                 return
             diag["source_phases"] = self.source_phases.diagnostic(dt_util.utcnow())
-            desired = self.voltage_gate.apply(config, desired, now)
+            held_sources = self.source_phases.handover_sources(dt_util.utcnow())
+            held_sources = {
+                key: on for key, on in held_sources.items() if not desired[key]
+            }
+            # Use the expired request only to evaluate active-voltage hysteresis.
+            # Keep the actual no-write permission separate from the PSU targets.
+            voltage_desired = {**planned_desired, **held_sources}
+            desired = self.voltage_gate.apply(config, voltage_desired, now)
+            held_sources = {key: on for key, on in held_sources.items() if desired[key]}
+            if held_sources:
+                diag["plan_handover"] = {
+                    "until": self.source_phases.handover_deadline(),
+                    "sources": list(held_sources),
+                }
             diag["desired"] = dict(desired)
             diag["voltage_gate"] = dict(self.voltage_gate.diagnostics)
 
@@ -541,6 +572,11 @@ async def execute_coordinated_support(
                     self._schedule_replan()
                 elif changed or expired:
                     diag["reason"] = "plan_changed" if changed else "plan_expired"
+                elif held_sources and (
+                    held_sources.keys()
+                    - self.source_phases.handover_sources(dt_util.utcnow()).keys()
+                ):
+                    diag["reason"] = "plan_handover_ended"
                 elif (
                     not diag.get("pv_priority")
                     and not self.published_pv_authority_valid()
@@ -561,7 +597,7 @@ async def execute_coordinated_support(
                     diag["reason"] = "grid_supply_changed"
                 elif (
                     not diag.get("pv_priority")
-                    and self.voltage_gate.apply(config, planned_desired, dt_util.now())[
+                    and self.voltage_gate.apply(config, voltage_desired, dt_util.now())[
                         "dc48"
                     ]
                     != desired["dc48"]
@@ -587,6 +623,8 @@ async def execute_coordinated_support(
                         return True
                 else:
                     return True
+                if held_sources:
+                    diag["plan_handover"] = None
                 self.live_ac.pv_active = False
                 self.live_ac._pv_restore_pending = True
                 return False
@@ -657,7 +695,11 @@ async def execute_coordinated_support(
                 ):
                     # The restore path may restore the source it just removed.
                     # It must not turn a rejected economic proposal into a write.
-                    target["dc24"] = restore_prior_dc24 and not manual24
+                    target["dc24"] = (
+                        restore_prior_dc24
+                        and not manual24
+                        and "dc24" not in held_sources
+                    )
                 diag["requested"] = dict(target)
                 diag["pv_priority"] = False
                 target = self.voltage_gate.apply(restore_config, target, dt_util.now())
@@ -667,9 +709,12 @@ async def execute_coordinated_support(
                     target = {
                         key: target[key]
                         or (
-                            restore_prior_dc24
-                            if key == "dc24"
-                            else sources_before_transition[key]
+                            key not in held_sources
+                            and (
+                                restore_prior_dc24
+                                if key == "dc24"
+                                else sources_before_transition[key]
+                            )
                         )
                         for key in target
                     }
@@ -715,6 +760,7 @@ async def execute_coordinated_support(
                 if (
                     psu48
                     and self._reserve_grid_available() is True
+                    and ("dc48" not in held_sources or target["dc48"])
                     and (
                         not pending_off(psu48) and inverter_blocked()
                         if target["dc48"]
@@ -1047,6 +1093,27 @@ async def execute_coordinated_support(
                 inverter = False
                 psu24 = dcdc = None
 
+            diag["source_switch_reasons"] = {
+                "dc24": (
+                    "soc_protection"
+                    if protective24
+                    else guarded_reason
+                    or (
+                        "plan_expired_protection"
+                        if expired_fallback
+                        else request.dc24_reason
+                    )
+                ),
+                "dc48": (
+                    diag["voltage_gate"].get("reason")
+                    if config.support.adaptive_voltage_gate
+                    and diag["voltage_gate"].get("reason") != "no_request"
+                    else "plan_expired_protection"
+                    if expired_fallback
+                    else "plan_dc48_target"
+                ),
+            }
+
             # Even an unexpected external PSU activation blocks AC immediately.
             # Release comes last, after all source confirmations below.
             physical_support = self.automatic_support_active_or_unknown()
@@ -1066,6 +1133,10 @@ async def execute_coordinated_support(
             if waiting_for_rail:
                 await restore_dcdc_without_shedding()
                 return
+            if held_sources and not may_remove():
+                await restore_required()
+                self._schedule_replan()
+                return
             if (
                 psu48
                 and not desired["dc48"]
@@ -1081,7 +1152,9 @@ async def execute_coordinated_support(
             now = dt_util.now()
             interval = timedelta(seconds=config.control.min_switch_interval_s)
             changes = any(
-                entity and self._entity_tristate(entity) is not desired[key]
+                key not in held_sources
+                and entity
+                and self._entity_tristate(entity) is not desired[key]
                 for key, entity in (("dc24", psu24), ("dc48", psu48))
             )
             current_soc = (
@@ -1114,7 +1187,7 @@ async def execute_coordinated_support(
                 if not may_remove():
                     await restore_required()
                     return
-            if psu24 and dcdc:
+            if psu24 and dcdc and "dc24" not in held_sources:
                 target24 = desired["dc24"]
                 if self._entity_tristate(
                     psu24
@@ -1232,14 +1305,14 @@ async def execute_coordinated_support(
                 if not may_remove():
                     await restore_required()
                     return
-            elif psu24:
+            elif psu24 and not dcdc:
                 # A hand-edited configuration must not turn off a rail's
                 # only confirmed source. The config flow rejects this.
                 await self._confirm_inverter_limit(True, diag)
                 self._inverter_recommendation = False
                 diag["reason"] = "missing_rail_transfer_actuator"
                 return
-            if psu48 and desired["dc48"]:
+            if psu48 and desired["dc48"] and "dc48" not in held_sources:
                 if not may_remove():
                     await restore_required()
                     return
@@ -1283,13 +1356,18 @@ async def execute_coordinated_support(
                     diag.get("discharge_limit_target_w", 0) > 0
                 )
     finally:
-        self._save_persistent_state()
-        if self.data:
-            self.data["inverter_recommendation"] = self._inverter_recommendation
-            self.data["coordinated_support"] = {
-                **self.data.get("coordinated_support", {}),
-                **self._coordinated_support_diag,
-            }
-            self.data["support_dc24"] = self.support_active("dc24")
-            self.data["support_dc48"] = self.support_active("dc48")
-            self.async_update_listeners()
+        if started:
+            self.source_phases.observe_handover()
+            self._coordinated_support_diag["last_source_switch"] = dict(
+                self.source_phases.last_switch
+            )
+            self._save_persistent_state()
+            if self.data:
+                self.data["inverter_recommendation"] = self._inverter_recommendation
+                self.data["coordinated_support"] = {
+                    **self.data.get("coordinated_support", {}),
+                    **self._coordinated_support_diag,
+                }
+                self.data["support_dc24"] = self.support_active("dc24")
+                self.data["support_dc48"] = self.support_active("dc48")
+                self.async_update_listeners()

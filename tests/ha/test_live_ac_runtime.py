@@ -1,6 +1,7 @@
 """Fast AC permission: measured load, DC ownership, expiry and delayed commands."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from itertools import permutations
 from unittest.mock import AsyncMock
@@ -13,6 +14,12 @@ from test_coordinated_actuation import rig as rig
 from test_reserve_policy import configure
 
 from custom_components.battery_manager.live_ac import LiveACEnvelope
+from custom_components.battery_manager.voltage_gate import (
+    CONF_BATTERY_VOLTAGE_ENTITY,
+    CONF_PSU48_OFF_VOLTAGE_V,
+    CONF_PSU48_ON_VOLTAGE_V,
+    OFF_DWELL_SECONDS,
+)
 
 
 @pytest.fixture
@@ -51,6 +58,53 @@ def fresh(hass):
     ):
         s = hass.states.get(entity)
         hass.states.async_set(entity, s.state, dict(s.attributes), force_update=True)
+
+
+async def test_live_tick_finishes_voltage_shutdown_during_dc_handover(
+    live, hass, freezer
+):
+    c, calls, *_ = live
+    c.raw_config.update(
+        {
+            CONF_BATTERY_VOLTAGE_ENTITY: "sensor.bus_voltage",
+            CONF_PSU48_ON_VOLTAGE_V: 49.56,
+            CONF_PSU48_OFF_VOLTAGE_V: 49.8,
+        }
+    )
+    hass.states.async_set(PSU48, "on")
+    c._support_state["dc48"] = True
+    hass.states.async_set("sensor.bus_voltage", "50", {"unit_of_measurement": "V"})
+    started = dt_util.utcnow()
+    voltage_off_at = started + timedelta(seconds=OFF_DWELL_SECONDS)
+    envelope = replace(
+        c.live_ac.envelope,
+        config=c.build_system_config(),
+        expires=voltage_off_at - timedelta(seconds=5),
+        dc_sources=(False, True),
+        support_required=True,
+    )
+    c.live_ac.envelope = envelope
+    c.source_phases.publish_handover(envelope, 30)
+
+    await c.live_ac.run()
+    assert c.voltage_gate.diagnostics["reason"] == "waiting_off_voltage"
+    assert calls == []
+    freezer.move_to(envelope.expires)
+    fresh(hass)
+    hass.states.async_set(
+        "sensor.bus_voltage", "50", {"unit_of_measurement": "V"}, force_update=True
+    )
+    await c.live_ac.run()
+    assert c._coordinated_support_diag["plan_handover"]["sources"] == ["dc48"]
+    assert hass.states.is_state(PSU48, "on")
+    assert c.live_ac.limit_w == 0
+
+    freezer.move_to(voltage_off_at)
+    await c.live_ac.run()
+    assert calls == [(PSU48, False)]
+    assert hass.states.is_state(PSU48, "off")
+    assert hass.states.is_state(LIMIT, "0")
+    assert c._coordinated_support_diag["plan_handover"] is None
 
 
 async def test_unplanned_load_releases_without_waiting_for_planner(live, hass):

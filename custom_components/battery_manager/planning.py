@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from datetime import datetime, timedelta
 from threading import Event
 from time import monotonic
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
+from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S, LIVE_AC_REPLAN_LEAD_S
 from .core.model import PlanInputs, PlanResult, SystemConfig
 from .core.planning_control import cancellation_scope
 
@@ -25,6 +28,28 @@ PLANNING_PUBLICATION_MARGIN_S = 5.0
 # Keep at least a minute between input capture and the next scheduled capture.
 PLANNING_MIN_REPLAN_SPACING_S = 60.0
 PLANNING_LATE_RETRY_S = 5.0
+PLANNING_MIN_DC_HANDOVER_S = 30.0
+PLANNING_MAX_DC_HANDOVER_S = 60.0
+
+
+def planning_boundary(inputs: PlanInputs) -> datetime | None:
+    """Return the first absolute loss of slot or market authority."""
+    captured = dt_util.as_utc(inputs.now)
+    boundaries = [
+        dt_util.as_utc(slot.start)
+        for slot in inputs.slots
+        if dt_util.as_utc(slot.start) > captured
+    ]
+    if inputs.slots:
+        first = inputs.slots[0]
+        boundaries.append(dt_util.as_utc(first.start) + timedelta(hours=first.duration))
+    boundaries.extend(
+        dt_util.as_utc(at)
+        for price in inputs.market_prices
+        for at in (price.start, price.end)
+        if dt_util.as_utc(at) > captured
+    )
+    return min(boundaries, default=None)
 
 
 class PlanningRunner:
@@ -34,7 +59,28 @@ class PlanningRunner:
         self.phase: str | None = None
         self.started: float | None = None
         self.durations: dict[str, float] = {}
+        self.publication_seconds: float | None = None
         self.status = "idle"
+
+    def _time_with_margin(self) -> float:
+        seconds = self.publication_seconds
+        if seconds is None:
+            seconds = sum(
+                self.durations.get(phase, 0.0) for phase in ("baseline", "reserve")
+            )
+        return seconds * PLANNING_LEAD_FACTOR + PLANNING_PUBLICATION_MARGIN_S
+
+    def lead_seconds(self) -> float:
+        return min(
+            LIVE_AC_PLAN_MAX_AGE_S - PLANNING_MIN_REPLAN_SPACING_S,
+            max(LIVE_AC_REPLAN_LEAD_S, self._time_with_margin()),
+        )
+
+    def continuation_seconds(self) -> float:
+        return min(
+            PLANNING_MAX_DC_HANDOVER_S,
+            max(PLANNING_MIN_DC_HANDOVER_S, self._time_with_margin()),
+        )
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -44,6 +90,7 @@ class PlanningRunner:
             if self.started is not None
             else None,
             "last_phase_seconds": dict(self.durations),
+            "last_publication_seconds": self.publication_seconds,
         }
 
     async def async_run(

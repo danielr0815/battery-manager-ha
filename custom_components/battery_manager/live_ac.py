@@ -23,6 +23,7 @@ from .const import (
     LIVE_AC_POWER_KEYS,
     SUBENTRY_TYPE_LOAD,
 )
+from .coordinated_supply import execute_coordinated_support, protection_targets
 from .core.live_ac import (
     LIVE_AC_INTERVAL_S,
     LIVE_AC_MARKET_START_RATIO,
@@ -35,6 +36,7 @@ from .core.live_dc import pv_covers_dc
 from .core.model import PlanInputs, PlanResult, SocCoordinateSnapshot, SystemConfig
 from .load_actuation import RevokedLoadStart
 from .load_safety import effective_start_power_w, stop_unsafe_loads
+from .planning import planning_boundary
 from .voltage_gate import requested_dc48
 
 if TYPE_CHECKING:
@@ -132,25 +134,14 @@ class LiveACRuntime:
     ) -> None:
         self.plan_revision += 1
         decision = result.trajectory.reserve_decision
+        boundary = planning_boundary(inputs)
+        age_limit = dt_util.as_utc(inputs.now) + timedelta(
+            seconds=LIVE_AC_PLAN_MAX_AGE_S
+        )
         self.envelope = (
             LiveACEnvelope(
                 config,
-                min(
-                    dt_util.as_utc(inputs.now)
-                    + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S),
-                    dt_util.as_utc(inputs.slots[0].start)
-                    + timedelta(hours=inputs.slots[0].duration),
-                    min(
-                        (
-                            dt_util.as_utc(at)
-                            for price in inputs.market_prices
-                            for at in (price.start, price.end)
-                            if at.timestamp() > inputs.now.timestamp()
-                        ),
-                        default=dt_util.as_utc(inputs.now)
-                        + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S),
-                    ),
-                ),
+                min(boundary, age_limit) if boundary is not None else age_limit,
                 decision.live_ac_floor_percent,
                 result.support_dc24_now or requested_dc48(result),
                 inputs.start_soc_percent
@@ -670,6 +661,22 @@ class LiveACRuntime:
             return
         c.voltage_gate.observe(dt_util.now())
         await stop_unsafe_loads(c)
+        envelope = self.envelope
+        now = dt_util.now()
+        if (
+            envelope is not None
+            and envelope.config.support.adaptive_voltage_gate
+            and dt_util.as_utc(now) >= envelope.expires
+            and c.source_phases.handover_sources(dt_util.as_utc(now)).get("dc48")
+            and (c._switch_task is None or c._switch_task.done())
+        ):
+            # Finish voltage hysteresis before PV reconciliation can wait
+            # for a fresh plan. The protection owner rechecks under its lock.
+            config = c.build_system_config()
+            desired = protection_targets(c, config, c._get_soc(now), now)
+            await execute_coordinated_support(
+                c, desired, False, config, now, expected_envelope=envelope
+            )
         await self._reconcile_pv_sources()
         envelope = self.envelope
         if (

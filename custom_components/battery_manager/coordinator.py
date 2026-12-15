@@ -276,7 +276,7 @@ from .core import (
     quantile_band_slots,
     slot_starts,
 )
-from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S, LIVE_AC_REPLAN_LEAD_S
+from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S
 from .core.model import (
     ConsumptionUncertaintyInterval,
     ConsumptionUncertaintySnapshot,
@@ -333,11 +333,10 @@ from .operation_recorder import OperationRecorder
 from .plan_output import daily_surplus_breakdown
 from .planning import (
     PLANNING_LATE_RETRY_S,
-    PLANNING_LEAD_FACTOR,
     PLANNING_MIN_REPLAN_SPACING_S,
-    PLANNING_PUBLICATION_MARGIN_S,
     PLANNING_SOC_TOLERANCE_PERCENT,
     PlanningRunner,
+    planning_boundary,
 )
 from .rail_feedback import RAIL_FEEDBACK_KEYS, RAIL_REPORT_MAX_AGE, RailFeedback
 from .reserve_runtime import (
@@ -868,6 +867,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._load_action_generation: dict[str, int] = {}
         self._last_load_switch: dict[str, datetime] = {}
         self._plan_boundary_cancel: Callable[[], None] | None = None
+        self._plan_boundary_at: datetime | None = None
+        self._plan_refresh_cancel: Callable[[], None] | None = None
+        self._plan_prefetched_boundary: datetime | None = None
+        self._plan_boundary_tasks: set[asyncio.Task] = set()
         self._load_charging_active: dict[str, bool] = {}
         # Dwell x replan flicker continuation (F8): the last CONFIRMED OFF per
         # load as (timestamp, flicker_eligible) — eligible only for a
@@ -5021,9 +5024,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.voltage_gate.coordinate_matches(inputs.soc_coordinate):
             raise CoordinatePlanChanged
         now = dt_util.now()
-        slot_end = dt_util.as_utc(inputs.slots[0].start) + timedelta(
-            hours=inputs.slots[0].duration
-        )
+        boundary = planning_boundary(inputs)
         current_soc = self._get_soc(now)
         initial_soc = inputs.start_soc_percent
         config = self.build_system_config()
@@ -5056,7 +5057,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if check_soc_drift:
             self._ensure_pv_planning_evidence(config, inputs, now)
-        if changed or now >= slot_end:
+        if changed or (boundary is not None and dt_util.as_utc(now) >= boundary):
             raise UpdateFailed(
                 "Planning inputs changed during calculation; awaiting fresh plan"
             )
@@ -5091,6 +5092,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._last_planner_recording_revision == self.live_ac.plan_revision:
             self.live_ac.plan_revision += 1
             self.live_ac.envelope = None
+            self.source_phases.cancel_handover()
             self.live_ac.refresh()
             self._reserve_inverter_limit_w = None
             self._coordinated_inverter_target = False
@@ -5242,6 +5244,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # must not depend on a successful cycle.
         await self._feedin_release_orphan()
         now = dt_util.now()
+        captured_monotonic = self.hass.loop.time()
         # Manual-override detection first: build_system_config feeds the
         # forced flags into the simulation (F-N2).
         self._update_support_modes()
@@ -5409,8 +5412,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         profile_diag.update(buffer_diag)
         reserve_mode = self.raw_config.get(CONF_RESERVE_MODE, "off")
-        self._reserve_diag = {"mode": "off"}
-        if reserve_mode != "off" and config.support.coordinated:
+        reserve_path = reserve_mode != "off" and config.support.coordinated
+        reserve_diag: dict[str, Any] = {"mode": "off"}
+        reserve_preparing = False
+        reserve_inverter_limit_w = None
+        if reserve_path:
             # A known PV-only increase may raise intent. Missing observations
             # must never turn grid-supported charging into a solar credit.
             pv_entity = self.raw_config.get("operation_pv_power_entity")
@@ -5482,7 +5488,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             candidate = await self._async_plan("reserve", reserve_config, inputs)
             active = config.reserve.enabled
-            self._reserve_diag = reserve_diagnostics(
+            reserve_diag = reserve_diagnostics(
                 reserve_config,
                 inputs,
                 candidate,
@@ -5490,7 +5496,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._reserve_runtime,
                 "active" if active else "shadow",
             )
-            self._reserve_diag["dc24_transfer_verified"] = bool(
+            reserve_diag["dc24_transfer_verified"] = bool(
                 self.raw_config.get(CONF_RESERVE_TRANSFER_VERIFIED)
             )
             market_diag["avoided_grid_import_wh"] = sum(
@@ -5512,33 +5518,47 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     joint["joint_status"] = "market_off"
                 market_diag["joint"] = joint
                 market_diag["preferred_intervals"] = joint["economic_intervals"]
-            self._reserve_diag["market"] = market_diag
-            self._reserve_diag["requested_mode"] = reserve_mode
-            self._reserve_diag["grid_available"] = self._reserve_grid_available()
-            self._reserve_diag["solar_credit_verified"] = solar_only
-            self._reserve_diag["forecast_archive"] = (
-                "operation_history:7d_raw/30d_report"
-            )
+            reserve_diag["market"] = market_diag
+            reserve_diag["requested_mode"] = reserve_mode
+            reserve_diag["grid_available"] = self._reserve_grid_available()
+            reserve_diag["solar_credit_verified"] = solar_only
+            reserve_diag["forecast_archive"] = "operation_history:7d_raw/30d_report"
             config, result = (
                 (reserve_config, candidate) if active else (baseline_config, baseline)
             )
             first = (
                 candidate.trajectory.flows[0] if candidate.trajectory.flows else None
             )
-            self._reserve_preparing = bool(
+            reserve_preparing = bool(
                 active
                 and first
                 and not first.support_dc24_start
                 and (first.inverter_start or first.reserve_dc_ceiling_percent < soc)
             )
-            if not active:
-                self._reserve_inverter_limit_w = None
             if active:
-                self._reserve_inverter_limit_w = (
+                reserve_inverter_limit_w = (
                     max(0, int(first.inverter_limit_w)) if first else 0
                 )
-            self._save_persistent_state()
         else:
+            result = await self._async_plan("standard", config, inputs)
+        self._ensure_planning_inputs(inputs, handover_revision=handover_revision)
+        activated = dt_util.utcnow()
+        if (
+            config.reserve.enabled
+            and result.trajectory.reserve_decision is not None
+            and activated
+            >= dt_util.as_utc(inputs.now) + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S)
+        ):
+            raise UpdateFailed("Planning inputs expired during calculation")
+        self._planning.publication_seconds = self.hass.loop.time() - captured_monotonic
+        self._plan_metadata = {
+            "captured_at": inputs.now.isoformat(),
+            "activated_at": activated.isoformat(),
+        }
+        # Publish complete actor authority together, before set_plan advances
+        # the revision and before any shadow/source/load await. A new revision
+        # must never finance source removal with the preceding plan's record.
+        if not reserve_path:
             # Disabling observations does not confirm a pending source transfer.
             # Keep the migration marker for a later return to active policy.
             policy_version = self._reserve_runtime.policy_version
@@ -5546,22 +5566,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._reserve_runtime.policy_version = policy_version
             self._reserve_legacy_hold_sources.clear()
             self._support_migration.pop("reserve_holding_pending", None)
-            self._reserve_preparing = False
-            self._reserve_inverter_limit_w = None
-            result = await self._async_plan("standard", config, inputs)
-        self._ensure_planning_inputs(inputs, handover_revision=handover_revision)
-        self._plan_metadata = {
-            "captured_at": inputs.now.isoformat(),
-            "activated_at": dt_util.utcnow().isoformat(),
-        }
-        # Publish complete actor authority together, before set_plan advances
-        # the revision and before any shadow/source/load await. A new revision
-        # must never finance source removal with the preceding plan's record.
+        self._reserve_diag = reserve_diag
+        self._reserve_preparing = reserve_preparing
+        self._reserve_inverter_limit_w = reserve_inverter_limit_w
         self._last_planner_recording = (config, inputs, result)
         self._published_support_handover_revision = handover_revision
         self.voltage_gate.published_coordinate = inputs.soc_coordinate
         self.live_ac.set_plan(config, inputs, result)
         self._last_planner_recording_revision = self.live_ac.plan_revision
+        self.source_phases.publish_handover(
+            self.live_ac.envelope, self._planning.continuation_seconds()
+        )
+        if reserve_path:
+            self._save_persistent_state()
         self.operation_recorder.plan(config, inputs, result)
         self.learner.record_forecasts(
             forecast_predictions, dt_util.utcnow(), profile_diag.get("computed_at")
@@ -10749,72 +10766,103 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self.async_request_refresh()
 
     def _arm_plan_boundary(self, inputs: PlanInputs, result: PlanResult) -> None:
-        """Replan at the next exact boundary; never execute a stale future plan."""
-        if self._plan_boundary_cancel is not None:
-            self._plan_boundary_cancel()
-            self._plan_boundary_cancel = None
+        """Protect exact authority expiry independently of a preparatory run."""
         if self._actuation_shutdown:
             return
-        boundaries = {slot.start for slot in inputs.slots if slot.start > inputs.now}
-        boundaries.update(
-            dt_util.as_utc(at)
-            for price in inputs.market_prices
-            for at in (price.start, price.end)
-            if at.timestamp() > inputs.now.timestamp()
-        )
-        if self._reserve_inverter_limit_w is not None:
-            boundaries.add(inputs.now + timedelta(minutes=5))
-        if self.live_ac.envelope is not None:
-            # Refresh before expiry, rather than dropping a held permission
-            # every five minutes while its replacement is still computing.
-            # PSU-only operation needs the same fresh plan. The measured
-            # previous worker time includes both baseline and reserve phases;
-            # retain scheduling margin without relaxing the 300 s validity.
-            worker_seconds = sum(
-                self._planning.durations.get(phase, 0.0)
-                for phase in ("baseline", "reserve")
-            )
-            lead_seconds = min(
-                LIVE_AC_PLAN_MAX_AGE_S - PLANNING_MIN_REPLAN_SPACING_S,
-                max(
-                    LIVE_AC_REPLAN_LEAD_S,
-                    worker_seconds * PLANNING_LEAD_FACTOR
-                    + PLANNING_PUBLICATION_MARGIN_S,
-                ),
-            )
-            refresh_at = max(
-                self.live_ac.envelope.expires - timedelta(seconds=lead_seconds),
-                dt_util.utcnow() + timedelta(seconds=PLANNING_LATE_RETRY_S),
-            )
-            if refresh_at > dt_util.as_utc(inputs.now):
-                boundaries.add(refresh_at)
+        if self._plan_refresh_cancel is not None:
+            self._plan_refresh_cancel()
+            self._plan_refresh_cancel = None
+        now = dt_util.utcnow()
+        captured = dt_util.as_utc(inputs.now)
+        boundary = planning_boundary(inputs)
+        envelope = self.live_ac.envelope
+        expires = envelope.expires if envelope is not None else None
+        exact = min((at for at in (boundary, expires) if at is not None), default=None)
+        self._arm_exact_plan_boundary(exact)
+
+        soft = set()
+        if self._reserve_inverter_limit_w is not None and envelope is None:
+            soft.add(captured + timedelta(minutes=5))
         for load_plan in result.load_plans:
             for slot, hours in zip(inputs.slots, load_plan.run_hours, strict=False):
                 if hours > 0:
-                    boundaries.add(slot.start + timedelta(hours=hours))
+                    soft.add(dt_util.as_utc(slot.start) + timedelta(hours=hours))
         for cascade in result.cascade_plans:
             for slot, flow in zip(inputs.slots, cascade.flows, strict=False):
                 for segment in flow.segments:
-                    boundaries.add(slot.start + timedelta(hours=segment.start_offset_h))
-                    boundaries.add(
-                        slot.start
+                    start = dt_util.as_utc(slot.start)
+                    soft.add(start + timedelta(hours=segment.start_offset_h))
+                    soft.add(
+                        start
                         + timedelta(hours=segment.start_offset_h + segment.run_hours)
                     )
-        future = [at for at in boundaries if at > inputs.now]
-        if not future:
+        prefetch_at = None
+        if expires is not None and exact != self._plan_prefetched_boundary:
+            earliest = now + timedelta(seconds=PLANNING_LATE_RETRY_S)
+            if boundary is None or expires < boundary:
+                earliest = max(
+                    earliest,
+                    captured + timedelta(seconds=PLANNING_MIN_REPLAN_SPACING_S),
+                )
+            prefetch_at = max(
+                expires - timedelta(seconds=self._planning.lead_seconds()), earliest
+            )
+            if prefetch_at < expires:
+                soft.add(prefetch_at)
+        due = min((at for at in soft if at > now), default=None)
+        if due is None or (exact is not None and due >= exact):
             return
 
         @callback
         def refresh(_now: datetime) -> None:
-            self._plan_boundary_cancel = None
-            if not self._actuation_shutdown:
-                self.hass.async_create_task(
-                    self.async_request_refresh(), "battery_manager_plan_boundary"
-                )
+            if self._plan_refresh_cancel is not cancel:
+                return
+            self._plan_refresh_cancel = None
+            if self._actuation_shutdown:
+                return
+            if due == prefetch_at:
+                self._plan_prefetched_boundary = exact
+            self.hass.async_create_task(
+                self.async_request_refresh(), "battery_manager_plan_refresh"
+            )
 
-        self._plan_boundary_cancel = async_track_point_in_time(
-            self.hass, refresh, min(future)
-        )
+        cancel = async_track_point_in_time(self.hass, refresh, due)
+        self._plan_refresh_cancel = cancel
+
+    def _arm_exact_plan_boundary(self, at: datetime | None) -> None:
+        if self._plan_boundary_at == at:
+            return
+        if self._plan_boundary_cancel is not None:
+            self._plan_boundary_cancel()
+            self._plan_boundary_cancel = None
+        self._plan_boundary_at = at
+        if at is None:
+            return
+
+        @callback
+        def refresh(_now: datetime) -> None:
+            if self._plan_boundary_cancel is not cancel:
+                return
+            self._plan_boundary_cancel = None
+            self._plan_boundary_at = None
+            if self._actuation_shutdown:
+                return
+            # The HA refresh lock queues this behind an unfinished preflight.
+            # A debounced request could otherwise be deferred beyond the boundary.
+            task = self.entry.async_create_background_task(
+                self.hass, self.async_refresh(), name="battery_manager_plan_boundary"
+            )
+            self._plan_boundary_tasks.add(task)
+            task.add_done_callback(self._plan_boundary_tasks.discard)
+
+        cancel = async_track_point_in_time(self.hass, refresh, at)
+        self._plan_boundary_cancel = cancel
+
+    def _cancel_plan_timers(self) -> None:
+        self._arm_exact_plan_boundary(None)
+        if self._plan_refresh_cancel is not None:
+            self._plan_refresh_cancel()
+            self._plan_refresh_cancel = None
 
     def _load_not_before(
         self, load_id: str, data: dict, now: datetime
@@ -10892,9 +10940,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.rail_feedback.stop()
         self.dc24_stability.stop()
         self.live_ac.stop()
-        if self._plan_boundary_cancel is not None:
-            self._plan_boundary_cancel()
-            self._plan_boundary_cancel = None
+        self.source_phases.cancel_handover()
+        self._cancel_plan_timers()
         await self.cascade_manager.async_shutdown()
         # F-SUBHOUR: drop any pending force-OFF timers before flush/unload so a
         # detached point-in-time callback cannot fire after teardown (R13).
@@ -10904,6 +10951,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.live_ac.task,
             self._initial_refresh_task,
             self._update_task,
+            *self._plan_boundary_tasks,
+            *self.source_phases.handover_tasks,
             self._planning_protection_task,
             self._fast_update_task,
             self._switch_task,
@@ -10929,9 +10978,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def cleanup(self) -> None:
         """Release entity listeners and cancel pending debounce work."""
-        if self._plan_boundary_cancel is not None:
-            self._plan_boundary_cancel()
-            self._plan_boundary_cancel = None
+        self._cancel_plan_timers()
+        for task in self._plan_boundary_tasks | self.source_phases.handover_tasks:
+            task.cancel()
+        self.source_phases.cancel_handover()
         self.appliances.stop()
         self.operation_recorder.stop()
         self.operation_recorder.storage.stop_scheduling()

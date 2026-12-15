@@ -2,6 +2,48 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## Planübergänge und DC-Netzteile ab 0.77.2
+
+Der aktive Live-AC-Plan gilt höchstens 300 Sekunden ab Erfassung der
+Planungseingaben. Eine frühere Slot- oder Preisgrenze beendet seine Gültigkeit
+entsprechend früher. Der Manager plant einen Vorlauf anhand der gemessenen
+Rechendauer ein. An der festen Grenze fordert er auch dann einen Lauf mit
+aktuellen Eingaben an, wenn der Vorlauf fehlschlägt oder noch läuft. Die
+Berechnungen laufen seriell.
+
+Fehlt bei Ablauf der Folgeplan, kann die koordinierte Automatik ein zuvor
+angefordertes und bestätigt eingeschaltetes DC-Netzteil in Betrieb halten.
+Die feste Frist ab der ursprünglichen Ablaufzeit beträgt das 1,25-Fache
+der normalen Rechendauer plus fünf Sekunden, begrenzt auf 30 bis 60 Sekunden.
+Weitere Anfragen und Fehler verlängern die Frist nicht. Ein neuer Plan,
+der Entzug der automatischen Schalthoheit oder das Entladen der Integration
+beenden die Überbrückung vorzeitig. Am Fristende wird der Zustand bei
+relevantem Bestand auch ohne weiteres Ereignis erneut bewertet.
+
+Die Automatik benötigt weiterhin verfügbares Netz, bekannten SOC, gültige
+PV- und SOC-Nachweise und eine Bestätigung ohne offenen Gegenauftrag.
+Mit dem lokalen Tageswechsel erlischt der tagesgebundene PV-Nachweis und
+damit die darauf gestützte DC-Überbrückung.
+Beim 24-V-Netzteil muss zudem der DC/DC-Wandler bestätigt ausgeschaltet sein.
+Die Frist erlaubt ausschließlich den Weiterbetrieb der bestehenden Quelle.
+Spannungsschutz und andere Schutzabschaltungen, Mindestlaufzeiten und die
+sichere Quellenfolge bleiben maßgeblich.
+
+Die Diagnose `coordinated_support.plan_handover` zeigt die feste Frist
+(`until`) und die beibehaltenen Quellen (`sources`). `last_source_switch`
+zeigt je Aktor den zuletzt bestätigten Schaltzustand (`enabled`), den
+Bestätigungszeitpunkt (`confirmed_at`) und den Schaltgrund (`reason`).
+Die Diagnosewerte gelten nur zur Laufzeit und werden beim Neustart verworfen.
+
+AC-Entladung und PV-Quellen prüfen ihre eigene Freigabe. AC-Entladung kann
+beim Ablauf vorübergehend stoppen. Beim Slotwechsel kann die Einspeisung
+auf null sinken, bis wieder eine Freigabe vorliegt. Legacy-Netzteile und der
+48-V-Spannungsregler folgen ihren eigenen Schutz- und Schaltregeln. Zusatzlasten,
+Gerätespeicher und Kaskaden richten sich weiter nach ihren Laufzeiten, Budgets,
+Segmenten und Schutzbedingungen. Die Gerätebeobachtung kann eine Startempfehlung
+am Slotende oder bei Planfehler zurückziehen. Ein bereits laufendes Gerät
+wird dadurch weiter beobachtet.
+
 ## Netzversorgung und SOC ab 0.77.0
 
 Die [SOC-Prognose bei fortgesetzter Versorgung](F-SOC-OUTLOOK.md) ist bei

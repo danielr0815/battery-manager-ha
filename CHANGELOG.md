@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.2] - 2026-12-15
+
+### Fixed
+
+- Der Manager rechnet vor dem Ablauf einer Schaltfreigabe und erneut an der
+  festen Grenze. Wenn der Folgeplan noch fehlt, kann er bereits bestätigt
+  eingeschaltete automatische DC-Netzteile unter den geltenden
+  Schutzbedingungen für 30 bis 60 Sekunden ab Ablauf eingeschaltet lassen.
+  Das vermeidet unnötiges Aus- und Wiedereinschalten am Planübergang.
+- AC-Entladung und Einspeisung folgen ihren eigenen Freigaben und können
+  bis zur nächsten gültigen Entscheidung weiterhin kurz aussetzen.
+
 ## [0.77.1] - 2026-12-12
 
 ### Changed
