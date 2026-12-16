@@ -80,7 +80,11 @@ The [SOC forecast](docs/F-SOC-OUTLOOK.md) uses measured battery discharge
 and AC input as its primary projection while comparable supply is expected.
 It can cover the entire plan, even beyond 24 hours. Confidence decreases
 with lead time. The card displays one SOC line and uses the sensor forecast
-when the conditional estimate is unavailable. Switching decisions always use the safety plan. The forecast
+when the conditional estimate is unavailable. Low grid import preserves
+observation time. Crediting 48 V support then requires measured zero PV,
+verified darkness or comparable PV-free operation within the last 72 hours.
+The compact `outlook_status` attribute records the active basis and the
+last interruption. Switching decisions always use the safety plan. The forecast
 entity exposes the projected SOC in `forecast`, the comparison in `safety_soc`
 on each point, supply details in `soc_outlook` and paired errors in
 `outlook_validation`. When the measurements lapse, the displayed forecast

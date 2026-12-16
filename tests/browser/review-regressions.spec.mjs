@@ -1142,3 +1142,38 @@ test("the outlook reaches a plan end beyond 24 hours and falls back for invalid 
   await expect(note).toContainText("The qualified observation ends here.");
   await expect(note).not.toContainText("The plan ends here.");
 });
+
+test("one SOC line explains a low-import fallback and its recovery", async ({
+  page,
+}) => {
+  const fallback = {
+    ...attributes,
+    soc_outlook: {
+      status: "unavailable",
+      reason: "grid_margin",
+      last_stop: "telemetry",
+      last_channel: "sensor.ac_48",
+      last_issue: "unavailable",
+    },
+  };
+  await mount(page, "forecast", fallback);
+  const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("Conservative forecast");
+  await expect(note).toContainText("sensor.ac_48 · Sensor unavailable");
+  await singleSocCurve(page);
+  await refresh(page, {
+    ...attributes,
+    soc_outlook: {
+      status: "estimated",
+      basis: "reference",
+      soc: [40, 40, 40],
+      end_at: Date.parse("2026-09-26T11:30:00+02:00") / 1000,
+      end_soc: 40,
+      residual_w: 0,
+      reason: "forecast_ends",
+    },
+  });
+  await expect(note).toContainText("recent comparable measurements");
+  await expect(note).not.toContainText("Conservative forecast");
+  await singleSocCurve(page);
+});

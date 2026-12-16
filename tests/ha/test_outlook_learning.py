@@ -8,6 +8,7 @@ import pytest
 from homeassistant.util import dt as dt_util
 from test_psu_net_discharge import (
     _DAY_INPUTS,
+    _PV,
     _UNITS,
     _bind_grid_observation,
     _report,
@@ -290,7 +291,11 @@ async def test_live_disjoint_windows_revoke_and_persist(
 
     async def report(watts=-2, volts=49.5, intake=45):
         await _report(
-            hass, freezer, watts=watts, voltage=volts, **(_DAY_INPUTS | {meter: intake})
+            hass,
+            freezer,
+            watts=watts,
+            voltage=volts,
+            **(_DAY_INPUTS | {meter: intake, _PV: 0}),
         )
 
     for _ in range(61):
@@ -349,7 +354,7 @@ async def test_settling_without_capture_never_contributes_to_learning(
 
     async def reports(n):
         for _ in range(n):
-            await _report(hass, freezer, watts=0, **(_DAY_INPUTS | {meter: 45}))
+            await _report(hass, freezer, watts=0, **(_DAY_INPUTS | {meter: 45, _PV: 0}))
 
     await reports(23)
     runtime.monitor.phase = "tracking"

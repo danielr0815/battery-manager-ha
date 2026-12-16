@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.5] - 2026-12-16
+
+### Fixed
+
+- Die SOC-Prognose behält ihre Messzeit bei schwankendem Netzbezug.
+  Bei geringem Bezug zählt die 48-V-Stützung nur mit einem unabhängigen
+  Nachweis. Kurze, bestätigte Aussetzer des AC-Zählers können die Messung
+  pausieren. Die Karte nennt die Messgrundlage oder den Rückfallgrund.
+  Schaltfreigaben und Reserve bleiben unverändert.
+- Der Manager lernt 48-V-Vergleichswerte nur noch aus Abschnitten ohne
+  PV-Unterstützung. Ältere Vergleichswerte ohne diesen Nachweis entfallen
+  beim Update. Die Spannungsregelung behält ihre eigene Lernhistorie.
+
 ## [0.77.4] - 2026-12-15
 
 ### Fixed

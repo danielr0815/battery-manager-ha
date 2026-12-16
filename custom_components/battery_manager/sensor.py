@@ -656,6 +656,22 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             "forecast": data.get("soc_forecast") or [],
             "soc_expectation": data.get("soc_expectation"),
             "soc_outlook": data.get("soc_outlook"),
+            # Record the selected basis and interruptions, not the entire
+            # curve or rapidly changing power readings.
+            "outlook_status": {
+                "basis": outlook.get("basis", "conditional")
+                if outlook.get("status") == "estimated"
+                else "operating"
+                if (data.get("soc_expectation") or {}).get("operating_forecast")
+                else "safety",
+                "reason": outlook.get("reason"),
+                "last_stop": outlook.get("last_stop"),
+                "last_stop_at": outlook.get("last_stop_at"),
+                "last_channel": outlook.get("last_channel"),
+                "last_issue": outlook.get("last_issue"),
+            }
+            if (outlook := data.get("soc_outlook"))
+            else None,
             "outlook_validation": data.get("outlook_validation"),
             "load_grid_guard": data.get("load_grid_guard"),
             "switching_schedule": data.get("switching_schedule") or [],

@@ -2,6 +2,15 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## SOC-Prognose bei geringem Netzbezug ab 0.77.5
+
+Die [einzige Betriebsprognose](F-SOC-OUTLOOK.md) erhält die gemessene
+Beobachtungszeit auch bei geringem Netzbezug. Für die Anrechnung der
+48-V-Stützung braucht sie dann einen unabhängigen Nachweis. Ein Ausfall
+der Quelle widerruft die Schätzung. Die nachgelagerte Berechnung übernimmt
+den bereits beschlossenen Schaltplan. Sie darf weder die Netzteilschalter
+noch die Wechselrichter- oder Lastfreigaben beeinflussen.
+
 ## SOC-Prognose bei zeitweiser PV-Versorgung ab 0.77.4
 
 Bei unveränderter Versorgung berechnet die [bedingte SOC-Prognose](F-SOC-OUTLOOK.md)

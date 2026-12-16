@@ -871,6 +871,9 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const curveExplanation = estimated
       ? outlookExplanation(this._hass, outlook)
       : [
+          !operating && outlook?.status === "unavailable"
+            ? t("outlook_fallback")
+            : "",
           socExpectationExplanation(this._hass, expectation),
           outlook?.status === "unavailable"
             ? outlookExplanation(this._hass, outlook)

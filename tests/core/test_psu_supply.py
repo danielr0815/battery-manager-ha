@@ -646,6 +646,10 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(
     end = last_slot.start.timestamp() + last_slot.duration * 3600
     estimate = SupplyEstimate(at, 1800, end, residual_w, at - 1800, 200, 0)
     after = plan(cfg, replace(before, supply_estimate=estimate))
+    # Compare against the same physical scenario at insufficient grid margin.
+    # In spring/summer this also exercises a relay change at plan start.
+    referenced = plan(cfg, reference_inputs(before, power_w=residual_w))
+    assert referenced == after
     assert (
         replace(
             after,
@@ -792,6 +796,8 @@ def test_seasonal_pv_while_both_psu_commands_remain_on(pv_after_rail_w, residual
         config,
         conditional_inputs(inputs, residual_w=residual_w, setpoint_w=210, import_w=275),
     )
+    referenced = plan(config, reference_inputs(inputs, power_w=residual_w))
+    assert referenced == result
     scenario = result.estimated_trajectory
     assert scenario is not None
     assert result.estimate_until == AT + 2.5 * 3600
@@ -976,6 +982,10 @@ def test_estimated_supply_stops_at_the_actual_dispatch_change(change, reason):
     result = operating_supply(
         config, conditional_inputs(inputs), replace(plain, trajectory=trajectory)
     )
+    referenced = operating_supply(
+        config, reference_inputs(inputs), replace(plain, trajectory=trajectory)
+    )
+    assert referenced == result
     assert result.estimate_stop == reason
     assert result.estimate_until == edge.timestamp()
     assert result.estimated_trajectory is not None
@@ -1017,6 +1027,10 @@ def test_pv_charge_respects_feed_in_and_battery_headroom(
     result = operating_supply(
         config, conditional_inputs(inputs), replace(guard, trajectory=trajectory)
     )
+    referenced = operating_supply(
+        config, reference_inputs(inputs), replace(guard, trajectory=trajectory)
+    )
+    assert referenced == result
     assert result.estimate_stop == "forecast_ends"
     assert result.estimated_trajectory is not None
     (flow,) = result.estimated_trajectory.flows
@@ -1069,6 +1083,8 @@ def test_floor_exactly_at_dispatch_end_prevents_support_after_recharge():
     dark, sun, evening = inputs.slots
     inputs = replace(inputs, slots=(dark, replace(sun, pv_wh=625), evening))
     result = plan(config, conditional_inputs(inputs, residual_w=10))
+    referenced = plan(config, reference_inputs(inputs, reference_w=25))
+    assert referenced == result
     assert result.estimate_stop == "net_storage_limit"
     assert result.estimate_until == sun.start.timestamp()
     assert result.estimate_end_soc == pytest.approx(5)
@@ -1287,3 +1303,237 @@ def test_direct_solar_service_without_storage_gain_does_not_break_support():
     assert direct.battery_charge_wh == direct.psu48_delivered_wh == 0
     assert dark.psu48_delivered_wh == pytest.approx(35)
     assert result.estimate_end_soc == 11
+
+
+def reference_inputs(inputs, **changes):
+    at = inputs.now.timestamp()
+    end = inputs.slots[-1].start.timestamp() + inputs.slots[-1].duration * 3600
+    observation = SupplyEstimate(
+        at, 1800, end, 0, at - 1800, 38, 0, kind="reference", reference_w=35
+    )
+    return replace(inputs, supply_estimate=replace(observation, **changes))
+
+
+def assert_display_only(before, after):
+    """All dispatch, reserve and strict operating results must be identical."""
+    assert not after.trajectory._dispatch
+    assert (
+        replace(
+            after,
+            estimated_trajectory=None,
+            estimate_until=None,
+            estimate_end_soc=None,
+            estimate_stop=None,
+        )
+        == before
+    )
+    if after.estimated_trajectory is not None:
+        assert [f.switching_schedule for f in after.estimated_trajectory.flows] == [
+            f.switching_schedule for f in before.trajectory.flows
+        ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"reference_w": None},
+        {"reference_w": -0.01},
+        {"reference_w": float("inf")},
+        {"reference_w": True},
+        {"kind": "estimate"},
+        {"kind": "unknown", "reference_w": None},
+        {"power_w": False},
+        {"episode_start": None},
+        {"observed_seconds": 1801},
+        {"episode_start": AT + 1},
+        {"grid_import_w": None},
+        {"grid_setpoint_w": float("nan")},
+        {"valid_until": AT - 1},
+        {"power_w": -1},
+        {"support_bands": (evidence(),)},
+    ],
+)
+def test_invalid_reference_evidence(change):
+    with pytest.raises(ValueError):
+        reference_inputs(make_inputs(), **change)
+
+
+def test_reference_and_legacy_recordings_keep_their_own_grid_contract():
+    config = plant()
+    inputs = make_inputs()
+    observed = reference_inputs(inputs, support_bands=(support_band(),))
+    result = plan(config, observed)
+    assert result.estimate_end_soc is not None
+    assert replay(recording(config, observed, result)) == (result, True)
+    old_inputs = conditional_inputs(inputs, import_w=38)
+    old_result = plan(config, old_inputs)
+    assert old_result.estimated_trajectory is None
+    assert old_result.estimate_stop == "net_grid_plan_margin_not_met"
+    legacy = recording(config, old_inputs, old_result)
+    del legacy["inputs"]["fields"]["supply_estimate"]["fields"]["reference_w"]
+    assert replay(legacy) == (old_result, True)
+
+
+@pytest.mark.parametrize("reserve", [True, False])
+def test_reference_support_with_no_grid_margin_keeps_full_winter_day_at_18(reserve):
+    config = plant(reserve=reserve)
+    before = make_inputs(hours=24, soc=18)
+    guard = plan(config, before)
+    result = plan(config, reference_inputs(before))
+    assert_display_only(guard, result)
+    assert result.estimate_until == AT + 24 * 3600
+    assert result.estimate_stop == "forecast_ends"
+    assert result.estimate_end_soc == 18
+    assert guard.trajectory.end_soc_percent == 5
+    for flow in result.estimated_trajectory.flows:
+        assert flow.soc_end_percent == 18
+        assert flow.battery_charge_wh == flow.battery_discharge_wh == 0
+        assert flow.psu48_delivered_wh == pytest.approx(35)
+        assert flow.grid_import_wh == pytest.approx(225 + 35 / 0.89)
+
+
+@pytest.mark.parametrize(
+    "reference_w, residual_w, cap_w",
+    [(20, 0, 55), (35, 15, None), (35, 0, 20)],
+)
+def test_reference_transfers_smallest_limit_without_relaxing_either_grid_check(
+    reference_w, residual_w, cap_w
+):
+    config = plant(psu48_max_power_w=cap_w)
+    strict = evidence(
+        kind="grid_import", power_w=15, grid_import_w=50, grid_setpoint_w=0
+    )
+    before = make_inputs(hours=2, soc=18, supply=strict)
+    old = plan(config, conditional_inputs(before, import_w=50, residual_w=15))
+    assert old.estimate_stop == "net_grid_plan_margin_not_met"
+    result = plan(
+        config,
+        reference_inputs(
+            before, reference_w=reference_w, power_w=residual_w, grid_import_w=50
+        ),
+    )
+    assert_display_only(plan(config, before), result)
+    assert result.psu48_supply_stop_reason == "net_grid_plan_margin_not_met"
+    assert result.operating_trajectory is None
+    assert result.estimate_end_soc == pytest.approx(18 - 30 / 0.97 / 50)
+    for flow in result.estimated_trajectory.flows:
+        assert flow.psu48_delivered_wh == pytest.approx(20)
+        assert flow.battery_discharge_wh == pytest.approx(15 / 0.97)
+        assert flow.grid_import_wh == pytest.approx(225 + 20 / 0.89)
+
+
+@pytest.mark.parametrize("kind", ["direct", "night"])
+def test_reference_respects_direct_priority_and_strict_operating_proof(kind):
+    config = plant()
+    before = make_inputs(supply=evidence(kind=kind, power_w=10))
+    result = plan(config, reference_inputs(before, reference_w=20))
+    assert_display_only(plan(config, before), result)
+    assert result.operating_trajectory is not None
+    if kind == "direct":
+        assert result.estimated_trajectory is result.estimate_stop is None
+        assert result.operating_trajectory.flows[0].psu48_delivered_wh == pytest.approx(
+            10
+        )
+    else:
+        assert result.operating_trajectory.flows[0].psu48_delivered_wh == pytest.approx(
+            25
+        )
+        assert result.estimated_trajectory.flows[0].psu48_delivered_wh == pytest.approx(
+            20
+        )
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"reference_w": 0}, "no_positive_delivery"),
+        ({"observed_seconds": 1799.99}, "supply_evidence_short"),
+        ({"captured_at": AT - 31, "episode_start": AT - 1900}, "supply_evidence_stale"),
+        ({"valid_until": AT}, "supply_evidence_ends"),
+        ({"power_w": 36}, "supply_power_implausible"),
+    ],
+)
+def test_ineligible_reference_preserves_safety_plan(changes, reason):
+    config = plant()
+    before = make_inputs()
+    result = plan(config, reference_inputs(before, **changes))
+    assert_display_only(plan(config, before), result)
+    assert result.estimate_stop == reason
+    assert (
+        result.estimate_until
+        is result.estimate_end_soc
+        is result.estimated_trajectory
+        is None
+    )
+
+
+def test_reference_requires_dispatch_and_stops_before_recharge():
+    config = plant()
+    inputs = replace(make_inputs(), recharge_required_ac_wh=(0, 25, 0))
+    guard = plan(config, inputs)
+    observed = reference_inputs(inputs)
+    missing = operating_supply(config, observed, guard)
+    assert_display_only(guard, missing)
+    assert missing.estimate_stop == "no_matching_plan_window"
+    assert missing.estimated_trajectory is None
+    result = plan(config, observed)
+    assert_display_only(guard, result)
+    assert result.estimate_stop == "additional_load"
+    assert result.estimate_until == AT + 3600
+    assert [
+        f.psu48_delivered_wh for f in result.estimated_trajectory.flows
+    ] == pytest.approx([35, 0, 0])
+
+
+@pytest.mark.parametrize("month, day, hours", [(3, 29, (1, 3, 4)), (10, 25, (1, 2, 2))])
+def test_reference_expires_inside_elapsed_interval_across_dst(month, day, hours):
+    from zoneinfo import ZoneInfo
+
+    from core.series import slot_starts
+
+    now = datetime(2026, month, day, 1, 30, tzinfo=ZoneInfo("Europe/Berlin"))
+    at = now.timestamp()
+    config = plant(psu48_live_until=at + 300)
+    template = make_inputs(hours=3, first_seconds=1800, soc=18)
+    starts = slot_starts(now, 1)[:3]
+    assert tuple(start.hour for start in starts) == hours
+    inputs = replace(
+        template,
+        now=now,
+        slots=tuple(
+            replace(slot, start=start, hour_of_day=start.hour)
+            for slot, start in zip(template.slots, starts, strict=True)
+        ),
+    )
+    elapsed = 2 * 3600 + 73
+    result = plan(
+        config, reference_inputs(inputs, reference_w=20, valid_until=at + elapsed)
+    )
+    assert_display_only(plan(config, inputs), result)
+    assert result.estimate_stop == "supply_evidence_ends"
+    assert result.estimate_until == at + elapsed
+    assert result.estimate_end_soc == pytest.approx(18 - 15 * elapsed / 3600 / 48.5)
+    assert result.estimated_trajectory.end_soc_percent == pytest.approx(
+        18 - (35 * 2.5 - 20 * elapsed / 3600) / 48.5
+    )
+    assert result.estimated_trajectory.flows[-1].psu48_delivered_wh == pytest.approx(
+        20 * (0.5 + 73 / 3600)
+    )
+
+
+def test_reference_needs_valid_local_band_after_solar_gain_and_respects_reference():
+    config, inputs = solar_cycle(310, 0, 0)
+    # The 24-hour observation expires halfway through the second hour.
+    band = support_band(delivery_w=32, valid_until=AT + 49.5 * 3600)
+    result = plan(
+        config, reference_inputs(inputs, reference_w=20, support_bands=(band,))
+    )
+    assert_display_only(plan(config, inputs), result)
+    sun, clouds, night = result.estimated_trajectory.flows
+    assert sun.battery_charge_wh == pytest.approx(50)
+    assert sun.psu48_delivered_wh == 0
+    assert clouds.psu48_delivered_wh == pytest.approx(10)
+    assert clouds.battery_discharge_wh == pytest.approx(25)
+    assert night.psu48_delivered_wh == 0
+    assert night.battery_discharge_wh == pytest.approx(35)
+    assert result.estimate_end_soc == pytest.approx(11 + (50 - 25 - 35) / 50)

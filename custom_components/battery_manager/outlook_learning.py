@@ -251,3 +251,58 @@ def _qualify(
         hours,
         oldest + _MAX_AGE,
     )
+
+
+@dataclass(frozen=True)
+class ReferenceMatch:
+    """Intersection of the live ranges of every contributing half hour."""
+
+    delivery_w: float
+    valid_until: float
+    soc: int
+    low_v: float
+    high_v: float
+    low_ac_w: float
+    high_ac_w: float
+
+
+class OutlookReferences(OutlookLearning):
+    """Independent, PV-free half hours. Never import grid-only ON history."""
+
+    def export(self) -> dict[str, Any]:
+        return {"version": 1, **super().export()}
+
+    def restore(self, data: Any) -> None:
+        super().restore(
+            data if isinstance(data, dict) and data.get("version") == 1 else None
+        )
+
+    def match(
+        self, sample: OnWindow | None, ac_w: float, support: SupportParams
+    ) -> ReferenceMatch | None:
+        """Bound present delivery by the weakest comparable clean interval."""
+        if sample is None:
+            return None
+        comparable = [
+            w
+            for w in self.windows
+            if _bucket(w.soc) == _bucket(sample.soc)
+            and max(w.high_v, sample.high_v) - min(w.low_v, sample.low_v)
+            <= _MAX_VOLTAGE_SPREAD + _EPS
+            and abs(w.ac_w - sample.ac_w) <= _MAX_DELIVERY_SPREAD_W
+            and abs(w.ac_w - ac_w) <= _MAX_DELIVERY_SPREAD_W
+        ]
+        if not comparable:
+            return None
+        return ReferenceMatch(
+            min(
+                min(support.native48_base_w - w.draw_w, w.ac_w * support.psu48_eta)
+                for w in comparable
+            ),
+            min(w.oldest for w in comparable) + _MAX_AGE,
+            _bucket(sample.soc),
+            max(w.high_v for w in comparable) - _MAX_VOLTAGE_SPREAD - _EPS,
+            min(w.low_v for w in comparable) + _MAX_VOLTAGE_SPREAD + _EPS,
+            max(w.ac_w for w in comparable) - _MAX_DELIVERY_SPREAD_W,
+            min(w.ac_w for w in comparable) + _MAX_DELIVERY_SPREAD_W,
+        )

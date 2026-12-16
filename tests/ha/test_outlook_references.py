@@ -1,0 +1,413 @@
+"""Fresh, independent evidence can outlive losses of *grid margin* only."""
+
+from types import SimpleNamespace
+
+import pytest
+from homeassistant.util import dt as dt_util
+from test_psu_net_discharge import (
+    _DAY_INPUTS,
+    _PCC,
+    _POWER,
+    _PSU48,
+    _PV,
+    _SETPOINT,
+    _UNITS,
+    _bind_grid_observation,
+    _report,
+    _set,
+)
+from test_psu_net_discharge import runtime as runtime
+
+from custom_components.battery_manager.core.model import SupportParams
+from custom_components.battery_manager.soc_outlook import AC
+from custom_components.battery_manager.supply_forecast import read_supply_evidence
+
+_METER = "sensor.intake"
+_SUPPORT = SupportParams(native48_base_w=35, psu48_max_power_w=57, psu48_eta=0.89)
+
+
+@pytest.fixture
+async def measurement(runtime, hass, freezer, monkeypatch):
+    monkeypatch.setitem(_UNITS, _METER, "W")
+    runtime.owner.voltage_gate = runtime
+    runtime.owner._house_soc_stale = None
+    runtime.owner._read_float = lambda entity: float(hass.states.get(entity).state)
+    _bind_grid_observation(runtime, freezer, **{AC: _METER})
+    outlook = runtime.outlook
+    inputs = SimpleNamespace(
+        start_soc_percent=69,
+        soc_coordinate=runtime.coordinate_snapshot(dt_util.utcnow()),
+        slots=[SimpleNamespace(start=dt_util.utcnow(), duration=24)],
+        supply_estimate=None,
+        psu48_supply=None,
+    )
+
+    async def reports(n=1, *, grid=38, watts=4, pv=0, ac=45, seconds=30, skip=()):
+        for _ in range(n):
+            await _report(
+                hass,
+                freezer,
+                seconds=seconds,
+                watts=watts,
+                skip=skip,
+                **(_DAY_INPUTS | {_METER: ac, _PCC: grid, _SETPOINT: 0, _PV: pv}),
+            )
+
+    def capture():
+        return outlook.capture(inputs, _SUPPORT, dt_util.utcnow())
+
+    return SimpleNamespace(
+        report=reports, capture=capture, outlook=outlook, inputs=inputs
+    )
+
+
+@pytest.mark.parametrize("pv", [0, 100])
+async def test_fluctuating_margin_needs_independent_source(measurement, runtime, pv):
+    m = measurement
+    for i in range(60):
+        await m.report(grid=38 if i % 2 else 67, pv=pv)
+    assert m.capture() is None
+    assert m.outlook.detail["remaining_seconds"] == 30
+    await m.report(grid=50, pv=pv)
+    estimate = m.capture()
+    assert m.outlook.detail["observed_seconds"] == 1800
+    assert m.outlook.detail["grid_seconds"] == 0
+    if pv:
+        assert estimate is None
+        assert m.outlook.reason == "grid_margin"
+        assert not m.outlook.learning.windows
+    else:
+        assert estimate.kind == "reference"
+        assert estimate.reference_w == 35
+        assert estimate.power_w == 0
+        assert m.outlook.detail["charge_w"] == 4
+        assert m.outlook.detail["basis"] == "measured_zero_pv"
+        assert len(m.outlook.learning.windows) == 1
+    assert read_supply_evidence(runtime.owner, m.inputs, dt_util.utcnow())[0] is None
+    await m.report(2, grid=50.01, pv=pv)
+    m.capture()
+    assert m.outlook.detail["grid_seconds"] == 30
+
+
+async def test_reference_is_distinct_versioned_and_bound_to_configuration(
+    measurement, runtime
+):
+    m = measurement
+    await m.report(61, watts=-2)
+    assert m.capture().reference_w == 33
+    payload = runtime.export()
+    runtime.restore(payload)
+    assert m.capture() is None
+    runtime.start_observing()
+    await m.report(60, pv=100)
+    assert m.capture() is None
+    await m.report(pv=100)
+    estimated = m.capture()
+    assert estimated.reference_w == 33
+    assert estimated.power_w == 2
+    assert m.outlook.detail["basis"] == "reference"
+    assert len(m.outlook.learning.windows) == 1
+    runtime.owner.raw_config["battery_capacity_wh"] += 1
+    assert m.capture() is None
+    assert not m.outlook.learning.windows
+    m.outlook.learning.restore({**payload["outlook_learning"], "version": 2})
+    assert not m.outlook.learning.windows
+
+
+async def test_darkness_and_no_pv_meter(measurement, freezer, runtime):
+    m = measurement
+    runtime.owner.raw_config.pop("operation_pv_power_entity")
+    freezer.move_to("2026-11-19T00:00:00Z")
+    runtime.start_observing()
+    m.inputs.slots[0].start = dt_util.utcnow()
+    await m.report(61)
+    assert m.capture().reference_w == 35
+    assert m.outlook.detail["basis"] == "darkness"
+
+
+async def test_short_gap_excludes_whole_unclosed_interval_and_cannot_teach(
+    measurement, hass, freezer, runtime
+):
+    m = measurement
+    await m.report(60)
+    owner = runtime.owner
+    updates = []
+    owner.data = {
+        "soc_outlook": {"status": "estimated", "basis": "measured_zero_pv", "ac_w": 45}
+    }
+    owner.async_update_listeners = lambda: updates.append(True)
+    freezer.tick(3)
+    _set(hass, _METER, "unavailable")
+    await hass.async_block_till_done()
+    assert updates == [True]
+    assert owner.data["soc_outlook"]["last_channel"] == _METER
+    assert m.capture() is None
+    await m.report(seconds=2)
+    assert m.capture() is None
+    assert m.outlook.detail["gap_seconds"] == 2
+    assert m.outlook.detail["excluded_seconds"] == 5
+    await m.report()
+    assert m.capture().observed_seconds == 1800
+    assert m.outlook.detail["ac_w"] == 45
+    assert not m.outlook.learning.windows
+    await m.report(60)
+    assert m.capture().power_w == 0
+    assert len(m.outlook.learning.windows) == 1
+
+
+@pytest.mark.parametrize(
+    "fault", ["age", "duration", "relay", "step", "battery", "budget"]
+)
+async def test_gap_cannot_heal_real_loss_or_noncomparable_samples(
+    measurement, hass, freezer, fault
+):
+    m = measurement
+    await m.report(2)
+    if fault == "budget":
+        for _ in range(2):
+            freezer.tick(1)
+            _set(hass, _METER, "unavailable")
+            await hass.async_block_till_done()
+            await m.report(seconds=2)
+    freezer.tick(29 if fault == "age" else 1)
+    _set(hass, _METER, "unavailable")
+    await hass.async_block_till_done()
+    if fault == "relay":
+        _set(hass, _PSU48, "off")
+        _set(hass, _PSU48, "on")
+        await hass.async_block_till_done()
+    await m.report(
+        seconds=2.01 if fault == "duration" else 2,
+        ac=47 if fault == "step" else 45,
+        watts=2 if fault == "battery" else 4,
+    )
+    assert not m.outlook.gaps
+    assert m.capture() is None
+    assert (
+        m.outlook.last_issue
+        == {
+            "age": "timeout",
+            "duration": "gap_limit",
+            "relay": None,
+            "step": "gap_change",
+            "battery": "gap_change",
+            "budget": "gap_limit",
+        }[fault]
+    )
+
+
+async def test_first_expired_or_invalid_channel_identified(measurement, hass, freezer):
+    m = measurement
+    await m.report()
+    await m.report(seconds=30, skip=(_METER,))
+    await m.report(seconds=0.01)
+    assert m.outlook.last_channel == _METER
+    assert m.outlook.last_issue == "timeout"
+    assert m.outlook.age_seconds == 30.01
+    await m.report(seconds=1)
+    freezer.tick(1)
+    _set(hass, _POWER, 0, unit_of_measurement="kWh")
+    await hass.async_block_till_done()
+    assert m.outlook.last_channel == _POWER
+    assert m.outlook.last_issue == "unit"
+    await m.report(seconds=1)
+    await m.report(watts=15.01)
+    assert m.outlook.last_channel is None
+    assert m.outlook.last_issue is None
+
+
+async def test_high_grid_to_independent_reference_rechecks_in_flight(
+    measurement, runtime
+):
+    m = measurement
+    await m.report(61, grid=67)
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.kind == "estimate"
+    await m.report()
+    result = SimpleNamespace(
+        estimated_trajectory=None, estimate_stop="plan_end", estimate_until=None
+    )
+
+    def publish():
+        return m.outlook.publish(m.inputs, result, _SUPPORT, dt_util.utcnow())
+
+    assert publish()["reason"] == "changed"
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.kind == "reference"
+    result.estimated_trajectory = SimpleNamespace(
+        min_soc_percent=69, flows=[SimpleNamespace(soc_end_percent=69)]
+    )
+    result.estimate_end_soc = 69
+    result.estimate_until = dt_util.utcnow().timestamp() + 3600
+    published = publish()
+    assert published["status"] == "estimated"
+    assert published["soc"] == [69, 69]
+    runtime.owner.data = {"soc_outlook": published}
+    runtime.owner.async_update_listeners = lambda: None
+    await m.report(pv=80)
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    await m.report(pv=80, ac=5)
+    assert m.capture() is None
+
+
+@pytest.mark.parametrize("failure", ["missing", "stale", "mixed"])
+async def test_optional_pv_never_blocks_grid_proof_or_teaches_false_reference(
+    measurement, failure
+):
+    m = measurement
+    await m.report(
+        30,
+        grid=70,
+        pv=100 if failure == "mixed" else 0,
+        skip=(_PV,) if failure == "missing" else (),
+    )
+    await m.report(31, grid=70, skip=(_PV,) if failure != "mixed" else ())
+    estimate = m.capture()
+    assert estimate.kind == "estimate"
+    assert m.outlook.detail["basis"] == "grid_import"
+    assert not m.outlook.learning.windows
+    await m.report(grid=38, pv=100)
+    assert m.capture() is None
+    assert m.outlook.reason == "grid_margin"
+    assert m.outlook.detail["observed_seconds"] == 1830
+
+
+@pytest.mark.parametrize("fault", ["voltage", "soc", "ac", "timeout", "unit"])
+async def test_live_source_and_comparison_range_withdraw_without_another_plan(
+    measurement, runtime, hass, freezer, fault
+):
+    m = measurement
+    await m.report(61)
+    m.inputs.supply_estimate = m.capture()
+    if fault in ("voltage", "soc", "ac"):
+        await m.report(pv=50)
+        m.inputs.supply_estimate = m.capture()
+        assert m.outlook.detail["basis"] == "reference"
+    now = dt_util.utcnow()
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(min_soc_percent=69, flows=[]),
+        estimate_stop="plan_end",
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=69,
+    )
+    runtime.owner.data = {
+        "soc_outlook": m.outlook.publish(m.inputs, result, _SUPPORT, now)
+    }
+    assert runtime.owner.data["soc_outlook"]["status"] == "estimated"
+    updates = []
+    runtime.owner.async_update_listeners = lambda: updates.append(True)
+    if fault == "timeout":
+        await m.report(2, seconds=16, skip=(_PV,))
+    else:
+        freezer.tick(1)
+        if fault == "voltage":
+            _set(hass, "sensor.battery_voltage", 49.39)
+        elif fault == "soc":
+            _set(hass, "sensor.battery_soc", 70)
+        elif fault == "ac":
+            _set(hass, _METER, 39)
+        else:
+            _set(hass, _PV, 0, unit_of_measurement="kWh")
+        await hass.async_block_till_done()
+    assert updates == [True]
+    reverted = runtime.owner.data["soc_outlook"]
+    assert reverted["status"] == "unavailable"
+    if fault in ("timeout", "unit"):
+        assert reverted["last_channel"] == _PV
+        assert reverted["last_issue"] == fault
+
+
+async def test_no_unversioned_reference_or_standby_credit(measurement):
+    m = measurement
+    await m.report(61)
+    assert m.capture().reference_w == 35
+    legacy = m.outlook.learning.export()
+    legacy.pop("version")
+    assert len(legacy["windows"]) == 1
+    m.outlook.learning.restore(legacy)
+    assert not m.outlook.learning.windows
+    await m.report(pv=15)
+    assert m.capture() is None
+    await m.report(62, ac=5)
+    assert m.capture() is None
+    assert m.outlook.reason == "power_budget"
+    assert not m.outlook.learning.windows
+
+
+async def test_mixed_flow_has_separate_means_but_cannot_teach(measurement):
+    m = measurement
+    await m.report(30, watts=-2)
+    await m.report(31, watts=2)
+    assert m.capture().power_w == 1
+    assert m.outlook.detail["charge_w"] == 1
+    assert not m.outlook.learning.windows
+
+
+async def test_recovery_before_next_battery_report_still_requires_comparison(
+    measurement, hass, freezer
+):
+    m = measurement
+    await m.report(2)
+    for ac in ("unavailable", 45):
+        freezer.tick(1)
+        _set(hass, _METER, ac)
+        await hass.async_block_till_done()
+    await m.report(seconds=1, watts=-2)
+    assert m.outlook.last_issue == "gap_change"
+    assert not m.outlook.gaps
+    result = SimpleNamespace(estimated_trajectory=None)
+    diagnostic = m.outlook.publish(m.inputs, result, _SUPPORT, dt_util.utcnow())
+    assert diagnostic["interruptions"][-1]["last_channel"] == _POWER
+    assert diagnostic["interruptions"][0]["last_channel"] == _METER
+
+
+@pytest.mark.parametrize(("observed", "changed"), [(45, 36), (40, 38)])
+async def test_live_intake_must_fit_both_reference_and_credited_delivery(
+    measurement, runtime, observed, changed
+):
+    m = measurement
+    await m.report(61, ac=observed)
+    assert m.capture().reference_w == 35
+    await m.report(61, pv=100, ac=40)
+    m.inputs.supply_estimate = m.capture()
+    now = dt_util.utcnow()
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(min_soc_percent=69, flows=[]),
+        estimate_stop="plan_end",
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=69,
+    )
+    published = m.outlook.publish(m.inputs, result, _SUPPORT, now)
+    assert published["basis"] == "reference"
+    assert published["reference_w"] == 35
+    assert published["reference_min_ac_w"] == max(
+        observed - 5, 34.75 / _SUPPORT.psu48_eta
+    )
+    runtime.owner.data = {"soc_outlook": published}
+    runtime.owner.async_update_listeners = lambda: None
+    await m.report(pv=100, ac=changed)
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert runtime.owner.data["soc_outlook"]["reason"] == "ac_change"
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing_before", "changed", "missing_after", "second_gap"]
+)
+async def test_gap_requires_unchanged_pv_before_and_after(
+    measurement, hass, freezer, fault
+):
+    m = measurement
+    await m.report(2, skip=(_PV,) if fault == "missing_before" else ())
+    for ac in ("unavailable", 45):
+        freezer.tick(1)
+        _set(hass, _METER, ac)
+        await hass.async_block_till_done()
+    freezer.tick(1)
+    if fault == "second_gap":
+        _set(hass, _METER, "unavailable")
+    else:
+        _set(hass, _PV, "unavailable" if fault == "missing_after" else 10)
+    await hass.async_block_till_done()
+    assert m.outlook.start_at is None
+    assert not m.outlook.gaps
+    assert m.capture() is None

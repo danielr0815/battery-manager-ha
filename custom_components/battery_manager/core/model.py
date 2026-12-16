@@ -1198,14 +1198,42 @@ class SupplyEstimate:
     episode_start: float
     grid_import_w: float
     grid_setpoint_w: float
-    kind: Literal["estimate"] = "estimate"
+    kind: Literal["estimate", "reference"] = "estimate"
     support_bands: tuple[OutlookSupportBand, ...] = ()
+    # Independent PSU evidence is bounded in both power and elapsed time.
+    # Older recordings rely on the grid margin and have no such reference.
+    reference_w: float | None = None
 
     def __post_init__(self) -> None:
         _finite_fields(self)
+        if self.kind == "reference":
+            _require(
+                self.reference_w is not None
+                and all(
+                    type(value) in (int, float)
+                    for value in (
+                        self.captured_at,
+                        self.observed_seconds,
+                        self.valid_until,
+                        self.power_w,
+                        self.episode_start,
+                        self.grid_import_w,
+                        self.grid_setpoint_w,
+                        self.reference_w,
+                    )
+                )
+                and self.reference_w >= 0
+                and self.observed_seconds
+                <= self.captured_at - self.episode_start + 1e-6,
+                "Invalid supply reference",
+            )
+        else:
+            _require(
+                self.kind == "estimate" and self.reference_w is None,
+                "Invalid supply estimate kind or reference",
+            )
         _require(
-            self.kind == "estimate"
-            and 0 <= self.episode_start <= self.captured_at <= self.valid_until
+            0 <= self.episode_start <= self.captured_at <= self.valid_until
             and self.power_w >= 0
             and self.observed_seconds >= 0
             and isinstance(self.support_bands, tuple)

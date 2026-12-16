@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   inverterControlReport,
   operationReport,
+  outlookExplanation,
   sourceHealthReport,
   stateNotice,
   reserveReport,
@@ -809,4 +810,32 @@ test("recharge report shows fixed anchors and cannot turn missing evidence into 
     /Certified extra DCDC battery draw<\/dt><dd>— Wh/,
   );
   assert.equal(rechargeReport(hass, null), "");
+});
+
+test("the SOC note identifies the evidence and the interrupted sensor", () => {
+  const de = { ...hass, language: "de" };
+  for (const [basis, label] of Object.entries({
+    grid_import: "Batteriemessung bei Netzbezug",
+    darkness: "bei Dunkelheit",
+    measured_zero_pv: "ohne PV-Erzeugung",
+    reference: "Vergleichsmessungen",
+  })) {
+    const text = outlookExplanation(de, {
+      status: "estimated",
+      basis,
+      residual_w: 0,
+    });
+    assert.ok(text.includes(label));
+    assert.match(text, /Restlast am Akku 0 W/);
+  }
+  const note = outlookExplanation(de, {
+    status: "unavailable",
+    reason: "warming",
+    remaining_seconds: 61,
+    last_stop: "telemetry",
+    last_channel: "sensor.ac_48",
+    last_issue: "timeout",
+  });
+  assert.match(note, /Noch erforderliche Messzeit 2 min/);
+  assert.match(note, /sensor\.ac_48 · Messwert überfällig/);
 });

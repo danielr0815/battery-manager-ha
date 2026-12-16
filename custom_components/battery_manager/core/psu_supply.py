@@ -290,9 +290,16 @@ def _settle(
     delivery_w = (
         evidence.power_w if evidence.kind == "direct" else native_w - evidence.power_w
     )
+    limit_w = support.psu48_max_power_w
+    if evidence.kind == "reference":
+        # A low grid reading does not identify the supplier. Transfer at
+        # most the separately qualified share, even before any solar gain.
+        assert evidence.reference_w is not None
+        delivery_w = min(delivery_w, evidence.reference_w)
+        if limit_w is not None:
+            delivery_w = min(delivery_w, limit_w)
     if delivery_w == 0.0:
         return replace(result, psu48_supply_stop_reason="no_positive_delivery")
-    limit_w = support.psu48_max_power_w
     if delivery_w < 0 or (limit_w is not None and delivery_w > limit_w):
         return replace(result, psu48_supply_stop_reason="supply_power_implausible")
     delivery_w = min(native_w, delivery_w)
@@ -310,7 +317,7 @@ def _settle(
             )
 
     expiry_reason = "supply_evidence_ends"
-    if evidence.kind == "estimate":
+    if isinstance(evidence, SupplyEstimate):
         # The observation only starts the scenario. It can continue through
         # comparable dispatch up to the plan's actual elapsed-time boundary.
         last_slot = inputs.slots[-1]
@@ -360,7 +367,7 @@ def _settle(
         config,
         support=replace(support, adaptive_voltage_gate=False, gate_soc_percent=None),
     )
-    if evidence.kind != "estimate":
+    if isinstance(evidence, Psu48SupplyEvidence):
         upper_factor = (
             config.reserve.upper_pv_factor
             if config.reserve.enabled
@@ -372,7 +379,9 @@ def _settle(
         appliances_wh = appliance_run_energy(inputs.slots, inputs.appliance_runs)
     # Scaling the demand and cap to a partial slot or dispatch step can
     # shift an exact equality by a few ulps. Keep strict proofs unchanged.
-    rail_tolerance = FLOW_EPSILON_WH if evidence.kind == "estimate" else 0.0
+    rail_tolerance = (
+        0.0 if isinstance(evidence, Psu48SupplyEvidence) else FLOW_EPSILON_WH
+    )
     flows = []
     soc = inputs.start_soc_percent
     covered_end = now
@@ -391,7 +400,7 @@ def _settle(
                 stop = "additional_load"
             else:
                 stop = _load_stop(config, slot, rail_tolerance)
-        if stop is None and evidence.kind != "estimate":
+        if stop is None and isinstance(evidence, Psu48SupplyEvidence):
             upper_pv_wh = max(
                 slot.pv_wh,
                 min(
@@ -426,11 +435,11 @@ def _settle(
                     stop = "topology_changed"
                 elif commanded.extra_ac_wh > ENERGY_EPSILON_WH:
                     stop = "additional_load"
-                elif evidence.kind == "estimate":
+                elif isinstance(evidence, SupplyEstimate):
                     stop = _load_stop(config, small, rail_tolerance)
                 elif commanded.battery_charge_wh > ENERGY_EPSILON_WH:
                     stop = "pv_window"
-            if stop is None and evidence.kind == "estimate":
+            if stop is None and isinstance(evidence, SupplyEstimate):
                 estimated, floor_at = _estimate_flow(
                     config,
                     soc,

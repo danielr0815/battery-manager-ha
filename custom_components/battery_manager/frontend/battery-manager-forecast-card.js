@@ -1579,7 +1579,21 @@ Object.assign(STRINGS.en, {
   outlook_charging: "Battery charging",
   outlook_ac_change: "AC input changed",
   outlook_sustained_draw: "Sustained battery discharge",
-  outlook_grid_margin: "Insufficient grid import",
+  outlook_grid_margin: "Grid import is low and 48 V support is unconfirmed",
+  outlook_fallback: "Conservative forecast.",
+  outlook_basis_grid: "Battery measurements during grid import",
+  outlook_basis_zero: "48 V support measured without PV generation",
+  outlook_basis_dark: "48 V support observed in darkness",
+  outlook_basis_reference: "48 V support based on recent comparable measurements",
+  outlook_issue_timeout: "Report overdue",
+  outlook_issue_unavailable: "Sensor unavailable",
+  outlook_issue_unit: "Invalid unit",
+  outlook_issue_conflict: "Conflicting readings",
+  outlook_issue_generation: "Source changed",
+  outlook_issue_gap_change: "Measurements changed during the outage",
+  outlook_issue_gap_limit: "Meter outage exceeded the time limit",
+  outlook_issue_grid_unavailable: "Grid unavailable",
+  outlook_issue_pv_change: "PV generation resumed",
   outlook_power_budget: "Power outside the plausible range",
   outlook_pulse: "Waiting for the discharge pulse to end",
   outlook_changed: "Observation changed during planning",
@@ -1604,7 +1618,21 @@ Object.assign(STRINGS.de, {
   outlook_charging: "Batterie l\xE4dt",
   outlook_ac_change: "AC-Aufnahme ge\xE4ndert",
   outlook_sustained_draw: "Anhaltende Entladung",
-  outlook_grid_margin: "Zu geringer Netzbezug",
+  outlook_grid_margin: "Netzbezug zu gering und 48-V-St\xFCtzung unbest\xE4tigt",
+  outlook_fallback: "Vorsichtige Prognose.",
+  outlook_basis_grid: "Batteriemessung bei Netzbezug",
+  outlook_basis_zero: "48-V-St\xFCtzung ohne PV-Erzeugung gemessen",
+  outlook_basis_dark: "48-V-St\xFCtzung bei Dunkelheit beobachtet",
+  outlook_basis_reference: "48-V-St\xFCtzung aus aktuellen Vergleichsmessungen",
+  outlook_issue_timeout: "Messwert \xFCberf\xE4llig",
+  outlook_issue_unavailable: "Sensor nicht verf\xFCgbar",
+  outlook_issue_unit: "Ung\xFCltige Einheit",
+  outlook_issue_conflict: "Widerspr\xFCchliche Messwerte",
+  outlook_issue_generation: "Quelle gewechselt",
+  outlook_issue_gap_change: "Messwerte w\xE4hrend des Ausfalls ver\xE4ndert",
+  outlook_issue_gap_limit: "Zeitgrenze f\xFCr Messausfall \xFCberschritten",
+  outlook_issue_grid_unavailable: "Netz nicht verf\xFCgbar",
+  outlook_issue_pv_change: "PV-Erzeugung hat eingesetzt",
   outlook_power_budget: "Leistungsbilanz unplausibel",
   outlook_pulse: "Entladeimpuls dauert an",
   outlook_changed: "Messphase w\xE4hrend der Planung ge\xE4ndert",
@@ -2397,6 +2425,14 @@ function outlookExplanation(hass, outlook) {
   const time = (value) => Number.isFinite(value) && Math.abs(value) < 864e10 ? reportTime(hass, new Date(value * 1e3).toISOString()) : reportTime(hass, value);
   const parts = [];
   if (outlook.status === "estimated") {
+    const basis = {
+      grid_import: "outlook_basis_grid",
+      measured_zero_pv: "outlook_basis_zero",
+      darkness: "outlook_basis_dark",
+      reference: "outlook_basis_reference"
+    };
+    if (Object.hasOwn(basis, outlook.basis))
+      parts.push(t(basis[outlook.basis]));
     const end = time(outlook.end_at);
     if (end !== "\u2014") parts.push(`${t("outlook_until")} ${end}`);
     const residual = reportNumber(hass, outlook.residual_w);
@@ -2420,6 +2456,10 @@ function outlookExplanation(hass, outlook) {
     const stoppedAt = time(outlook.last_stop_at);
     const when = stoppedAt === "\u2014" ? "" : ` ${stoppedAt}`;
     parts.push(`${t("outlook_last")}${when} \xB7 ${reason(outlook.last_stop)}`);
+    if (typeof outlook.last_channel === "string")
+      parts.push(outlook.last_channel);
+    const issue = "outlook_issue_" + outlook.last_issue;
+    if (t(issue) !== issue) parts.push(t(issue));
   }
   return parts.filter(Boolean).join(" \xB7 ");
 }
@@ -3011,6 +3051,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       )} (${t("root")} ${root} kWh)</span>`;
     }).join("");
     const curveExplanation = estimated ? outlookExplanation(this._hass, outlook) : [
+      !operating && outlook?.status === "unavailable" ? t("outlook_fallback") : "",
       socExpectationExplanation(this._hass, expectation),
       outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""
     ].filter(Boolean).join(" ");

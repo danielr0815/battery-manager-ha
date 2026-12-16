@@ -483,8 +483,9 @@ async def test_grid_import_expectation_publishes_only_observed_partial_slot(
 
 
 @pytest.mark.parametrize("bus_voltage", [48.55, 49.56])
+@pytest.mark.parametrize("low_import", [False, True])
 async def test_light_charging_publishes_zero_residual_at_low_soc(
-    forecast_sensor, hass, freezer, bus_voltage
+    forecast_sensor, hass, freezer, bus_voltage, low_import
 ):
     """Original HA reports reproduce the low-SOC winter measurements."""
     c, sensor = forecast_sensor
@@ -509,7 +510,7 @@ async def test_light_charging_publishes_zero_residual_at_low_soc(
         hass.states.async_set("binary_sensor.synthetic_grid", "on")
         for entity, watts in (
             (AC_INPUT, (66.3, 66.4, 66.5)[sample % 3]),
-            (grid_power, (239, 281, 325)[sample % 3]),
+            (grid_power, ((38, 67, 50) if low_import else (239, 281, 325))[sample % 3]),
             (grid_setpoint, 0),
         ):
             hass.states.async_set(entity, str(watts), {"unit_of_measurement": "W"})
@@ -562,6 +563,25 @@ async def test_light_charging_publishes_zero_residual_at_low_soc(
     assert attrs["soc_expectation"]["basis"] == "conditional"
     outlook = attrs["soc_outlook"]
     assert outlook["status"] == "estimated"
+    basis = "darkness" if low_import else "grid_import"
+    assert outlook["basis"] == attrs["outlook_status"]["basis"] == basis
+    assert "outlook_status" not in sensor._unrecorded_attributes
+    assert estimate.kind == ("reference" if low_import else "estimate")
+    if low_import:
+        assert outlook["grid_seconds"] < 1800
+        # Compare the entire accepted plan, including all commands and
+        # reserve decisions, with exactly the same run without the display.
+        baseline = plan(config, replace(inputs, supply_estimate=None))
+        assert (
+            replace(
+                result,
+                estimated_trajectory=None,
+                estimate_end_soc=None,
+                estimate_until=None,
+                estimate_stop=None,
+            )
+            == baseline
+        )
     assert outlook["ac_w"] == pytest.approx(66.4)
     assert outlook["rest_w"] == outlook["missing_w"] == outlook["residual_w"] == 0
     assert outlook["end_soc"] == 11
@@ -575,6 +595,8 @@ async def test_light_charging_publishes_zero_residual_at_low_soc(
     reverted = hass.states.get(sensor.entity_id)
     assert reverted.attributes["soc_outlook"]["status"] == "unavailable"
     assert reverted.attributes["soc_outlook"]["reason"] == "charging"
+    assert reverted.attributes["outlook_status"]["basis"] == "safety"
+    assert reverted.attributes["outlook_status"]["last_stop"] == "charging"
     assert [p["soc"] for p in reverted.attributes["forecast"]] == [
         inputs.start_soc_percent,
         *(round(f.soc_end_percent, 1) for f in result.trajectory.flows),

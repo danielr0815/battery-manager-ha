@@ -882,6 +882,14 @@ export function outlookExplanation(hass, outlook) {
       : reportTime(hass, value);
   const parts = [];
   if (outlook.status === "estimated") {
+    const basis = {
+      grid_import: "outlook_basis_grid",
+      measured_zero_pv: "outlook_basis_zero",
+      darkness: "outlook_basis_dark",
+      reference: "outlook_basis_reference",
+    };
+    if (Object.hasOwn(basis, outlook.basis))
+      parts.push(t(basis[outlook.basis]));
     const end = time(outlook.end_at);
     if (end !== "—") parts.push(`${t("outlook_until")} ${end}`);
     const residual = reportNumber(hass, outlook.residual_w);
@@ -905,6 +913,10 @@ export function outlookExplanation(hass, outlook) {
     const stoppedAt = time(outlook.last_stop_at);
     const when = stoppedAt === "—" ? "" : ` ${stoppedAt}`;
     parts.push(`${t("outlook_last")}${when} · ${reason(outlook.last_stop)}`);
+    if (typeof outlook.last_channel === "string")
+      parts.push(outlook.last_channel);
+    const issue = "outlook_issue_" + outlook.last_issue;
+    if (t(issue) !== issue) parts.push(t(issue));
   }
   return parts.filter(Boolean).join(" · ");
 }
