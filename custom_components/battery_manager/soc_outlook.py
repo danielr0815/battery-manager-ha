@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime
+from math import ceil, floor
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import Event, callback
@@ -29,6 +30,7 @@ from .const import (
     CONF_SUPPORT_DC48_POWER_ENTITY as AC,
 )
 from .core.model import (
+    OutlookReturnEvidence,
     PlanInputs,
     PlanResult,
     SupplyEstimate,
@@ -39,13 +41,20 @@ from .net_discharge import (
     _GRID_POWER,
     _GRID_SETPOINT,
     _GRID_SETPOINT_MAX_AGE,
+    _NIGHT_DEPRESSION,
     _PV_POWER,
     NetDischargeCapture,
     _certified_dark_until,
+    _dark_margin,
     _GridTopology,
     _Reading,
     _reading,
+    _Site,
+    _solar_speed,
     _Topology,
+)
+from .outlook_learning import (
+    _MAX_AGE as _HISTORY_SECONDS,
 )
 from .outlook_learning import (
     _MAX_CHARGE_W,
@@ -87,6 +96,24 @@ _STANDBY_W = 5
 
 def _age_limit(key: str) -> int:
     return _GRID_SETPOINT_MAX_AGE if key == _GRID_SETPOINT else _MAX_AGE
+
+
+def _below_twilight(site: _Site, start: float, end: float) -> bool:
+    """Bound the entire measurement, including polar twilight and late reports.
+
+    This display-only check additionally requires continuous grid margin
+    and full measured AC coverage. Keep the existing stricter night proof
+    for learning and dispatch. Retain its horizon and refraction corrections.
+    """
+    left, right = floor(start), ceil(end)
+    speed = _solar_speed(site)
+    while left < right:
+        stop = min(left + 300, right)
+        margin = min(_dark_margin(site, left), _dark_margin(site, stop))
+        if margin + _NIGHT_DEPRESSION - 6 <= speed * (stop - left) / 2:
+            return False
+        left = stop
+    return True
 
 
 class ResidualWindow:
@@ -403,9 +430,9 @@ class SocOutlook:
         # A solar meter is optional for the legacy grid-import proof. Never
         # attribute another meter's outage to an unrelated PV publication.
         published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
-        if (
-            published.get("status") == "estimated"
-            and published.get("basis") == "measured_zero_pv"
+        if published.get("status") == "estimated" and (
+            published.get("basis") == "measured_zero_pv"
+            or published.get("return_basis") == "measured_zero_pv"
         ):
             self._withdraw("telemetry", at, _PV_POWER, issue)
         self.pv = None
@@ -574,7 +601,7 @@ class SocOutlook:
             return
         published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
         if (
-            published.get("basis") == "reference"
+            (published.get("basis") == "reference" or published.get("return_basis"))
             and published.get("status") == "estimated"
             and (
                 key == CONF_SOC_ENTITY
@@ -587,7 +614,10 @@ class SocOutlook:
         ):
             self._withdraw("changed", at)
         if (
-            published.get("basis") in ("measured_zero_pv", "darkness", "reference")
+            (
+                published.get("basis") in ("measured_zero_pv", "darkness", "reference")
+                or published.get("return_basis")
+            )
             and published.get("status") == "estimated"
             and key == AC
             and (
@@ -778,9 +808,8 @@ class SocOutlook:
         sample = (
             self.window.learned_window(end, draw, intake) if not self.gaps else None
         )
-        clean = (
+        stable = (
             sample is not None
-            and basis != "unconfirmed"
             and sample.high_v - sample.low_v <= 0.1 + 1e-9
             and not (
                 any(r.value > 1 for r in self.window.samples[BATTERY])
@@ -791,10 +820,12 @@ class SocOutlook:
                 for r in self.window.samples[AC]
             )
         )
+        clean = stable and basis != "unconfirmed"
         if self.learning.update(
             at, sample if clean else None, self.owner.raw_config, support, gate.monitor
         ):
             self.owner._save_persistent_state()
+        return_basis = basis
         reference = None
         if grid_seconds >= _WINDOW:
             basis = "grid_import"
@@ -829,6 +860,19 @@ class SocOutlook:
                     lower_ac, (reference - 0.25) / support.psu48_eta
                 ),
             )
+        # A stable pre-charge observation can cover one small energy
+        # excursion. Never persist twilight or mixed-PV periods as training.
+        recovery = None
+        if stable and sample is not None and sample.valid():
+            recovery = self._return_sample(
+                sample,
+                support,
+                native - residual,
+                return_basis,
+                topology,
+                at,
+                grid_seconds,
+            )
         self.detail.update(
             basis=basis, charge_w=round(self.window.charge_w, 2), valid_until=horizon
         )
@@ -842,10 +886,54 @@ class SocOutlook:
             self.readings[_GRID_SETPOINT].value,
             kind="estimate" if reference is None else "reference",
             reference_w=reference,
+            return_evidence=recovery,
             support_bands=self.learning.bands(
                 at, gate.learner, gate.monitor, support, topology.threshold_v
             ),
         )
+
+    def _return_sample(
+        self,
+        sample: OnWindow,
+        support: SupportParams,
+        power: float,
+        source: str,
+        topology: _Topology,
+        now: float,
+        grid_seconds: float,
+    ) -> OutlookReturnEvidence | None:
+        """Bound the return by the weakest measurement, never relay state."""
+        minimum = min(r.value for r in self.window.samples[AC])
+        power = min(power, minimum * support.psu48_eta)
+        oldest = sample.oldest
+        if source == "unconfirmed":
+            match = self.learning.match(sample, self.readings[AC].value, support)
+            if match is not None:
+                source = "reference"
+                power = min(power, match.delivery_w)
+                oldest = min(oldest, match.valid_until - _HISTORY_SECONDS)
+                self.detail.update(
+                    reference_low_v=match.low_v,
+                    reference_high_v=match.high_v,
+                    reference_min_ac_w=max(
+                        self.detail.get("reference_min_ac_w", 0), match.low_ac_w
+                    ),
+                    reference_max_ac_w=match.high_ac_w,
+                )
+            elif (
+                topology.site is not None
+                and self.pv_entity is None
+                and grid_seconds >= _WINDOW
+                and power >= support.native48_base_w
+                and _below_twilight(topology.site, sample.start, now)
+            ):
+                source = "twilight"
+            else:
+                return None
+        if power <= 0 or sample.high_v > topology.threshold_v:
+            return None
+        self.detail["return_candidate"] = source
+        return OutlookReturnEvidence(sample.soc, sample.high_v, power, oldest)
 
     def publish(
         self,
@@ -885,6 +973,36 @@ class SocOutlook:
             return {**data, "reason": "changed"}
         if trajectory is None:
             return {**data, "reason": result.estimate_stop}
+        if getattr(trajectory, "return_support_used", False):
+            observed = captured.return_evidence
+            live = current.return_evidence
+            if (
+                observed is None
+                or live is None
+                or live.oldest < observed.oldest
+                or abs(live.voltage_v - observed.voltage_v) > 0.1 + 1e-9
+                or _bucket(observed.soc_percent) != _bucket(live.soc_percent)
+                or live.delivery_w + 0.25 < observed.delivery_w
+            ):
+                return {**data, "reason": "changed"}
+            data.update(
+                return_basis=data["return_candidate"],
+                return_limit_w=round(observed.delivery_w, 2),
+                return_voltage_v=observed.voltage_v,
+                return_valid_until=min(
+                    captured.valid_until, observed.oldest + _HISTORY_SECONDS
+                ),
+                reference_soc=_bucket(observed.soc_percent),
+                reference_min_ac_w=max(
+                    data.get("reference_min_ac_w", 0),
+                    (observed.delivery_w - 0.25) / support.psu48_eta,
+                ),
+            )
+            data.setdefault("reference_low_v", observed.voltage_v - 0.1 - 1e-9)
+            data.setdefault(
+                "reference_high_v",
+                min(self.topology.threshold_v, observed.voltage_v + 0.1 + 1e-9),
+            )
         return {
             **data,
             "status": "estimated",

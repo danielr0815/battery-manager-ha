@@ -1188,6 +1188,27 @@ class OutlookSupportBand:
 
 
 @dataclass(frozen=True)
+class OutlookReturnEvidence:
+    """Stable pre-charge observation, usable only after a small solar gain."""
+
+    soc_percent: float
+    voltage_v: float  # highest measured terminal voltage in the window
+    delivery_w: float
+    oldest: float  # timestamp of the oldest contributing reading
+
+    def __post_init__(self) -> None:
+        _finite_fields(self)
+        _require(
+            all(type(getattr(self, f.name)) in (int, float) for f in fields(self))
+            and 0 <= self.soc_percent <= 100
+            and 40 <= self.voltage_v <= 60
+            and self.delivery_w > 0
+            and self.oldest >= 0,
+            "Invalid outlook return evidence",
+        )
+
+
+@dataclass(frozen=True)
 class SupplyEstimate:
     """Conditional display scenario. Never a source of dispatch permission."""
 
@@ -1203,6 +1224,7 @@ class SupplyEstimate:
     # Independent PSU evidence is bounded in both power and elapsed time.
     # Older recordings rely on the grid margin and have no such reference.
     reference_w: float | None = None
+    return_evidence: OutlookReturnEvidence | None = None
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1236,6 +1258,10 @@ class SupplyEstimate:
             0 <= self.episode_start <= self.captured_at <= self.valid_until
             and self.power_w >= 0
             and self.observed_seconds >= 0
+            and (
+                self.return_evidence is None
+                or isinstance(self.return_evidence, OutlookReturnEvidence)
+            )
             and isinstance(self.support_bands, tuple)
             and all(
                 isinstance(band, OutlookSupportBand) for band in self.support_bands
@@ -1510,6 +1536,10 @@ class Trajectory:
     _dispatch: tuple[tuple[tuple[HourSlot, HourFlows, float], ...], ...] = field(
         default=(), compare=False, repr=False, metadata={"record": False}
     )
+
+    # Only a conditional display trajectory can depend on the pre-charge
+    # observation. HA rechecks that evidence before publishing such a plan.
+    return_support_used: bool = False
 
     @property
     def min_soc_percent(self) -> float:

@@ -7,6 +7,7 @@ import pytest
 from core.model import (
     ApplianceRun,
     HourSlot,
+    OutlookReturnEvidence,
     OutlookSupportBand,
     PlanInputs,
     Psu48SupplyEvidence,
@@ -713,7 +714,9 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(
                 )
 
 
-def conditional_inputs(inputs, *, residual_w=0, setpoint_w=0, import_w=240, bands=()):
+def conditional_inputs(
+    inputs, *, residual_w=0, setpoint_w=0, import_w=240, bands=(), return_evidence=None
+):
     at = inputs.now.timestamp()
     end = inputs.slots[-1].start.timestamp() + inputs.slots[-1].duration * 3600
     return replace(
@@ -727,6 +730,7 @@ def conditional_inputs(inputs, *, residual_w=0, setpoint_w=0, import_w=240, band
             import_w,
             setpoint_w,
             support_bands=bands,
+            return_evidence=return_evidence,
         ),
     )
 
@@ -1537,3 +1541,298 @@ def test_reference_needs_valid_local_band_after_solar_gain_and_respects_referenc
     assert night.psu48_delivered_wh == 0
     assert night.battery_discharge_wh == pytest.approx(35)
     assert result.estimate_end_soc == pytest.approx(11 + (50 - 25 - 35) / 50)
+
+
+def return_evidence(**changes):
+    return replace(OutlookReturnEvidence(11, 49.5, 35, AT - 1800), **changes)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"soc_percent": -0.01},
+        {"soc_percent": 100.01},
+        {"soc_percent": True},
+        {"voltage_v": 39.99},
+        {"voltage_v": 60.01},
+        {"voltage_v": "49.5"},
+        {"voltage_v": float("inf")},
+        {"delivery_w": 0},
+        {"delivery_w": float("nan")},
+        {"oldest": -1},
+        {"oldest": None},
+    ],
+)
+def test_invalid_outlook_return_evidence(change):
+    with pytest.raises(ValueError):
+        return_evidence(**change)
+
+
+def test_outlook_return_evidence_round_trips_and_legacy_recordings_keep_default():
+    config, raw = solar_cycle(280, 0)
+    observed = reference_inputs(raw, return_evidence=return_evidence())
+    assert decode(encode(observed)) == observed
+    result = plan(config, observed)
+    assert replay(recording(config, observed, result)) == (result, True)
+
+    before = reference_inputs(raw)
+    legacy_result = plan(config, before)
+    legacy = recording(config, before, legacy_result)
+    del legacy["inputs"]["fields"]["supply_estimate"]["fields"]["return_evidence"]
+    assert replay(legacy) == (legacy_result, True)
+    with pytest.raises(ValueError):
+        reference_inputs(raw, return_evidence=support_band())
+
+
+@pytest.mark.parametrize("bands", [(), (support_band(soc_min=12),)])
+def test_contiguous_pv_gain_at_half_percent_releases_only_after_whole_gain_is_drawn(
+    bands,
+):
+    config, raw = solar_cycle(272.5, 272.5, 0, 0)
+    observed = conditional_inputs(raw, bands=bands, return_evidence=return_evidence())
+    result = plan(config, observed)
+    assert_display_only(plan(config, raw), result)
+    assert result.estimated_trajectory.return_support_used
+    first, second, dark, later = result.estimated_trajectory.flows
+    assert first.battery_charge_wh == second.battery_charge_wh == pytest.approx(12.5)
+    assert first.psu48_delivered_wh == second.psu48_delivered_wh == 0
+    assert dark.battery_discharge_wh == pytest.approx(25)
+    assert dark.psu48_delivered_wh == pytest.approx(10)
+    assert dark.grid_import_wh == pytest.approx(225 + 10 / 0.89)
+    assert dark.soc_end_percent == pytest.approx(11)
+    assert later.psu48_delivered_wh == pytest.approx(35)
+    assert later.battery_discharge_wh == 0
+
+
+@pytest.mark.parametrize(
+    "mixed_pv_wh, residual_w, measured_w, qualified_w",
+    [(230, 31, 35, 35), (230, 31, 30, 35), (230, 31, 35, 29), (233.75, 28, 35, 35)],
+)
+def test_small_pv_gain_accounts_for_efficiencies_pv_priority_and_remaining_load(
+    mixed_pv_wh, residual_w, measured_w, qualified_w
+):
+    config, raw = solar_cycle(300, mixed_pv_wh)
+    config = replace(
+        config,
+        charger=replace(config.charger, eta=0.8),
+        battery=replace(config.battery, eta_charge=0.8, eta_discharge=0.8),
+    )
+    raw = replace(raw, psu48_supply=evidence())
+    result = plan(
+        config,
+        reference_inputs(
+            raw,
+            reference_w=qualified_w,
+            return_evidence=return_evidence(delivery_w=measured_w),
+        ),
+    )
+    assert_display_only(plan(config, raw), result)
+    sun, mixed = result.estimated_trajectory.flows
+    # 75 Wh AC becomes 60 Wh DC. After 35 Wh native use, the remaining
+    # 25 Wh charges the battery, yielding 20 Wh of stored energy.
+    assert sun.battery_charge_wh == pytest.approx(20)
+    assert sun.grid_import_wh == pytest.approx(0)
+    assert sun.grid_export_wh == pytest.approx(0)
+    assert sun.psu48_delivered_wh == 0
+    # In the next hour, PV contributes 4 or 7 Wh. The battery first serves
+    # the shortfall using the 20 stored Wh at 80% discharge efficiency.
+    hours_after_draw = 1 - 20 * 0.8 / residual_w
+    psu_wh = min(residual_w, measured_w, qualified_w) * hours_after_draw
+    battery_wh = (residual_w - psu_wh) / 0.8
+    assert mixed.psu48_delivered_wh == pytest.approx(psu_wh)
+    assert mixed.battery_discharge_wh == pytest.approx(battery_wh)
+    assert mixed.grid_import_wh == pytest.approx(psu_wh / 0.89)
+    assert mixed.psu_grid_import_wh == pytest.approx(mixed.grid_import_wh)
+    assert mixed.grid_export_wh == pytest.approx(0)
+    assert mixed.battery_charge_wh == mixed.psu48_battery_charge_wh == 0
+    assert mixed.unserved_dc_wh == 0
+    assert result.estimate_end_soc == pytest.approx(11 + (20 - battery_wh) / 50)
+
+
+@pytest.mark.parametrize(
+    "pv_wh, change",
+    [
+        ((285.01, 0, 0), {}),
+        ((280, 233, 233), {}),  # 27 W shortfall falls below 80% of 35 W.
+        ((280, 0, 0), {"soc_percent": 12}),
+        ((280, 0, 0), {"voltage_v": 49.561}),
+        ((280, 0, 0), {"oldest": AT - 1799}),
+    ],
+)
+def test_unsuitable_return_evidence_leaves_estimate_unchanged(pv_wh, change):
+    config, raw = solar_cycle(*pv_wh)
+    result = plan(
+        config, reference_inputs(raw, return_evidence=return_evidence(**change))
+    )
+    assert result == plan(config, reference_inputs(raw))
+
+
+def test_return_requires_a_stable_soc_coordinate():
+    config, raw = solar_cycle(280, 0)
+    raw = replace(raw, soc_coordinate=SocCoordinateSnapshot(phase="reconciling"))
+    assert plan(
+        config, reference_inputs(raw, return_evidence=return_evidence())
+    ) == plan(config, reference_inputs(raw))
+
+
+def test_second_pv_gain_revokes_return_even_after_first_gain_was_drawn():
+    config, raw = solar_cycle(270, 0, 270, 0)
+    result = plan(config, reference_inputs(raw, return_evidence=return_evidence()))
+    first, dark, second, later = result.estimated_trajectory.flows
+    assert first.battery_charge_wh == second.battery_charge_wh == pytest.approx(10)
+    assert dark.battery_discharge_wh == pytest.approx(10)
+    assert dark.psu48_delivered_wh == pytest.approx(25)
+    assert later.psu48_delivered_wh == 0
+    assert later.battery_discharge_wh == pytest.approx(35)
+
+
+@pytest.mark.parametrize("change", [{}, {"delivery_w": 0}, {"voltage_v": 49.57}])
+def test_local_history_takes_precedence_over_the_small_gain_fallback(change):
+    config, raw = solar_cycle(280, 0, 0)
+    band = support_band(**change)
+    result = plan(
+        config,
+        reference_inputs(raw, support_bands=(band,), return_evidence=return_evidence()),
+    )
+    assert result == plan(config, reference_inputs(raw, support_bands=(band,)))
+    assert not result.estimated_trajectory.return_support_used
+    assert result.estimated_trajectory.flows[1].psu48_delivered_wh == pytest.approx(
+        0 if change else 15
+    )
+
+
+def test_local_history_can_veto_at_the_exact_return_within_a_step():
+    config, raw = solar_cycle(280, 0, 0)
+    band = support_band(soc_max=11.0001, delivery_w=0)
+    result = plan(
+        config,
+        reference_inputs(raw, support_bands=(band,), return_evidence=return_evidence()),
+    )
+    assert result == plan(config, reference_inputs(raw, support_bands=(band,)))
+    assert not result.estimated_trajectory.return_support_used
+    assert result.estimated_trajectory.flows[1].psu48_delivered_wh == 0
+
+
+@pytest.mark.parametrize("soc_max", [13, 11.0001])
+def test_return_respects_voltage_veto_at_rounded_load_boundary(soc_max):
+    config, raw = solar_cycle(300, 233.75, 233.75)
+    config = replace(
+        config,
+        charger=replace(config.charger, eta=0.8),
+        battery=replace(config.battery, eta_charge=0.8, eta_discharge=0.8),
+    )
+    # Scaling (35 - 8.75 * 0.8) W to a five-minute step and back gives
+    # 27.999999999999996 W. The same 28 W boundary applies to the veto.
+    band = support_band(
+        soc_max=soc_max,
+        discharge_min_w=28,
+        discharge_max_w=42,
+        delivery_w=0,
+        voltage_v=49.57,
+    )
+    result = plan(
+        config,
+        reference_inputs(raw, support_bands=(band,), return_evidence=return_evidence()),
+    )
+    assert result == plan(config, reference_inputs(raw, support_bands=(band,)))
+    assert not result.estimated_trajectory.return_support_used
+    assert [f.psu48_delivered_wh for f in result.estimated_trajectory.flows] == [
+        0,
+        0,
+        0,
+    ]
+
+
+@pytest.mark.parametrize("stored_wh", [17.5, 18.5])
+def test_return_cannot_support_a_step_that_would_leave_the_rounded_soc_class(stored_wh):
+    config, raw = solar_cycle(260 + stored_wh, 0, 0, 0)
+    result = plan(
+        config, reference_inputs(raw, return_evidence=return_evidence(delivery_w=20))
+    )
+    _, first, second, last = result.estimated_trajectory.flows
+    assert first.psu48_delivered_wh == pytest.approx(20 * (1 - stored_wh / 35))
+    assert second.psu48_delivered_wh == pytest.approx(20)
+    assert last.psu48_delivered_wh == pytest.approx(20 * 10 / 60)
+    assert last.soc_end_percent == pytest.approx(
+        11
+        + (
+            stored_wh
+            - 3 * 35
+            + sum(flow.psu48_delivered_wh for flow in (first, second, last))
+        )
+        / 50
+    )
+
+
+@pytest.mark.parametrize("veto", [False, True])
+def test_return_at_exact_lower_soc_boundary_keeps_class_and_veto(veto):
+    config, raw = solar_cycle(280, 0, 0)
+    raw = replace(raw, start_soc_percent=18.5)
+    bands = (support_band(soc_min=18.5, soc_max=18.5, voltage_v=49.57),) if veto else ()
+    result = plan(
+        config,
+        reference_inputs(
+            raw,
+            return_evidence=return_evidence(soc_percent=18.5),
+            support_bands=bands,
+        ),
+    )
+    trajectory = result.estimated_trajectory
+    assert trajectory.return_support_used is not veto
+    assert [f.psu48_delivered_wh for f in trajectory.flows] == pytest.approx(
+        [0, 0, 0] if veto else [0, 15, 35]
+    )
+    assert trajectory.end_soc_percent == pytest.approx(17.5 if veto else 18.5)
+
+
+def test_return_respects_age_from_oldest_contributing_measurement():
+    config, raw = solar_cycle(280, *((0,) * 72))
+    result = plan(config, reference_inputs(raw, return_evidence=return_evidence()))
+    trajectory = result.estimated_trajectory
+    assert trajectory.flows[70].psu48_delivered_wh == pytest.approx(35)
+    assert trajectory.flows[71].psu48_delivered_wh == pytest.approx(17.5)
+    assert trajectory.flows[72].psu48_delivered_wh == 0
+
+
+def test_gain_drawn_exactly_at_expiry_does_not_mark_a_return():
+    config, raw = solar_cycle(260 + 35 * 600 / 3600, 0)
+    observed = reference_inputs(raw, valid_until=AT + 3600 + 600)
+    result = plan(
+        config,
+        reference_inputs(
+            raw, return_evidence=return_evidence(), valid_until=AT + 3600 + 600
+        ),
+    )
+    assert result == plan(config, observed)
+    assert not result.estimated_trajectory.return_support_used
+    assert result.estimated_trajectory.flows[1].psu48_delivered_wh == 0
+
+
+def test_earlier_estimate_expiry_limits_return_inside_a_dispatch_step():
+    config, raw = solar_cycle(280, 0, 0)
+    seconds = 43 * 60 + 19
+    result = plan(
+        config,
+        reference_inputs(
+            raw, return_evidence=return_evidence(), valid_until=AT + 3600 + seconds
+        ),
+    )
+    assert result.estimate_stop == "supply_evidence_ends"
+    assert result.estimate_until == AT + 3600 + seconds
+    assert result.estimate_end_soc == pytest.approx(11)
+    assert result.estimated_trajectory.flows[1].psu48_delivered_wh == pytest.approx(
+        35 * seconds / 3600 - 20
+    )
+    assert result.estimated_trajectory.flows[2].psu48_delivered_wh == 0
+
+
+def test_earlier_dispatch_stop_prevents_return():
+    config, raw = solar_cycle(280, 0, 0)
+    raw = replace(raw, recharge_required_ac_wh=(0, 25, 0))
+    result = plan(config, reference_inputs(raw, return_evidence=return_evidence()))
+    assert result == plan(config, reference_inputs(raw))
+    assert result.estimate_stop == "additional_load"
+    assert result.estimate_until == AT + 3600
+    assert all(
+        flow.psu48_delivered_wh == 0 for flow in result.estimated_trajectory.flows
+    )

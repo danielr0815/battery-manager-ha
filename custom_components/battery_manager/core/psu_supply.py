@@ -1,11 +1,14 @@
 """Nominal 48 V supply along the independently accepted dispatch."""
 
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
+from math import floor
 
 from .model import (
     HourFlows,
     HourSlot,
+    OutlookReturnEvidence,
+    OutlookSupportBand,
     PlanInputs,
     PlanResult,
     Psu48SupplyEvidence,
@@ -34,6 +37,7 @@ from .voltage_gate import PSU_MEASUREMENT_MAX_AGE_S
 
 # The strict daytime proof needs comparable house demand and PV.
 GRID_IMPORT_PROJECTION_SECONDS = 3600.0
+_RETURN_LOAD_EPSILON_W = 1e-9
 _ENERGY_FIELDS = tuple(
     field.name for field in fields(HourFlows) if field.name.endswith("_wh")
 )
@@ -85,6 +89,69 @@ def _load_stop(
     return None
 
 
+@dataclass(frozen=True)
+class _SolarGain:
+    """Track stored energy, not PV input or a rounded change of SOC."""
+
+    observation: OutlookReturnEvidence
+    stored_wh: float = 0.0
+    remaining_wh: float = 0.0
+    charging: bool = False
+
+    def after(self, flow: HourFlows, capacity_wh: float) -> _SolarGain | None:
+        if flow.battery_charge_wh > FLOW_EPSILON_WH:
+            stored = self.stored_wh + flow.battery_charge_wh
+            # One continuous rise, at most half the width of a local SOC bin.
+            if (self.stored_wh and not self.charging) or (
+                stored > 0.005 * capacity_wh + FLOW_EPSILON_WH
+            ):
+                return None
+            return _SolarGain(self.observation, stored, stored, True)
+        return replace(
+            self,
+            remaining_wh=max(0.0, self.remaining_wh - flow.battery_discharge_wh),
+            charging=False,
+        )
+
+
+def _initial_gain(config: SystemConfig, inputs: PlanInputs) -> _SolarGain | None:
+    estimate = inputs.supply_estimate
+    if estimate is None or (sample := estimate.return_evidence) is None:
+        return None
+    if (
+        sample.voltage_v > config.support.psu48_output_voltage_v
+        or sample.oldest + MIN_OBSERVED_SECONDS > estimate.captured_at
+        or floor(sample.soc_percent + 0.5) != floor(inputs.start_soc_percent + 0.5)
+        or inputs.soc_coordinate is not None
+        and inputs.soc_coordinate.phase != "tracking"
+    ):
+        return None
+    return _SolarGain(sample)
+
+
+def _matching_bands(
+    estimate: SupplyEstimate,
+    soc: float,
+    discharge_w: float,
+    end: datetime,
+    *,
+    soc_tolerance: float = 0.0,
+    load_tolerance_w: float = 0.0,
+) -> list[OutlookSupportBand]:
+    at = end.timestamp()
+    return [
+        band
+        for band in estimate.support_bands
+        if band.soc_min - soc_tolerance <= soc <= band.soc_max + soc_tolerance
+        and band.discharge_min_w - load_tolerance_w
+        <= discharge_w
+        <= band.discharge_max_w + load_tolerance_w
+        and at + (72 - band.window_hours) * 3600
+        <= band.valid_until
+        <= estimate.captured_at + 72 * 3600
+    ]
+
+
 def _supported_power(
     config: SystemConfig,
     estimate: SupplyEstimate,
@@ -94,20 +161,11 @@ def _supported_power(
     end: datetime,
     hours: float,
     charged: bool,
-) -> float:
-    """Limit support to local evidence, required after solar storage gain."""
-    at = end.timestamp()
-    matches = [
-        band
-        for band in estimate.support_bands
-        if band.soc_min <= soc <= band.soc_max
-        and band.discharge_min_w <= discharge_w <= band.discharge_max_w
-        and at + (72 - band.window_hours) * 3600
-        <= band.valid_until
-        <= estimate.captured_at + 72 * 3600
-    ]
+) -> float | None:
+    """None means no local post-charge evidence. Zero is a binding veto."""
+    matches = _matching_bands(estimate, soc, discharge_w, end)
     if not matches:
-        return 0.0 if charged else qualified_w
+        return None if charged else qualified_w
 
     # A wider history cannot override a local taper or a voltage veto.
     window = min(band.window_hours for band in matches)
@@ -117,16 +175,49 @@ def _supported_power(
     power = min(qualified_w, min(band.delivery_w for band in local))
     if not charged:
         return power
+    lower_soc = max(band.soc_min for band in local)
 
     # After charging, PV has first claim on the bus. A partial contribution
     # is only transferable if the whole dispatch prefix stays in range.
     power = min(power, discharge_w)
     battery = config.battery
     drawn = (discharge_w - power) * hours / battery.eta_discharge
-    available = battery.energy_wh(soc) - battery.energy_wh(
-        max(band.soc_min for band in local)
-    )
+    available = battery.energy_wh(soc) - battery.energy_wh(lower_soc)
     return power if drawn <= available + FLOW_EPSILON_WH else 0.0
+
+
+def _return_power(
+    config: SystemConfig,
+    gain: _SolarGain,
+    soc: float,
+    discharge_w: float,
+    qualified_w: float,
+    end: datetime,
+    hours: float,
+) -> tuple[float, float]:
+    """Delay support until discharge has fully consumed the stored PV gain."""
+    battery = config.battery
+    sample = gain.observation
+    bucket = floor(sample.soc_percent + 0.5)
+    delay = gain.remaining_wh * battery.eta_discharge / discharge_w
+    energy = battery.energy_wh(soc) - gain.remaining_wh
+    power = min(qualified_w, sample.delivery_w, discharge_w)
+    lower = battery.energy_wh(bucket - 0.5)
+    if (
+        (hours - delay) * power <= FLOW_EPSILON_WH
+        or end.timestamp() > sample.oldest + 72 * 3600
+        # A partial step can reconstruct exactly 80% a few ulps low.
+        or discharge_w + _RETURN_LOAD_EPSILON_W < 0.8 * config.support.native48_base_w
+        or energy >= battery.energy_wh(bucket + 0.5)
+        or energy <= battery.energy_wh(battery.soc_min_percent) + FLOW_EPSILON_WH
+    ):
+        return 0.0, 0.0
+    # As with historical evidence, the whole supported portion must remain
+    # in the observed SOC range. The shortfall never exceeds native demand.
+    drawn = (discharge_w - power) * (hours - delay) / battery.eta_discharge
+    if energy - drawn < lower - FLOW_EPSILON_WH:
+        return 0.0, 0.0
+    return delay, power
 
 
 def _estimate_flow(
@@ -138,7 +229,8 @@ def _estimate_flow(
     expires: datetime,
     estimate: SupplyEstimate,
     charged: bool,
-) -> tuple[HourFlows, datetime | None]:
+    gain: _SolarGain | None,
+) -> tuple[HourFlows, datetime | None, bool]:
     """Settle a comparable prefix with both PSUs on and the inverter off.
 
     Until actual charging the current PSU observation can persist through
@@ -155,75 +247,118 @@ def _estimate_flow(
     start = _utc(slot.start)
     end = min(expires, start + timedelta(hours=slot.duration))
     hours = min(slot.duration, (expires - start).total_seconds() / 3600)
-    delivered = 0.0
+    delay = power = 0.0
+    returned = False
     if served < native - FLOW_EPSILON_WH:
-        delivery_w = _supported_power(
-            config,
-            estimate,
-            soc,
-            (native - served) / slot.duration,
-            delivery_w,
-            end,
-            hours,
-            charged,
+        discharge_w = (native - served) / slot.duration
+        local = _supported_power(
+            config, estimate, soc, discharge_w, delivery_w, end, hours, charged
         )
-        delivered = min(native, delivery_w * slot.duration)
-        balance -= delivered / support.psu48_eta
-        if not charged:
-            served, intake = charger_dc_demand(
-                native - delivered, min(limit, max(0.0, balance)), standby, charger.eta
+        if local is not None:
+            power = local
+        elif gain is not None:
+            delay, power = _return_power(
+                config, gain, soc, discharge_w, delivery_w, end, hours
             )
-    grid_import = max(0.0, intake - balance)
-    surplus = max(0.0, balance - intake)
-    feedin = min(commanded.feedin_wh, surplus)
-    surplus -= feedin
+            returned = power > 0.0
+            # Apply the same rounding tolerance at both ends of the drain.
+            # A near match may veto this fallback, never grant new historical
+            # credit or change plans without return evidence.
+            if returned and estimate.support_bands:
+                at_return = battery.soc_percent(
+                    battery.energy_wh(soc) - gain.remaining_wh
+                )
+                if any(
+                    _matching_bands(
+                        estimate,
+                        point,
+                        discharge_w,
+                        end,
+                        soc_tolerance=battery.soc_percent(FLOW_EPSILON_WH),
+                        load_tolerance_w=_RETURN_LOAD_EPSILON_W,
+                    )
+                    for point in (soc, at_return)
+                ):
+                    delay = power = 0.0
+                    returned = False
 
-    # Each dispatch step is homogeneous. Only a residual drain can shorten
-    # it further, and earlier solar service/charging has already changed SOC.
-    ratio = hours / slot.duration
-    energy = battery.energy_wh(soc)
-    floor = battery.energy_wh(battery.soc_min_percent)
-    residual = native - delivered - served
-    drawn = stored = charge_ac = 0.0
-    floor_at = None
-    if residual > FLOW_EPSILON_WH:
-        drawn, _ = dc_discharge(energy, floor, residual * ratio, battery.eta_discharge)
-        if energy - drawn <= floor + FLOW_EPSILON_WH:
-            ratio = min(ratio, drawn * battery.eta_discharge / residual)
-            floor_at = start + timedelta(hours=slot.duration * ratio)
-    elif delivered == 0.0:
-        charge_ac, stored = pv_storage_charge(
-            energy,
-            max(floor, battery.energy_wh(battery.soc_max_percent)),
-            surplus * ratio,
-            max(0.0, limit - intake) * ratio,
-            standby * ratio,
-            charger.eta,
-            battery.eta_charge,
-            served * ratio,
+    def settle(
+        part_soc: float, part_start: datetime, part_hours: float, part_power: float
+    ) -> tuple[HourFlows, datetime | None]:
+        # Balance each homogeneous part separately. Averaging the delivery
+        # first could cancel export before the return against later import.
+        delivered = min(native, part_power * slot.duration)
+        ac_balance = balance - delivered / support.psu48_eta
+        charger_dc, charger_ac = served, intake
+        if not charged and served < native - FLOW_EPSILON_WH:
+            charger_dc, charger_ac = charger_dc_demand(
+                native - delivered,
+                min(limit, max(0.0, ac_balance)),
+                standby,
+                charger.eta,
+            )
+        grid_import = max(0.0, charger_ac - ac_balance)
+        surplus = max(0.0, ac_balance - charger_ac)
+        feedin = min(commanded.feedin_wh, surplus)
+        surplus -= feedin
+
+        # Each dispatch step is homogeneous. Only a residual drain can shorten
+        # it further, and earlier solar service/charging has already changed SOC.
+        ratio = part_hours / slot.duration
+        energy = battery.energy_wh(part_soc)
+        floor = battery.energy_wh(battery.soc_min_percent)
+        residual = native - delivered - charger_dc
+        drawn = stored = charge_ac = 0.0
+        floor_at = None
+        if residual > FLOW_EPSILON_WH:
+            drawn, _ = dc_discharge(
+                energy, floor, residual * ratio, battery.eta_discharge
+            )
+            if energy - drawn <= floor + FLOW_EPSILON_WH:
+                ratio = min(ratio, drawn * battery.eta_discharge / residual)
+                floor_at = part_start + timedelta(hours=slot.duration * ratio)
+        elif delivered == 0.0:
+            charge_ac, stored = pv_storage_charge(
+                energy,
+                max(floor, battery.energy_wh(battery.soc_max_percent)),
+                surplus * ratio,
+                max(0.0, limit - charger_ac) * ratio,
+                standby * ratio,
+                charger.eta,
+                battery.eta_charge,
+                charger_dc * ratio,
+            )
+        return HourFlows(
+            soc_start_percent=part_soc,
+            soc_end_percent=battery.soc_percent(energy - drawn + stored),
+            grid_import_wh=grid_import * ratio,
+            grid_export_wh=(feedin + surplus) * ratio - charge_ac,
+            battery_charge_wh=stored,
+            battery_discharge_wh=drawn,
+            inverter_on=False,
+            inverter_output_wh=0.0,
+            extra_ac_wh=commanded.extra_ac_wh * ratio,
+            support_dc24=True,
+            support_dc48=True,
+            psu48_delivered_wh=delivered * ratio,
+            psu24_delivered_wh=rail * ratio,
+            gate_open=delivered > 0.0,
+            feedin_wh=feedin * ratio,
+            dc_deficit_intervals=(),
+            psu_grid_import_wh=min(
+                grid_import, rail / support.psu24_eta + delivered / support.psu48_eta
+            )
+            * ratio,
+        ), floor_at
+
+    if delay:
+        first, _ = settle(soc, start, delay, 0.0)
+        last, floor_at = settle(
+            first.soc_end_percent, start + timedelta(hours=delay), hours - delay, power
         )
-    return HourFlows(
-        soc_start_percent=soc,
-        soc_end_percent=battery.soc_percent(energy - drawn + stored),
-        grid_import_wh=grid_import * ratio,
-        grid_export_wh=(feedin + surplus) * ratio - charge_ac,
-        battery_charge_wh=stored,
-        battery_discharge_wh=drawn,
-        inverter_on=False,
-        inverter_output_wh=0.0,
-        extra_ac_wh=commanded.extra_ac_wh * ratio,
-        support_dc24=True,
-        support_dc48=True,
-        psu48_delivered_wh=delivered * ratio,
-        psu24_delivered_wh=rail * ratio,
-        gate_open=delivered > 0.0,
-        feedin_wh=feedin * ratio,
-        dc_deficit_intervals=(),
-        psu_grid_import_wh=min(
-            grid_import, rail / support.psu24_eta + delivered / support.psu48_eta
-        )
-        * ratio,
-    ), floor_at
+        return _settle_slot(first, [first, last]), floor_at, returned
+    flow, floor_at = settle(soc, start, hours, power)
+    return flow, floor_at, returned
 
 
 def operating_supply(
@@ -387,6 +522,8 @@ def _settle(
     covered_end = now
     covered_soc = None
     charged = False
+    gain = _initial_gain(config, inputs)
+    return_support_used = False
     stop = None
     for index, (slot, accepted, dispatch) in enumerate(
         zip(inputs.slots, result.trajectory.flows, accepted_dispatch, strict=True)
@@ -440,7 +577,7 @@ def _settle(
                 elif commanded.battery_charge_wh > ENERGY_EPSILON_WH:
                     stop = "pv_window"
             if stop is None and isinstance(evidence, SupplyEstimate):
-                estimated, floor_at = _estimate_flow(
+                estimated, floor_at, returned = _estimate_flow(
                     config,
                     soc,
                     small,
@@ -449,7 +586,11 @@ def _settle(
                     expires,
                     evidence,
                     charged,
+                    gain,
                 )
+                return_support_used |= returned
+                if gain is not None:
+                    gain = gain.after(estimated, config.battery.capacity_wh)
                 charged |= estimated.battery_charge_wh > FLOW_EPSILON_WH
                 if floor_at is not None:
                     expires = floor_at
@@ -504,6 +645,7 @@ def _settle(
             sum(flow.grid_import_wh for flow in flows),
             sum(flow.grid_export_wh for flow in flows),
             soc,
+            return_support_used=return_support_used,
         ),
         psu48_supply_until=covered_end.timestamp(),
         psu48_supply_end_soc=covered_soc,

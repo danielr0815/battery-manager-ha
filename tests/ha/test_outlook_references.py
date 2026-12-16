@@ -411,3 +411,73 @@ async def test_gap_requires_unchanged_pv_before_and_after(
     assert m.outlook.start_at is None
     assert not m.outlook.gaps
     assert m.capture() is None
+
+
+@pytest.mark.parametrize(
+    ("month", "meter", "ac", "expected"),
+    [
+        (12, False, 61, True),
+        (6, False, 61, False),
+        (12, True, 61, False),
+        (12, False, 38, False),
+    ],
+)
+async def test_temporary_return_without_pv_meter(
+    measurement, freezer, runtime, hass, month, meter, ac, expected
+):
+    m = measurement
+    if not meter:
+        runtime.owner.raw_config.pop("operation_pv_power_entity")
+    hass.config.latitude = 52.5
+    hass.config.longitude = 13.4
+    freezer.move_to(f"2027-{month:02}-16T15:59:30Z")
+    runtime.start_observing()
+    m.inputs.slots[0].start = dt_util.utcnow()
+    await m.report(61, grid=67, ac=ac, pv=80)
+    estimate = m.capture()
+    assert estimate.kind == "estimate"
+    assert (estimate.return_evidence is not None) is expected
+    if expected:
+        assert m.outlook.detail["return_candidate"] == "twilight"
+        assert estimate.return_evidence.delivery_w == 35
+    assert not m.outlook.learning.windows
+
+
+@pytest.mark.parametrize("already_published", [True, False])
+async def test_return_requires_fresh_basis_even_on_grid_import(
+    measurement, runtime, already_published
+):
+    m = measurement
+    await m.report(61, grid=67)
+    m.inputs.supply_estimate = m.capture()
+    evidence = m.inputs.supply_estimate.return_evidence
+    assert (evidence.soc_percent, evidence.voltage_v, evidence.delivery_w) == (
+        69,
+        49.5,
+        35,
+    )
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(
+            return_support_used=True, min_soc_percent=69, flows=[]
+        ),
+        estimate_stop="plan_end",
+        estimate_until=dt_util.utcnow().timestamp() + 3600,
+        estimate_end_soc=69,
+    )
+
+    def publish():
+        return m.outlook.publish(m.inputs, result, _SUPPORT, dt_util.utcnow())
+
+    published = publish()
+    assert published["return_basis"] == "measured_zero_pv"
+    assert published["basis"] == "grid_import"
+    runtime.owner.data = {"soc_outlook": published} if already_published else {}
+    runtime.owner.async_update_listeners = lambda: None
+    m.outlook.learning.windows.clear()
+    await m.report(grid=67, pv=80)
+    if already_published:
+        assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+        return
+    assert publish()["reason"] == "changed"
+    result.estimated_trajectory.return_support_used = False
+    assert publish()["status"] == "estimated"

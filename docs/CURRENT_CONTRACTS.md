@@ -2,6 +2,14 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## SOC-Prognose nach kleiner PV-Ladung ab 0.77.6
+
+Nach einer einzelnen PV-Ladung von höchstens 0,5 Prozentpunkten darf
+die [Betriebsprognose](F-SOC-OUTLOOK.md) die zuvor gemessene Stützung
+innerhalb der gleichen SOC-Klasse wieder ansetzen, sobald der gespeicherte
+Zuwachs vollständig entnommen ist. Lokale Vergleichsdaten haben Vorrang.
+Diese Annahme gilt ausschließlich für die Anzeige.
+
 ## SOC-Prognose bei geringem Netzbezug ab 0.77.5
 
 Die [einzige Betriebsprognose](F-SOC-OUTLOOK.md) erhält die gemessene

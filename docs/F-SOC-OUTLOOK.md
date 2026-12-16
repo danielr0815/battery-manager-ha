@@ -60,6 +60,37 @@ wieder einsetzen. Das gilt auch nach weiteren Ladephasen. Eine reine
 PV-Versorgung der Last ohne gespeicherte Energie löst diese Sperre
 nicht aus.
 
+### Rückkehr nach einer kleinen Ladung ab 0.77.6
+
+Fehlt ein passender historischer Vergleich, darf die Anzeige nach **einer**
+zusammenhängenden Ladung von höchstens 0,5 Prozentpunkten auf die vorher
+gemessene Stützung zurückgreifen. Die Grenze entspricht einer halben
+SOC-Klasse und ist eine Modellannahme. Bei 5 kWh sind das höchstens 25 Wh.
+Erst nach Entnahme der tatsächlich gespeicherten zusätzlichen Akkuenergie
+einschließlich der Entladeverluste kann das Netzteil im restlichen
+Zeitabschnitt übernehmen. Die Restlast vor Stützung muss mindestens 80 %
+des nativen Bedarfs erreichen. Der gestützte Verlauf muss innerhalb
+der gemessenen SOC-Klasse bleiben. Eine zweite oder größere Ladung
+schließt diese Rückkehr für den Plan aus. Passende lokale Vergleiche
+einschließlich eines Spannungsvetos haben immer Vorrang.
+
+Voraussetzung ist eine lückenlose, stabile halbe Stunde mit passender
+Spannung und AC-Aufnahme. Als Grundlage dienen gemessene Null-PV,
+astronomische Dunkelheit oder ein passender PV-freier Vergleich. Fehlt
+ein konfigurierter PV-Zähler, ist für die Anzeige auch eine Schätzung
+nach Ende der bürgerlichen Dämmerung möglich. Dafür muss die Sonne im
+ganzen Fenster mindestens 6° unter dem korrigierten Horizont stehen,
+der Netzbezug durchgehend ausreichend Abstand zum Sollwert haben und
+jede AC-Messung mit Wirkungsgrad die native Last decken. Diese Annahme
+fließt weder ins Lernen noch in die Steuerung ein.
+
+Die Rückkehr gilt längstens 72 Stunden ab dem ältesten Beleg. Die
+Anzeige prüft die Messgrundlage beim Veröffentlichen erneut. Ändert
+sich die Grundlage, kann die Schätzung vorzeitig entfallen. Es gibt
+keine feste Zuordnung zwischen Spannung und SOC.
+
+### Historische Vergleichsbereiche
+
 Die Prognose vergleicht natürliche Batteriespannungen unter Last bei
 bestätigtem AUS mit der beobachteten Versorgung bei EIN. Sie prüft
 getrennt nach SOC und ungestützter Entladeleistung, ob die Messungen
