@@ -2,6 +2,33 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## SOC-Prognose bei zeitweiser PV-Versorgung ab 0.77.4
+
+Bei unveränderter Versorgung berechnet die [bedingte SOC-Prognose](F-SOC-OUTLOOK.md)
+für jedes Teilintervall neu, wie viel der erwartete PV-Ertrag, die Netzteile
+und der Akku zum aktuellen Bedarf beitragen. Ein möglicher PV-Überschuss
+in der oberen Prognose beendet die Schätzung nicht mehr. Hat PV den
+Speicher geladen, braucht die Prognose für den erneuten 48-V-Beitrag
+vergleichbare Beobachtungen mit aus- und eingeschaltetem Netzteil.
+Sie nutzt dafür höchstens 72 Stunden alte Daten derselben BMS-Kalibrierung.
+Eine feste SOC-Schwelle genügt dafür nicht. Die strengeren
+Nachweise für den Betrieb und sämtliche Schaltfreigaben bleiben unverändert.
+
+## Neustart und erste Planung ab 0.77.4
+
+Nach einem Neustart oder Neuladen liest die Integration zuerst die
+gespeicherten Zuständigkeiten und Handübergaben ein. Erst danach dürfen
+Sensorereignisse und Timer Schaltaktionen auslösen.
+
+Bei vorhandenem Netz lässt der Planungsschutz bis zum ersten veröffentlichten
+Plan eine versorgte 24-V-Schiene und ein laufendes 48-V-Netzteil in Ruhe,
+wenn allein der wirtschaftliche Schaltwunsch fehlt. Das Warten erzeugt
+weder eine Schaltbestätigung noch eine Mindestlaufzeit oder Sperrfrist.
+Ein gespeicherter Zustand allein berechtigt auch nicht zum Einschalten.
+SOC- und Spannungsschutz, Netzrückfall, nötige Schienenversorgung und
+AC-Sperren bleiben wirksam. Ab der ersten Veröffentlichung gelten die
+regulären Plan- und Übergaberegeln, auch nach einem Planentzug.
+
 ## Planübergänge und DC-Netzteile ab 0.77.2
 
 Der aktive Live-AC-Plan gilt höchstens 300 Sekunden ab Erfassung der

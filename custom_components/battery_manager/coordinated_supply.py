@@ -136,6 +136,16 @@ class SupplyRequest:
     soc_coordinate: SocCoordinateSnapshot | None = None
     dc24_reason: str | None = None
     market_dc24_target: bool | None = None
+    initial_protection: bool = False
+    protection_soc_missing: bool = False
+
+
+def _awaiting_first_publication(self: BatteryManagerCoordinator) -> bool:
+    return (
+        self._last_planner_recording_revision is None
+        and self._last_planner_recording is None
+        and self.live_ac.envelope is None
+    )
 
 
 def _record_expiry(inputs: PlanInputs) -> datetime:
@@ -195,6 +205,9 @@ def capture_supply_request(
     desired: dict[str, bool],
     inverter: bool,
     now: datetime,
+    *,
+    protection_only: bool = False,
+    protection_soc_missing: bool = False,
 ) -> SupplyRequest:
     """Freeze planner provenance synchronously, before creating a queued task."""
     envelope = self.live_ac.envelope
@@ -220,6 +233,8 @@ def capture_supply_request(
         market_dc24_target=envelope.market_dc24_target
         if envelope is not None
         else None,
+        initial_protection=protection_only and _awaiting_first_publication(self),
+        protection_soc_missing=protection_soc_missing,
     )
 
 
@@ -257,6 +272,9 @@ async def execute_coordinated_support(
                 not forecast_valid
                 or request.plan_revision != self.live_ac.plan_revision
                 or (request.expires is not None and dt_util.utcnow() >= request.expires)
+                or (
+                    request.initial_protection and not _awaiting_first_publication(self)
+                )
             ):
                 valid = (
                     forecast_valid
@@ -318,7 +336,13 @@ async def execute_coordinated_support(
                     envelope.market_dc24_target
                     if envelope is not None and valid
                     else None,
+                    initial_protection=request.initial_protection
+                    and _awaiting_first_publication(self),
+                    protection_soc_missing=request.protection_soc_missing,
                 )
+            initial_protection = (
+                request.initial_protection and _awaiting_first_publication(self)
+            )
             now = dt_util.now()
             manual24 = self.support_handed_over("dc24")
             manual48 = self.support_handed_over("dc48")
@@ -370,6 +394,8 @@ async def execute_coordinated_support(
                 "grid_restore_pending": [],
                 "dc_expired_fallback": expired_fallback,
                 "plan_handover": None,
+                "initial_protection": initial_protection,
+                "startup_waiting_sources": [],
             }
             self._coordinated_support_diag = diag
             sources_before_transition = {
@@ -420,6 +446,20 @@ async def execute_coordinated_support(
                     and command.state in ("pending", "service_failed")
                 )
 
+            def running_dc48() -> bool:
+                return bool(
+                    psu48
+                    and self._entity_tristate(psu48) is True
+                    and not pending_off(psu48)
+                )
+
+            def voltage_requires_dc48(current: SystemConfig) -> bool:
+                return (
+                    current.support.adaptive_voltage_gate
+                    and self.voltage_gate.diagnostics.get("reason")
+                    == "protection_readiness"
+                )
+
             def waiting_for_dcdc_off() -> bool:
                 if not dcdc or not (pending_off(dcdc) or self._unconfirmed_dcdc_off):
                     return False
@@ -453,6 +493,32 @@ async def execute_coordinated_support(
                     keep_dc24,
                 )
 
+            def initial_requirements(
+                current: SystemConfig, *, honor_loss_report: bool = False
+            ) -> tuple[bool, bool]:
+                # The startup store may hold an old economic ON. Apply
+                # protection hysteresis to the source actually supplying DC.
+                psu24_active = bool(
+                    psu24
+                    and self._entity_tristate(psu24) is True
+                    and (not dcdc or self._entity_tristate(dcdc) is False)
+                    and not pending_off(psu24)
+                )
+                # The submitted loss authorizes proposing support. Guards
+                # after an await must reevaluate physical permission.
+                soc = (
+                    None
+                    if honor_loss_report and request.protection_soc_missing
+                    else self._get_soc(dt_util.now())
+                )
+                return support_state(
+                    current,
+                    soc if soc is not None else current.battery.soc_min_percent,
+                    psu24_active,
+                    running_dc48(),
+                    True,
+                )
+
             if (
                 psu24
                 and dcdc
@@ -467,7 +533,16 @@ async def execute_coordinated_support(
                 # path is safe before any inverter or grid-source transition.
                 await confirmed(dcdc, True)
 
-            if config.reserve.enabled:
+            if initial_protection:
+                desired = dict(
+                    zip(
+                        ("dc24", "dc48"),
+                        initial_requirements(config, honor_loss_report=True),
+                        strict=True,
+                    )
+                )
+                diag["desired"] = dict(desired)
+            elif config.reserve.enabled:
                 # Planning may have waited while SOC changed. The ownership
                 # lock protects this final check of the latest measurement.
                 soc = self._get_soc(dt_util.now())
@@ -491,10 +566,12 @@ async def execute_coordinated_support(
             planned_desired = dict(desired)
             diag["requested"] = dict(planned_desired)
             startup_parallel = False
+            waiting_sources: set[str] = set()
 
             def phase_changed() -> bool:
                 if (
-                    not config.reserve.enabled
+                    initial_protection
+                    or not config.reserve.enabled
                     or expired_fallback
                     or diag.get("pv_priority")
                 ):
@@ -536,10 +613,22 @@ async def execute_coordinated_support(
             held_sources = {
                 key: on for key, on in held_sources.items() if not desired[key]
             }
-            # Use the expired request only to evaluate active-voltage hysteresis.
+            # Account for the expiring plan handover during voltage hysteresis.
             # Keep the actual no-write permission separate from the PSU targets.
             voltage_desired = {**planned_desired, **held_sources}
+            preserve_dc48 = initial_protection and not planned_desired["dc48"]
+            if preserve_dc48 and psu48:
+                # Give a running source the normal upper voltage cutoff and
+                # hold time. An unconfirmed or stopped source has no request.
+                voltage_desired["dc48"] = running_dc48()
             desired = self.voltage_gate.apply(config, voltage_desired, now)
+            preserve_dc48 = preserve_dc48 and not voltage_requires_dc48(config)
+            if (
+                preserve_dc48
+                and psu48
+                and (not voltage_desired["dc48"] or desired["dc48"])
+            ):
+                waiting_sources.add("dc48")
             held_sources = {key: on for key, on in held_sources.items() if desired[key]}
             if held_sources:
                 diag["plan_handover"] = {
@@ -554,10 +643,14 @@ async def execute_coordinated_support(
                 recorded_revision = getattr(
                     self, "_last_planner_recording_revision", None
                 )
-                changed = request.plan_revision != self.live_ac.plan_revision or (
-                    self.live_ac.envelope is None
-                    and recorded_revision is not None
-                    and recorded_revision != self.live_ac.plan_revision
+                changed = (
+                    request.plan_revision != self.live_ac.plan_revision
+                    or (
+                        self.live_ac.envelope is None
+                        and recorded_revision is not None
+                        and recorded_revision != self.live_ac.plan_revision
+                    )
+                    or (initial_protection and not _awaiting_first_publication(self))
                 )
                 expired = (
                     request.expires is not None and dt_util.utcnow() >= request.expires
@@ -597,6 +690,7 @@ async def execute_coordinated_support(
                     diag["reason"] = "grid_supply_changed"
                 elif (
                     not diag.get("pv_priority")
+                    and "dc48" not in waiting_sources
                     and self.voltage_gate.apply(config, voltage_desired, dt_util.now())[
                         "dc48"
                     ]
@@ -639,6 +733,8 @@ async def execute_coordinated_support(
                 if self._reserve_grid_available() is not True:
                     return
                 current = self.live_ac.envelope
+                still_initial = initial_protection and _awaiting_first_publication(self)
+                diag["initial_protection"] = still_initial
                 forecast_valid = self.published_pv_authority_valid()
                 target = (
                     dict(planned_desired)
@@ -672,7 +768,11 @@ async def execute_coordinated_support(
                         "dc24": valid and recorded_result.support_dc24_now,
                         "dc48": valid and requested_dc48(recorded_result),
                     }
-                protect = required_support(restore_config)
+                protect = (
+                    initial_requirements(restore_config)
+                    if still_initial
+                    else required_support(restore_config)
+                )
                 target = {
                     key: not self.support_handed_over(key)
                     and (
@@ -702,6 +802,9 @@ async def execute_coordinated_support(
                     )
                 diag["requested"] = dict(target)
                 diag["pv_priority"] = False
+                if still_initial and running_dc48():
+                    # Preserve the voltage dwell while recovering another source.
+                    target["dc48"] = True
                 target = self.voltage_gate.apply(restore_config, target, dt_util.now())
                 if diag["reason"] == "soc_coordinate_hold":
                     # A rejected optional removal cannot be retried via restore.
@@ -718,6 +821,14 @@ async def execute_coordinated_support(
                         )
                         for key in target
                     }
+                if still_initial:
+                    # Preserve a waiting rail, and never retry an optional
+                    # 48 V edge through recovery after permission was lost.
+                    if "dc24" in waiting_sources:
+                        target["dc24"] = protect[0] and not manual24
+                    target["dc48"] = (
+                        protect[1] or voltage_requires_dc48(restore_config)
+                    ) and not manual48
                 diag["desired"] = target
                 diag["voltage_gate"] = dict(self.voltage_gate.diagnostics)
                 if any(target.values()):
@@ -759,6 +870,7 @@ async def execute_coordinated_support(
                     self._support_state["dc24"] = True
                 if (
                     psu48
+                    and (not still_initial or target["dc48"])
                     and self._reserve_grid_available() is True
                     and ("dc48" not in held_sources or target["dc48"])
                     and (
@@ -1009,8 +1121,10 @@ async def execute_coordinated_support(
                     and stability.restored is None
                 )
             if live_stability and verified_transfer:
-                protective24, _ = required_support(
-                    config, keep_dc24=not unknown_rail_origin
+                protective24, _ = (
+                    initial_requirements(config, honor_loss_report=True)
+                    if initial_protection
+                    else required_support(config, keep_dc24=not unknown_rail_origin)
                 )
                 reason = request.dc24_reason
                 current = stability.completed
@@ -1026,6 +1140,8 @@ async def execute_coordinated_support(
                     desired["dc24"] = stability.restored[0]
                     diag["desired"] = dict(desired)
                     diag["dc24_stability"] = "restore_previous_source"
+                elif initial_protection:
+                    waiting_sources.add("dc24")
                 elif (
                     current is None
                     and stability.restored is None
@@ -1083,6 +1199,8 @@ async def execute_coordinated_support(
                         diag["dc24_stability"] = stability_block
                 elif current is None:
                     hold_unconfirmed_rail = True
+            elif initial_protection and psu24 and not desired["dc24"]:
+                waiting_sources.add("dc24")
 
             if hold_unconfirmed_rail:
                 # An uncertain rail belongs to the existing recovery
@@ -1097,6 +1215,8 @@ async def execute_coordinated_support(
                 "dc24": (
                     "soc_protection"
                     if protective24
+                    else "awaiting_first_plan"
+                    if "dc24" in waiting_sources
                     else guarded_reason
                     or (
                         "plan_expired_protection"
@@ -1105,7 +1225,9 @@ async def execute_coordinated_support(
                     )
                 ),
                 "dc48": (
-                    diag["voltage_gate"].get("reason")
+                    "awaiting_first_plan"
+                    if "dc48" in waiting_sources
+                    else diag["voltage_gate"].get("reason")
                     if config.support.adaptive_voltage_gate
                     and diag["voltage_gate"].get("reason") != "no_request"
                     else "plan_expired_protection"
@@ -1113,6 +1235,7 @@ async def execute_coordinated_support(
                     else "plan_dc48_target"
                 ),
             }
+            diag["startup_waiting_sources"] = sorted(waiting_sources)
 
             # Even an unexpected external PSU activation blocks AC immediately.
             # Release comes last, after all source confirmations below.
@@ -1133,12 +1256,17 @@ async def execute_coordinated_support(
             if waiting_for_rail:
                 await restore_dcdc_without_shedding()
                 return
+            if preserve_dc48 and psu48 and not running_dc48():
+                # Confirmation may have changed while AC was being blocked.
+                waiting_sources.add("dc48")
+                diag["startup_waiting_sources"] = sorted(waiting_sources)
             if held_sources and not may_remove():
                 await restore_required()
                 self._schedule_replan()
                 return
             if (
                 psu48
+                and "dc48" not in waiting_sources
                 and not desired["dc48"]
                 and self.hass.states.is_state(psu48, "off")
                 and self._entity_tristate(psu48) is None
@@ -1153,6 +1281,7 @@ async def execute_coordinated_support(
             interval = timedelta(seconds=config.control.min_switch_interval_s)
             changes = any(
                 key not in held_sources
+                and key not in waiting_sources
                 and entity
                 and self._entity_tristate(entity) is not desired[key]
                 for key, entity in (("dc24", psu24), ("dc48", psu48))
@@ -1173,11 +1302,13 @@ async def execute_coordinated_support(
             ):
                 diag["reason"] = "minimum_switch_interval"
                 return
-            if changes:
+            if changes and not initial_protection:
+                # The startup pass has no economic command interval to book.
+                # Reconciliation records any physical source confirmation.
                 self._last_support_switch = now
 
             # Remove 48 V support before returning the rail to the battery.
-            if psu48 and not desired["dc48"]:
+            if psu48 and not desired["dc48"] and "dc48" not in waiting_sources:
                 if not may_remove():
                     await restore_required()
                     return
@@ -1187,7 +1318,12 @@ async def execute_coordinated_support(
                 if not may_remove():
                     await restore_required()
                     return
-            if psu24 and dcdc and "dc24" not in held_sources:
+            if (
+                psu24
+                and dcdc
+                and "dc24" not in held_sources
+                and "dc24" not in waiting_sources
+            ):
                 target24 = desired["dc24"]
                 if self._entity_tristate(
                     psu24
@@ -1231,7 +1367,11 @@ async def execute_coordinated_support(
                         if (
                             unknown_rail_origin
                             and protective24
-                            and not required_support(config)[0]
+                            and not (
+                                initial_requirements(config)
+                                if initial_protection
+                                else required_support(config)
+                            )[0]
                         ):
                             diag["reason"] = "soc_protection_recovered"
                             return False
@@ -1261,7 +1401,9 @@ async def execute_coordinated_support(
                         may_start=may_start_rail
                         if target24
                         else (
-                            stability_still_valid
+                            may_remove_rail
+                            if initial_protection
+                            else stability_still_valid
                             if guarded_reason is not None
                             else None
                         ),
@@ -1305,14 +1447,19 @@ async def execute_coordinated_support(
                 if not may_remove():
                     await restore_required()
                     return
-            elif psu24 and not dcdc:
+            elif psu24 and not dcdc and "dc24" not in waiting_sources:
                 # A hand-edited configuration must not turn off a rail's
                 # only confirmed source. The config flow rejects this.
                 await self._confirm_inverter_limit(True, diag)
                 self._inverter_recommendation = False
                 diag["reason"] = "missing_rail_transfer_actuator"
                 return
-            if psu48 and desired["dc48"] and "dc48" not in held_sources:
+            if (
+                psu48
+                and desired["dc48"]
+                and "dc48" not in held_sources
+                and "dc48" not in waiting_sources
+            ):
                 if not may_remove():
                     await restore_required()
                     return

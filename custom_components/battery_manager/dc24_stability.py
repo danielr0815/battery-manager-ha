@@ -275,6 +275,8 @@ class Dc24Stability:
         self._refresh_evidence()
 
     def _refresh_evidence(self, *, unsafe_48_event: bool = False) -> None:
+        if not self.owner._control_ready:
+            return
         self.observe()
         now = dt_util.utcnow().timestamp()
         if unsafe_48_event:
@@ -359,7 +361,7 @@ class Dc24Stability:
         return pair[0] if pair is not None and pair[0] != pair[1] else None
 
     def observe(self) -> None:
-        if not self.enabled:
+        if not self.enabled or not self.owner._control_ready:
             return
         if self.owner.support_handed_over("dc24"):
             self.reset()

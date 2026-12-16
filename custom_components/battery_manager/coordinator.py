@@ -614,7 +614,9 @@ class _PvEvidenceCheck:
 class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Reads inputs, runs the core planner, applies hysteresis and switching."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, *, defer_startup: bool = False
+    ) -> None:
         super().__init__(
             hass,
             _LOGGER,
@@ -781,6 +783,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         self._switch_lock = asyncio.Lock()
         self._switch_task: asyncio.Task | None = None
+        self._switch_startup_protection = False
+        self._startup_supply_retry = False
+        self._startup_supply_successor: (
+            Callable[[], Coroutine[Any, Any, None]] | None
+        ) = None
         self._assumed_state_warned = False
         # Entity-boundary ownership violations indicate an internal stale or
         # misrouted actor path.  Remember each shape so a ten-second retry loop
@@ -1065,6 +1072,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._update_task: asyncio.Task | None = None
         self._initial_refresh_task: asyncio.Task | None = None
         self._planning_protection_task: asyncio.Task | None = None
+        self._planning_protection_pending = False
         self._startup_complete = False
         self._successful_updates = 0
         # V8: anchor of the SOC startup grace window, stamped on the first
@@ -1090,7 +1098,16 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._planned_appliance_signature: dict[str, PlanningSignature] = {}
         self._listeners_setup: bool = False
         self._unsub_state_listener: Callable[[], None] | None = None
-        self._setup_entity_listeners()
+        self._control_ready = not defer_startup
+        self._planning_ready = not defer_startup
+        self._runtime_save_pending = False
+        if not defer_startup:
+            self._setup_entity_listeners()
+
+    def start_passive_feedback(self) -> None:
+        """Capture transient KNX reports while the ownership Stores load."""
+        self.rail_feedback.start()
+        self.dc24_stability.start()
 
     # ------------------------------------------------------------------
     # Persistent state (SOC cache, plug ownership)
@@ -1431,7 +1448,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._release_load_control(load_id)
             restore_load_on_edges(self, data.get("load_on_edges"))
             restore_coordinate_cleanup(self, data.get("revoked_load_starts"))
-            restore_confirmed_load_runs(self)
             # F-FEEDIN: the runtime switch, the manual-mode deadline and our
             # last written setpoint survive restarts — after a reboot "setpoint
             # ≠ ours" must still be judgeable as an external override instead
@@ -1449,7 +1465,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if isinstance(owned, str) and owned:
                 self._feedin_owned_entity = owned
             self._restore_feedin_stop(data.get("feedin_stop"))
-            self._track_feedin_orphans()
             # F-REALIZED-SURPLUS: the measured day counters, the monotone
             # true-export total and the last counter readings survive
             # restarts (decision 8); a missing/corrupt block starts neutral.
@@ -1496,10 +1511,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     restored_at,
                 )
 
-        # Confirmed ownership and obligations are ready before the large
-        # diagnostic archive is restored away from HA's event loop.
-        self.voltage_gate.ready = True
-        self.voltage_gate.start_observing()
         if (
             self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
             and (handovers := await self._support_handover_store.async_load())
@@ -1517,15 +1528,42 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             self._supply_actor_requests.pop(entity, None)
                     if key == "dc24":
                         self._unconfirmed_dcdc_off.clear()
-        await self.operation_recorder.async_restore(
-            data.get("operation_history") if data else None
-        )
-        self.operation_recorder.start()
+        if self._actuation_shutdown:
+            return
+
+        # A safety action can schedule a runtime save before the archive's
+        # asynchronous read decides whether legacy history still needs migrating.
+        legacy_history = data.get("operation_history") if data else None
+        self.operation_recorder.legacy_backup = legacy_history
+        # Ownership includes the separate operator handover Store. Safety can
+        # now consult live feedback while the diagnostic archive is restored.
+        starting_control = not self._control_ready
+        self._control_ready = True
+        self.voltage_gate.ready = True
+        if starting_control:
+            self._setup_entity_listeners()
+            self.dc24_stability.observe()
+        else:
+            self.voltage_gate.start_observing()
+        if data:
+            restore_confirmed_load_runs(self)
+            self._track_feedin_orphans()
+        if self._runtime_save_pending:
+            self._save_persistent_state()
+        if starting_control:
+            reconcile_supply_feedback(self)
+            self._start_planning_protection()
+        await self.operation_recorder.async_restore(legacy_history)
+        if not self._actuation_shutdown:
+            self.operation_recorder.start()
 
     def _persistent_payload(self) -> dict[str, Any]:
         return persistent_payload(self)
 
     def _save_persistent_state(self) -> None:
+        self._runtime_save_pending = not self._control_ready
+        if self._runtime_save_pending:
+            return
         self.operation_recorder.schedule_storage()
         self._store.async_delay_save(self._persistent_payload, 10)
 
@@ -1534,6 +1572,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         delayed save. Called on unload so a config-entry reload (which does not
         fire EVENT_HOMEASSISTANT_FINAL_WRITE) cannot beat the 10 s delayed write
         and read back a stale support-mode / caused-off record (review round 3)."""
+        if not self._control_ready:
+            return
         await self.operation_recorder.async_flush()
         await self._store.async_save(self._persistent_payload())
         if self._actuation_shutdown:
@@ -5104,7 +5144,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_planning_protection(self) -> None:
         """Evaluate protective actions without waiting for economic planning."""
-        if self._actuation_shutdown:
+        if not self._control_ready or self._actuation_shutdown:
             return
         now = dt_util.now()
         self._update_house_soc_watchdog(now)
@@ -5119,7 +5159,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         grid_block = grid is False or (
             grid is None and self.automatic_support_active_or_unknown()
         )
-        if soc is None or low or grid_block:
+        # A confirmed dark rail needs the battery path even if grid feedback
+        # is missing. The source owner selects the appropriate transition.
+        cold_rail = self._startup_rail_unpowered()
+        if soc is None or low or grid_block or cold_rail:
             await self._coordinated_data_loss(soc, now)
         if soc is None:
             await self._note_data_loss(now)
@@ -5139,7 +5182,18 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     name="battery_manager_planning_floor_guard",
                 )
 
+    async def async_initial_refresh(self) -> None:
+        """Open regular planning when the entry's setup has handed it over."""
+        self._planning_ready = True
+        await self.async_refresh()
+
+    async def async_request_refresh(self) -> None:
+        if self._planning_ready and not self._actuation_shutdown:
+            await super().async_request_refresh()
+
     async def _async_update_data(self) -> dict[str, Any]:
+        if not self._planning_ready:
+            return {"valid": False, "startup_pending": True}
         # Direct refreshes and debounced sensor updates may overlap. A single
         # owner prevents parallel CPU searches and out-of-order actuation.
         async with self._update_lock:
@@ -8294,15 +8348,73 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
             return
         if self._switch_task is not None and not self._switch_task.done():
+            if self._switch_startup_protection:
+                # Sensor protection can change while the initial pass awaits
+                # AC confirmation, including before planning is available.
+                self._startup_supply_retry = True
             return
         config = self.build_system_config()
         # Unknown SOC never justifies releasing the inverter. Preserve DC
         # supply and request both configured sources until measurements return.
         desired = protection_targets(self, config, soc, now)
         self._inverter_recommendation = False
+        request = capture_supply_request(
+            self,
+            desired,
+            False,
+            now,
+            protection_only=True,
+            protection_soc_missing=soc is None,
+        )
+
+        async def run_startup_protection() -> None:
+            try:
+                await execute_coordinated_support(
+                    self, desired, False, config, now, request=request
+                )
+                while (
+                    self._startup_supply_retry
+                    and self._startup_supply_successor is None
+                ):
+                    self._startup_supply_retry = False
+                    retry_now = dt_util.now()
+                    retry_soc = self._get_soc(retry_now)
+                    retry_config = self.build_system_config()
+                    retry_desired = protection_targets(
+                        self, retry_config, retry_soc, retry_now
+                    )
+                    retry = capture_supply_request(
+                        self,
+                        retry_desired,
+                        False,
+                        retry_now,
+                        protection_only=True,
+                        protection_soc_missing=retry_soc is None,
+                    )
+                    await execute_coordinated_support(
+                        self,
+                        retry_desired,
+                        False,
+                        retry_config,
+                        retry_now,
+                        request=retry,
+                    )
+                successor = self._startup_supply_successor
+            finally:
+                self._switch_startup_protection = False
+                self._startup_supply_retry = False
+                self._startup_supply_successor = None
+            if successor is not None:
+                await successor()
+
+        self._switch_startup_protection = request.initial_protection
         self._switch_task = self.entry.async_create_background_task(
             self.hass,
-            self._execute_coordinated_support(desired, False, config, now),
+            run_startup_protection()
+            if request.initial_protection
+            else execute_coordinated_support(
+                self, desired, False, config, now, request=request
+            ),
             name="battery_manager_coordinated_protection",
         )
 
@@ -8312,12 +8424,23 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Commands never count as confirmations. A delayed or unavailable
         actuator leaves the old source on and AC discharge blocked.
         """
-        if self._switch_task is not None and not self._switch_task.done():
-            return
         desired = {"dc24": result.support_dc24_now, "dc48": requested_dc48(result)}
         inverter = bool(
             getattr(self, "_coordinated_inverter_target", result.inverter_on)
         )
+        if self._switch_task is not None and not self._switch_task.done():
+            if self._switch_startup_protection:
+                # The first publication can land during AC confirmation.
+                # Pass its authority to the same entry-scoped source task.
+                request = capture_supply_request(self, desired, inverter, now)
+
+                def successor() -> Coroutine[Any, Any, None]:
+                    return execute_coordinated_support(
+                        self, desired, inverter, config, now, request=request
+                    )
+
+                self._startup_supply_successor = successor
+            return
         self._switch_task = self.entry.async_create_background_task(
             self.hass,
             self._execute_coordinated_support(desired, inverter, config, now),
@@ -10580,7 +10703,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _handle_feedin_orphan_feedback(self, event) -> None:
-        self._observe_feedin_feedback(event.data["entity_id"], event.data["new_state"])
+        if not self._actuation_shutdown:
+            self._observe_feedin_feedback(
+                event.data["entity_id"], event.data["new_state"]
+            )
 
     def _setup_entity_listeners(self) -> None:
         try:
@@ -10630,16 +10756,28 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if changed:
             self.async_update_listeners()
 
+    def _startup_rail_unpowered(self) -> bool:
+        return (
+            not self._planning_ready
+            and bool(self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY))
+            and not self.support_handed_over("dc24")
+            and self.dc24_stability.states() == (False, False)
+        )
+
     @callback
     def _rail_feedback_updated(self, entity: str, changed: bool) -> None:
+        if not self._control_ready or self._actuation_shutdown:
+            return
         reconciled = reconcile_supply_feedback(self, entity)
         self.dc24_stability.observe()
         if reconciled or changed:
+            if self._startup_rail_unpowered():
+                self._start_planning_protection(recheck=True)
             self._schedule_replan()
 
     @callback
     def _handle_entity_change(self, event) -> None:
-        if not self._listeners_setup:
+        if not self._listeners_setup or self._actuation_shutdown:
             return
         if event is not None:
             self.cascade_manager.observe_actor_feedback(event)
@@ -10652,21 +10790,26 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reconcile_feedback(self, event)
         if event is not None:
             self._observe_load_availability(event)
-            # Normal-load relay feedback only needs ownership/diagnostics.
-            # Scheduling another runtime/planning pass for our own confirmed
-            # writes adds no observation and races counter resets. Output
-            # events still wake the independent cleanup path below.
             entity = event.data["entity_id"]
-            new = event.data["new_state"]
-            if (new is None or new.state not in ("on", "off")) and (
-                self.rail_feedback.invalidate_connection(entity)
+            if not self._planning_ready and (
+                entity == self.raw_config.get(CONF_RESERVE_GRID_ENTITY)
+                or (
+                    entity in (self.raw_config.get(key) for key in RAIL_FEEDBACK_KEYS)
+                    and self._startup_rail_unpowered()
+                )
             ):
-                self._schedule_replan()
+                # Grid and source changes must reach the safety owner even
+                # while the full refresh still waits for setup to finish.
+                self._start_planning_protection(recheck=True)
             for actor_key in RAIL_FEEDBACK_KEYS:
                 if (
                     actor := self.raw_config.get(actor_key)
                 ) and self.rail_feedback.binding(actor) == entity:
                     self._rail_feedback_updated(actor, True)
+            # Normal-load relay feedback only needs ownership/diagnostics.
+            # Scheduling another runtime/planning pass for our own confirmed
+            # writes adds no observation and races counter resets. Output
+            # events still wake the independent cleanup path below.
             managed = self.cascade_manager.managed_load_ids()
             if any(
                 load_id not in managed
@@ -10711,14 +10854,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 <= 0.0
             ):
                 self._request_feedin_stop("PV forecast evidence lost")
-        if (self._planning.phase is not None or soc_event) and (
-            self._planning_protection_task is None
-            or self._planning_protection_task.done()
-        ):
-            self._planning_protection_task = self.entry.async_create_background_task(
-                self.hass,
-                self._async_planning_protection(),
-                name="battery_manager_planning_protection",
+        if self._planning.phase is not None or soc_event:
+            self._start_planning_protection(
+                recheck=soc_event and not self._planning_ready
             )
         # Small power fluctuations drove two complete searches every ~28 s
         # (live CPU audit 2026-10-05). Keep trim/observation independent of
@@ -10740,7 +10878,26 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._schedule_replan()
 
+    def _start_planning_protection(self, *, recheck: bool = False) -> None:
+        if self._planning_protection_task and not self._planning_protection_task.done():
+            # A startup safety edge must survive a pass that is still running.
+            self._planning_protection_pending |= recheck
+            return
+        self._planning_protection_pending = True
+        self._planning_protection_task = self.entry.async_create_background_task(
+            self.hass,
+            self._run_listener_protection(),
+            name="battery_manager_planning_protection",
+        )
+
+    async def _run_listener_protection(self) -> None:
+        while self._planning_protection_pending and not self._actuation_shutdown:
+            self._planning_protection_pending = False
+            await self._async_planning_protection()
+
     def _schedule_replan(self) -> None:
+        if not self._planning_ready or self._actuation_shutdown:
+            return
         if self._debounce_task is not None and not self._debounce_task.done():
             # A window is already armed: absorb this event instead of
             # cancelling and restarting the sleep. Restarting starves the
@@ -10921,6 +11078,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             with contextlib.suppress(Exception):
                 unsub()
 
+    def actuation_stopped(self) -> bool:
+        """Report whether shutdown interrupted entry setup."""
+        return self._actuation_shutdown
+
     async def async_cancel_actuation_tasks(self) -> None:
         """Cancel and await any in-flight background actuation task.
 
@@ -10988,6 +11149,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.live_ac.stop()
         self.cascade_manager.cleanup()
         self.voltage_gate.stop_observing()
+        self.rail_feedback.stop()
+        self.dc24_stability.stop()
         self.learner.async_unschedule()
         if self._unsub_state_listener is not None:
             self._unsub_state_listener()

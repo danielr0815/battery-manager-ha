@@ -1158,6 +1158,36 @@ class Psu48SupplyEvidence:
 
 
 @dataclass(frozen=True)
+class OutlookSupportBand:
+    """Local discharge observation paired with measured support at this voltage.
+
+    The load is terminal demand before PSU support. The oldest contributing
+    observation expires after 72 elapsed hours, even for shorter windows.
+    """
+
+    soc_min: float
+    soc_max: float
+    discharge_min_w: float
+    discharge_max_w: float
+    voltage_v: float
+    delivery_w: float
+    window_hours: int
+    valid_until: float
+
+    def __post_init__(self) -> None:
+        _finite_fields(self)
+        _require(
+            0 <= self.soc_min <= self.soc_max <= 100
+            and 0 < self.discharge_min_w <= self.discharge_max_w
+            and self.voltage_v > 0
+            and self.delivery_w >= 0
+            and self.window_hours in (24, 48, 72)
+            and self.valid_until >= 0,
+            "Invalid outlook support band",
+        )
+
+
+@dataclass(frozen=True)
 class SupplyEstimate:
     """Conditional display scenario. Never a source of dispatch permission."""
 
@@ -1169,6 +1199,7 @@ class SupplyEstimate:
     grid_import_w: float
     grid_setpoint_w: float
     kind: Literal["estimate"] = "estimate"
+    support_bands: tuple[OutlookSupportBand, ...] = ()
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1176,7 +1207,11 @@ class SupplyEstimate:
             self.kind == "estimate"
             and 0 <= self.episode_start <= self.captured_at <= self.valid_until
             and self.power_w >= 0
-            and self.observed_seconds >= 0,
+            and self.observed_seconds >= 0
+            and isinstance(self.support_bands, tuple)
+            and all(
+                isinstance(band, OutlookSupportBand) for band in self.support_bands
+            ),
             "Invalid supply estimate",
         )
 

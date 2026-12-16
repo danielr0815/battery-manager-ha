@@ -11,6 +11,7 @@ from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -58,6 +59,7 @@ class RailFeedback:
         self.coordinator = coordinator
         self._reports: dict[str, tuple[bool, datetime, datetime]] = {}
         self._unsub: Callable[[], None] | None = None
+        self._unsub_actor_states: Callable[[], None] | None = None
 
     def binding(self, entity: str) -> str | None:
         config = self.coordinator.raw_config
@@ -144,25 +146,43 @@ class RailFeedback:
         self._reports.clear()
         # A fresh OFF after reconnect can establish present state. It cannot
         # complete the same-connection edge needed for manual handover.
-        for request in self.coordinator._supply_actor_requests.values():
-            if request.knx_on_retried and not request.desired:
-                request.sent = False
+        if self.coordinator._control_ready:
+            for request in self.coordinator._supply_actor_requests.values():
+                if request.knx_on_retried and not request.desired:
+                    request.sent = False
         return True
 
     def start(self) -> None:
-        if self._unsub is None and any(
-            "@" in (self.coordinator.raw_config.get(key) or "")
-            for key in RAIL_FEEDBACK_KEYS.values()
-        ):
+        cfg = self.coordinator.raw_config
+        actors = {
+            cfg[actor_key]
+            for actor_key, feedback_key in RAIL_FEEDBACK_KEYS.items()
+            if cfg.get(actor_key) and "@" in (cfg.get(feedback_key) or "")
+        }
+        if self._unsub is None and actors:
             self._unsub = async_dispatcher_connect(
                 self.coordinator.hass, "knx_telegram", self._telegram
+            )
+            self._unsub_actor_states = async_track_state_change_event(
+                self.coordinator.hass, actors, self._actor_changed
             )
 
     def stop(self) -> None:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        if self._unsub_actor_states is not None:
+            self._unsub_actor_states()
+            self._unsub_actor_states = None
         self._reports.clear()
+
+    @callback
+    def _actor_changed(self, event) -> None:
+        state = event.data["new_state"]
+        if state is None or state.state not in ("on", "off"):
+            entity = event.data["entity_id"]
+            if self.invalidate_connection(entity):
+                self.coordinator._rail_feedback_updated(entity, True)
 
     @callback
     def _telegram(self, _telegram: object, data: dict[str, Any]) -> None:

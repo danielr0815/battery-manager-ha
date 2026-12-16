@@ -7,6 +7,7 @@ import pytest
 from core.model import (
     ApplianceRun,
     HourSlot,
+    OutlookSupportBand,
     PlanInputs,
     Psu48SupplyEvidence,
     ReserveParams,
@@ -572,25 +573,29 @@ def test_estimated_supply_can_end_inside_a_slot_after_24_hours(limit):
 
 @pytest.mark.parametrize("start_soc", [11, 22])
 @pytest.mark.parametrize(
-    "slot_changes,reason",
+    "change,reason",
     [
-        ({"dc_wh": 30}, "native_load_changed"),
-        ({"dc_wh": 95}, "topology_changed"),
-        ({"pv_wh": 650, "pv_p90_wh": 800}, "net_grid_plan_margin_not_met"),
+        ("native", "native_load_changed"),
+        ("rail", "topology_changed"),
+        ("recharge", "additional_load"),
     ],
 )
 def test_late_change_ends_estimate_and_replays_later_dispatch(
-    slot_changes, reason, start_soc
+    change, reason, start_soc
 ):
     config = plant(psu24_max_power_w=45)
     inputs = make_inputs(hours=50, soc=start_soc, first_seconds=1200)
     index = 37
     slots = list(inputs.slots)
-    slots[index] = replace(slots[index], **slot_changes)
-    if "pv_wh" in slot_changes and start_soc == 11:
-        # A later solar peak must still charge the battery and export surplus.
-        slots[index + 1] = replace(slots[index + 1], pv_wh=8000, pv_p90_wh=8000)
-    inputs = replace(inputs, slots=tuple(slots))
+    recharge = ()
+    if change == "recharge":
+        recharge = (0,) * index + (25,) + (0,) * (len(slots) - index - 1)
+    else:
+        slots[index] = replace(slots[index], dc_wh=30 if change == "native" else 95)
+    # A solar peak after the interruption can still charge from the SOC
+    # preserved earlier in the estimate, and export the charger surplus.
+    slots[index + 1] = replace(slots[index + 1], pv_wh=8000, pv_p90_wh=8000)
+    inputs = replace(inputs, slots=tuple(slots), recharge_required_ac_wh=recharge)
     estimate = SupplyEstimate(AT, 1800, AT + 49 * 3600 + 1200, 0, AT - 1800, 200, 0)
     guard = plan(config, inputs)
     result = plan(config, replace(inputs, supply_estimate=estimate))
@@ -605,12 +610,8 @@ def test_late_change_ends_estimate_and_replays_later_dispatch(
     assert [f.switching_schedule for f in scenario.flows] == [
         f.switching_schedule for f in guard.trajectory.flows
     ]
-    if "pv_wh" in slot_changes:
-        assert scenario.flows[index].battery_charge_wh > 0
-        assert scenario.flows[index].soc_end_percent > start_soc
-        if start_soc == 11:
-            assert scenario.flows[index + 1].battery_charge_wh > 0
-            assert scenario.flows[index + 1].grid_export_wh > 0
+    assert scenario.flows[index + 1].battery_charge_wh > 0
+    assert scenario.flows[index + 1].grid_export_wh > 0
 
 
 @pytest.mark.parametrize("month,pv", [(12, 0.5), (4, 5.5), (7, 13), (10, 4)])
@@ -682,13 +683,607 @@ def test_seasonal_outlook_keeps_accepted_commands_and_budget(
             if residual_w == 0:
                 assert all(f.soc_end_percent == start_soc for f in scenario.flows)
         else:
-            assert after.estimate_until == at + 13 * 3600
-            assert after.estimate_stop == "net_grid_plan_margin_not_met"
+            covered_minutes = (
+                {4: 815, 7: 795, 10: 835}[month] if not residual_w else 780
+            )
+            assert after.estimate_until == at + covered_minutes * 60
+            assert after.estimate_stop == "topology_changed"
+            first_change = next(
+                window.start
+                for flow in guard.trajectory.flows
+                for window in flow.switching_schedule
+                if window.inverter_on
+                or not (window.support_dc24 and window.support_dc48)
+            )
+            assert after.estimate_until == first_change.timestamp()
+            assert all(f.psu48_delivered_wh == 0 for f in scenario.flows[13:])
             if residual_w == 0:
-                assert after.estimate_end_soc == start_soc
+                assert after.estimate_end_soc > start_soc
                 assert all(f.soc_end_percent == start_soc for f in scenario.flows[:13])
-                later = scenario.flows[13:]
-                assert all(f.psu48_delivered_wh == 0 for f in later)
+                assert scenario.flows[13].battery_charge_wh > 0
                 if month in (4, 7):
-                    assert any(f.battery_charge_wh > 0 for f in later)
                     assert scenario.total_export_wh > 0
+            else:
+                assert after.estimate_end_soc == pytest.approx(
+                    start_soc - 13 * residual_w / 48.5
+                )
+
+
+def conditional_inputs(inputs, *, residual_w=0, setpoint_w=0, import_w=240, bands=()):
+    at = inputs.now.timestamp()
+    end = inputs.slots[-1].start.timestamp() + inputs.slots[-1].duration * 3600
+    return replace(
+        inputs,
+        supply_estimate=SupplyEstimate(
+            at,
+            1800,
+            end,
+            residual_w,
+            at - 1800,
+            import_w,
+            setpoint_w,
+            support_bands=bands,
+        ),
+    )
+
+
+def test_weak_winter_pv_reduces_grid_use_without_changing_soc():
+    config = plant(psu24_eta=0.8)
+    base = make_inputs(hours=24, soc=11)
+    slots = list(base.slots)
+    # Rounded load/forecast values retain the three winter thresholds:
+    # upper PV crosses house load, but nominal PV never powers both PSUs.
+    winter_hours = ((140, 270), (270, 315), (250, 300))
+    for index, (pv, upper) in enumerate(winter_hours, start=10):
+        slots[index] = replace(slots[index], ac_wh=210, pv_wh=pv, pv_p90_wh=upper)
+    inputs = replace(base, slots=tuple(slots))
+    guard = plan(config, inputs)
+    result = plan(config, conditional_inputs(inputs))
+    scenario = result.estimated_trajectory
+    assert scenario is not None
+    assert result.estimate_until == AT + 24 * 3600
+    assert result.estimate_stop == "forecast_ends"
+    assert result.estimate_end_soc == scenario.end_soc_percent == 11
+    assert guard.trajectory.end_soc_percent == 5
+    assert result.trajectory == guard.trajectory
+
+    for slot, fixed, settled in zip(
+        inputs.slots, guard.trajectory.flows, scenario.flows, strict=True
+    ):
+        assert settled.switching_schedule == fixed.switching_schedule
+        assert settled.support_dc24 and settled.support_dc48 and not settled.inverter_on
+        assert settled.gate_open
+        assert settled.psu24_delivered_wh == pytest.approx(25)
+        assert settled.psu48_delivered_wh == pytest.approx(35)
+        assert settled.battery_discharge_wh == settled.battery_charge_wh == 0
+        assert settled.psu48_battery_charge_wh == settled.unserved_dc_wh == 0
+        assert settled.soc_end_percent == 11
+        psu_ac = 25 / 0.8 + 35 / 0.89
+        assert settled.grid_import_wh == pytest.approx(slot.ac_wh + psu_ac - slot.pv_wh)
+        assert settled.psu_grid_import_wh == pytest.approx(
+            psu_ac - max(0, slot.pv_wh - slot.ac_wh)
+        )
+        assert settled.grid_export_wh == 0
+
+
+@pytest.mark.parametrize(
+    "pv_after_rail_w",
+    [
+        pytest.param(28, id="winter"),
+        pytest.param(80, id="spring"),
+        pytest.param(140, id="summer"),
+        pytest.param(45, id="autumn"),
+    ],
+)
+@pytest.mark.parametrize("residual_w", [0, 10])
+def test_seasonal_pv_while_both_psu_commands_remain_on(pv_after_rail_w, residual_w):
+    config = plant(psu24_eta=0.8)
+    config = replace(
+        config,
+        charger=replace(config.charger, max_power_w=100, eta=0.8, standby_power_w=5),
+    )
+    inputs = make_inputs(soc=11, first_seconds=1800)
+    morning, peak, evening = inputs.slots
+    house_and_rail = 200 + 25 / 0.8
+    peak = replace(peak, pv_wh=house_and_rail + pv_after_rail_w)
+    inputs = replace(inputs, slots=(morning, peak, evening))
+    guard = plan(config, inputs)
+    result = plan(
+        config,
+        conditional_inputs(inputs, residual_w=residual_w, setpoint_w=210, import_w=275),
+    )
+    scenario = result.estimated_trajectory
+    assert scenario is not None
+    assert result.estimate_until == AT + 2.5 * 3600
+    assert result.estimate_stop == "forecast_ends"
+    assert (
+        replace(
+            result,
+            estimated_trajectory=None,
+            estimate_until=None,
+            estimate_end_soc=None,
+            estimate_stop=None,
+        )
+        == guard
+    )
+
+    before, sunlight, after = scenario.flows
+    # No historical voltage evidence. A PV peak that actually stored energy
+    # breaks the extrapolation, even though both relays remain on.
+    evening_w = 35 if pv_after_rail_w in (80, 140) else residual_w
+    for dark, duration, draw_w in ((before, 0.5, residual_w), (after, 1, evening_w)):
+        assert dark.psu48_delivered_wh == pytest.approx((35 - draw_w) * duration)
+        assert dark.battery_discharge_wh == pytest.approx(draw_w * duration / 0.97)
+        assert dark.battery_charge_wh == dark.grid_export_wh == 0
+        assert dark.grid_import_wh == pytest.approx(
+            (house_and_rail + (35 - draw_w) / 0.89) * duration
+        )
+        assert dark.gate_open == (draw_w < 35)
+    assert all(
+        f.support_dc24
+        and f.support_dc48
+        and not f.inverter_on
+        and f.psu48_battery_charge_wh == f.unserved_dc_wh == 0
+        for f in scenario.flows
+    )
+    if pv_after_rail_w in (80, 140):
+        # The 5 Wh overhead is paid once, and the 35 Wh native load
+        # bypasses storage losses. Any energy above the rating exports.
+        used_for_native = 35 / 0.8 + 5
+        charge = (min(100, pv_after_rail_w) - used_for_native) * 0.8 * 0.97
+        assert sunlight.battery_charge_wh == pytest.approx(charge)
+        assert sunlight.psu48_delivered_wh == sunlight.battery_discharge_wh == 0
+        assert sunlight.grid_import_wh == sunlight.psu_grid_import_wh == 0
+        assert sunlight.grid_export_wh == pytest.approx(max(0, pv_after_rail_w - 100))
+        assert not sunlight.gate_open
+    else:
+        ac48 = (35 - residual_w) / 0.89
+        residual_pv = pv_after_rail_w - ac48
+        if residual_w == 0 or pv_after_rail_w == 28:
+            covered_dc = 0
+        else:
+            # The autumn peak at 10 W residual covers some, but not all, of it.
+            covered_dc = (residual_pv - 5) * 0.8
+        assert sunlight.battery_discharge_wh == pytest.approx(
+            (residual_w - covered_dc) / 0.97
+        )
+        assert sunlight.battery_charge_wh == 0
+        assert sunlight.psu48_delivered_wh == pytest.approx(35 - residual_w)
+        assert sunlight.grid_import_wh == pytest.approx(max(0, -residual_pv))
+        assert sunlight.psu_grid_import_wh == sunlight.grid_import_wh
+        assert sunlight.grid_export_wh == pytest.approx(
+            max(0, residual_pv) - (covered_dc / 0.8 + 5 if covered_dc else 0)
+        )
+        assert sunlight.gate_open
+
+    stored_delta = sum(
+        f.battery_charge_wh - f.battery_discharge_wh for f in scenario.flows
+    )
+    assert result.estimate_end_soc == pytest.approx(11 + stored_delta / 50)
+    assert scenario.end_soc_percent == result.estimate_end_soc
+
+
+@pytest.mark.parametrize("pv_w", [220, 280])
+def test_estimated_supply_at_floor_depends_on_actual_uncovered_load(pv_w):
+    inputs = make_inputs(hours=1, soc=5)
+    (slot,) = inputs.slots
+    inputs = replace(inputs, slots=(replace(slot, pv_wh=pv_w),))
+    result = plan(plant(), conditional_inputs(inputs, residual_w=10))
+    if pv_w == 220:
+        assert result.estimate_stop == "net_storage_limit"
+        assert (
+            result.estimated_trajectory
+            is result.estimate_until
+            is result.estimate_end_soc
+            is None
+        )
+    else:
+        assert result.estimate_stop == "forecast_ends"
+        assert result.estimate_until == AT + 3600
+        assert result.estimated_trajectory is not None
+        (flow,) = result.estimated_trajectory.flows
+        assert flow.psu48_delivered_wh == flow.battery_discharge_wh == 0
+        assert flow.battery_charge_wh == pytest.approx((45 * 0.92 - 35) * 0.97)
+        assert result.estimate_end_soc == pytest.approx(5 + flow.battery_charge_wh / 50)
+
+
+@pytest.mark.parametrize("pv_w,expected_start", [(260, 5), (290, 5.291)])
+def test_floor_after_pv_uses_the_soc_reached_during_the_earlier_interval(
+    pv_w, expected_start
+):
+    config = plant()
+    config = replace(config, charger=replace(config.charger, eta=1, standby_power_w=0))
+    inputs = make_inputs(hours=3, soc=5, first_seconds=1800)
+    first, dark, later = inputs.slots
+    inputs = replace(
+        inputs, slots=(replace(first, pv_wh=pv_w / 2), dark, replace(later, pv_wh=625))
+    )
+    result = plan(config, conditional_inputs(inputs, residual_w=20))
+    scenario = result.estimated_trajectory
+    assert scenario is not None
+    assert result.estimate_stop == "net_storage_limit"
+    assert result.estimate_end_soc == pytest.approx(5)
+    first_flow, dark_flow, later_flow = scenario.flows
+    assert first_flow.soc_end_percent == pytest.approx(expected_start)
+    earned_wh = (expected_start - 5) * 50
+    supplied_h = earned_wh * 0.97 / 35
+    boundary = dark.start + timedelta(hours=supplied_h)
+    assert result.estimate_until == boundary.timestamp()
+    assert dark_flow.battery_discharge_wh == pytest.approx(earned_wh)
+    assert dark_flow.psu48_delivered_wh == 0
+    assert dark_flow.dc_deficit_intervals[0].start == boundary
+    assert later_flow.battery_charge_wh > 0
+    assert later_flow.psu48_delivered_wh == 0
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("native", "native_load_changed"),
+        ("rail", "topology_changed"),
+        ("dc24", "topology_changed"),
+        ("dc48", "topology_changed"),
+        ("inverter", "topology_changed"),
+        ("additional_ac", "additional_load"),
+        ("gap", "no_matching_plan_window"),
+    ],
+)
+def test_estimated_supply_stops_at_the_actual_dispatch_change(change, reason):
+    config = plant(psu24_max_power_w=45)
+    inverter = change == "inverter"
+    soc = 22 if inverter else 12
+    inputs = make_inputs(hours=2, soc=soc)
+    slot, evening = inputs.slots
+    first = replace(slot, duration=0.25, pv_wh=150, ac_wh=50, dc_wh=15)
+    edge = NOW + timedelta(minutes=15)
+    rest = replace(slot, start=edge, duration=0.75, ac_wh=150, dc_wh=45)
+    if change == "native":
+        rest = replace(rest, dc_wh=22.5)
+    elif change == "rail":
+        rest = replace(rest, dc_wh=75)
+    elif change == "gap":
+        rest = replace(rest, start=edge + timedelta(milliseconds=1))
+    first_command = step_hour(
+        config, soc, first, 100, dc24_from_grid=True, dc48_support=True
+    )
+    limit_w = 20 if inverter else 0
+    rest_command = step_hour(
+        config,
+        first_command.soc_end_percent,
+        rest,
+        0 if inverter else 100,
+        dc24_from_grid=change not in ("dc24", "inverter"),
+        dc48_support=change not in ("dc48", "inverter"),
+        extra_ac_wh=4 if change == "additional_ac" else 0,
+        inverter_limit_w=limit_w,
+    )
+    evening_command = step_hour(
+        config,
+        rest_command.soc_end_percent,
+        evening,
+        100,
+        dc24_from_grid=True,
+        dc48_support=True,
+    )
+    plain = plan(config, inputs)
+    trajectory = replace(
+        plain.trajectory,
+        _dispatch=(
+            ((first, first_command, 0), (rest, rest_command, limit_w)),
+            ((evening, evening_command, 0),),
+        ),
+    )
+    result = operating_supply(
+        config, conditional_inputs(inputs), replace(plain, trajectory=trajectory)
+    )
+    assert result.estimate_stop == reason
+    assert result.estimate_until == edge.timestamp()
+    assert result.estimated_trajectory is not None
+    peak, night = result.estimated_trajectory.flows
+    earned = ((150 - 50 - (25 + 10) / 4) * config.charger.eta - 35 / 4) * 0.97
+    assert result.estimate_end_soc == pytest.approx(soc + earned / 50)
+    assert peak.battery_charge_wh == pytest.approx(earned)
+    assert peak.extra_ac_wh == rest_command.extra_ac_wh
+    assert peak.inverter_output_wh == rest_command.inverter_output_wh
+    assert night.psu48_delivered_wh == 0
+    assert night.battery_discharge_wh == pytest.approx(35 / 0.97)
+    assert night.soc_start_percent == peak.soc_end_percent
+
+
+@pytest.mark.parametrize(
+    "soc,booked_wh,stored_wh,export_wh,feedin_wh",
+    [(94, 20, 50, 37.5, 20), (94, 200, 0, 100, 100), (95, 10, 0, 100, 10)],
+)
+def test_pv_charge_respects_feed_in_and_battery_headroom(
+    soc, booked_wh, stored_wh, export_wh, feedin_wh
+):
+    config = plant()
+    config = replace(
+        config,
+        charger=replace(config.charger, max_power_w=160, eta=0.8, standby_power_w=5),
+        battery=replace(config.battery, eta_charge=1),
+    )
+    inputs = make_inputs(hours=1, soc=soc)
+    slot = replace(
+        inputs.slots[0], pv_wh=373.75
+    )  # 225 house/rail + 48.75 direct + 100 spare.
+    inputs = replace(inputs, slots=(slot,))
+    accepted = step_hour(config, soc, slot, 100, dc24_from_grid=True, dc48_support=True)
+    guard = plan(config, inputs)
+    trajectory = replace(
+        guard.trajectory,
+        _dispatch=(((slot, replace(accepted, feedin_wh=booked_wh), 0),),),
+    )
+    result = operating_supply(
+        config, conditional_inputs(inputs), replace(guard, trajectory=trajectory)
+    )
+    assert result.estimate_stop == "forecast_ends"
+    assert result.estimated_trajectory is not None
+    (flow,) = result.estimated_trajectory.flows
+    assert flow.feedin_wh == pytest.approx(feedin_wh)
+    assert flow.battery_charge_wh == pytest.approx(stored_wh)
+    assert flow.grid_export_wh == pytest.approx(export_wh)
+    assert flow.grid_import_wh == flow.psu_grid_import_wh == 0
+    assert flow.psu48_delivered_wh == flow.battery_discharge_wh == 0
+    assert flow.psu48_battery_charge_wh == 0
+    assert flow.soc_end_percent == pytest.approx(soc + stored_wh / 50)
+
+
+def test_pv_cannot_displace_the_psu_when_charger_cannot_supply_native_load():
+    config = plant()
+    config = replace(
+        config,
+        charger=replace(config.charger, max_power_w=30, eta=0.8, standby_power_w=5),
+    )
+    inputs = make_inputs(hours=1, soc=11)
+    slot = replace(inputs.slots[0], pv_wh=400)
+    result = plan(
+        config, conditional_inputs(replace(inputs, slots=(slot,)), residual_w=10)
+    )
+    assert result.estimated_trajectory is not None
+    (flow,) = result.estimated_trajectory.flows
+    assert flow.psu48_delivered_wh == pytest.approx(25)
+    assert (
+        flow.psu48_battery_charge_wh
+        == flow.battery_discharge_wh
+        == flow.battery_charge_wh
+        == 0
+    )
+    assert flow.grid_import_wh == 0
+    assert flow.grid_export_wh == pytest.approx(400 - 225 - 25 / 0.89 - (5 + 10 / 0.8))
+    assert result.estimate_end_soc == 11
+
+
+@pytest.mark.parametrize("import_w", [60, 59.9])
+def test_conditional_estimate_requires_strictly_more_than_live_import_margin(import_w):
+    inputs = conditional_inputs(make_inputs(), setpoint_w=10, import_w=import_w)
+    result = plan(plant(), inputs)
+    assert result.estimated_trajectory is None
+    assert result.estimate_stop == "net_grid_plan_margin_not_met"
+
+
+def test_floor_exactly_at_dispatch_end_prevents_support_after_recharge():
+    config = plant()
+    config = replace(config, battery=replace(config.battery, eta_discharge=1))
+    inputs = make_inputs(hours=3, soc=5.2)
+    dark, sun, evening = inputs.slots
+    inputs = replace(inputs, slots=(dark, replace(sun, pv_wh=625), evening))
+    result = plan(config, conditional_inputs(inputs, residual_w=10))
+    assert result.estimate_stop == "net_storage_limit"
+    assert result.estimate_until == sun.start.timestamp()
+    assert result.estimate_end_soc == pytest.approx(5)
+    assert result.estimated_trajectory is not None
+    drained, recharged, after = result.estimated_trajectory.flows
+    assert drained.battery_discharge_wh == pytest.approx(10)
+    assert drained.psu48_delivered_wh == pytest.approx(25)
+    assert drained.dc_deficit_intervals == ()
+    assert recharged.battery_charge_wh > 0
+    assert after.soc_start_percent == recharged.soc_end_percent
+    assert after.battery_discharge_wh == pytest.approx(35)
+    assert recharged.psu48_delivered_wh == after.psu48_delivered_wh == 0
+
+
+@pytest.mark.parametrize(
+    "rail_w,reason",
+    [(10, "forecast_ends"), (10.01, "topology_changed")],
+)
+def test_conditional_rail_limit_for_a_seven_minute_slot(rail_w, reason):
+    config = plant(psu24_max_power_w=10)
+    inputs = make_inputs(hours=1, first_seconds=420, soc=11)
+    (slot,) = inputs.slots
+    # Subtracting the native 35 W in energy units rounds the nominal 10 W
+    # rail load a few ulps above the scaled capacity in this partial slot.
+    inputs = replace(
+        inputs, slots=(replace(slot, dc_wh=(35 + rail_w) * slot.duration),)
+    )
+    result = plan(config, conditional_inputs(inputs))
+    assert result.estimate_stop == reason
+    if rail_w > 10:
+        assert result.estimated_trajectory is result.estimate_until is None
+    else:
+        assert result.estimate_until == AT + 420
+        assert result.estimate_end_soc == 11
+        assert result.estimated_trajectory is not None
+        (flow,) = result.estimated_trajectory.flows
+        assert flow.psu24_delivered_wh == pytest.approx(10 * slot.duration)
+        assert flow.psu48_delivered_wh == pytest.approx(35 * slot.duration)
+        assert flow.battery_discharge_wh == flow.unserved_dc_wh == 0
+
+
+def support_band(**changes):
+    return replace(
+        OutlookSupportBand(10, 13, 34, 36, 49.49, 15, 24, AT + 72 * 3600),
+        **changes,
+    )
+
+
+def solar_cycle(*pv_wh):
+    """35 W native, 225 W house and rail, 50 Wh per percentage point."""
+    config = plant()
+    config = replace(
+        config,
+        charger=replace(config.charger, eta=1, standby_power_w=0),
+        battery=replace(config.battery, eta_charge=1, eta_discharge=1),
+    )
+    inputs = make_inputs(hours=len(pv_wh), soc=11)
+    slots = tuple(
+        replace(slot, pv_wh=pv) for slot, pv in zip(inputs.slots, pv_wh, strict=True)
+    )
+    return config, replace(inputs, slots=slots)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"soc_min": -1},
+        {"soc_max": 101},
+        {"soc_min": 14},
+        {"discharge_min_w": 0},
+        {"discharge_max_w": 33},
+        {"voltage_v": 0},
+        {"delivery_w": -1},
+        {"valid_until": -1},
+        {"window_hours": 36},
+        {"delivery_w": float("inf")},
+    ],
+)
+def test_invalid_outlook_band(change):
+    with pytest.raises(ValueError):
+        support_band(**change)
+
+
+def test_support_band_recordings_preserve_legacy_default_and_immutable_values():
+    inputs = conditional_inputs(make_inputs(), bands=(support_band(),))
+    assert decode(encode(inputs)) == inputs
+    payload = encode(inputs.supply_estimate)
+    del payload["fields"]["support_bands"]
+    assert decode(payload).support_bands == ()
+    for invalid in ([support_band()], (evidence(),)):
+        with pytest.raises(ValueError, match="Invalid supply estimate"):
+            conditional_inputs(make_inputs(), bands=invalid)
+
+
+def test_solar_storage_requires_local_support_each_time_and_preserves_dispatch():
+    config, inputs = solar_cycle(310, 0, 310, 0)
+    # A full hour of sun stores 50 Wh. It takes half an hour at 35 W
+    # to enter this local band, then the battery supplies only 20 W.
+    band = support_band(soc_max=11.67)
+    guard = plan(config, inputs)
+    observed = conditional_inputs(inputs, bands=(band,))
+    result = plan(config, observed)
+    assert (
+        replace(
+            result,
+            estimated_trajectory=None,
+            estimate_until=None,
+            estimate_end_soc=None,
+            estimate_stop=None,
+        )
+        == guard
+    )
+    assert replay(recording(config, observed, result)) == (result, True)
+    assert result.estimate_stop == "forecast_ends"
+    assert result.estimate_until == AT + 4 * 3600
+    sun, return_to_band, second_sun, no_return = result.estimated_trajectory.flows
+    assert sun.battery_charge_wh == second_sun.battery_charge_wh == pytest.approx(50)
+    assert sun.psu48_delivered_wh == second_sun.psu48_delivered_wh == 0
+    assert return_to_band.psu48_delivered_wh == pytest.approx(7.5)
+    assert return_to_band.battery_discharge_wh == pytest.approx(27.5)
+    assert return_to_band.soc_end_percent == pytest.approx(11.45)
+    assert no_return.psu48_delivered_wh == 0
+    assert no_return.battery_discharge_wh == pytest.approx(35)
+    assert result.estimate_end_soc == pytest.approx(11.75)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"voltage_v": 49.561},
+        {"delivery_w": 0},
+        {"discharge_max_w": 34.9},
+        {"discharge_min_w": 35.1},
+        {"valid_until": AT + 49 * 3600},
+        {"valid_until": AT + 72 * 3600 + 1},
+        {"soc_min": 11.99},  # Even one supported five-minute step would leave it.
+        {"soc_max": 10.1},
+    ],
+)
+def test_no_return_for_incompatible_band_or_return_to_original_soc_alone(change):
+    config, raw = solar_cycle(310, 0, 0)
+    inputs = conditional_inputs(raw, bands=(support_band(**change),))
+    result = plan(config, inputs)
+    _, dark, later = result.estimated_trajectory.flows
+    assert dark.psu48_delivered_wh == later.psu48_delivered_wh == 0
+    assert dark.battery_discharge_wh == later.battery_discharge_wh == pytest.approx(35)
+    assert later.soc_end_percent == pytest.approx(10.6)
+    assert result.estimate_stop == "forecast_ends"
+
+
+def test_shortest_still_valid_window_and_lowest_overlapping_delivery_win():
+    config, raw = solar_cycle(310, 0)
+    bands = (
+        support_band(window_hours=72, delivery_w=10, valid_until=AT + 1.75 * 3600),
+        support_band(window_hours=48, delivery_w=20, valid_until=AT + 25.5 * 3600),
+        support_band(delivery_w=33, valid_until=AT + 49.25 * 3600),
+        support_band(delivery_w=30, valid_until=AT + 49.25 * 3600),
+    )
+    result = plan(config, conditional_inputs(raw, bands=bands))
+    _, dark = result.estimated_trajectory.flows
+    # The final quarter-hour has no remaining evidence in any window.
+    assert dark.psu48_delivered_wh == pytest.approx((30 + 20 + 10 + 0) / 4)
+    assert dark.battery_discharge_wh == pytest.approx(20)
+    assert dark.grid_import_wh == pytest.approx(225 + 15 / 0.89)
+    assert result.estimate_end_soc == pytest.approx(11.6)
+
+
+@pytest.mark.parametrize("measured_w, expected_w", [(35, 25), (10, 10), (0, 0)])
+def test_taper_only_reduces_the_qualified_supply_before_and_after_charge(
+    measured_w, expected_w
+):
+    config, raw = solar_cycle(0, 310, 0)
+    band = support_band(delivery_w=measured_w)
+    inputs = conditional_inputs(raw, residual_w=10, bands=(band,))
+    before, sun, after = plan(config, inputs).estimated_trajectory.flows
+    assert sun.battery_charge_wh == pytest.approx(50)
+    for flow in (before, after):
+        assert flow.psu48_delivered_wh == pytest.approx(expected_w)
+        assert flow.battery_discharge_wh == pytest.approx(35 - expected_w)
+
+
+@pytest.mark.parametrize(
+    "bands, expected_w",
+    [
+        ((), 0),
+        ((support_band(),), 0),  # A 35 W observation is incompatible with 19 W.
+        ((support_band(discharge_min_w=18, discharge_max_w=20),), 15),
+        ((support_band(discharge_min_w=18, discharge_max_w=20, delivery_w=25),), 19),
+    ],
+)
+def test_partial_pv_after_charge_serves_bus_once_before_any_verified_support(
+    bands, expected_w
+):
+    config, raw = solar_cycle(336.25, 250)
+    config = replace(
+        config, charger=replace(config.charger, eta=0.8, standby_power_w=5)
+    )
+    result = plan(config, conditional_inputs(raw, bands=bands))
+    sun, mixed = result.estimated_trajectory.flows
+    assert sun.battery_charge_wh == pytest.approx(50)
+    # 25 Wh AC after rail, less 5 Wh standby, yields 16 Wh on the DC bus.
+    # No PV remains for the PSU. Its whole AC intake must appear as import.
+    assert mixed.psu48_delivered_wh == pytest.approx(expected_w)
+    assert mixed.grid_import_wh == pytest.approx(expected_w / 0.89)
+    assert mixed.psu_grid_import_wh == pytest.approx(mixed.grid_import_wh)
+    assert mixed.grid_export_wh == pytest.approx(0)
+    assert mixed.battery_discharge_wh == pytest.approx(19 - expected_w)
+    assert mixed.battery_charge_wh == mixed.psu48_battery_charge_wh == 0
+    assert mixed.unserved_dc_wh == 0
+
+
+def test_direct_solar_service_without_storage_gain_does_not_break_support():
+    config, raw = solar_cycle(260, 0)
+    result = plan(config, conditional_inputs(raw))
+    direct, dark = result.estimated_trajectory.flows
+    assert direct.battery_charge_wh == direct.psu48_delivered_wh == 0
+    assert dark.psu48_delivered_wh == pytest.approx(35)
+    assert result.estimate_end_soc == 11

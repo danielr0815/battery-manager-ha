@@ -208,9 +208,10 @@ class VoltageGateRuntime:
         c = self.owner
         new_epoch = before[0] != self.monitor.epoch
         resumed = before[1] != "tracking" and self.monitor.phase == "tracking"
-        if new_epoch:
-            self.outlook.reset("coordinate_changed", dt_util.utcnow().timestamp())
         if new_epoch or resumed:
+            # There may have been no planner capture during reconciliation.
+            # Settling time cannot count towards a new measurement window.
+            self.outlook.reset("coordinate_changed", dt_util.utcnow().timestamp())
             if appliances := getattr(c, "appliances", None):
                 # Withdraw forecast start advice, not running appliance service.
                 appliances.plan_failed()
@@ -288,6 +289,7 @@ class VoltageGateRuntime:
             **self.learner.export(),
             "coordinate": self.monitor.export(),
             "outlook_scores": self.outlook.scores.export(),
+            "outlook_learning": self.outlook.learning.export(),
         }
 
     def restore(self, data: Any) -> None:
@@ -295,6 +297,9 @@ class VoltageGateRuntime:
         self.learner.restore(data)
         self.outlook.scores.restore(
             data.get("outlook_scores") if isinstance(data, dict) else None
+        )
+        self.outlook.learning.restore(
+            data.get("outlook_learning") if isinstance(data, dict) else None
         )
         coordinate = data.get("coordinate") if isinstance(data, dict) else None
         if isinstance(data, dict) and data.get("version") == 2 and coordinate is None:

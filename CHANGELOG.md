@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.4] - 2026-12-15
+
+### Fixed
+
+- Die SOC-Prognose berücksichtigt die 48-V-Versorgung auch dann weiter,
+  wenn die obere PV-Schätzung zeitweise den Hausverbrauch erreicht.
+  Sie bilanziert den erwarteten Solarertrag, die Netzteile und die Restlast
+  am Akku gemeinsam. Nach einer PV-Ladung rechnet die Prognose erst
+  wieder mit Stützung, wenn vergleichbare Messungen der letzten 24 bis
+  höchstens 72 Stunden sie bei passender Spannung und Last belegen.
+  Die Schaltschwellen bleiben unverändert.
+- Beim Neustart wartet der Battery Manager auf gespeicherte Handübergaben,
+  bevor er auf Sensorereignisse mit Schaltbefehlen reagiert. Bis zum ersten
+  Plan löst ein fehlender Schaltwunsch allein keine Abschaltung der
+  Netzteile und damit auch keine neue 30-minütige Ausschaltsperre aus.
+  Erforderliche Schutzaktionen bleiben möglich.
+
 ## [0.77.3] - 2026-12-15
 
 ### Fixed

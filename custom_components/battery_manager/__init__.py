@@ -322,7 +322,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> bool:
     """Set up Battery Manager from a config entry."""
-    coordinator = BatteryManagerCoordinator(hass, entry)
+    coordinator = BatteryManagerCoordinator(hass, entry, defer_startup=True)
     try:
         return await _async_setup_coordinator(hass, entry, coordinator)
     except BaseException:
@@ -330,6 +330,7 @@ async def async_setup_entry(
             await coordinator.async_cancel_actuation_tasks()
         finally:
             coordinator.cleanup()
+        await coordinator.async_flush_persistent_state()
         raise
 
 
@@ -339,6 +340,7 @@ async def _async_setup_coordinator(
     coordinator: BatteryManagerCoordinator,
 ) -> bool:
     """Restore persistent state and expose one entry before initial planning."""
+    coordinator.start_passive_feedback()
     # Device sw_version from the manifest (single source of truth, no drift).
     # Integration.version is an AwesomeVersion — DeviceInfo needs a plain str.
     _mf_version = (await async_get_integration(hass, DOMAIN)).version
@@ -359,9 +361,15 @@ async def _async_setup_coordinator(
     # Restore state before exposing entities. The first economic plan runs
     # after platform setup; CPU work must never block entry initialization.
     await coordinator.async_load_persistent_state()
+    if coordinator.actuation_stopped():
+        return False
     coordinator.appliances.start()
     await coordinator.async_recover_power_calibration()
+    if coordinator.actuation_stopped():
+        return False
     await coordinator.cascade_manager.async_recover_terminal_tests()
+    if coordinator.actuation_stopped():
+        return False
     coordinator.async_set_updated_data({"valid": False, "startup_pending": True})
 
     # HA 2026.8: one device per config subentry (core PR #175785). Created
@@ -370,12 +378,14 @@ async def _async_setup_coordinator(
     ensure_devices(hass, entry, coordinator.integration_version)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if coordinator.actuation_stopped():
+        return False
     # After the platforms: the learner looks up the vacation switch entity.
-    coordinator._initial_refresh_task = entry.async_create_background_task(
-        hass, coordinator.async_refresh(), name="battery_manager_initial_plan"
-    )
     coordinator.async_setup_learning()
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    coordinator._initial_refresh_task = entry.async_create_background_task(
+        hass, coordinator.async_initial_refresh(), name="battery_manager_initial_plan"
+    )
     return True
 
 

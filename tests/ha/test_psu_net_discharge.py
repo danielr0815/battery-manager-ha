@@ -1057,6 +1057,7 @@ async def test_knx_reconnect_requires_a_new_episode(runtime, hass, freezer):
         support_dcdc_feedback="2/1/2@1.1.14",
         support_dc24_feedback="binary_sensor.psu",
     )
+    owner._control_ready = True
     owner._supply_actor_requests = {}
     owner._rail_feedback_updated = lambda actor, changed: None
     rail = owner.rail_feedback = RailFeedback(owner)

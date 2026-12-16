@@ -19,13 +19,20 @@ from .psu_expectation import (
     MAX_PROJECTION_SECONDS,
     MIN_OBSERVED_SECONDS,
 )
-from .reserve_energy import ENERGY_EPSILON_WH, dc_loads
+from .reserve_energy import (
+    ENERGY_EPSILON_WH,
+    FLOW_EPSILON_WH,
+    charger_dc_demand,
+    dc_discharge,
+    dc_loads,
+    pv_storage_charge,
+)
 from .series import appliance_run_energy
 from .simulate import step_hour
 from .uncertainty import effective_uncertainty
 from .voltage_gate import PSU_MEASUREMENT_MAX_AGE_S
 
-# Daytime transfer is limited by short-term comparability of house demand and PV.
+# The strict daytime proof needs comparable house demand and PV.
 GRID_IMPORT_PROJECTION_SECONDS = 3600.0
 _ENERGY_FIELDS = tuple(
     field.name for field in fields(HourFlows) if field.name.endswith("_wh")
@@ -61,6 +68,162 @@ def _settle_slot(before: HourFlows, parts: list[HourFlows]) -> HourFlows:
             interval for part in parts for interval in part.dc_deficit_intervals or ()
         ),
     )
+
+
+def _load_stop(
+    config: SystemConfig, slot: HourSlot, rail_tolerance: float
+) -> str | None:
+    support = config.support
+    native, rail = dc_loads(config, slot)
+    if abs(native - support.native48_base_w * slot.duration) > ENERGY_EPSILON_WH:
+        return "native_load_changed"
+    if (
+        support.psu24_max_power_w is not None
+        and rail > support.psu24_max_power_w * slot.duration + rail_tolerance
+    ):
+        return "topology_changed"
+    return None
+
+
+def _supported_power(
+    config: SystemConfig,
+    estimate: SupplyEstimate,
+    soc: float,
+    discharge_w: float,
+    qualified_w: float,
+    end: datetime,
+    hours: float,
+    charged: bool,
+) -> float:
+    """Limit support to local evidence, required after solar storage gain."""
+    at = end.timestamp()
+    matches = [
+        band
+        for band in estimate.support_bands
+        if band.soc_min <= soc <= band.soc_max
+        and band.discharge_min_w <= discharge_w <= band.discharge_max_w
+        and at + (72 - band.window_hours) * 3600
+        <= band.valid_until
+        <= estimate.captured_at + 72 * 3600
+    ]
+    if not matches:
+        return 0.0 if charged else qualified_w
+
+    # A wider history cannot override a local taper or a voltage veto.
+    window = min(band.window_hours for band in matches)
+    local = [band for band in matches if band.window_hours == window]
+    if any(band.voltage_v > config.support.psu48_output_voltage_v for band in local):
+        return 0.0
+    power = min(qualified_w, min(band.delivery_w for band in local))
+    if not charged:
+        return power
+
+    # After charging, PV has first claim on the bus. A partial contribution
+    # is only transferable if the whole dispatch prefix stays in range.
+    power = min(power, discharge_w)
+    battery = config.battery
+    drawn = (discharge_w - power) * hours / battery.eta_discharge
+    available = battery.energy_wh(soc) - battery.energy_wh(
+        max(band.soc_min for band in local)
+    )
+    return power if drawn <= available + FLOW_EPSILON_WH else 0.0
+
+
+def _estimate_flow(
+    config: SystemConfig,
+    soc: float,
+    slot: HourSlot,
+    commanded: HourFlows,
+    delivery_w: float,
+    expires: datetime,
+    estimate: SupplyEstimate,
+    charged: bool,
+) -> tuple[HourFlows, datetime | None]:
+    """Settle a comparable prefix with both PSUs on and the inverter off.
+
+    Until actual charging the current PSU observation can persist through
+    weak PV. Afterwards, only the DC shortfall after PV can be supported.
+    """
+    support, battery, charger = config.support, config.battery, config.charger
+    native, rail = dc_loads(config, slot)
+    balance = slot.pv_wh - slot.ac_wh - commanded.extra_ac_wh - rail / support.psu24_eta
+    limit = charger.max_power_w * slot.duration
+    standby = min(limit, charger.standby_power_w * slot.duration)
+    served, intake = charger_dc_demand(
+        native, min(limit, max(0.0, balance)), standby, charger.eta
+    )
+    start = _utc(slot.start)
+    end = min(expires, start + timedelta(hours=slot.duration))
+    hours = min(slot.duration, (expires - start).total_seconds() / 3600)
+    delivered = 0.0
+    if served < native - FLOW_EPSILON_WH:
+        delivery_w = _supported_power(
+            config,
+            estimate,
+            soc,
+            (native - served) / slot.duration,
+            delivery_w,
+            end,
+            hours,
+            charged,
+        )
+        delivered = min(native, delivery_w * slot.duration)
+        balance -= delivered / support.psu48_eta
+        if not charged:
+            served, intake = charger_dc_demand(
+                native - delivered, min(limit, max(0.0, balance)), standby, charger.eta
+            )
+    grid_import = max(0.0, intake - balance)
+    surplus = max(0.0, balance - intake)
+    feedin = min(commanded.feedin_wh, surplus)
+    surplus -= feedin
+
+    # Each dispatch step is homogeneous. Only a residual drain can shorten
+    # it further, and earlier solar service/charging has already changed SOC.
+    ratio = hours / slot.duration
+    energy = battery.energy_wh(soc)
+    floor = battery.energy_wh(battery.soc_min_percent)
+    residual = native - delivered - served
+    drawn = stored = charge_ac = 0.0
+    floor_at = None
+    if residual > FLOW_EPSILON_WH:
+        drawn, _ = dc_discharge(energy, floor, residual * ratio, battery.eta_discharge)
+        if energy - drawn <= floor + FLOW_EPSILON_WH:
+            ratio = min(ratio, drawn * battery.eta_discharge / residual)
+            floor_at = start + timedelta(hours=slot.duration * ratio)
+    elif delivered == 0.0:
+        charge_ac, stored = pv_storage_charge(
+            energy,
+            max(floor, battery.energy_wh(battery.soc_max_percent)),
+            surplus * ratio,
+            max(0.0, limit - intake) * ratio,
+            standby * ratio,
+            charger.eta,
+            battery.eta_charge,
+            served * ratio,
+        )
+    return HourFlows(
+        soc_start_percent=soc,
+        soc_end_percent=battery.soc_percent(energy - drawn + stored),
+        grid_import_wh=grid_import * ratio,
+        grid_export_wh=(feedin + surplus) * ratio - charge_ac,
+        battery_charge_wh=stored,
+        battery_discharge_wh=drawn,
+        inverter_on=False,
+        inverter_output_wh=0.0,
+        extra_ac_wh=commanded.extra_ac_wh * ratio,
+        support_dc24=True,
+        support_dc48=True,
+        psu48_delivered_wh=delivered * ratio,
+        psu24_delivered_wh=rail * ratio,
+        gate_open=delivered > 0.0,
+        feedin_wh=feedin * ratio,
+        dc_deficit_intervals=(),
+        psu_grid_import_wh=min(
+            grid_import, rail / support.psu24_eta + delivered / support.psu48_eta
+        )
+        * ratio,
+    ), floor_at
 
 
 def operating_supply(
@@ -145,11 +308,6 @@ def _settle(
             return replace(
                 result, psu48_supply_stop_reason="net_grid_plan_margin_not_met"
             )
-        # The strict import proof needs 50 W headroom. The conditional
-        # scenario requires that margin live, but ends at the first forecast
-        # loss of base demand above the target even without either PSU.
-        if evidence.kind == "estimate":
-            required_import_w = max(0.0, evidence.grid_setpoint_w)
 
     expiry_reason = "supply_evidence_ends"
     if evidence.kind == "estimate":
@@ -177,11 +335,10 @@ def _settle(
         )
     if expires <= now:
         return replace(result, psu48_supply_stop_reason="supply_evidence_ends")
-    if evidence.kind != "direct" and evidence.power_w > 0:
-        # An indirect balance assumes storage still supplies the observed
-        # residual at the terminals. Once it cannot, the observations no
-        # longer establish how the native bus behaves. The comparable prefix
-        # permits neither charging nor a change in this fixed native load.
+    if evidence.kind in ("night", "grid_import") and evidence.power_w > 0:
+        # Strict indirect proofs exclude PV charging, so their constant
+        # residual fixes the floor time in advance. The conditional outlook
+        # instead recomputes it from each step's actual storage energy.
         battery = config.battery
         available_wh = (
             max(
@@ -203,26 +360,38 @@ def _settle(
         config,
         support=replace(support, adaptive_voltage_gate=False, gate_soc_percent=None),
     )
-    upper_factor = (
-        config.reserve.upper_pv_factor
-        if config.reserve.enabled
-        else config.control.upper_pv_reserve
-    )
-    _, upper, _ = effective_uncertainty(
-        inputs, config.control.predrain_pv_confidence, upper_factor
-    )
-    appliances_wh = appliance_run_energy(inputs.slots, inputs.appliance_runs)
+    if evidence.kind != "estimate":
+        upper_factor = (
+            config.reserve.upper_pv_factor
+            if config.reserve.enabled
+            else config.control.upper_pv_reserve
+        )
+        _, upper, _ = effective_uncertainty(
+            inputs, config.control.predrain_pv_confidence, upper_factor
+        )
+        appliances_wh = appliance_run_energy(inputs.slots, inputs.appliance_runs)
+    # Scaling the demand and cap to a partial slot or dispatch step can
+    # shift an exact equality by a few ulps. Keep strict proofs unchanged.
+    rail_tolerance = FLOW_EPSILON_WH if evidence.kind == "estimate" else 0.0
     flows = []
     soc = inputs.start_soc_percent
     covered_end = now
     covered_soc = None
+    charged = False
     stop = None
     for index, (slot, accepted, dispatch) in enumerate(
         zip(inputs.slots, result.trajectory.flows, accepted_dispatch, strict=True)
     ):
         check_cancelled()
         if stop is None:
-            native_wh, rail_wh = dc_loads(config, slot)
+            if (
+                inputs.recharge_required_ac_wh
+                and inputs.recharge_required_ac_wh[index] > ENERGY_EPSILON_WH
+            ):
+                stop = "additional_load"
+            else:
+                stop = _load_stop(config, slot, rail_tolerance)
+        if stop is None and evidence.kind != "estimate":
             upper_pv_wh = max(
                 slot.pv_wh,
                 min(
@@ -235,19 +404,7 @@ def _settle(
             # establishes continuous AC deficit under the upper PV forecast.
             base_ac_wh = max(0.0, slot.ac_wh - appliances_wh[index])
             if (
-                inputs.recharge_required_ac_wh
-                and inputs.recharge_required_ac_wh[index] > ENERGY_EPSILON_WH
-            ):
-                stop = "additional_load"
-            elif abs(native_wh - native_w * slot.duration) > ENERGY_EPSILON_WH:
-                stop = "native_load_changed"
-            elif (
-                support.psu24_max_power_w is not None
-                and rail_wh > support.psu24_max_power_w * slot.duration
-            ):
-                stop = "topology_changed"
-            elif (
-                evidence.kind in ("grid_import", "estimate")
+                evidence.kind == "grid_import"
                 and base_ac_wh - upper_pv_wh <= required_import_w * slot.duration
             ):
                 stop = "net_grid_plan_margin_not_met"
@@ -259,6 +416,7 @@ def _settle(
         for small, commanded, limit_w in dispatch:
             start = _utc(small.start)
             end = start + timedelta(hours=small.duration)
+            estimated = None
             if stop is None:
                 if start != covered_end:
                     stop = "no_matching_plan_window"
@@ -268,8 +426,27 @@ def _settle(
                     stop = "topology_changed"
                 elif commanded.extra_ac_wh > ENERGY_EPSILON_WH:
                     stop = "additional_load"
+                elif evidence.kind == "estimate":
+                    stop = _load_stop(config, small, rail_tolerance)
                 elif commanded.battery_charge_wh > ENERGY_EPSILON_WH:
                     stop = "pv_window"
+            if stop is None and evidence.kind == "estimate":
+                estimated, floor_at = _estimate_flow(
+                    config,
+                    soc,
+                    small,
+                    commanded,
+                    delivery_w,
+                    expires,
+                    evidence,
+                    charged,
+                )
+                charged |= estimated.battery_charge_wh > FLOW_EPSILON_WH
+                if floor_at is not None:
+                    expires = floor_at
+                    expiry_reason = "net_storage_limit"
+                    if expires <= start:
+                        stop = expiry_reason
             if stop is not None and covered_soc is None:
                 return replace(result, psu48_supply_stop_reason=stop)
             segments: tuple[tuple[HourSlot, datetime, float], ...]
@@ -286,17 +463,21 @@ def _settle(
             limit_w = min(limit_w, commanded.inverter_output_wh / small.duration)
             for segment, segment_end, power in segments:
                 ratio = segment.duration / small.duration
-                flow = step_hour(
-                    fixed,
-                    soc,
-                    segment,
-                    0.0 if commanded.inverter_on else 100.0,
-                    commanded.extra_ac_wh * ratio,
-                    commanded.support_dc24,
-                    commanded.support_dc48,
-                    feedin_wh=commanded.feedin_wh * ratio,
-                    inverter_limit_w=limit_w,
-                    psu48_native_delivery_wh=power * segment.duration,
+                flow = (
+                    estimated
+                    if power > 0 and estimated is not None
+                    else step_hour(
+                        fixed,
+                        soc,
+                        segment,
+                        0.0 if commanded.inverter_on else 100.0,
+                        commanded.extra_ac_wh * ratio,
+                        commanded.support_dc24,
+                        commanded.support_dc48,
+                        feedin_wh=commanded.feedin_wh * ratio,
+                        inverter_limit_w=limit_w,
+                        psu48_native_delivery_wh=power * segment.duration,
+                    )
                 )
                 parts.append(flow)
                 soc = flow.soc_end_percent

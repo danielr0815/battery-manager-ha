@@ -1567,7 +1567,7 @@ Object.assign(STRINGS.de, {
 Object.assign(STRINGS.en, {
   outlook_curve: "Expected SOC",
   outlook_rest: "Residual battery demand",
-  outlook_until: "48 V contribution assumed until",
+  outlook_until: "Supply estimate valid until",
   outlook_lead_time: "Forecast lead time",
   outlook_uncertainty: "The line fades as the estimate becomes more uncertain farther into the future.",
   outlook_last: "Last interruption",
@@ -1592,7 +1592,7 @@ Object.assign(STRINGS.en, {
 Object.assign(STRINGS.de, {
   outlook_curve: "Erwarteter SOC",
   outlook_rest: "Restlast am Akku",
-  outlook_until: "48-V-Beitrag angenommen bis",
+  outlook_until: "Versorgung gesch\xE4tzt bis",
   outlook_lead_time: "Prognosevorlauf",
   outlook_uncertainty: "Die Linie verblasst, weil die Sch\xE4tzung mit zunehmendem Prognosevorlauf unsicherer wird.",
   outlook_last: "Letzter Abbruch",

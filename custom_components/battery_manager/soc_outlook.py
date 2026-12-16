@@ -40,6 +40,7 @@ from .net_discharge import (
     _reading,
     _Topology,
 )
+from .outlook_learning import _MAX_CHARGE_W, OnWindow, OutlookLearning, _bucket
 from .outlook_scores import OutlookScores
 from .psu_observation import (
     _BALANCE_KEYS,
@@ -55,7 +56,6 @@ if TYPE_CHECKING:
 
 # Measurement qualification limits. These do not modify the strict supply monitor.
 _WINDOW = MIN_OBSERVED_SECONDS
-_MAX_CHARGE_W = 15
 _MAX_EXCESS_WH = 0.25
 _MAX_PULSE_SECONDS = 30
 _MAX_SAMPLES = 8192
@@ -67,6 +67,31 @@ class ResidualWindow:
     def __init__(self) -> None:
         self.samples: dict[str, deque[_Reading]] = {BATTERY: deque(), AC: deque()}
         self.pulse: float | None = None
+        self.charge_w = 0.0
+        # Probe retention is independent of the current episode. If a probe
+        # overflows, the live outlook can still qualify without learning.
+        self.probes: dict[str, deque[_Reading]] = {
+            key: deque(maxlen=_MAX_SAMPLES) for key in (VOLTAGE, CONF_SOC_ENTITY)
+        }
+
+    def learned_window(self, end: float, draw: float, intake: float) -> OnWindow | None:
+        start = end - _WINDOW
+        for probes in self.probes.values():
+            while len(probes) > 1 and probes[1].at <= start:
+                probes.popleft()
+            if not probes or probes[0].at > start:
+                return None
+        soc = self.probes[CONF_SOC_ENTITY][0].value
+        if any(_bucket(v.value) != _bucket(soc) for v in self.probes[CONF_SOC_ENTITY]):
+            return None
+        volts = [v.value for v in self.probes[VOLTAGE]]
+        # The left-hand value covering the start may have arrived earlier.
+        oldest = min(
+            series[0].at for series in (*self.probes.values(), *self.samples.values())
+        )
+        return OnWindow(
+            start, oldest, soc, min(volts), max(volts), draw, self.charge_w, intake
+        )
 
     def add(self, key: str, reading: _Reading) -> str | None:
         values = self.samples[key]
@@ -91,7 +116,7 @@ class ResidualWindow:
 
     def average(self, end: float) -> tuple[float, float, float]:
         start = end - _WINDOW
-        draw = intake = excess = 0.0
+        draw = intake = excess = charge = 0.0
         for key, values in self.samples.items():
             while len(values) > 1 and values[1].at <= start:
                 values.popleft()
@@ -101,7 +126,9 @@ class ResidualWindow:
                     intake += left.value * seconds
                 else:
                     draw += max(0.0, -left.value) * seconds
+                    charge += max(0.0, left.value) * seconds
                     excess += max(0.0, -left.value - 4) * seconds
+        self.charge_w = charge / _WINDOW
         return draw / _WINDOW, intake / _WINDOW, excess / 3600
 
 
@@ -111,6 +138,7 @@ class SocOutlook:
     def __init__(self, owner: BatteryManagerCoordinator) -> None:
         self.owner = owner
         self.scores = OutlookScores(owner.raw_config)
+        self.learning = OutlookLearning()
         self._cancel_expiry: Callable[[], None] | None = None
         self.unsub: list[Callable[[], None]] = []
         self.topology: _Topology | None = None
@@ -248,6 +276,18 @@ class SocOutlook:
             ),
         ]
 
+    def _contradiction(self, at: float) -> None:
+        state = self.owner.hass.states.get(self.owner.raw_config[CONF_SOC_ENTITY])
+        soc = (
+            _reading(CONF_SOC_ENTITY, state, state.last_reported.timestamp())
+            if state
+            else None
+        )
+        if self.learning.invalidate(
+            soc.value if soc and 0 <= at - soc.at <= _MAX_AGE else None
+        ):
+            self.owner._save_persistent_state()
+
     @callback
     def observe(self, event: Event[Any]) -> None:
         topology = self.topology
@@ -281,6 +321,13 @@ class SocOutlook:
             and not compatible_meter(event.data["new_state"].attributes)
         ):
             reading = None
+        if reading and (
+            key == VOLTAGE
+            and reading.value > topology.threshold_v
+            or key == AC
+            and reading.value <= 0
+        ):
+            self._contradiction(at)
         prev = self.readings.get(key)
         limit = _GRID_SETPOINT_MAX_AGE if key == _GRID_SETPOINT else _MAX_AGE
         if (
@@ -306,7 +353,11 @@ class SocOutlook:
         if key == VOLTAGE and reading.value > topology.threshold_v:
             self.reset("voltage", at)
             return
+        if key in self.window.probes:
+            self.window.probes[key].append(reading)
         if key in (AC, BATTERY) and (reason := self.window.add(key, reading)):
+            if reason == "sustained_draw":
+                self._contradiction(at)
             self.reset(reason, at)
             return
         if len(self.readings) != len(self.channels):
@@ -395,6 +446,14 @@ class SocOutlook:
         if horizon <= at:
             self.reason = "changed"
             return None
+        if self.learning.update(
+            at,
+            self.window.learned_window(end, draw, intake),
+            self.owner.raw_config,
+            support,
+            gate.monitor,
+        ):
+            self.owner._save_persistent_state()
         return SupplyEstimate(
             at,
             span,
@@ -403,6 +462,9 @@ class SocOutlook:
             self.start_at,
             self.readings[_GRID_POWER].value,
             self.readings[_GRID_SETPOINT].value,
+            support_bands=self.learning.bands(
+                at, gate.learner, gate.monitor, support, topology.threshold_v
+            ),
         )
 
     def publish(
@@ -430,6 +492,7 @@ class SocOutlook:
         if (
             captured is None
             or current.episode_start != captured.episode_start
+            or current.support_bands != captured.support_bands
             or current.power_w > captured.power_w + 0.25
             or result.estimate_until is not None
             and now.timestamp() >= result.estimate_until

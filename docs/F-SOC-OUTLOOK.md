@@ -18,15 +18,100 @@ Die Schalt- und Lernpfade erhalten eigene Gegenproben für asynchrone Zustandswe
 
 Nach 30 Minuten kontinuierlicher Beobachtung verwendet der SOC-Sensor die Prognose bei fortgesetzter vergleichbarer Versorgung als Hauptwert. Maßgeblich ist das physische Ende des letzten Planintervalls, auch bei Teilstunden und Zeitumstellung. Ein explizit früheres Gültigkeitsende bleibt wirksam. Die Prognose ist mit zunehmendem Abstand zum aktuellen Zeitpunkt unsicherer. Die Karte kennzeichnet das qualitativ. Seit 0.77.1 zeigt die Karte genau eine Prognoselinie. Bei gültiger Schätzung folgt sie dem erwarteten SOC bei fortgesetzter Versorgung, sonst dem vollständigen SOC-Verlauf des Sensors. Die Werte beim Ablesen und die barrierefreie Beschreibung beziehen sich auf dieselbe Linie. Die Sicherheitskurve und die Untergrenze des Wechselrichters bleiben intern für die Planung erhalten.
 
-Bei 22 % SOC, 0 W Restentladung und gleichbleibender Versorgung bleibt der SOC auch nach 24 Stunden bei 22 %. Bei messbarer Restentladung sinkt er entsprechend der entnommenen Energie. Die Annahme endet spätestens am Speicherboden. Der Schaltplan bestimmt weiterhin, welche Quellen und Lasten aktiv sind.
+Bei 22 % SOC, 0 W Restentladung und gleichbleibender Versorgung ohne PV-Ladung bleibt der SOC auch nach 24 Stunden bei 22 %. Eine durch PV oder Netzteile ungedeckte Restlast senkt ihn entsprechend der entnommenen Energie. Erreicht der Speicher dabei seine Untergrenze, endet die Annahme. Der Schaltplan bestimmt weiterhin, welche Quellen und Lasten aktiv sind.
 
-Die Nettoentladung und die durch Wirkungsgrad begrenzte AC-Aufnahme werden zeitgewichtet, am nativen Bedarf und der zulässigen Leistung gedeckelt und niemals als Ladeleistung gewertet. Eine Quellenänderung, fehlende Aktualität, Netzausfall, anhaltend erhöhte Entladung, PV-Überschuss oder eine zusätzliche geplante Last einschließlich Rückladung beendet die Übertragung. Bereits laufende Geräte zählen bei der Prüfung der verbleibenden Netzlast nicht zur verlässlichen Grundlast. Die Anschlussrechnung nutzt den erreichten SOC und den unveränderten Schaltplan. Netzaufnahme aus dem Lernprofil wird genau einmal berücksichtigt.
+Die Nettoentladung und die durch Wirkungsgrad begrenzte AC-Aufnahme werden zeitgewichtet, am nativen Bedarf und der zulässigen Leistung gedeckelt und niemals als Ladeleistung gewertet. Eine Quellenänderung, fehlende Aktualität, Netzausfall, anhaltend erhöhte Entladung oder eine zusätzliche geplante Last einschließlich Rückladung beendet die Übertragung. Für den strengen Netzbezugsnachweis zählen bereits laufende Geräte nicht zur verlässlichen Grundlast. Die Anschlussrechnung nutzt den erreichten SOC und den unveränderten Schaltplan. Netzaufnahme aus dem Lernprofil wird genau einmal berücksichtigt.
 
 Die Projektion nutzt einen eigenen Eingang und Ausgang am Kern. Vor Veröffentlichung wird die Episode erneut geprüft. Die Felder `forecast[].soc`, der Stundenwert, Minimum und Maximum, Zeit bis zum Maximum, Stundenbilanz und Tageswerte beziehen sich auf dieselbe Kurve. `soc_expectation.basis` hat dabei den Wert `conditional`. Die Sicherheitskurve bleibt in `forecast[].safety_soc` verfügbar. Bei Widerruf werden die veröffentlichten Prognosewerte gemeinsam auf die Sicherheitsplanung zurückgesetzt. Bei der nächsten Planung ohne gültige Schätzung gilt die qualifizierte Betriebsprognose, sofern verfügbar, sonst die Sicherheitsplanung. Die gemessenen Tageszähler werden dabei nur einmal gebucht. Für die spätere Bewertung werden Vorhersagen für 1, 6, 12 und 24 Stunden mit realen Beobachtungen verglichen. Stabilität und Übergänge werden getrennt ausgewiesen. Weder ein simuliertes Jahresprofil noch wenige Wintertage beweisen die Genauigkeit für ein volles Jahr.
 
+## Bedingte Versorgung bei wechselnder PV ab 0.77.4
+
+Die Schätzung folgt dem erwarteten Solarertrag je Teilintervall. Solange
+beide Netzteile eingeplant sind, der Wechselrichter aus bleibt und die
+Lasten vergleichbar bleiben, kann der PV-Lader zeitweise die Versorgung
+übernehmen. Das angezeigte Enddatum bezeichnet die Dauer dieser Annahme.
+Der tatsächliche 48-V-Beitrag kann innerhalb dieser Zeit schwanken.
+
+Nach Hausverbrauch und AC-Aufnahme des 24-V-Netzteils prüft das Modell,
+ob der PV-Lader den gesamten nativen 48-V-Bedarf decken kann. Dabei gelten
+Standbybedarf, Wirkungsgrad und Leistungsgrenze des Laders. In diesem Fall
+liefert das 48-V-Netzteil rechnerisch nichts. Nur der verbleibende Überschuss
+kann nach bereits gebuchter Einspeisung den Akku laden.
+
+Bis zur ersten tatsächlichen PV-Ladung des Speichers gilt bei schwächerem
+Solarertrag der aktuell gemessene, gegebenenfalls durch lokale Vergleichswerte
+begrenzte 48-V-Beitrag. Die AC-Aufnahme des
+Netzteils reduziert den verfügbaren Überschuss. Verbleibende PV kann
+die gemessene Restlast am Akku mindern. Eine ungedeckte Restlast senkt
+den SOC entsprechend der verstrichenen Zeit und dem Entladewirkungsgrad.
+Für das Erreichen der Speicheruntergrenze zählt der bis dahin berechnete
+Energieinhalt einschließlich vorheriger PV-Ladung.
+
+## Spannungsabhängige Stützung nach PV-Ladung
+
+Sobald im Plan Energie aus PV im Akku gespeichert wurde, kann die
+Batteriespannung oberhalb der Ausgangsspannung des Netzteils liegen.
+Ein eingeschaltetes Relais allein belegt dann keine Lieferung. Die
+Prognose deckt den nativen Bedarf zuerst direkt aus verfügbarer PV.
+Für die verbleibende Last berücksichtigt sie das 48-V-Netzteil nur in
+einem belegten Bereich. Andernfalls übernimmt der Akku die Restlast.
+Sinkt der SOC später in einen belegten Bereich, kann die Stützung dort
+wieder einsetzen. Das gilt auch nach weiteren Ladephasen. Eine reine
+PV-Versorgung der Last ohne gespeicherte Energie löst diese Sperre
+nicht aus.
+
+Die Prognose vergleicht natürliche Batteriespannungen unter Last bei
+bestätigtem AUS mit der beobachteten Versorgung bei EIN. Sie prüft
+getrennt nach SOC und ungestützter Entladeleistung, ob die Messungen
+zur aktuellen BMS-Kalibrierung passen. Am Ende des betrachteten
+Teilintervalls haben Belege aus 24 Stunden Vorrang. Bei unzureichenden
+Daten kommen 48 und höchstens 72 Stunden infrage. Das Alter läuft in
+der Prognose weiter. Bloße Nähe zu einem früheren SOC oder zu einer
+konfigurierten Relaisschwelle genügt nicht.
+
+Für eine positive Anrechnung rundet der Manager die SOC-Anzeige auf ganze
+Prozentpunkte. Er verlangt im gleichen Bereich mindestens drei stabile
+AUS-Messungen über mindestens zehn Minuten und zwei voneinander getrennte,
+vollständig qualifizierte EIN-Halbstunden. Die Entladeleistung bei AUS
+muss innerhalb von 20 % des nativen Bedarfs liegen. Für die spätere
+Anrechnung muss der aus der PV-Bilanz verbleibende Bedarf auch zu den
+einzelnen Lastmessungen passen.
+
+Die zulässige Spannungsspanne innerhalb jeder Gruppe beträgt 0,10 V.
+Der höchste AUS-Wert darf den niedrigsten EIN-Wert um höchstens 0,04 V
+übersteigen. Bei mehr als 5 W Unterschied zwischen den abgeleiteten
+Lieferleistungen fällt der Vergleich aus. Der Manager verwendet die
+kleinste passende Leistung. Diese Toleranzen sind Modellannahmen.
+Sie beschreiben keine feste Kennlinie des Akkus. Belegen bereits die
+AUS-Messungen eine zu hohe Spannung, kann der Manager die Stützung
+auch ohne geeignete EIN-Messung ausschließen.
+
+Für das Alter einer EIN-Halbstunde zählt die älteste dazu verwendete
+Messung. Bei den AUS-Messungen zieht der Manager vom Erfassungszeitpunkt
+vorsorglich die maximal zulässigen 30 Sekunden Messalter ab. Nach einer
+BMS-Neukalibrierung beginnt das neue Messfenster erst, wenn der Manager
+den SOC wieder stabil verfolgen kann.
+
+Der lokale Speicher enthält höchstens 144 zusammengefasste EIN-Halbstunden.
+Ein Wechsel der Messkonfiguration oder der BMS-Kalibrierung entwertet
+die früheren Vergleiche. Bei einem Neustart bleibt für die aktuelle
+Versorgung eine neue, lückenlose Messung über 30 Minuten erforderlich.
+
+Die prognostizierte Lieferung bleibt auf die aktuelle und die im jeweiligen
+Bereich belegte Leistung begrenzt. Liegt die beobachtete Spannung über der
+Netzteil-Ausgangsspannung, entfällt dort die Anrechnung. Diese Grenzen
+betreffen ausschließlich die bedingte SOC-Anzeige. Die Spannungsregelung
+der Relais mit ihrer eigenen Lernhistorie und die Sicherheitsplanung
+bleiben unverändert.
+
+Diese Quellenwahl ist eine Modellannahme. Ein geänderter Schaltplan,
+ein abgelaufenes Messfenster oder ein tatsächlicher Widerruf der Messbasis
+beenden die Anrechnung. Die Schätzung verändert weder die Schaltbefehle noch
+die Sicherheitsplanung. Die Regeln gelten in allen Monaten.
+
 ## Betrieb und Messgrenzen
 
-Die Konfiguration benötigt die beiden Netzteilschalter, den DC/DC-Schalter, das Entladelimit, eine aktive Spannungssteuerung, SOC, Klemmenspannung, Batterieleistung, 48-V-AC-Leistung, Netzbezug und Netzsollwert. Ein konfigurierter DC-Ausgangszähler hat Vorrang. Die Gültigkeit eines strengen Messnachweises wird durch die Hochrechnung nicht verlängert. Die am Netz gemessene Leistung muss den nichtnegativen Sollwert um mehr als 50 W übersteigen. Für künftige Stunden beendet bereits eine obere PV-Prognose, die die AC-Grundlast bis auf den Sollwert decken könnte, die Anrechnung.
+Die Konfiguration benötigt die beiden Netzteilschalter, den DC/DC-Schalter, das Entladelimit, eine aktive Spannungssteuerung, SOC, Klemmenspannung, Batterieleistung, 48-V-AC-Leistung, Netzbezug und Netzsollwert. Ein konfigurierter DC-Ausgangszähler hat Vorrang. Die Gültigkeit eines strengen Messnachweises wird durch die Hochrechnung nicht verlängert. Die am Netz gemessene Leistung muss den nichtnegativen Sollwert um mehr als 50 W übersteigen. Die Prüfung der oberen PV-Prognose und der künftigen Netzreserve gilt weiterhin für den strengen Netzbezugsnachweis.
 
 Für die Messgrundlage werden höchstens 30 Sekunden alte Meldungen verwendet, beim Netzsollwert höchstens 65 Sekunden. Entladungen über 4 W dürfen maximal 30 Sekunden am Stück und zusammen 0,25 Wh oberhalb der 4-W-Linie je halbe Stunde erreichen. Der Beitrag ist höchstens die kleinste der drei Leistungen aus nativem Bedarf abzüglich gemessener Entladung, Eingangsleistung mal Wirkungsgrad und Hardwaregrenze. Das Verfahren ist eine bedingte Schätzung ohne garantierte Jahresgenauigkeit.
 
@@ -46,6 +131,6 @@ Hardwaregrenze von 56,994 W liegt die Differenz von 2,191 W innerhalb des
 Bands von rund 2,85 W. Für die Projektion selbst gilt die Hardwaregrenze
 weiterhin. Bei 35 W nativem Bedarf und 0 W Restentladung bleibt der SOC nach
 einem vollständigen qualifizierten Messfenster von 30 Minuten für die Dauer
-vergleichbarer Versorgung konstant.
+vergleichbarer Versorgung ohne PV-Ladung konstant.
 
 Das Attribut `outlook_validation` enthält je Horizont offene und abgeschlossene Vergleiche. `stable` bezeichnet durchgängige Messphasen, `transition` einen Phasenwechsel und `missing` eine unterbrochene Energieerfassung. `mae_pp` und `guard_mae_pp` sind die mittleren absoluten Abweichungen zur BMS-Anzeige in Prozentpunkten. `bias_pp` und `over_fraction` zeigen Richtung und Anteil der Überschätzungen. `mae_wh` vergleicht die aus der SOC-Kurve abgeleitete Speicheränderung mit der integrierten Batterieleistung unter Berücksichtigung der Wirkungsgrade. Nur vor dem Ziel erfasste Vorhersagen zählen. Zeitpunkte zwischen Kurvenpunkten werden interpoliert. Neustarts schließen offene Vergleiche als unterbrochen ab.

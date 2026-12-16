@@ -270,12 +270,14 @@ class SourcePhases:
                 None,
             )
             # Voltage/PV can release hardware while its economic request stays
-            # ON. Do not turn that release into a 30-minute ban on recovery.
+            # ON. Before the first plan, actions also have only protection
+            # authority, so their confirmations cannot establish economic dwell.
             economic = bool(
                 key is not None
                 and not self.owner._support_manual[key]
                 and not diag.get("pv_priority")
                 and not diag.get("dc_expired_fallback")
+                and not diag.get("initial_protection")
                 and diag.get("requested", {}).get(key, target) is target
             )
             reason = diag.get("reason")

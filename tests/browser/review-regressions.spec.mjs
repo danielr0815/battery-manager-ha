@@ -996,6 +996,7 @@ test("the expected SOC becomes the primary curve on older payloads and expires o
   };
   await mount(page, "forecast", plan);
   const note = page.locator("[data-soc-curve-explanation]");
+  await expect(note).toContainText("Supply estimate valid until");
   await expect(note).toContainText("Residual battery demand 0 W");
   await expect(note).toContainText("Measurement span 30 min 30 s");
   const expected = await singleSocCurve(page);
