@@ -1599,6 +1599,7 @@ Object.assign(STRINGS.en, {
   outlook_changed: "Observation changed during planning",
   outlook_topology_changed: "Supply state changed",
   outlook_unavailable: "No comparable measurements yet",
+  outlook_provisional: "Preliminary forecast based on a shorter observation period",
   outlook_warming: "Collecting comparable readings",
   profile_age_hours: "Measurement age",
   profile_without_band: "Forecast hours without a measured uncertainty band"
@@ -1638,6 +1639,7 @@ Object.assign(STRINGS.de, {
   outlook_changed: "Messphase w\xE4hrend der Planung ge\xE4ndert",
   outlook_topology_changed: "Versorgungszustand ge\xE4ndert",
   outlook_unavailable: "Noch keine vergleichbaren Messwerte",
+  outlook_provisional: "Vorl\xE4ufige Prognose mit verk\xFCrzter Messzeit",
   outlook_warming: "Vergleichbare Messwerte werden gesammelt",
   profile_age_hours: "Messalter",
   profile_without_band: "Prognosestunden ohne gemessenes Streuungsband"
@@ -2425,6 +2427,7 @@ function outlookExplanation(hass, outlook) {
   const time = (value) => Number.isFinite(value) && Math.abs(value) < 864e10 ? reportTime(hass, new Date(value * 1e3).toISOString()) : reportTime(hass, value);
   const parts = [];
   if (outlook.status === "estimated") {
+    if (outlook.provisional === true) parts.push(t("outlook_provisional"));
     const basis = {
       grid_import: "outlook_basis_grid",
       measured_zero_pv: "outlook_basis_zero",

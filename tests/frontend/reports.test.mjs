@@ -839,3 +839,25 @@ test("the SOC note identifies the evidence and the interrupted sensor", () => {
   assert.match(note, /Noch erforderliche Messzeit 2 min/);
   assert.match(note, /sensor\.ac_48 · Messwert überfällig/);
 });
+
+test("only an active preliminary SOC estimate carries the warm-up label", () => {
+  const de = { ...hass, language: "de" };
+  const estimate = {
+    status: "estimated",
+    provisional: true,
+    basis: "reference",
+  };
+  assert.match(
+    outlookExplanation(de, estimate),
+    /^Vorläufige Prognose.*Vergleichsmessungen/,
+  );
+  assert.match(outlookExplanation(hass, estimate), /^Preliminary forecast/);
+  assert.doesNotMatch(
+    outlookExplanation(de, { ...estimate, provisional: false }),
+    /Vorläufige/,
+  );
+  assert.doesNotMatch(
+    outlookExplanation(de, { ...estimate, status: "unavailable" }),
+    /Vorläufige/,
+  );
+});

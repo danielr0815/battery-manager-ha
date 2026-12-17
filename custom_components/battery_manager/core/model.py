@@ -1189,7 +1189,7 @@ class OutlookSupportBand:
 
 @dataclass(frozen=True)
 class OutlookReturnEvidence:
-    """Stable pre-charge observation, usable only after a small solar gain."""
+    """Stable pre-charge observation, usable after draining one solar gain."""
 
     soc_percent: float
     voltage_v: float  # highest measured terminal voltage in the window
@@ -1218,6 +1218,8 @@ class OutlookBridge:
     charging: bool
     delta_wh: float
     start_soc_percent: float
+    # Fixed after the 24 V rail has returned and the stored gain starts draining.
+    drain_started_at: float | None = None
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1225,7 +1227,14 @@ class OutlookBridge:
             all(
                 type(getattr(self, f.name)) in (int, float)
                 for f in fields(self)
-                if f.name != "charging"
+                if f.name not in ("charging", "drain_started_at")
+            )
+            and (
+                self.drain_started_at is None
+                or (
+                    type(self.drain_started_at) in (int, float)
+                    and self.began_at <= self.drain_started_at
+                )
             )
             and type(self.charging) is bool
             and self.began_at >= 0
@@ -1254,6 +1263,8 @@ class SupplyEstimate:
     reference_w: float | None = None
     return_evidence: OutlookReturnEvidence | None = None
     bridge: OutlookBridge | None = None
+    # Short startup window backed by a previously qualified observation.
+    provisional: bool = False
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1287,6 +1298,11 @@ class SupplyEstimate:
             0 <= self.episode_start <= self.captured_at <= self.valid_until
             and self.power_w >= 0
             and self.observed_seconds >= 0
+            and type(self.provisional) is bool
+            and (
+                not self.provisional
+                or (self.kind == "reference" and self.return_evidence is not None)
+            )
             and (
                 self.return_evidence is None
                 or isinstance(self.return_evidence, OutlookReturnEvidence)
@@ -1299,6 +1315,10 @@ class SupplyEstimate:
                     and self.kind == "reference"
                     and self.return_evidence is not None
                     and self.bridge.began_at <= self.captured_at
+                    and (
+                        self.bridge.drain_started_at is None
+                        or self.bridge.drain_started_at <= self.captured_at
+                    )
                 )
             )
             and all(

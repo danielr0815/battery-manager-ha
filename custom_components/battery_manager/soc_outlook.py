@@ -48,7 +48,12 @@ from .core.model import (
     SupportParams,
 )
 from .core.psu_expectation import GRID_IMPORT_MARGIN_W, MIN_OBSERVED_SECONDS
-from .core.psu_supply import OUTLOOK_BRIDGE_SECONDS
+from .core.psu_supply import (
+    OUTLOOK_BRIDGE_SECONDS,
+    PROVISIONAL_OBSERVED_SECONDS,
+    bridge_soc_matches,
+    outlook_saturated,
+)
 from .net_discharge import (
     _GRID_POWER,
     _GRID_SETPOINT,
@@ -142,8 +147,10 @@ class ResidualWindow:
             key: deque(maxlen=_MAX_SAMPLES) for key in (VOLTAGE, CONF_SOC_ENTITY)
         }
 
-    def learned_window(self, end: float, draw: float, intake: float) -> OnWindow | None:
-        start = end - _WINDOW
+    def learned_window(
+        self, end: float, draw: float, intake: float, duration: float = _WINDOW
+    ) -> OnWindow | None:
+        start = end - duration
         for probes in self.probes.values():
             while len(probes) > 1 and probes[1].at <= start:
                 probes.popleft()
@@ -183,10 +190,13 @@ class ResidualWindow:
         return None
 
     def average(
-        self, end: float, gaps: tuple[tuple[float, float], ...] = ()
+        self,
+        end: float,
+        gaps: tuple[tuple[float, float], ...] = (),
+        duration: float = _WINDOW,
     ) -> tuple[float, float, float]:
         # Never carry readings across the missing part of the window.
-        start = end - _WINDOW
+        start = end - duration
         for left_at, right_at in reversed(gaps):
             if right_at > start:
                 start -= right_at - left_at
@@ -207,8 +217,8 @@ class ResidualWindow:
                     draw += max(0.0, -left.value) * seconds
                     charge += max(0.0, left.value) * seconds
                     excess += max(0.0, -left.value - 4) * seconds
-        self.charge_w = charge / _WINDOW
-        return draw / _WINDOW, intake / _WINDOW, excess / 3600
+        self.charge_w = charge / duration
+        return draw / duration, intake / duration, excess / 3600
 
 
 @dataclass
@@ -222,6 +232,7 @@ class _Transfer:
     capacity: float
     charge_eta: float
     discharge_eta: float
+    max_soc: float
     returned: bool = False
     disconnected: bool = False
     drain_start: float | None = None
@@ -236,8 +247,11 @@ class _Transfer:
         ):
             return False
         self.samples[key] = reading
+        maximum_wh = self.max_soc / 100 * self.capacity
         if key == CONF_SOC_ENTITY:
-            return _bucket(reading.value) == _bucket(self.energy.start_soc_percent)
+            return not outlook_saturated(
+                reading.value / 100 * self.capacity, maximum_wh
+            ) and bridge_soc_matches(self.energy, reading.value, self.capacity)
         if key != BATTERY:
             return True
         b = self.energy
@@ -250,9 +264,7 @@ class _Transfer:
             watts * hours * (self.charge_eta if watts > 0 else 1 / self.discharge_eta)
         )
         stored = b.stored_wh + max(0.0, delta)
-        if stored > self.capacity * 0.005 or (
-            b.stored_wh and not b.charging and watts > 1
-        ):
+        if b.stored_wh and not b.charging and watts > 1:
             return False
         # Samples during discharge of a measured solar gain belong to
         # the elevated voltage phase, even when the BMS still rounds to
@@ -279,11 +291,18 @@ class _Transfer:
             and reading.value < -1
         ):
             self.drain_start = reading.at
-        return abs(self.energy.delta_wh) <= self.capacity * 0.005
+        # A rounded SOC can legitimately advance while the gain is stored.
+        # Compare actual SOC on its own reports, which can arrive later.
+        soc = b.start_soc_percent + 100 * self.energy.delta_wh / self.capacity
+        energy_wh = b.start_soc_percent / 100 * self.capacity + self.energy.delta_wh
+        return not outlook_saturated(energy_wh, maximum_wh) and _bucket(soc) >= _bucket(
+            b.start_soc_percent
+        )
 
     def deadline(self) -> float:
         return min(
-            self.energy.began_at + OUTLOOK_BRIDGE_SECONDS,
+            (self.energy.drain_started_at or self.energy.began_at)
+            + OUTLOOK_BRIDGE_SECONDS,
             self.source.valid_until,
             *(v.at + _age_limit(k) for k, v in self.samples.items()),
         )
@@ -367,6 +386,11 @@ class SocOutlook:
                     DEFAULT_CONFIG["battery_discharge_efficiency"],
                 )
             ),
+            float(
+                cfg.get(
+                    "battery_max_soc_percent", DEFAULT_CONFIG["battery_max_soc_percent"]
+                )
+            ),
         )
         self._check_transfer(now)
 
@@ -408,6 +432,11 @@ class SocOutlook:
             or actor_generation(self.owner, actors) is None
             or any(self.owner.support_handed_over(key) for key in ("dc24", "dc48"))
             or transfer.capacity != cfg["battery_capacity_wh"]
+            or not bridge_soc_matches(
+                transfer.energy, inputs.start_soc_percent, transfer.capacity
+            )
+            or transfer.energy.drain_started_at is not None
+            and not support.dc24_active
         ):
             return None
         for entity, key in self.channels.items():
@@ -468,6 +497,7 @@ class SocOutlook:
             return_candidate="reference",
             ac_w=ac,
             observed_seconds=source.observed_seconds,
+            provisional=source.provisional,
             transition_start=energy.began_at,
             transition_delta_wh=round(energy.delta_wh, 3),
             valid_until=until,
@@ -488,6 +518,21 @@ class SocOutlook:
 
     def _oldest(self) -> str:
         return min(self.readings, key=lambda k: self.readings[k].at + _age_limit(k))
+
+    def _track_drain(self, transfer: _Transfer, topology: _Topology) -> bool:
+        """Allow one bounded discharge after the 24 V rail has returned."""
+        energy = transfer.energy
+        if transfer.drain_start is None or energy.charging:
+            return True
+        # A 48 V relay held off by voltage hysteresis cannot contribute.
+        # All other actors, including physical rail feedback, must agree.
+        relay = self.owner.raw_config[CONF_SUPPORT_DC48_SWITCH].lower()
+        actors = tuple(pair for pair in topology.actors if pair[0] != relay)
+        if actor_generation(self.owner, actors) is None:
+            return energy.drain_started_at is None
+        if energy.drain_started_at is None and energy.remaining_wh > 0:
+            transfer.energy = replace(energy, drain_started_at=transfer.drain_start)
+        return True
 
     def _deadline(self) -> float:
         key = self._oldest()
@@ -843,6 +888,7 @@ class SocOutlook:
             )
             if (
                 at < transfer.energy.began_at
+                or at > transfer.deadline()
                 or transfer.returned
                 or off
                 and transfer.disconnected
@@ -876,6 +922,9 @@ class SocOutlook:
         ):
             self._forget()
             self._withdraw("telemetry", at, key)
+        if self.transfer is not None and not self._track_drain(self.transfer, topology):
+            self._forget()
+            self._withdraw("topology_changed", at)
         generation = actor_generation(self.owner, topology.actors)
         if (
             transfer is not None
@@ -935,6 +984,13 @@ class SocOutlook:
             return
         published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
         if (
+            published.get("provisional")
+            and published.get("status") == "estimated"
+            and key == BATTERY
+            and reading.value < -4
+        ):
+            self._withdraw("pulse", at)
+        if (
             (published.get("basis") == "reference" or published.get("return_basis"))
             and published.get("status") == "estimated"
             and "transition_start" not in published
@@ -991,7 +1047,10 @@ class SocOutlook:
             # original measurements remain useful for independent evidence.
             if (
                 self.grid_since is not None
-                and published.get("basis", "grid_import") == "grid_import"
+                and (
+                    published.get("basis", "grid_import") == "grid_import"
+                    or published.get("provisional")
+                )
                 and published.get("status") == "estimated"
             ):
                 self._withdraw("grid_margin", at)
@@ -1105,13 +1164,19 @@ class SocOutlook:
             "basis": "unconfirmed",
         }
         self.reason = "warming"
+        # Until the regular half hour closes, use the whole episode. A
+        # rolling ten-minute window would evict the earlier learning data.
+        provisional = span < _WINDOW
+        duration = min(span, _WINDOW)
         if (
-            span < _WINDOW
+            span < PROVISIONAL_OBSERVED_SECONDS
+            or provisional
+            and (self.gaps or grid_seconds < span)
             or self.gaps
             and self.gaps[-1][1] > end
             or self.before_gap
             or any(
-                series[0].at > end - _WINDOW - skipped
+                series[0].at > end - duration - skipped
                 for series in self.window.samples.values()
             )
         ):
@@ -1120,7 +1185,7 @@ class SocOutlook:
             self.reason = "pulse"
             return None
         draw, intake, excess = self.window.average(
-            end, tuple((a, b) for a, b, _ in self.gaps)
+            end, tuple((a, b) for a, b, _ in self.gaps), duration
         )
         native = support.native48_base_w
         cap = support.psu48_max_power_w
@@ -1133,7 +1198,8 @@ class SocOutlook:
             # rated DC delivery. Only the plausibility check gets this band.
             or modeled_dc > cap + max(1.0, min(3.0, 0.05 * cap))
         ):
-            self.reset("power_budget", at)
+            if not provisional:
+                self.reset("power_budget", at)
             return None
         residual = max(draw, native - min(cap, modeled_dc))
         self.detail.update(
@@ -1142,7 +1208,6 @@ class SocOutlook:
             missing_w=round(residual - draw, 2),
             excess_wh=round(excess, 3),
         )
-        self.reason = "ready"
         last = inputs.slots[-1]
         horizon = last.start.timestamp() + last.duration * 3600
         if horizon <= at:
@@ -1150,22 +1215,26 @@ class SocOutlook:
             return None
         # Grid margin cannot establish that the PSU supplied the load
         # without assistance from solar generation.
-        start = end - _WINDOW - skipped
+        start = end - duration - skipped
         basis = "unconfirmed"
         if (
-            self.pv is not None
+            not provisional
+            and self.pv is not None
             and self.pv.at >= end
             and self.pv_free_since is not None
             and self.pv_free_since <= start
         ):
             basis = "measured_zero_pv"
         elif (
-            topology.site is not None
+            not provisional
+            and topology.site is not None
             and _certified_dark_until(topology.site, start, at) >= at
         ):
             basis = "darkness"
         sample = (
-            self.window.learned_window(end, draw, intake) if not self.gaps else None
+            self.window.learned_window(end, draw, intake, duration)
+            if not self.gaps
+            else None
         )
         stable = (
             sample is not None
@@ -1179,7 +1248,15 @@ class SocOutlook:
                 for r in self.window.samples[AC]
             )
         )
-        clean = stable and basis != "unconfirmed"
+        if provisional and (
+            not stable
+            or sample is None
+            or not sample.valid()
+            or any(r.value < -4 for r in self.window.samples[BATTERY])
+        ):
+            return None
+        # Startup may consult an existing reference, never teach itself.
+        clean = not provisional and stable and basis != "unconfirmed"
         if self.learning.update(
             at, sample if clean else None, self.owner.raw_config, support, gate.monitor
         ):
@@ -1195,10 +1272,18 @@ class SocOutlook:
             if basis == "unconfirmed":
                 match = self.learning.match(sample, ac_w, support)
                 if match is None:
-                    self.reason = "grid_margin"
+                    if not provisional:
+                        self.reason = "grid_margin"
                     return None
                 basis = "reference"
                 reference = min(reference, match.delivery_w)
+                if provisional:
+                    # Check every intake report against the same reference
+                    # that must remain valid after publication.
+                    for reading in self.window.samples[AC]:
+                        if not match.low_ac_w <= reading.value <= match.high_ac_w:
+                            return None
+                        reference = min(reference, reading.value * support.psu48_eta)
                 horizon = min(horizon, match.valid_until)
                 lower_ac = match.low_ac_w
                 self.detail.update(
@@ -1219,7 +1304,7 @@ class SocOutlook:
                     lower_ac, (reference - 0.25) / support.psu48_eta
                 ),
             )
-        # A stable pre-charge observation can cover one small energy
+        # A stable pre-charge observation can cover one continuous energy
         # excursion. Never persist twilight or mixed-PV periods as training.
         recovery = None
         if stable and sample is not None and sample.valid():
@@ -1232,8 +1317,14 @@ class SocOutlook:
                 at,
                 grid_seconds,
             )
+        if provisional and recovery is None:
+            return None
+        self.reason = "ready"
         self.detail.update(
-            basis=basis, charge_w=round(self.window.charge_w, 2), valid_until=horizon
+            basis=basis,
+            charge_w=round(self.window.charge_w, 2),
+            valid_until=horizon,
+            provisional=provisional,
         )
         return SupplyEstimate(
             at,
@@ -1246,6 +1337,7 @@ class SocOutlook:
             kind="estimate" if reference is None else "reference",
             reference_w=reference,
             return_evidence=recovery,
+            provisional=provisional,
             support_bands=self.learning.bands(
                 at, gate.learner, gate.monitor, support, topology.threshold_v
             ),
@@ -1321,6 +1413,7 @@ class SocOutlook:
             captured is None
             or current.episode_start != captured.episode_start
             or current.kind != captured.kind
+            or current.provisional != captured.provisional
             or (current.bridge is None) != (captured.bridge is None)
             or current.bridge is not None
             and captured.bridge is not None

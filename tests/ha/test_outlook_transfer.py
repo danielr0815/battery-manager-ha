@@ -71,6 +71,8 @@ def plant(now, active24, active48, volts):
         "failed",
         "gap",
         "large",
+        "rail_loss",
+        "saturation",
         "second",
         "inverter",
         "manual",
@@ -89,6 +91,8 @@ async def test_replanning_through_pv_transfer(
     owner._entity_tristate = lambda e: hass.states.get(e).state == "on"
     owner.support_handed_over = lambda k: False
     owner.raw_config.pop("operation_pv_power_entity")
+    if case == "saturation":
+        owner.raw_config["battery_max_soc_percent"] = 19.2
     freezer.move_to("2026-12-17T00:00:00Z")
     runtime.start_observing()
     start = dt_util.utcnow() + timedelta(minutes=30)
@@ -100,18 +104,20 @@ async def test_replanning_through_pv_transfer(
     on24 = on48 = True
     energy = 950.0
     records = {}
-    for step in range(541):
+    for step in range(661 if case == "large" else 541):
         offset = (step - 60) * 30
         ix = max(0, (offset - 1) // 3600)
         pv, ac, dc = profile[ix]
+        if case == "large" and 3600 < offset <= 7200:
+            # A higher measured yield than forecast crosses two rounded
+            # SOC boundaries and drains past the original three hours.
+            pv += 65
         load = ac + ((dc - 35) / 0.89 if on24 else 0)
         demand = 35 + (0 if on24 else (dc - 35) / 0.93)
         generated = max(0, pv - load - 10) * 0.92
         high = energy > 950.00001 or generated > demand
         supply = on48 and not high and not (case == "failed" and offset >= 7200)
         watts = generated - demand + (max(0, demand - generated) if supply else 0)
-        if case == "large" and 3600 < offset <= 7200:
-            watts = 45
         if case == "second" and offset == 8100:
             watts = 10
         energy += watts / 120 * (0.97 if watts > 0 else 1 / 0.97)
@@ -137,6 +143,13 @@ async def test_replanning_through_pv_transfer(
         )
         if case in ("switch", "late_veto"):
             runtime.observe(dt_util.utcnow())
+        if case == "rail_loss" and offset == 8100:
+            assert runtime.outlook.transfer.energy.drain_started_at is not None
+            _set(hass, _PSU24, "off")
+            await hass.async_block_till_done()
+            assert runtime.outlook.transfer is None
+            assert owner.data["soc_outlook"]["status"] == "unavailable"
+            return
         if case == "early_drop" and offset == 9690:
             assert runtime.outlook.transfer.returned
             for _ in range(4):
@@ -259,6 +272,19 @@ async def test_replanning_through_pv_transfer(
         published = runtime.outlook.publish(inputs, result, config.support, now)
         owner.data = {"soc_outlook": published}
         records[offset] = published
+        if case == "large" and offset in (7200, 14400, 16200):
+            bridge = inputs.supply_estimate.bridge
+            if offset == 7200:
+                assert soc == 21
+                assert bridge.stored_wh == pytest.approx(energy_at_peak(case), abs=0.7)
+                assert result.estimated_trajectory.flows[0].psu48_delivered_wh == 0
+            else:
+                assert bridge.drain_started_at == start.timestamp() + 7230
+                assert (
+                    bridge.remaining_wh > 0
+                    if offset == 14400
+                    else runtime.outlook.transfer.returned
+                )
         if not offset:
             assert published["status"] == "estimated"
             assert result.estimated_trajectory.bridge_start == start.timestamp() + 3600
@@ -274,18 +300,18 @@ async def test_replanning_through_pv_transfer(
                     _set(hass, entity, "on" if value else "off")
         # Before the small gain is exhausted, standby and failed supply
         # are observationally identical. Demand is measurable again at +2:45.
-        if (case in ("failed", "gap", "large", "second") and offset == 9900) or (
+        if (case in ("failed", "gap", "saturation", "second") and offset == 9900) or (
             case == "manual" and offset == 5400
         ):
             assert published["status"] == "unavailable"
             return
-    assert case in ("switch", "held")
+    assert case in ("switch", "held", "large")
     assert all(
         v["status"] == "estimated" and 18.4 < v["soc"][-1] < 19.6
         for v in records.values()
     ), [(k, v.get("reason"), v.get("end_soc")) for k, v in records.items()]
     assert records[7200]["transition_delta_wh"] == pytest.approx(
-        energy_at_peak(case), abs=0.3
+        energy_at_peak(case), abs=0.7 if case == "large" else 0.3
     )
     assert abs(records[0]["soc"][-1] - energy / 50) < 0.5
 
@@ -294,4 +320,5 @@ def energy_at_peak(case):
     # DC/DC transfer when both relays open, rail on mains otherwise.
     if case == "switch":
         return ((294.77 - 181.5 - 10) * 0.92 - 35 - 37.6 / 0.93) * 0.97
-    return ((294.77 - 181.5 - 37.6 / 0.89 - 10) * 0.92 - 35) * 0.97
+    pv = 359.77 if case == "large" else 294.77
+    return ((pv - 181.5 - 37.6 / 0.89 - 10) * 0.92 - 35) * 0.97

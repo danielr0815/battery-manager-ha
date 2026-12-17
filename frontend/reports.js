@@ -882,6 +882,7 @@ export function outlookExplanation(hass, outlook) {
       : reportTime(hass, value);
   const parts = [];
   if (outlook.status === "estimated") {
+    if (outlook.provisional === true) parts.push(t("outlook_provisional"));
     const basis = {
       grid_import: "outlook_basis_grid",
       measured_zero_pv: "outlook_basis_zero",

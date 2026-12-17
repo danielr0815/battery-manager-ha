@@ -2,6 +2,16 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## Anlauf und Rückkehr nach PV-Ladung ab 0.77.8
+
+Die [SOC-Prognose](F-SOC-OUTLOOK.md) darf ab zehn stabilen Minuten
+mit Netzbezug und einer bereits qualifizierten, passenden Vergleichsmessung
+vorläufig starten. Die reguläre Lernzeit beträgt weiterhin 30 Minuten.
+Bei einer zusammenhängenden PV-Ladung bestimmt die entnommene Energie,
+wann die gemessene Stützung wieder anrechenbar ist. Die frühere Grenze
+von 0,5 Prozentpunkten entfällt. Spannungsvetos, Zeitgrenzen und die
+unabhängige Prüfung aller Schaltentscheidungen bleiben wirksam.
+
 ## SOC-Prognose bei geplanter PV-Übernahme ab 0.77.7
 
 Die [bedingte Betriebsprognose](F-SOC-OUTLOOK.md) darf einen einzelnen

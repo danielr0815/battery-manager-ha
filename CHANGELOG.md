@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.8] - 2026-12-17
+
+### Fixed
+
+- Nach einem Neustart kann die SOC-Karte bei stabiler Versorgung und
+  passenden Vergleichsmessungen schon nach zehn Minuten eine vorläufige
+  Prognose anzeigen.
+- Nach einer kurzen PV-Übernahme berücksichtigt die Prognose den
+  gespeicherten Energiegewinn auch über einen Wechsel des gerundeten SOC
+  hinweg. Die Schaltregeln für Netzteile, Wechselrichter und Verbraucher
+  bleiben unverändert.
+
 ## [0.77.7] - 2026-12-17
 
 ### Fixed

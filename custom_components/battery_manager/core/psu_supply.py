@@ -5,8 +5,10 @@ from datetime import UTC, datetime, timedelta
 from math import floor
 
 from .model import (
+    BatteryParams,
     HourFlows,
     HourSlot,
+    OutlookBridge,
     OutlookReturnEvidence,
     OutlookSupportBand,
     PlanInputs,
@@ -37,8 +39,9 @@ from .voltage_gate import PSU_MEASUREMENT_MAX_AGE_S
 
 # The strict daytime proof needs comparable house demand and PV.
 GRID_IMPORT_PROJECTION_SECONDS = 3600.0
-# A single midday transfer plus margin for the voltage gate. Never extend
-# the window by starting a new plan while the solar charger is active.
+PROVISIONAL_OBSERVED_SECONDS = 600.0
+# Time limit for the transfer and, only after the measured return of 24 V,
+# for the discharge phase. Replanning cannot move either time anchor.
 OUTLOOK_BRIDGE_SECONDS = 3 * 3600
 _RETURN_LOAD_EPSILON_W = 1e-9
 _ENERGY_FIELDS = tuple(
@@ -92,6 +95,11 @@ def _load_stop(
     return None
 
 
+def outlook_saturated(energy_wh: float, maximum_wh: float) -> bool:
+    """Keep a storage ceiling binding through Wh-to-SOC rounding."""
+    return energy_wh >= maximum_wh - FLOW_EPSILON_WH
+
+
 @dataclass(frozen=True)
 class _SolarGain:
     """Track stored energy, not PV input or a rounded change of SOC."""
@@ -101,20 +109,37 @@ class _SolarGain:
     remaining_wh: float = 0.0
     charging: bool = False
 
-    def after(self, flow: HourFlows, capacity_wh: float) -> _SolarGain | None:
+    def after(self, flow: HourFlows, battery: BatteryParams) -> _SolarGain | None:
         if flow.battery_charge_wh > FLOW_EPSILON_WH:
-            stored = self.stored_wh + flow.battery_charge_wh
-            # One continuous rise, at most half the width of a local SOC bin.
-            if (self.stored_wh and not self.charging) or (
-                stored > 0.005 * capacity_wh + FLOW_EPSILON_WH
+            # A second rise or saturation loses the link to the observation.
+            # Crossing a rounded BMS boundary alone does not lose that link.
+            if (self.stored_wh and not self.charging) or outlook_saturated(
+                battery.energy_wh(flow.soc_end_percent),
+                battery.energy_wh(battery.soc_max_percent),
             ):
                 return None
+            stored = self.stored_wh + flow.battery_charge_wh
             return _SolarGain(self.observation, stored, stored, True)
         return replace(
             self,
             remaining_wh=max(0.0, self.remaining_wh - flow.battery_discharge_wh),
             charging=False,
         )
+
+
+def bridge_soc_matches(
+    bridge: OutlookBridge, soc_percent: float, capacity_wh: float
+) -> bool:
+    """Allow overlapping rounded SOC intervals while preserving the anchor."""
+    expected = bridge.start_soc_percent + 100 * bridge.delta_wh / capacity_wh
+    anchor = floor(bridge.start_soc_percent + 0.5)
+    # Both endpoints may be rounded by half a point. Intervals just touching
+    # are disjoint because each boundary belongs to its upper SOC class.
+    return (
+        max(0.0, anchor - 0.5) <= expected <= 100
+        and floor(soc_percent + 0.5) >= anchor
+        and abs(expected - soc_percent) < 1
+    )
 
 
 def _initial_gain(config: SystemConfig, inputs: PlanInputs) -> _SolarGain | None:
@@ -124,25 +149,41 @@ def _initial_gain(config: SystemConfig, inputs: PlanInputs) -> _SolarGain | None
     if (
         sample.voltage_v > config.support.psu48_output_voltage_v
         or sample.oldest + MIN_OBSERVED_SECONDS > estimate.captured_at
-        or floor(sample.soc_percent + 0.5) != floor(inputs.start_soc_percent + 0.5)
         or inputs.soc_coordinate is not None
         and inputs.soc_coordinate.phase != "tracking"
     ):
         return None
+    bucket = floor(sample.soc_percent + 0.5)
     if (bridge := estimate.bridge) is None:
-        return _SolarGain(sample)
+        return (
+            _SolarGain(sample)
+            if floor(inputs.start_soc_percent + 0.5) == bucket
+            else None
+        )
     battery = config.battery
     energy = battery.energy_wh(bridge.start_soc_percent) + bridge.delta_wh
-    bucket = floor(sample.soc_percent + 0.5)
+    maximum = battery.energy_wh(battery.soc_max_percent)
+    drain = bridge.drain_started_at
     if (
         sample.oldest + MIN_OBSERVED_SECONDS > bridge.began_at
-        or estimate.captured_at - bridge.began_at > OUTLOOK_BRIDGE_SECONDS
-        or max(bridge.stored_wh, abs(bridge.delta_wh))
-        > 0.005 * battery.capacity_wh + FLOW_EPSILON_WH
+        or (
+            drain is not None
+            and (
+                drain - bridge.began_at > OUTLOOK_BRIDGE_SECONDS
+                or not config.support.dc24_active
+                or bridge.charging
+                or bridge.stored_wh <= 0
+            )
+        )
+        or estimate.captured_at - (drain if drain is not None else bridge.began_at)
+        > OUTLOOK_BRIDGE_SECONDS
         or floor(bridge.start_soc_percent + 0.5) != bucket
-        or floor(battery.soc_percent(energy) + 0.5) != bucket
+        or not bridge_soc_matches(bridge, inputs.start_soc_percent, battery.capacity_wh)
         or energy <= battery.energy_wh(battery.soc_min_percent)
-        or energy > battery.energy_wh(battery.soc_max_percent)
+        # Even after some discharge, the earlier peak must fit. Any drain
+        # beyond the gain makes this only a lower bound on that peak.
+        or outlook_saturated(energy + (bridge.stored_wh - bridge.remaining_wh), maximum)
+        or outlook_saturated(battery.energy_wh(inputs.start_soc_percent), maximum)
     ):
         return None
     return _SolarGain(sample, bridge.stored_wh, bridge.remaining_wh, bridge.charging)
@@ -152,11 +193,15 @@ def _transfer_end(
     trajectory: Trajectory, estimate: SupplyEstimate, expires: datetime
 ) -> datetime | None:
     """Only one continuous 48 V interruption with a scheduled return qualifies."""
-    began = estimate.bridge.began_at if estimate.bridge else None
+    bridge = estimate.bridge
+    drain = bridge.drain_started_at if bridge else None
+    began = bridge.began_at if bridge else None
+    if drain is not None:
+        began = drain
     for dispatch in trajectory._dispatch:
         for slot, command, _ in dispatch:
             if command.inverter_on or (
-                command.support_dc48 and not command.support_dc24
+                (command.support_dc48 or drain is not None) and not command.support_dc24
             ):
                 return None
             start = _utc(slot.start)
@@ -502,7 +547,9 @@ def _settle(
     now = _utc(inputs.now)
     if not 0 <= now.timestamp() - evidence.captured_at <= PSU_MEASUREMENT_MAX_AGE_S:
         return replace(result, psu48_supply_stop_reason="supply_evidence_stale")
-    if evidence.observed_seconds < MIN_OBSERVED_SECONDS:
+    provisional = isinstance(evidence, SupplyEstimate) and evidence.provisional
+    minimum = PROVISIONAL_OBSERVED_SECONDS if provisional else MIN_OBSERVED_SECONDS
+    if evidence.observed_seconds < minimum:
         return replace(result, psu48_supply_stop_reason="supply_evidence_short")
     bridge = evidence.bridge if isinstance(evidence, SupplyEstimate) else None
     gain = (
@@ -514,6 +561,7 @@ def _settle(
         and support.adaptive_voltage_gate
         and support.dc24_available
         and support.dc48_available
+        and (not provisional or gain is not None)
         and (
             (support.dc24_active and support.dc48_active)
             if bridge is None
@@ -535,6 +583,8 @@ def _settle(
         delivery_w = min(delivery_w, evidence.reference_w)
         if limit_w is not None:
             delivery_w = min(delivery_w, limit_w)
+        if provisional and gain is not None:
+            delivery_w = min(delivery_w, gain.observation.delivery_w)
     if delivery_w == 0.0:
         return replace(result, psu48_supply_stop_reason="no_positive_delivery")
     if delivery_w < 0 or (limit_w is not None and delivery_w > limit_w):
@@ -542,7 +592,7 @@ def _settle(
     delivery_w = min(native_w, delivery_w)
 
     required_import_w = 0.0
-    if evidence.kind in ("grid_import", "estimate"):
+    if evidence.kind in ("grid_import", "estimate") or (provisional and bridge is None):
         if evidence.grid_import_w is None or evidence.grid_setpoint_w is None:
             return replace(
                 result, psu48_supply_stop_reason="net_grid_plan_margin_not_met"
@@ -559,11 +609,14 @@ def _settle(
         # comparable dispatch up to the plan's actual elapsed-time boundary.
         last_slot = inputs.slots[-1]
         forecast_end = _utc(last_slot.start) + timedelta(hours=last_slot.duration)
-        if evidence.valid_until >= forecast_end.timestamp():
+        valid_until = evidence.valid_until
+        if provisional and gain is not None:
+            valid_until = min(valid_until, gain.observation.oldest + 72 * 3600)
+        if valid_until >= forecast_end.timestamp():
             expires = forecast_end
             expiry_reason = "forecast_ends"
         else:
-            expires = datetime.fromtimestamp(evidence.valid_until, UTC)
+            expires = datetime.fromtimestamp(valid_until, UTC)
     else:
         maximum_seconds = (
             GRID_IMPORT_PROJECTION_SECONDS
@@ -720,7 +773,7 @@ def _settle(
                 )
                 return_support_used |= returned
                 if gain is not None:
-                    gain = gain.after(estimated, config.battery.capacity_wh)
+                    gain = gain.after(estimated, config.battery)
                 charged |= estimated.battery_charge_wh > FLOW_EPSILON_WH
                 if charged and transfer_start is None:
                     transfer_start = start.timestamp()

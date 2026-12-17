@@ -1356,6 +1356,8 @@ def assert_display_only(before, after):
         {"valid_until": AT - 1},
         {"power_w": -1},
         {"support_bands": (evidence(),)},
+        {"provisional": True},
+        {"provisional": 1},
     ],
 )
 def test_invalid_reference_evidence(change):
@@ -1376,6 +1378,7 @@ def test_reference_and_legacy_recordings_keep_their_own_grid_contract():
     assert old_result.estimate_stop == "net_grid_plan_margin_not_met"
     legacy = recording(config, old_inputs, old_result)
     del legacy["inputs"]["fields"]["supply_estimate"]["fields"]["reference_w"]
+    del legacy["inputs"]["fields"]["supply_estimate"]["fields"]["provisional"]
     assert replay(legacy) == (old_result, True)
 
 
@@ -1653,7 +1656,6 @@ def test_small_pv_gain_accounts_for_efficiencies_pv_priority_and_remaining_load(
 @pytest.mark.parametrize(
     "pv_wh, change",
     [
-        ((285.01, 0, 0), {}),
         ((280, 233, 233), {}),  # 27 W shortfall falls below 80% of 35 W.
         ((280, 0, 0), {"soc_percent": 12}),
         ((280, 0, 0), {"voltage_v": 49.561}),
@@ -1940,7 +1942,7 @@ def test_unqualified_transfer_never_starts_an_estimate(first, change, sources):
 @pytest.mark.parametrize(
     "first, bands, age",
     [
-        (285.01, (), 1800),
+        (305, (), 1800),  # Gain cannot be exhausted in the remaining hour.
         (280, (support_band(voltage_v=49.57),), 1800),
         (280, (support_band(delivery_w=0),), 1800),
         (280, (), 70 * 3600 + 1),
@@ -1975,6 +1977,9 @@ def _bridge_inputs(raw, **changes):
         {"began_at": AT + 1},
         {"delta_wh": 19.1},
         {"start_soc_percent": True},
+        {"drain_started_at": True},
+        {"drain_started_at": AT - 3601},
+        {"drain_started_at": AT + 1},
     ],
 )
 def test_invalid_metered_transfer_input_is_rejected(change):
@@ -1986,9 +1991,13 @@ def test_invalid_metered_transfer_input_is_rejected(change):
     "change",
     [
         {"began_at": AT - 3 * 3600 - 1},
-        {"stored_wh": 25.01},
+        {"stored_wh": 50, "delta_wh": 50, "remaining_wh": 50},
+        {"stored_wh": 4200, "charging": False},  # The earlier peak reached 95%.
         {"start_soc_percent": 10.49},
         {"delta_wh": -26},
+        {"drain_started_at": AT - 1},  # Still charging.
+        {"drain_started_at": AT - 1, "charging": False, "began_at": AT - 10802},
+        {"drain_started_at": AT - 10801, "charging": False, "began_at": AT - 12000},
     ],
 )
 def test_outdated_or_inconsistent_bridge_never_grants_delivery(change):
@@ -2065,3 +2074,182 @@ def test_second_outage_cannot_reuse_first_transfer():
     assert peak.battery_charge_wh == 5
     assert night.psu48_delivered_wh == pytest.approx(30)
     assert second.psu48_delivered_wh == later.psu48_delivered_wh == 0
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"observed_seconds": 599.99}, "supply_evidence_short"),
+        ({"provisional": False}, "supply_evidence_short"),
+        ({"grid_import_w": 50}, "net_grid_plan_margin_not_met"),
+        (
+            {"return_evidence": return_evidence(soc_percent=12)},
+            "no_matching_plan_window",
+        ),
+        (
+            {"return_evidence": return_evidence(oldest=AT - 1799)},
+            "no_matching_plan_window",
+        ),
+        (
+            {"return_evidence": return_evidence(oldest=AT - 72 * 3600)},
+            "supply_evidence_ends",
+        ),
+    ],
+)
+def test_startup_needs_ten_minutes_grid_margin_and_a_valid_reference(change, reason):
+    config, raw = solar_cycle(0)
+    observed = reference_inputs(
+        raw,
+        provisional=True,
+        observed_seconds=600,
+        grid_import_w=51,
+        return_evidence=return_evidence(),
+    )
+    result = plan(
+        config,
+        replace(observed, supply_estimate=replace(observed.supply_estimate, **change)),
+    )
+    assert_display_only(plan(config, raw), result)
+    assert result.estimated_trajectory is None
+    assert result.estimate_stop == reason
+
+
+def test_provisional_power_and_expiry_follow_the_older_observation():
+    config, raw = solar_cycle(0, 0)
+    inputs = reference_inputs(
+        raw,
+        provisional=True,
+        observed_seconds=600,
+        grid_import_w=51,
+        return_evidence=return_evidence(delivery_w=28, oldest=AT - 71 * 3600),
+    )
+    assert decode(encode(inputs)) == inputs
+    result = plan(config, inputs)
+    assert_display_only(plan(config, raw), result)
+    assert result.estimate_stop == "supply_evidence_ends"
+    assert result.estimate_until == AT + 3600
+    before, after = result.estimated_trajectory.flows
+    assert before.psu48_delivered_wh == pytest.approx(28)
+    assert before.battery_discharge_wh == pytest.approx(7)
+    assert after.psu48_delivered_wh == 0
+    assert after.battery_discharge_wh == pytest.approx(35)
+
+
+@pytest.mark.parametrize("stored_wh", [24.99, 25, 25.01, 45.76, 80, 320])
+def test_one_gain_returns_after_actual_storage_drain_across_soc_classes(stored_wh):
+    dark_hours = int(stored_wh // 35) + 2
+    config, raw = solar_cycle(260 + stored_wh, *([0] * dark_hours))
+    inputs = reference_inputs(raw, return_evidence=return_evidence())
+    result = _transfer_plan(config, inputs, [_RAIL] + [_BOTH] * dark_hours)
+    projected = result.estimated_trajectory
+    assert projected.return_support_used
+    sun, *dark = projected.flows
+    assert sun.battery_charge_wh == pytest.approx(stored_wh)
+    assert sun.psu48_delivered_wh == 0
+    assert sun.soc_end_percent == pytest.approx(11 + stored_wh / 50)
+    for index, flow in enumerate(dark):
+        drawn = max(0, min(35, stored_wh - index * 35))
+        assert flow.battery_discharge_wh == pytest.approx(drawn)
+        assert flow.psu48_delivered_wh == pytest.approx(35 - drawn)
+        assert flow.soc_end_percent == pytest.approx(
+            11 + max(0, stored_wh - (index + 1) * 35) / 50
+        )
+
+
+@pytest.mark.parametrize("capacity, maximum", [(5000, 95), (4608, 95), (5120, 94)])
+def test_saturation_loses_the_return_even_if_the_gain_is_later_drawn(capacity, maximum):
+    config, raw = solar_cycle(400, 0, 0, 0)
+    config = replace(
+        config,
+        battery=replace(config.battery, capacity_wh=capacity, soc_max_percent=maximum),
+    )
+    inputs = reference_inputs(
+        replace(raw, start_soc_percent=maximum - 1),
+        return_evidence=return_evidence(soc_percent=maximum - 1),
+    )
+    scenario = _transfer_plan(
+        config, inputs, [_RAIL, _BOTH, _BOTH, _BOTH]
+    ).estimated_trajectory
+    assert scenario.flows[0].soc_end_percent == pytest.approx(maximum)
+    assert scenario.flows[0].battery_charge_wh == pytest.approx(capacity / 100)
+    assert not scenario.return_support_used
+    assert all(f.psu48_delivered_wh == 0 for f in scenario.flows)
+    assert scenario.end_soc_percent == pytest.approx(maximum - 105 * 100 / capacity)
+
+
+@pytest.mark.parametrize("headroom_wh, saturated", [(1e-12, True), (0.001, False)])
+def test_metered_bridge_checks_the_earlier_peak_with_roundoff(headroom_wh, saturated):
+    config, raw = solar_cycle(0, 0)
+    config = replace(config, battery=replace(config.battery, soc_max_percent=12))
+    inputs = _bridge_inputs(raw, stored_wh=50 - headroom_wh, charging=False)
+    result = _transfer_plan(config, inputs, [_BOTH, _BOTH])
+    if saturated:
+        assert result.estimated_trajectory is None
+        assert result.estimate_stop == "no_matching_plan_window"
+    else:
+        assert result.estimated_trajectory.return_support_used
+        assert result.estimated_trajectory.flows[0].psu48_delivered_wh == pytest.approx(
+            16
+        )
+
+
+@pytest.mark.parametrize("measured_soc", [11, 12])
+def test_rounded_bridge_uses_the_metered_energy_only_once(measured_soc):
+    config, raw = solar_cycle(0, 0)
+    inputs = _bridge_inputs(
+        replace(raw, start_soc_percent=measured_soc),
+        stored_wh=45,
+        remaining_wh=45,
+        delta_wh=45,
+    )
+    legacy = encode(inputs)
+    del legacy["fields"]["supply_estimate"]["fields"]["bridge"]["fields"][
+        "drain_started_at"
+    ]
+    assert decode(legacy) == inputs
+    scenario = _transfer_plan(config, inputs, [_BOTH, _BOTH]).estimated_trajectory
+    early, late = scenario.flows
+    assert early.soc_start_percent == pytest.approx(11.9)
+    assert early.psu48_delivered_wh == 0
+    assert early.battery_discharge_wh == pytest.approx(35)
+    assert late.psu48_delivered_wh == pytest.approx(25)
+    assert late.battery_discharge_wh == pytest.approx(10)
+    assert scenario.end_soc_percent == pytest.approx(11)
+
+
+@pytest.mark.parametrize(
+    "rail,elapsed,success",
+    [(_RAIL, 7200, True), (_RAIL, 7201, False), (_NEITHER, 7200, False)],
+)
+def test_only_measured_rail_return_and_drain_can_extend_a_transfer(
+    rail, elapsed, success
+):
+    config, raw = solar_cycle(0, 0)
+    config = replace(config, support=replace(config.support, dc48_active=False))
+    inputs = _bridge_inputs(
+        raw,
+        began_at=AT - 4 * 3600,
+        charging=False,
+        drain_started_at=AT - elapsed,
+        stored_wh=55,
+        remaining_wh=20,
+        delta_wh=20,
+    )
+    # The observed grid margin no longer holds while the relay is OFF.
+    inputs = replace(
+        inputs,
+        supply_estimate=replace(
+            inputs.supply_estimate, provisional=True, observed_seconds=600
+        ),
+    )
+    assert decode(encode(inputs)) == inputs
+    result = _transfer_plan(config, inputs, [rail, _BOTH])
+    if not success:
+        assert result.estimated_trajectory is None
+        assert result.estimate_stop == "topology_changed"
+        return
+    first, last = result.estimated_trajectory.flows
+    assert first.battery_discharge_wh == pytest.approx(35)
+    assert first.psu48_delivered_wh == 0
+    assert last.psu48_delivered_wh == pytest.approx(35)
+    assert last.soc_end_percent == pytest.approx(10.7)

@@ -47,11 +47,28 @@ den SOC entsprechend der verstrichenen Zeit und dem Entladewirkungsgrad.
 Für das Erreichen der Speicheruntergrenze zählt der bis dahin berechnete
 Energieinhalt einschließlich vorheriger PV-Ladung.
 
-## Kurze geplante PV-Übernahme ab 0.77.7
+## Anlauf mit Vergleichsmessung ab 0.77.8
+
+Nach einem Neustart kann die Karte die Betriebsprognose bereits nach
+zehn Minuten als vorläufig anzeigen. Dafür müssen beide Netzteile
+bestätigt sein. Die Messwerte müssen seit Beginn der Beobachtung
+lückenlos und stabil sein, der Netzbezug muss ausreichend Abstand
+zum Sollwert haben. Zusätzlich muss eine bereits qualifizierte
+PV-freie Messung aus den letzten 72 Stunden zu SOC, Spannung und
+AC-Aufnahme passen. Der schwächste passende Nachweis begrenzt die
+Leistung. Bei Verlust der Voraussetzungen entfällt diese vorläufige
+Anrechnung. Ohne Referenz gilt die reguläre Wartezeit. Für neue
+Vergleichsmessungen bleiben volle 30 Minuten erforderlich.
+
+Die Dauer und die Messgrundlage werden auch vor Veröffentlichung
+geprüft. Der verkürzte Anlauf gilt ausschließlich für die Anzeige.
+Er verkürzt keine Wartezeit für das Schalten oder die Sicherheitsplanung.
+
+## Kurze geplante PV-Übernahme
 
 Eine einzelne geplante Unterbrechung der 48-V-Versorgung mit Rückkehr
 beider Netzteile innerhalb von drei Stunden darf die Anzeige mit dem
-Nachweis für eine kleine Ladung überbrücken. Während der Abschaltung
+Nachweis für eine einzelne Ladung überbrücken. Während der Abschaltung
 liefert das jeweilige Netzteil 0 W. Läuft der 24-V-Zweig über den
 DC/DC-Wandler, zählen dessen Leistungsgrenze und Verluste zum Bedarf am
 48-V-Bus. PV deckt zuerst die Last. Den Rest trägt der Akku. Erst nach
@@ -61,7 +78,7 @@ noch aus, rechnet die Anzeige in den ersten fünf Minuten ohne seinen
 Beitrag. Beide Zeitgrenzen sind Modellannahmen und lösen keine Schaltung aus.
 
 Während der gemessenen Entnahme des PV-Gewinns kann die Spannung bei
-gleich gerundetem SOC höher liegen. Die Anzeige trennt diese Messungen
+zunächst höherem oder bereits wieder gleich gerundetem SOC erhöht bleiben. Die Anzeige trennt diese Messungen
 von der Zeit nach Verbrauch des Gewinns. Frühere und spätere Vetos
 bleiben wirksam. Die Spannungsmessungen für die Steuerung bleiben
 unverändert.
@@ -75,10 +92,19 @@ Zwischenstand. Die reguläre Messung läuft weiter und ersetzt ihn, sobald
 eine neue vollständige Beobachtung vorliegt.
 
 Fehlende oder widersprüchliche Messungen, eine andere BMS-Koordinate,
-zu viel oder erneut gespeicherte Energie sowie eine ausbleibende
+ein voller Speicher, ein zweiter Ladehub sowie eine ausbleibende
 Stützung nach Verbrauch des Energiegewinns beenden die Annahme. Der
 Wechselrichter muss gesperrt bleiben. Die Steuerung übernimmt weder die
 Zwischenbilanz noch den prognostizierten Beitrag als Leistungsnachweis.
+
+Ab 0.77.8 kann die Spannungsregelung das 48-V-Netzteil länger
+ausgeschaltet lassen als den 24-V-Zweig. Dafür muss der 24-V-Zweig
+innerhalb der ersten drei Stunden nachweislich zurückkehren und der
+Akku bereits gespeicherte Energie abgeben. Die Beobachtung endet dann
+spätestens drei Stunden nach Beginn dieser Entladung. Eine Neuplanung
+verschiebt diesen Zeitpunkt nicht. Ein erneuter Verlust des 24-V-Zweigs
+beendet die Übertragung. Die 72-Stunden-Frist für den ursprünglichen
+Nachweis gilt zusätzlich.
 
 ## Spannungsabhängige Stützung nach PV-Ladung
 
@@ -93,22 +119,24 @@ wieder einsetzen. Das gilt auch nach weiteren Ladephasen. Eine reine
 PV-Versorgung der Last ohne gespeicherte Energie löst diese Sperre
 nicht aus.
 
-### Rückkehr nach einer kleinen Ladung ab 0.77.6
+### Energiebilanz nach einer Ladung ab 0.77.8
 
-Fehlt ein passender historischer Vergleich, darf die Anzeige nach **einer**
-zusammenhängenden Ladung von höchstens 0,5 Prozentpunkten auf die vorher
-gemessene Stützung zurückgreifen. Die Grenze entspricht einer halben
-SOC-Klasse und ist eine Modellannahme. Bei 5 kWh sind das höchstens 25 Wh.
-Erst nach Entnahme der tatsächlich gespeicherten zusätzlichen Akkuenergie
-einschließlich der Entladeverluste kann das Netzteil im restlichen
+Die Anzeige verfolgt den gespeicherten Zuwachs in Wh über **eine**
+zusammenhängende PV-Ladung. Die frühere Grenze einer halben SOC-Klasse
+entfällt. Bei einem Wechsel des gerundeten SOC müssen die Messwerte zu
+der an den Batterieklemmen ermittelten Energiebilanz passen. Die
+Rundung beider SOC-Werte wird berücksichtigt. Bei einem 5-kWh-Akku
+sind beispielsweise 40 Wh ein Zuwachs um 0,8 Prozentpunkte. Die Prognose
+berücksichtigt die Entladeverluste. Erst wenn der Akku die gespeicherte
+Energie wieder abgegeben hat, kann das Netzteil im restlichen
 Zeitabschnitt übernehmen. Die Restlast vor Stützung muss mindestens 80 %
 des nativen Bedarfs erreichen. Der gestützte Verlauf muss innerhalb
-der gemessenen SOC-Klasse bleiben. Eine zweite oder größere Ladung
-schließt diese Rückkehr für den Plan aus. Passende lokale Vergleiche
+der gemessenen SOC-Klasse bleiben. Eine zweite Ladung oder ein
+voller Akku beendet die Übertragung. Passende lokale Vergleiche
 einschließlich eines Spannungsvetos haben immer Vorrang.
 
-Voraussetzung ist eine lückenlose, stabile halbe Stunde mit passender
-Spannung und AC-Aufnahme. Als Grundlage dienen gemessene Null-PV,
+Außer beim vorläufigen Anlauf ist eine lückenlose, stabile halbe
+Stunde mit passender Spannung und AC-Aufnahme erforderlich. Als Grundlage dienen gemessene Null-PV,
 astronomische Dunkelheit oder ein passender PV-freier Vergleich. Fehlt
 ein konfigurierter PV-Zähler, ist für die Anzeige auch eine Schätzung
 nach Ende der bürgerlichen Dämmerung möglich. Dafür muss die Sonne im
@@ -158,8 +186,8 @@ den SOC wieder stabil verfolgen kann.
 
 Der lokale Speicher enthält höchstens 144 zusammengefasste EIN-Halbstunden.
 Ein Wechsel der Messkonfiguration oder der BMS-Kalibrierung entwertet
-die früheren Vergleiche. Bei einem Neustart bleibt für die aktuelle
-Versorgung eine neue Messung über 30 gültige Minuten erforderlich.
+die früheren Vergleiche. Nach einem Neustart braucht die reguläre Schätzung erneut 30 gültige
+Minuten. Für den vorläufigen Anlauf gelten die oben genannten Bedingungen.
 
 Die prognostizierte Lieferung bleibt auf die aktuelle und die im jeweiligen
 Bereich belegte Leistung begrenzt. Liegt die beobachtete Spannung über der

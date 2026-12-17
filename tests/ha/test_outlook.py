@@ -19,17 +19,23 @@ from test_psu_net_discharge import (
     runtime as runtime,
 )
 
+from custom_components.battery_manager.const import CONF_SOC_ENTITY
 from custom_components.battery_manager.coordinator import (
     BatteryManagerCoordinator,
     _profile_sources,
 )
-from custom_components.battery_manager.core.model import SupportParams
+from custom_components.battery_manager.core.model import (
+    OutlookBridge,
+    SupplyEstimate,
+    SupportParams,
+)
 from custom_components.battery_manager.sensor import BatteryManagerSocForecastSensor
 from custom_components.battery_manager.soc_outlook import (
     AC,
     BATTERY,
     ResidualWindow,
     _Reading,
+    _Transfer,
 )
 from custom_components.battery_manager.supply_forecast import read_supply_evidence
 
@@ -88,6 +94,35 @@ def test_forecast_endpoint_uses_elapsed_hour_and_physical_sources():
     )
     assert sources[datetime.fromisoformat(curve[1]["t"]).replace(minute=0)] == "L/S"
     assert sources[datetime.fromisoformat(curve[2]["t"])] == "S/S"
+
+
+@pytest.mark.parametrize("channel", [CONF_SOC_ENTITY, BATTERY])
+@pytest.mark.parametrize(
+    ("room_wh", "accepted"), [(0, False), (1e-12, False), (0.0001, True)]
+)
+def test_transfer_detects_rounded_saturation(channel, room_wh, accepted):
+    capacity = 4608
+    start_soc = 94.99
+    target_wh = 0.95 * capacity - room_wh
+    # Even the full 95% limit converts back to 94.99999999999999%.
+    target_soc = target_wh / capacity * 100
+    assert target_soc < 95
+    watts = (target_wh - start_soc / 100 * capacity) * 120
+    transfer = _Transfer(
+        source=SupplyEstimate(1800, 1800, 7200, 0, 0, 70, 0),
+        coordinate=None,
+        energy=OutlookBridge(1800, 0, 0, False, 0, start_soc),
+        samples={
+            BATTERY: _Reading(1800, watts),
+            CONF_SOC_ENTITY: _Reading(1800, start_soc),
+        },
+        capacity=capacity,
+        charge_eta=1,
+        discharge_eta=1,
+        max_soc=95,
+    )
+    reading = _Reading(1830, target_soc if channel == CONF_SOC_ENTITY else 0)
+    assert transfer.observe(channel, reading) is accepted
 
 
 def test_residual_window_integrates_impulses_and_rejects_steps():

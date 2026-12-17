@@ -481,3 +481,121 @@ async def test_return_requires_fresh_basis_even_on_grid_import(
     assert publish()["reason"] == "changed"
     result.estimated_trajectory.return_support_used = False
     assert publish()["status"] == "estimated"
+
+
+async def test_restart_uses_existing_reference_until_full_window(measurement, runtime):
+    m = measurement
+    await m.report(61, watts=-2)
+    assert m.capture().reference_w == 33
+    history = runtime.export()
+    runtime.restore(history)
+    runtime.start_observing()
+
+    await m.report(20, grid=67, watts=-1)
+    await m.report(seconds=29, grid=67, watts=-1)
+    assert m.capture() is None
+    assert m.outlook.detail["observed_seconds"] == 599
+    await m.report(seconds=1, grid=67, watts=-4)
+    provisional = m.inputs.supply_estimate = m.capture()
+    assert provisional.provisional and provisional.kind == "reference"
+    assert provisional.observed_seconds == 600
+    assert provisional.reference_w == provisional.return_evidence.delivery_w == 33
+    assert provisional.power_w == 2
+    assert m.outlook.detail["rest_w"] == 1
+    assert m.outlook.detail["remaining_seconds"] == 1200
+    assert read_supply_evidence(runtime.owner, m.inputs, dt_util.utcnow())[0] is None
+    assert runtime.export()["outlook_learning"] == history["outlook_learning"]
+
+    await m.report(39, grid=67, watts=-4)
+    await m.report(seconds=29, grid=67, watts=-4)
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.provisional
+    assert m.inputs.supply_estimate.observed_seconds == 1799
+    assert runtime.export()["outlook_learning"] == history["outlook_learning"]
+    await m.report(seconds=1, grid=67, watts=-4)
+    regular = m.capture()
+    assert regular.observed_seconds == 1800
+    assert not regular.provisional and regular.kind == "estimate"
+    # Both pre- and post-startup samples contribute to the first half hour.
+    assert regular.power_w == 3
+    assert [w.draw_w for w in m.outlook.learning.windows] == [2, 3]
+    await m.report(seconds=1, grid=67, watts=-4)
+    assert (
+        m.outlook.publish(
+            m.inputs,
+            SimpleNamespace(estimated_trajectory=None),
+            _SUPPORT,
+            dt_util.utcnow(),
+        )["reason"]
+        == "changed"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["absent", "binding", "low_margin", "standby", "mismatch", "mixed", "gap", "spike"],
+)
+async def test_startup_needs_continuous_grid_and_stable_reference(
+    measurement, runtime, hass, freezer, fault
+):
+    m = measurement
+    if fault != "absent":
+        await m.report(61)
+        assert m.capture().reference_w == 35
+        runtime.restore(runtime.export())
+        runtime.start_observing()
+    if fault == "binding":
+        runtime.owner.raw_config["battery_charge_efficiency"] = 0.9
+    ac = {"standby": 5, "mismatch": 51, "spike": 48}.get(fault, 45)
+    await m.report(10, grid=50 if fault == "low_margin" else 70, ac=ac)
+    if fault == "spike":
+        await m.report(grid=70, ac=51)
+    if fault == "gap":
+        for state in ("unavailable", ac):
+            freezer.tick(1)
+            _set(hass, _METER, state)
+            await hass.async_block_till_done()
+        await m.report(seconds=1, grid=70)
+    await m.report(12, grid=70, ac=ac, watts=-2 if fault == "mixed" else 4)
+    assert m.capture() is None
+    assert m.outlook.detail["observed_seconds"] >= 600
+    assert m.outlook.reason == "warming"
+    assert len(m.outlook.learning.windows) == (
+        0 if fault in ("absent", "binding") else 1
+    )
+
+
+@pytest.mark.parametrize("loss", ["margin", "meter", "relay", "draw"])
+async def test_provisional_reference_withdraws_on_loss(
+    measurement, runtime, hass, freezer, loss
+):
+    m = measurement
+    await m.report(61)
+    assert m.capture().reference_w == 35
+    runtime.restore(runtime.export())
+    runtime.start_observing()
+    await m.report(21, grid=70, pv=100)
+    m.inputs.supply_estimate = m.capture()
+    now = dt_util.utcnow()
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(min_soc_percent=69, flows=[]),
+        estimate_stop="plan_end",
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=69,
+    )
+    published = m.outlook.publish(m.inputs, result, _SUPPORT, now)
+    assert published["status"] == "estimated" and published["provisional"]
+    assert published["basis"] == "reference"
+    runtime.owner.data = {"soc_outlook": published}
+    runtime.owner.async_update_listeners = lambda: None
+    freezer.tick(1)
+    entity, value = {
+        "margin": (_PCC, 50),
+        "meter": (_METER, "unavailable"),
+        "relay": (_PSU48, "off"),
+        "draw": (_POWER, -10),
+    }[loss]
+    _set(hass, entity, value)
+    await hass.async_block_till_done()
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert m.capture() is None
