@@ -386,7 +386,7 @@ wheels = [
 
 [[package]]
 name = "battery-manager-ha"
-version = "0.77.6"
+version = "0.77.7"
 source = { virtual = "." }
 
 [package.dev-dependencies]

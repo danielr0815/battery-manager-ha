@@ -37,6 +37,9 @@ from .voltage_gate import PSU_MEASUREMENT_MAX_AGE_S
 
 # The strict daytime proof needs comparable house demand and PV.
 GRID_IMPORT_PROJECTION_SECONDS = 3600.0
+# A single midday transfer plus margin for the voltage gate. Never extend
+# the window by starting a new plan while the solar charger is active.
+OUTLOOK_BRIDGE_SECONDS = 3 * 3600
 _RETURN_LOAD_EPSILON_W = 1e-9
 _ENERGY_FIELDS = tuple(
     field.name for field in fields(HourFlows) if field.name.endswith("_wh")
@@ -126,7 +129,87 @@ def _initial_gain(config: SystemConfig, inputs: PlanInputs) -> _SolarGain | None
         and inputs.soc_coordinate.phase != "tracking"
     ):
         return None
-    return _SolarGain(sample)
+    if (bridge := estimate.bridge) is None:
+        return _SolarGain(sample)
+    battery = config.battery
+    energy = battery.energy_wh(bridge.start_soc_percent) + bridge.delta_wh
+    bucket = floor(sample.soc_percent + 0.5)
+    if (
+        sample.oldest + MIN_OBSERVED_SECONDS > bridge.began_at
+        or estimate.captured_at - bridge.began_at > OUTLOOK_BRIDGE_SECONDS
+        or max(bridge.stored_wh, abs(bridge.delta_wh))
+        > 0.005 * battery.capacity_wh + FLOW_EPSILON_WH
+        or floor(bridge.start_soc_percent + 0.5) != bucket
+        or floor(battery.soc_percent(energy) + 0.5) != bucket
+        or energy <= battery.energy_wh(battery.soc_min_percent)
+        or energy > battery.energy_wh(battery.soc_max_percent)
+    ):
+        return None
+    return _SolarGain(sample, bridge.stored_wh, bridge.remaining_wh, bridge.charging)
+
+
+def _transfer_end(
+    trajectory: Trajectory, estimate: SupplyEstimate, expires: datetime
+) -> datetime | None:
+    """Only one continuous 48 V interruption with a scheduled return qualifies."""
+    began = estimate.bridge.began_at if estimate.bridge else None
+    for dispatch in trajectory._dispatch:
+        for slot, command, _ in dispatch:
+            if command.inverter_on or (
+                command.support_dc48 and not command.support_dc24
+            ):
+                return None
+            start = _utc(slot.start)
+            if began is None:
+                if command.support_dc48:
+                    continue
+                if slot.pv_wh <= slot.ac_wh:
+                    return None
+                began = start.timestamp()
+            elif command.support_dc48:
+                if (
+                    start < expires
+                    and start.timestamp() - began <= OUTLOOK_BRIDGE_SECONDS
+                ):
+                    return start
+                return None
+    return None
+
+
+def _hold_for_confirmation(
+    dispatch: tuple[tuple[HourSlot, HourFlows, float], ...], until: datetime
+) -> tuple[tuple[HourSlot, HourFlows, float], ...]:
+    """Split only the display balance where the assumed relay delay ends."""
+    parts = []
+    for slot, command, limit in dispatch:
+        start = _utc(slot.start)
+        if (
+            command.support_dc48
+            and command.support_dc24
+            and not command.inverter_on
+            and command.extra_ac_wh <= ENERGY_EPSILON_WH
+            and start < until < start + timedelta(hours=slot.duration)
+        ):
+            hours = (until - start).total_seconds() / 3600
+            for part in (
+                _slice(slot, start, hours),
+                _slice(slot, until, slot.duration - hours),
+            ):
+                ratio = part.duration / slot.duration
+                parts.append(
+                    (
+                        part,
+                        replace(
+                            command,
+                            extra_ac_wh=command.extra_ac_wh * ratio,
+                            feedin_wh=command.feedin_wh * ratio,
+                        ),
+                        limit,
+                    )
+                )
+        else:
+            parts.append((slot, command, limit))
+    return tuple(parts)
 
 
 def _matching_bands(
@@ -231,26 +314,34 @@ def _estimate_flow(
     charged: bool,
     gain: _SolarGain | None,
 ) -> tuple[HourFlows, datetime | None, bool]:
-    """Settle a comparable prefix with both PSUs on and the inverter off.
+    """Settle a comparable prefix with the inverter off.
 
     Until actual charging the current PSU observation can persist through
     weak PV. Afterwards, only the DC shortfall after PV can be supported.
     """
     support, battery, charger = config.support, config.battery, config.charger
     native, rail = dc_loads(config, slot)
-    balance = slot.pv_wh - slot.ac_wh - commanded.extra_ac_wh - rail / support.psu24_eta
+    supplied_rail = rail if commanded.support_dc24 else 0.0
+    dcdc = (rail - supplied_rail) / support.dcdc_eta
+    bus_load = native + dcdc
+    balance = (
+        slot.pv_wh
+        - slot.ac_wh
+        - commanded.extra_ac_wh
+        - supplied_rail / support.psu24_eta
+    )
     limit = charger.max_power_w * slot.duration
     standby = min(limit, charger.standby_power_w * slot.duration)
     served, intake = charger_dc_demand(
-        native, min(limit, max(0.0, balance)), standby, charger.eta
+        bus_load, min(limit, max(0.0, balance)), standby, charger.eta
     )
     start = _utc(slot.start)
     end = min(expires, start + timedelta(hours=slot.duration))
     hours = min(slot.duration, (expires - start).total_seconds() / 3600)
     delay = power = 0.0
     returned = False
-    if served < native - FLOW_EPSILON_WH:
-        discharge_w = (native - served) / slot.duration
+    if commanded.support_dc48 and served < bus_load - FLOW_EPSILON_WH:
+        discharge_w = (bus_load - served) / slot.duration
         local = _supported_power(
             config, estimate, soc, discharge_w, delivery_w, end, hours, charged
         )
@@ -290,9 +381,9 @@ def _estimate_flow(
         delivered = min(native, part_power * slot.duration)
         ac_balance = balance - delivered / support.psu48_eta
         charger_dc, charger_ac = served, intake
-        if not charged and served < native - FLOW_EPSILON_WH:
+        if not charged and served < bus_load - FLOW_EPSILON_WH:
             charger_dc, charger_ac = charger_dc_demand(
-                native - delivered,
+                bus_load - delivered,
                 min(limit, max(0.0, ac_balance)),
                 standby,
                 charger.eta,
@@ -307,7 +398,7 @@ def _estimate_flow(
         ratio = part_hours / slot.duration
         energy = battery.energy_wh(part_soc)
         floor = battery.energy_wh(battery.soc_min_percent)
-        residual = native - delivered - charger_dc
+        residual = bus_load - delivered - charger_dc
         drawn = stored = charge_ac = 0.0
         floor_at = None
         if residual > FLOW_EPSILON_WH:
@@ -338,15 +429,18 @@ def _estimate_flow(
             inverter_on=False,
             inverter_output_wh=0.0,
             extra_ac_wh=commanded.extra_ac_wh * ratio,
-            support_dc24=True,
-            support_dc48=True,
+            support_dc24=commanded.support_dc24,
+            support_dc48=commanded.support_dc48,
             psu48_delivered_wh=delivered * ratio,
-            psu24_delivered_wh=rail * ratio,
+            psu24_delivered_wh=supplied_rail * ratio,
+            dcdc_input_wh=dcdc * ratio,
+            dcdc_loss_wh=(dcdc - (rail - supplied_rail)) * ratio,
             gate_open=delivered > 0.0,
             feedin_wh=feedin * ratio,
             dc_deficit_intervals=(),
             psu_grid_import_wh=min(
-                grid_import, rail / support.psu24_eta + delivered / support.psu48_eta
+                grid_import,
+                supplied_rail / support.psu24_eta + delivered / support.psu48_eta,
             )
             * ratio,
         ), floor_at
@@ -366,7 +460,7 @@ def operating_supply(
 ) -> PlanResult:
     """Settle nominal physics with supply evidence while retaining actuator decisions.
 
-    An unsupported or interrupted observation cannot start again in the horizon.
+    A strict observation cannot start again after an interruption.
     Re-settle later steps from the resulting storage energy, including PV charge
     and export at the battery ceiling. The conservative trajectory still owns
     every permission, comparison, stress proof and reserve budget.
@@ -399,7 +493,8 @@ def _settle(
     result: PlanResult,
     evidence: Psu48SupplyEvidence | SupplyEstimate,
 ) -> PlanResult:
-    accepted_dispatch = result.trajectory._dispatch
+    accepted_trajectory = result.trajectory
+    accepted_dispatch = accepted_trajectory._dispatch
     if accepted_dispatch:
         result = replace(result, trajectory=replace(result.trajectory, _dispatch=()))
 
@@ -409,14 +504,21 @@ def _settle(
         return replace(result, psu48_supply_stop_reason="supply_evidence_stale")
     if evidence.observed_seconds < MIN_OBSERVED_SECONDS:
         return replace(result, psu48_supply_stop_reason="supply_evidence_short")
+    bridge = evidence.bridge if isinstance(evidence, SupplyEstimate) else None
+    gain = (
+        _initial_gain(config, inputs) if isinstance(evidence, SupplyEstimate) else None
+    )
     if not (
         support.configured
         and support.coordinated
         and support.adaptive_voltage_gate
         and support.dc24_available
         and support.dc48_available
-        and support.dc24_active
-        and support.dc48_active
+        and (
+            (support.dc24_active and support.dc48_active)
+            if bridge is None
+            else gain is not None and (support.dc24_active or not support.dc48_active)
+        )
         and support.native48_base_w > 0
         and accepted_dispatch
     ):
@@ -521,8 +623,23 @@ def _settle(
     soc = inputs.start_soc_percent
     covered_end = now
     covered_soc = None
-    charged = False
-    gain = _initial_gain(config, inputs)
+    charged = bridge is not None
+    if bridge is not None:
+        battery = config.battery
+        soc = battery.soc_percent(
+            battery.energy_wh(bridge.start_soc_percent) + bridge.delta_wh
+        )
+    transfer_end = (
+        _transfer_end(accepted_trajectory, evidence, expires)
+        if isinstance(evidence, SupplyEstimate) and gain is not None
+        else None
+    )
+    hold_until = (
+        now + timedelta(minutes=5)
+        if bridge is not None and not support.dc48_active
+        else None
+    )
+    transfer_start = None
     return_support_used = False
     stop = None
     for index, (slot, accepted, dispatch) in enumerate(
@@ -559,6 +676,8 @@ def _settle(
             ):
                 stop = "pv_window"
         parts = []
+        if hold_until is not None and stop is None:
+            dispatch = _hold_for_confirmation(dispatch, hold_until)
         for small, commanded, limit_w in dispatch:
             start = _utc(small.start)
             end = start + timedelta(hours=small.duration)
@@ -566,23 +685,34 @@ def _settle(
             if stop is None:
                 if start != covered_end:
                     stop = "no_matching_plan_window"
-                elif commanded.inverter_on or not (
-                    commanded.support_dc24 and commanded.support_dc48
+                elif commanded.inverter_on or (
+                    not (commanded.support_dc24 and commanded.support_dc48)
+                    and (transfer_end is None or start >= transfer_end or gain is None)
                 ):
                     stop = "topology_changed"
                 elif commanded.extra_ac_wh > ENERGY_EPSILON_WH:
                     stop = "additional_load"
                 elif isinstance(evidence, SupplyEstimate):
                     stop = _load_stop(config, small, rail_tolerance)
+                    if (
+                        not commanded.support_dc24
+                        and support.dcdc_max_power_w is not None
+                        and dc_loads(config, small)[1]
+                        > support.dcdc_max_power_w * small.duration + FLOW_EPSILON_WH
+                    ):
+                        stop = "topology_changed"
                 elif commanded.battery_charge_wh > ENERGY_EPSILON_WH:
                     stop = "pv_window"
             if stop is None and isinstance(evidence, SupplyEstimate):
+                charged |= not commanded.support_dc48
                 estimated, floor_at, returned = _estimate_flow(
                     config,
                     soc,
                     small,
                     commanded,
-                    delivery_w,
+                    0.0
+                    if hold_until is not None and start < hold_until
+                    else delivery_w,
                     expires,
                     evidence,
                     charged,
@@ -592,6 +722,8 @@ def _settle(
                 if gain is not None:
                     gain = gain.after(estimated, config.battery.capacity_wh)
                 charged |= estimated.battery_charge_wh > FLOW_EPSILON_WH
+                if charged and transfer_start is None:
+                    transfer_start = start.timestamp()
                 if floor_at is not None:
                     expires = floor_at
                     expiry_reason = "net_storage_limit"
@@ -646,6 +778,9 @@ def _settle(
             sum(flow.grid_export_wh for flow in flows),
             soc,
             return_support_used=return_support_used,
+            bridge_start=transfer_start
+            if return_support_used and bridge is None
+            else None,
         ),
         psu48_supply_until=covered_end.timestamp(),
         psu48_supply_end_soc=covered_soc,

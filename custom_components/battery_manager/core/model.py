@@ -1209,6 +1209,34 @@ class OutlookReturnEvidence:
 
 
 @dataclass(frozen=True)
+class OutlookBridge:
+    """Metered storage change since the preceding stable supply window."""
+
+    began_at: float
+    stored_wh: float
+    remaining_wh: float
+    charging: bool
+    delta_wh: float
+    start_soc_percent: float
+
+    def __post_init__(self) -> None:
+        _finite_fields(self)
+        _require(
+            all(
+                type(getattr(self, f.name)) in (int, float)
+                for f in fields(self)
+                if f.name != "charging"
+            )
+            and type(self.charging) is bool
+            and self.began_at >= 0
+            and 0 <= self.start_soc_percent <= 100
+            and 0 <= self.remaining_wh <= self.stored_wh
+            and self.delta_wh <= self.remaining_wh + 1e-6,
+            "Invalid outlook bridge",
+        )
+
+
+@dataclass(frozen=True)
 class SupplyEstimate:
     """Conditional display scenario. Never a source of dispatch permission."""
 
@@ -1225,6 +1253,7 @@ class SupplyEstimate:
     # Older recordings rely on the grid margin and have no such reference.
     reference_w: float | None = None
     return_evidence: OutlookReturnEvidence | None = None
+    bridge: OutlookBridge | None = None
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1263,6 +1292,15 @@ class SupplyEstimate:
                 or isinstance(self.return_evidence, OutlookReturnEvidence)
             )
             and isinstance(self.support_bands, tuple)
+            and (
+                self.bridge is None
+                or (
+                    isinstance(self.bridge, OutlookBridge)
+                    and self.kind == "reference"
+                    and self.return_evidence is not None
+                    and self.bridge.began_at <= self.captured_at
+                )
+            )
             and all(
                 isinstance(band, OutlookSupportBand) for band in self.support_bands
             ),
@@ -1540,6 +1578,8 @@ class Trajectory:
     # Only a conditional display trajectory can depend on the pre-charge
     # observation. HA rechecks that evidence before publishing such a plan.
     return_support_used: bool = False
+    # First planned transfer for which the estimate actually used a return.
+    bridge_start: float | None = None
 
     @property
     def min_soc_percent(self) -> float:

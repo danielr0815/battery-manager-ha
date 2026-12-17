@@ -2,7 +2,7 @@
 
 ## Spezifikation
 
-Die automatische AC-Freigabe verlangt vor und nach dem Schalten bestätigte Quellen und aktuellen SOC oberhalb der Wechselrichtergrenze. Widersprüche zwischen physischer Rückmeldung und Schalter entwerten eine Beobachtung. Die vorsichtige Speicherplanung bleibt unabhängig von der angezeigten Prognose. Die Anzeige soll die Restentladung bei aktiver Netzversorgung mit vorhandenen Messungen nachvollziehbar darstellen und die Qualität offenlegen. Ein Ausfall, Wechsel oder nicht plausibler Energiefluss beendet die Anrechnung.
+Die automatische AC-Freigabe verlangt vor und nach dem Schalten bestätigte Quellen und aktuellen SOC oberhalb der Wechselrichtergrenze. Widersprüche zwischen physischer Rückmeldung und Schalter entwerten eine Beobachtung. Die vorsichtige Speicherplanung bleibt unabhängig von der angezeigten Prognose. Die Anzeige soll die Restentladung bei aktiver Netzversorgung mit vorhandenen Messungen nachvollziehbar darstellen und die Qualität offenlegen. Ein Ausfall, unerwarteter Wechsel oder nicht plausibler Energiefluss beendet die Anrechnung.
 
 PV-Zeitpunkte gelten pro physischem Zeitpunkt einmal, bei Widerspruch entfällt der betreffende Messpunkt. Echte Teilstunden und wiederholte lokale Stunden bleiben getrennt. Zeit bis zum Maximum bezeichnet die verstrichene Zeit bis zum ersten maximalen Endpunkt. Der Stundenwert des SOC-Sensors gilt für 60 verstrichene Minuten, bei kürzerem Horizont für dessen Ende. Die Herkunft geteilter Verbrauchswerte bleibt an ihre ursprüngliche Stunde gebunden. Urlaubsgrundlast gilt als statisch. Alter und Datenabdeckung bleiben sichtbar.
 
@@ -20,7 +20,7 @@ Nach 30 Minuten gültiger Beobachtung verwendet der SOC-Sensor die Prognose bei 
 
 Bei 22 % SOC, 0 W Restentladung und gleichbleibender Versorgung ohne PV-Ladung bleibt der SOC auch nach 24 Stunden bei 22 %. Eine durch PV oder Netzteile ungedeckte Restlast senkt ihn entsprechend der entnommenen Energie. Erreicht der Speicher dabei seine Untergrenze, endet die Annahme. Der Schaltplan bestimmt weiterhin, welche Quellen und Lasten aktiv sind.
 
-Die Nettoentladung und die durch Wirkungsgrad begrenzte AC-Aufnahme werden zeitgewichtet, am nativen Bedarf und der zulässigen Leistung gedeckelt und niemals als Ladeleistung gewertet. Eine Quellenänderung, fehlende Aktualität, Netzausfall, anhaltend erhöhte Entladung oder eine zusätzliche geplante Last einschließlich Rückladung beendet die Übertragung. Für den strengen Netzbezugsnachweis zählen bereits laufende Geräte nicht zur verlässlichen Grundlast. Die Anschlussrechnung nutzt den erreichten SOC und den unveränderten Schaltplan. Netzaufnahme aus dem Lernprofil wird genau einmal berücksichtigt.
+Die Nettoentladung und die durch Wirkungsgrad begrenzte AC-Aufnahme werden zeitgewichtet, am nativen Bedarf und der zulässigen Leistung gedeckelt und niemals als Ladeleistung gewertet. Eine ungeplante Quellenänderung, fehlende Aktualität, Netzausfall, anhaltend erhöhte Entladung oder eine zusätzliche geplante Last einschließlich Rückladung beendet die Übertragung. Für den strengen Netzbezugsnachweis zählen bereits laufende Geräte nicht zur verlässlichen Grundlast. Die Anschlussrechnung nutzt den erreichten SOC und den unveränderten Schaltplan. Netzaufnahme aus dem Lernprofil wird genau einmal berücksichtigt.
 
 Die Projektion nutzt einen eigenen Eingang und Ausgang am Kern. Vor Veröffentlichung wird die Episode erneut geprüft. Die Felder `forecast[].soc`, der Stundenwert, Minimum und Maximum, Zeit bis zum Maximum, Stundenbilanz und Tageswerte beziehen sich auf dieselbe Kurve. `soc_expectation.basis` hat dabei den Wert `conditional`. Die Sicherheitskurve bleibt in `forecast[].safety_soc` verfügbar. Bei Widerruf werden die veröffentlichten Prognosewerte gemeinsam auf die Sicherheitsplanung zurückgesetzt. Bei der nächsten Planung ohne gültige Schätzung gilt die qualifizierte Betriebsprognose, sofern verfügbar, sonst die Sicherheitsplanung. Die gemessenen Tageszähler werden dabei nur einmal gebucht. Für die spätere Bewertung werden Vorhersagen für 1, 6, 12 und 24 Stunden mit realen Beobachtungen verglichen. Stabilität und Übergänge werden getrennt ausgewiesen. Weder ein simuliertes Jahresprofil noch wenige Wintertage beweisen die Genauigkeit für ein volles Jahr.
 
@@ -46,6 +46,39 @@ die gemessene Restlast am Akku mindern. Eine ungedeckte Restlast senkt
 den SOC entsprechend der verstrichenen Zeit und dem Entladewirkungsgrad.
 Für das Erreichen der Speicheruntergrenze zählt der bis dahin berechnete
 Energieinhalt einschließlich vorheriger PV-Ladung.
+
+## Kurze geplante PV-Übernahme ab 0.77.7
+
+Eine einzelne geplante Unterbrechung der 48-V-Versorgung mit Rückkehr
+beider Netzteile innerhalb von drei Stunden darf die Anzeige mit dem
+Nachweis für eine kleine Ladung überbrücken. Während der Abschaltung
+liefert das jeweilige Netzteil 0 W. Läuft der 24-V-Zweig über den
+DC/DC-Wandler, zählen dessen Leistungsgrenze und Verluste zum Bedarf am
+48-V-Bus. PV deckt zuerst die Last. Den Rest trägt der Akku. Erst nach
+Entnahme des gespeicherten Zuwachses kann die Stützung innerhalb der
+belegten SOC-Klasse wieder einsetzen. Ist das 48-V-Relais beim Planstart
+noch aus, rechnet die Anzeige in den ersten fünf Minuten ohne seinen
+Beitrag. Beide Zeitgrenzen sind Modellannahmen und lösen keine Schaltung aus.
+
+Während der gemessenen Entnahme des PV-Gewinns kann die Spannung bei
+gleich gerundetem SOC höher liegen. Die Anzeige trennt diese Messungen
+von der Zeit nach Verbrauch des Gewinns. Frühere und spätere Vetos
+bleiben wirksam. Die Spannungsmessungen für die Steuerung bleiben
+unverändert.
+
+Für die letzte Stunde vor dem erwarteten Wechsel merkt sich die Anzeige
+die qualifizierte Messung im Arbeitsspeicher. Ab dem Wechsel integriert sie
+die an den Batterieklemmen gemessene Leistung mit Lade- und
+Entladewirkungsgrad. So bleibt auch bei ganzzahligem BMS-SOC ein kleiner
+Energiegewinn zwischen Neuplanungen erhalten. Ein Neustart verwirft diesen
+Zwischenstand. Die reguläre Messung läuft weiter und ersetzt ihn, sobald
+eine neue vollständige Beobachtung vorliegt.
+
+Fehlende oder widersprüchliche Messungen, eine andere BMS-Koordinate,
+zu viel oder erneut gespeicherte Energie sowie eine ausbleibende
+Stützung nach Verbrauch des Energiegewinns beenden die Annahme. Der
+Wechselrichter muss gesperrt bleiben. Die Steuerung übernimmt weder die
+Zwischenbilanz noch den prognostizierten Beitrag als Leistungsnachweis.
 
 ## Spannungsabhängige Stützung nach PV-Ladung
 

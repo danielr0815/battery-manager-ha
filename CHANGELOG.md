@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.7] - 2026-12-17
+
+### Fixed
+
+- Die SOC-Prognose kann nach einer kurzen, geplanten PV-Übernahme zur
+  gemessenen 48-V-Stützung zurückkehren. Bei Neuberechnungen berücksichtigt
+  sie die inzwischen am Akku gemessene Energie. Die Schaltregeln bleiben
+  unverändert.
+
 ## [0.77.6] - 2026-12-16
 
 ### Fixed

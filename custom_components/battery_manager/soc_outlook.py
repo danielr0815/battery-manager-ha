@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from math import ceil, floor
 from typing import TYPE_CHECKING, Any
@@ -20,23 +21,34 @@ from .const import (
     CONF_BATTERY_VOLTAGE_ENTITY as VOLTAGE,
 )
 from .const import (
+    CONF_DCDC_SWITCH,
+    CONF_INVERTER_BLOCK_SWITCH,
+    CONF_INVERTER_LIMIT_ENTITY,
+    CONF_SOC_ENTITY,
+    CONF_SUPPORT_DC24_SWITCH,
+    CONF_SUPPORT_DC48_SWITCH,
+    DEFAULT_CONFIG,
+)
+from .const import (
     CONF_FEEDIN_BATTERY_POWER_ENTITY as BATTERY,
 )
 from .const import (
     CONF_RESERVE_GRID_ENTITY as GRID,
 )
-from .const import CONF_SOC_ENTITY
 from .const import (
     CONF_SUPPORT_DC48_POWER_ENTITY as AC,
 )
 from .core.model import (
+    OutlookBridge,
     OutlookReturnEvidence,
     PlanInputs,
     PlanResult,
+    SocCoordinateSnapshot,
     SupplyEstimate,
     SupportParams,
 )
 from .core.psu_expectation import GRID_IMPORT_MARGIN_W, MIN_OBSERVED_SECONDS
+from .core.psu_supply import OUTLOOK_BRIDGE_SECONDS
 from .net_discharge import (
     _GRID_POWER,
     _GRID_SETPOINT,
@@ -70,6 +82,7 @@ from .psu_observation import (
     _load_meter_entities,
     actor_generation,
 )
+from .rail_feedback import RAIL_FEEDBACK_KEYS
 from .support_meter import compatible_meter
 
 if TYPE_CHECKING:
@@ -198,6 +211,84 @@ class ResidualWindow:
         return draw / _WINDOW, intake / _WINDOW, excess / 3600
 
 
+@dataclass
+class _Transfer:
+    """One forecasted PV interval, local to this running observation session."""
+
+    source: SupplyEstimate
+    coordinate: SocCoordinateSnapshot | None
+    energy: OutlookBridge
+    samples: dict[str, _Reading]
+    capacity: float
+    charge_eta: float
+    discharge_eta: float
+    returned: bool = False
+    disconnected: bool = False
+    drain_start: float | None = None
+    drain_end: float | None = None
+
+    def observe(self, key: str, reading: _Reading) -> bool:
+        previous = self.samples[key]
+        if (
+            reading.at < previous.at
+            or reading.at == previous.at
+            and reading != previous
+        ):
+            return False
+        self.samples[key] = reading
+        if key == CONF_SOC_ENTITY:
+            return _bucket(reading.value) == _bucket(self.energy.start_soc_percent)
+        if key != BATTERY:
+            return True
+        b = self.energy
+        # Integrate the previous report only up to the next actual report.
+        hours = (reading.at - max(b.began_at, previous.at)) / 3600
+        if hours <= 0:
+            return True
+        watts = previous.value
+        delta = (
+            watts * hours * (self.charge_eta if watts > 0 else 1 / self.discharge_eta)
+        )
+        stored = b.stored_wh + max(0.0, delta)
+        if stored > self.capacity * 0.005 or (
+            b.stored_wh and not b.charging and watts > 1
+        ):
+            return False
+        # Samples during discharge of a measured solar gain belong to
+        # the elevated voltage phase, even when the BMS still rounds to
+        # the same percentage. End this interval at the energy crossing.
+        if (
+            self.drain_start is not None
+            and self.drain_end is None
+            and delta < 0
+            and b.remaining_wh + delta <= 0
+        ):
+            self.drain_end = (
+                previous.at + 3600 * b.remaining_wh * self.discharge_eta / (-watts)
+            )
+        self.energy = replace(
+            b,
+            stored_wh=stored,
+            remaining_wh=max(0.0, b.remaining_wh + delta),
+            charging=watts > 1 or (b.charging and watts >= -1),
+            delta_wh=b.delta_wh + delta,
+        )
+        if (
+            self.drain_start is None
+            and self.energy.remaining_wh > 0
+            and reading.value < -1
+        ):
+            self.drain_start = reading.at
+        return abs(self.energy.delta_wh) <= self.capacity * 0.005
+
+    def deadline(self) -> float:
+        return min(
+            self.energy.began_at + OUTLOOK_BRIDGE_SECONDS,
+            self.source.valid_until,
+            *(v.at + _age_limit(k) for k, v in self.samples.items()),
+        )
+
+
 class SocOutlook:
     """Independent sampling and publication. Never writes to an actuator."""
 
@@ -228,6 +319,172 @@ class SocOutlook:
         self.last_stop: str | None = None
         self.last_stop_at: float | None = None
         self.detail: dict[str, Any] = {}
+        self.transfer: _Transfer | None = None
+        self._cancel_transfer: Callable[[], None] | None = None
+
+    def _forget(self) -> None:
+        self.transfer = None
+        if self._cancel_transfer is not None:
+            self._cancel_transfer()
+            self._cancel_transfer = None
+
+    @callback
+    def _check_transfer(self, now: datetime) -> None:
+        self._cancel_transfer = None
+        if self.transfer is None:
+            return
+        left = self.transfer.deadline() - now.timestamp()
+        if left < 0:
+            self._forget()
+            self._withdraw("telemetry", now.timestamp())
+        else:
+            self._cancel_transfer = async_call_later(
+                self.owner.hass, left + 0.001, self._check_transfer
+            )
+
+    def _arm_transfer(
+        self, start: float, source: SupplyEstimate, inputs: PlanInputs, now: datetime
+    ) -> None:
+        self._forget()
+        if not 0 <= start - now.timestamp() <= 3600:
+            return
+        cfg = self.owner.raw_config
+        self.transfer = _Transfer(
+            source,
+            inputs.soc_coordinate,
+            OutlookBridge(start, 0, 0, False, 0, inputs.start_soc_percent),
+            dict(self.readings),
+            float(cfg["battery_capacity_wh"]),
+            float(
+                cfg.get(
+                    "battery_charge_efficiency",
+                    DEFAULT_CONFIG["battery_charge_efficiency"],
+                )
+            ),
+            float(
+                cfg.get(
+                    "battery_discharge_efficiency",
+                    DEFAULT_CONFIG["battery_discharge_efficiency"],
+                )
+            ),
+        )
+        self._check_transfer(now)
+
+    def _transfer_estimate(
+        self,
+        inputs: PlanInputs,
+        support: SupportParams,
+        now: datetime,
+        transfer: _Transfer,
+    ) -> SupplyEstimate | None:
+        at = now.timestamp()
+        gate = self.owner.voltage_gate
+        source = transfer.source
+        proof = source.return_evidence
+        assert proof is not None and self.topology is not None
+        cfg = self.owner.raw_config
+        readings = transfer.samples
+        # Only the rail pair and the 48 V relay may have changed. Retain
+        # all inverter and physical feedback checks of the original path.
+        expected = {}
+        for role, on in (
+            (CONF_SUPPORT_DC24_SWITCH, support.dc24_active),
+            (CONF_DCDC_SWITCH, not support.dc24_active),
+            (CONF_SUPPORT_DC48_SWITCH, support.dc48_active),
+        ):
+            expected[cfg[role].lower()] = "on" if on else "off"
+            feedback = cfg.get(RAIL_FEEDBACK_KEYS.get(role, ""))
+            if feedback:
+                expected[feedback.lower()] = expected[cfg[role].lower()]
+        actors = tuple(
+            (entity, expected.get(entity, value))
+            for entity, value in self.topology.actors
+        )
+        if (
+            at > transfer.deadline()
+            or not gate.coordinate_matches(transfer.coordinate)
+            or not gate.coordinate_matches(inputs.soc_coordinate)
+            or gate.forecast_soc(now) != inputs.start_soc_percent
+            or actor_generation(self.owner, actors) is None
+            or any(self.owner.support_handed_over(key) for key in ("dc24", "dc48"))
+            or transfer.capacity != cfg["battery_capacity_wh"]
+        ):
+            return None
+        for entity, key in self.channels.items():
+            if key == _PV_POWER:
+                continue
+            state = self.owner.hass.states.get(entity)
+            if (
+                not state
+                or _reading(key, state, state.last_reported.timestamp())
+                != readings[key]
+            ):
+                return None
+        energy = transfer.energy
+        ac = readings[AC].value
+        if transfer.returned and not (support.dc24_active and support.dc48_active):
+            return None
+        if (
+            support.dc48_active
+            and energy.remaining_wh <= 1e-6
+            and readings[BATTERY].value <= 1
+            and (
+                readings[VOLTAGE].value > self.topology.threshold_v
+                or ac * support.psu48_eta + 0.25 < proof.delivery_w
+                or readings[BATTERY].value < -4
+            )
+        ):
+            return None
+        if (
+            support.dc48_active
+            and support.dc24_active
+            and energy.stored_wh > 0
+            and energy.remaining_wh <= 1e-6
+            and readings[BATTERY].value <= 1
+        ):
+            transfer.returned = True
+        end = inputs.slots[-1]
+        until = min(
+            source.valid_until,
+            proof.oldest + _HISTORY_SECONDS,
+            end.start.timestamp() + end.duration * 3600,
+        )
+        if until <= at:
+            return None
+        # A new observation during OFF can veto the earlier return.
+        # Keep the older constraints until their own expiry, too.
+        bands = self.learning.bands(
+            at,
+            gate.learner,
+            gate.monitor,
+            support,
+            self.topology.threshold_v,
+            gain_discharge=(transfer.drain_start, transfer.drain_end or at + 1e-6)
+            if transfer.drain_start is not None
+            else None,
+        )
+        self.detail = dict(
+            basis="reference",
+            return_candidate="reference",
+            ac_w=ac,
+            observed_seconds=source.observed_seconds,
+            transition_start=energy.began_at,
+            transition_delta_wh=round(energy.delta_wh, 3),
+            valid_until=until,
+        )
+        self.reason = "ready"
+        return replace(
+            source,
+            captured_at=at,
+            valid_until=until,
+            kind="reference",
+            reference_w=proof.delivery_w,
+            power_w=max(source.power_w, support.native48_base_w - proof.delivery_w),
+            bridge=energy,
+            support_bands=tuple(dict.fromkeys(source.support_bands + bands)),
+            grid_import_w=readings[_GRID_POWER].value,
+            grid_setpoint_w=readings[_GRID_SETPOINT].value,
+        )
 
     def _oldest(self) -> str:
         return min(self.readings, key=lambda k: self.readings[k].at + _age_limit(k))
@@ -268,10 +525,13 @@ class SocOutlook:
     def reset(
         self, reason: str, at: float, key: str | None = None, issue: str | None = None
     ) -> None:
+        had_transfer = self.transfer is not None
+        if reason in ("coordinate_changed", "unavailable"):
+            self._forget()
         if self._cancel_expiry is not None:
             self._cancel_expiry()
             self._cancel_expiry = None
-        if self.start_at is not None:
+        if self.start_at is not None or (had_transfer and self.transfer is None):
             self._withdraw(reason, at, key, issue)
         self.grid_since = self.pv_free_since = self.paused = None
         self.pv = None
@@ -296,6 +556,10 @@ class SocOutlook:
     def _withdraw(
         self, reason: str, at: float, key: str | None = None, issue: str | None = None
     ) -> None:
+        if self.transfer is not None:
+            if at >= self.transfer.energy.began_at:
+                return
+            self._forget()
         self.last_stop, self.last_stop_at = reason, at
         self.last_channel = next(
             (e for e, role in self.channels.items() if role == key), None
@@ -557,7 +821,77 @@ class SocOutlook:
                 )
         elif key == CONF_SOC_ENTITY:
             self.scores.soc = (at, reading.value) if reading else None
+        transfer = self.transfer
+        if transfer is not None and key is None:
+            # Expected relay edges may interrupt the original measurement.
+            # An inverter command or unknown feedback is never a PV handover.
+            state = event.data["new_state"]
+            cfg = self.owner.raw_config
+            inverter = tuple(
+                (entity, value)
+                for entity, value in topology.actors
+                if entity
+                in (
+                    cfg.get(CONF_INVERTER_LIMIT_ENTITY),
+                    cfg.get(CONF_INVERTER_BLOCK_SWITCH),
+                )
+            )
+            off = (
+                event.data["entity_id"] == cfg[CONF_SUPPORT_DC48_SWITCH].lower()
+                and state is not None
+                and state.state == "off"
+            )
+            if (
+                at < transfer.energy.began_at
+                or transfer.returned
+                or off
+                and transfer.disconnected
+                or state is None
+                or state.state in ("unknown", "unavailable")
+                or actor_generation(self.owner, inverter) is None
+            ):
+                self._forget()
+                self._withdraw("topology_changed", at)
+            elif off:
+                transfer.disconnected = True
+        if (
+            transfer is not None
+            and key in transfer.samples
+            and (
+                at > transfer.deadline()
+                or reading is None
+                or key == AC
+                and not compatible_meter(event.data["new_state"].attributes)
+                or not transfer.observe(key, reading)
+                or transfer.returned
+                and (
+                    key == BATTERY
+                    and reading.value < -4
+                    or key == VOLTAGE
+                    and reading.value > topology.threshold_v
+                    or key == AC
+                    and reading.value <= _STANDBY_W
+                )
+            )
+        ):
+            self._forget()
+            self._withdraw("telemetry", at, key)
         generation = actor_generation(self.owner, topology.actors)
+        if (
+            transfer is not None
+            and self.transfer is transfer
+            and generation is not None
+            and transfer.energy.remaining_wh <= 1e-6
+            and (transfer.energy.stored_wh or transfer.disconnected)
+            and max(generation)
+            <= min(transfer.samples[k].at for k in (AC, VOLTAGE, BATTERY))
+            and transfer.samples[VOLTAGE].value <= topology.threshold_v
+            and abs(transfer.samples[BATTERY].value) <= 1
+            and transfer.samples[AC].value > _STANDBY_W
+        ):
+            # A brief supply failure can start and end between two plans.
+            # From the first confirmed return, enforce live withdrawal.
+            transfer.returned = True
         if generation is None or key is None:
             self.reset("topology_changed", at)
             return
@@ -603,6 +937,7 @@ class SocOutlook:
         if (
             (published.get("basis") == "reference" or published.get("return_basis"))
             and published.get("status") == "estimated"
+            and "transition_start" not in published
             and (
                 key == CONF_SOC_ENTITY
                 and _bucket(reading.value) != published["reference_soc"]
@@ -675,6 +1010,30 @@ class SocOutlook:
                 values.popleft()
 
     def capture(
+        self, inputs: PlanInputs, support: SupportParams, now: datetime
+    ) -> SupplyEstimate | None:
+        transfer = self.transfer
+        if transfer is not None and now.timestamp() >= transfer.energy.began_at:
+            # Once there is a new complete window, prefer it to the old
+            # reference. Do not retain an expired transition until next plan.
+            if (
+                self.start_at is not None
+                and self.start_at >= transfer.energy.began_at
+                and self.readings
+                and min(v.at for v in self.readings.values()) - self.start_at >= _WINDOW
+            ):
+                fresh = self._ordinary_capture(inputs, support, now)
+                if fresh is not None:
+                    self._forget()
+                    return fresh
+            result = self._transfer_estimate(inputs, support, now, transfer)
+            if result is not None:
+                return result
+            self._forget()
+            self._withdraw("changed", now.timestamp())
+        return self._ordinary_capture(inputs, support, now)
+
+    def _ordinary_capture(
         self, inputs: PlanInputs, support: SupportParams, now: datetime
     ) -> SupplyEstimate | None:
         topology = self.topology
@@ -962,6 +1321,13 @@ class SocOutlook:
             captured is None
             or current.episode_start != captured.episode_start
             or current.kind != captured.kind
+            or (current.bridge is None) != (captured.bridge is None)
+            or current.bridge is not None
+            and captured.bridge is not None
+            and (
+                current.bridge.began_at != captured.bridge.began_at
+                or abs(current.bridge.delta_wh - captured.bridge.delta_wh) > 0.5
+            )
             or current.valid_until < captured.valid_until
             or self.last_stop_at is not None
             and self.last_stop_at > captured.captured_at
@@ -972,6 +1338,7 @@ class SocOutlook:
         ):
             return {**data, "reason": "changed"}
         if trajectory is None:
+            self._forget()
             return {**data, "reason": result.estimate_stop}
         if getattr(trajectory, "return_support_used", False):
             observed = captured.return_evidence
@@ -1003,6 +1370,12 @@ class SocOutlook:
                 "reference_high_v",
                 min(self.topology.threshold_v, observed.voltage_v + 0.1 + 1e-9),
             )
+        if captured.bridge is None:
+            start = getattr(trajectory, "bridge_start", None)
+            if start is not None and captured.return_evidence is not None:
+                self._arm_transfer(start, captured, inputs, now)
+            else:
+                self._forget()
         return {
             **data,
             "status": "estimated",

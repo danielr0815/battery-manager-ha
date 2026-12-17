@@ -2,6 +2,16 @@
 
 [Gesamtspezifikation zur fachlichen Freigabe](anforderungen/README.md) · [Zuordnung der bisherigen Fachverträge](anforderungen/quellen.md)
 
+## SOC-Prognose bei geplanter PV-Übernahme ab 0.77.7
+
+Die [bedingte Betriebsprognose](F-SOC-OUTLOOK.md) darf einen einzelnen
+kurzen Wechsel der DC-Versorgung mit geplanter Rückkehr beider Netzteile
+überbrücken. Sie bilanziert den DC/DC-Wandler und schreibt ausgeschalteten
+Geräten keine Leistung gut. Neuplanungen verwenden den gemessenen
+Energieverlauf. Die Freigabe von Quellen und Verbrauchern bleibt unverändert.
+Der [Test mit Rückkopplung](../tests/ha/test_outlook_transfer.py) prüft
+auch Messausfälle und ein eingeschaltetes Netzteil ohne Lieferung.
+
 ## SOC-Prognose nach kleiner PV-Ladung ab 0.77.6
 
 Nach einer einzelnen PV-Ladung von höchstens 0,5 Prozentpunkten darf

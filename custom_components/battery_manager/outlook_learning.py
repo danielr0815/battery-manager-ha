@@ -148,6 +148,8 @@ class OutlookLearning:
         monitor: SocConsistencyMonitor,
         support: SupportParams,
         threshold_v: float,
+        *,
+        gain_discharge: tuple[float, float] | None = None,
     ) -> tuple[OutlookSupportBand, ...]:
         if (
             monitor.phase != "tracking"
@@ -160,6 +162,8 @@ class OutlookLearning:
         # A charging or idle terminal cannot teach the return under load.
         off: dict[int, list[GateSample]] = defaultdict(list)
         for p in learner.samples:
+            if gain_discharge and gain_discharge[0] <= p.at < gain_discharge[1]:
+                continue
             if (
                 0 <= now - p.at <= _MAX_AGE - _MAX_REPORT_AGE
                 and 0 < native * 0.8 <= p.current * p.voltage <= native * 1.2
