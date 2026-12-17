@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.9] - 2026-12-17
+
+### Fixed
+
+- Bei aktiver koordinierter Reserve mit Live-Prüfung bewertet der Battery
+  Manager die 48-V- und 24-V-Lasten getrennt. Das 48-V-Netzteil kann bereits
+  abschalten, während 24 V weiter am Netz bleibt. Für den Wandler zählt die
+  prognostizierte Last einschließlich Verlusten.
+- Die Steuerung bewertet die Dauer einer Abweichung vom Plan. Kurze
+  Lastspitzen und Wolken führen so zu weniger Schaltwechseln. Bei voller
+  Batterie kann gemessene PV-Einspeisung die verfügbare Leistung belegen.
+  Schutzfunktionen und die Spannungsregelung behalten Vorrang.
+
 ## [0.77.8] - 2026-12-17
 
 ### Fixed

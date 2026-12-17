@@ -291,6 +291,15 @@ AC-Abgabe, Import und Export. Gleichwertige Pläne mit weniger Flanken sind
 zulässig; ungültige Glättung behält den vorherigen Plan. Details:
 [F-DC-SOURCE-STABILITY](F-DC-SOURCE-STABILITY.md).
 
+## Getrennte Freigabe der DC-Quellen ab 0.77.9
+
+Bei aktiver koordinierter Reserve mit Live-Prüfung bewertet der Manager
+[Plan und Messwerte je Zweig](F-DC24-LIVE-STABILITY.md#plan-und-messwerte-je-zweig).
+Bei einer PV-Übernahme darf zuerst das 48-V-Netzteil abschalten, während
+das 24-V-Netzteil weiter versorgt. Maßgeblich sind die erwarteten Lasten
+des aktuellen Intervalls und der längerfristige Verlauf der Messwerte.
+Der Schutzvorrang bleibt bestehen.
+
 ## Adaptive 48-V-Zuschaltung ab 0.59.0
 
 Bei koordinierter Versorgung mit konfigurierter Batteriespannung wird normale

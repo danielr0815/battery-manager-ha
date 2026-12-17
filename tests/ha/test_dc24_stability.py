@@ -309,7 +309,9 @@ async def test_unrelated_global_48v_reason_cannot_bypass_dc24_gate(rig, hass):
 
 
 @pytest.mark.freeze_time(real_asyncio=True)
-async def test_market_requires_own_24v_proof_and_minimum_runtime(rig, hass, freezer):
+async def test_market_does_not_replace_pv_proof_for_both_power_supplies(
+    rig, hass, freezer
+):
     c, calls, _, _ = rig
     configure(c, hass, psu=True)
     c._get_soc = lambda _: 64
@@ -320,10 +322,9 @@ async def test_market_requires_own_24v_proof_and_minimum_runtime(rig, hass, free
     await propose(c, False, "dc_market_supply")
     assert c._coordinated_support_diag["dc24_stability"] == "missing_measurement"
     await propose(c, False, "dc_market_supply", market_target=False)
-    assert [(actor, on) for actor, on in calls if actor in (DCDC, PSU24)] == [
-        (DCDC, True),
-        (PSU24, False),
-    ]
+    assert c._coordinated_support_diag["dc24_stability"] == "missing_measurement"
+    assert not any(actor in (DCDC, PSU24) for actor, _ in calls)
+    assert hass.states.is_state(PSU24, "on")
 
 
 async def test_restart_in_overlap_safely_restores_the_original_source(rig, hass):

@@ -59,6 +59,39 @@ def evidence(**changes):
     )
 
 
+def test_solar_covered_native_load_releases_48v_while_24v_holds_reserve():
+    now = NOW.replace(hour=11, minute=0, second=0, microsecond=0)
+    inputs = PlanInputs(now, 19, (HourSlot(0, now, 1, 11, 185, 0, 149),))
+    flows = []
+    for previously_on in (False, True):
+        config = plant(
+            forced=False,
+            dc48_active=previously_on,
+            native48_base_w=43,
+            dcdc_eta=0.93,
+            psu24_eta=0.89,
+            psu48_bus_voltage_v=49.4,
+            psu48_live_until=now.timestamp() + 300,
+        )
+        result = plan(config, inputs)
+        assert result.support_dc24_now
+        assert not result.support_dc48_now
+        flow = result.trajectory.flows[0]
+        assert flow.support_dc48_requested is False
+        assert flow.psu24_delivered_wh == pytest.approx(106)
+        assert flow.psu48_delivered_wh == 0
+        assert flow.battery_charge_wh > flow.battery_discharge_wh
+        assert flow.unserved_dc_wh == 0
+        flows.append(flow)
+
+    before_off, before_on = flows
+    assert before_off.grid_import_wh == pytest.approx(before_on.grid_import_wh)
+    assert before_off.battery_charge_wh == pytest.approx(before_on.battery_charge_wh)
+    assert before_off.battery_discharge_wh == pytest.approx(
+        before_on.battery_discharge_wh
+    )
+
+
 def make_inputs(hours=3, *, soc=68, first_seconds=3600, supply=None):
     start = NOW
     slots = []

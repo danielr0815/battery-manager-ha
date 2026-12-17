@@ -126,6 +126,19 @@ def least_grid_source(
         [baseline, *allowed],
         key=lambda f: (
             round(f.grid_import_wh, 6),
+            # With a solar-fed rail PSU and no remaining battery draw, a
+            # previously closed 48 V relay alone is no reason to keep it.
+            f.support_dc48
+            and f.support_dc24
+            and pv_recharge(f)
+            and f.psu48_delivered_wh == 0
+            and any(
+                other.support_dc24
+                and not other.support_dc48
+                and pv_recharge(other)
+                and other.grid_import_wh == f.grid_import_wh
+                for other in allowed
+            ),
             sum(a != b for a, b in zip(source_state(f), previous, strict=True)),
             sum(source_state(f)),
         ),

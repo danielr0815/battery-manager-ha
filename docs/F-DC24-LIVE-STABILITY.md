@@ -107,11 +107,16 @@ außer der überwachten optionalen 48-V-Stützung ausgeschlossen sind.
 | <a id="bm-ener-342"></a>BM-ENER-342 · Ausdrückliche Betriebsart | Der BM muss ohne Wahl des ESS-Ladepfads die vorhandene Behandlung des qualifizierten Netzbezugs verwenden. | Fehlende oder später ausgefallene ESS-Nachweise nach Wahl des Modus entwerten die PV-Freigabe. Sie lassen den ESS-Modus nicht in die bisherige Bilanzregel zurückfallen. |
 | <a id="bm-ener-343"></a>BM-ENER-343 · Positive Aufnahme des MultiPlus | Der BM muss für den ESS-Ladepfad eine positive Differenz aus AC-In minus AC-Out verlangen. | AC-In −300 W und AC-Out −150 W ergeben eine negative AC-Aufnahme. Ein gleichzeitig gemessener positiver Batteriewert reicht in diesem Fall nicht als PV-Ladenachweis. |
 
-Die Live-Freigabe ergänzt ein aktuelles zulässiges Planziel. Sie erteilt
-keinen eigenen wirtschaftlichen Schaltauftrag. Die Messfenster gelten für die
+Die Live-Freigabe ergänzt einen aktuellen Plan. Im unten beschriebenen
+Betrieb mit zwei automatischen Quellen kann die gestufte Live-Prüfung
+eine wirtschaftliche Halteentscheidung korrigieren, etwa bei vollem Akku
+und nachgewiesenem Export. Die Messfenster gelten für die
 Zielgründe PV-Versorgung und Reservehaltung. Eigenständige Marktentscheidungen
 behalten ihre Energienachweise und unterliegen der Mindestlaufzeit ohne die
-beiden Messfenster. Notwendiger PV-Speicherraum, ein fehlendes physisch
+beiden Messfenster, sofern die stufenweise PV-Übernahme nicht greift.
+Bei gekoppelten Netzteilen gilt ab 0.77.9 für freiwillige Abschaltungen
+auch bei Markt- und Speicherraumzielen der zusätzliche Nachweis unten.
+Notwendiger PV-Speicherraum, ein fehlendes physisch
 zulässiges Entnahmebudget, Versorgungs- und Batterieschutz sowie der Ausfall
 der versorgenden Quelle werden nach den bestehenden Vorrangregeln bewertet.
 Die Mindestlaufzeit bindet nur einen weiterhin zulässigen Versorgungspfad.
@@ -132,3 +137,102 @@ produktiven Entscheidungsfunktion. Die
 Messfenster, Neustart und Widerruf in der Überlappung mit virtueller Zeit.
 Eine historische Aufzeichnung ohne Schutzereignis kann den Schutzpfad
 allein nicht abnehmen.
+
+## Plan und Messwerte je Zweig
+
+Ab 0.77.9 gilt bei aktiver koordinierter Reserve, zugeschalteter Live-Prüfung
+und zwei automatisch geführten Netzteilen die folgende Regel für wirtschaftliche
+Wechsel. Sie präzisiert die oben beschriebenen Messfenster. Eine geplante
+Batterieentnahme und eine allein durch PV begründete Übernahme haben
+unterschiedliche Voraussetzungen.
+
+### Planung
+
+Aus dem ersten Zeitintervall des veröffentlichten Plans berechnet der
+Manager den nativen 48-V-Bedarf, den 24-V-Bedarf am Wandlereingang und
+die erwartete nutzbare Solarleistung. Alle drei Werte sind Leistungen in W,
+auch bei angebrochenen Stunden. Der Wandlerbedarf ist die erwartete
+Schienenleistung geteilt durch den Wirkungsgrad des DC/DC-Wandlers.
+Für beide Wechselrichtungen muss die Schienenlast zur zulässigen
+Ausgangsleistung der Zielquelle passen. Zusätzlich gilt die konfigurierte
+Obergrenze für den Wandlereingang. Die Solarbilanz berücksichtigt
+Hausverbrauch, zusätzliche Lasten, geplante Einspeisung, Ladeleistung,
+Standby-Verbrauch und Umwandlungsverluste.
+
+Bei gleichem Netzbezug und solar gedeckter Last kann der Plan die
+48-V-Anforderung aufheben, wenn das Netzteil nichts liefert und die
+24-V-Versorgung am Netz bestehen bleibt. Für eine durch die Reserveplanung
+zugelassene Batteriephase ist kein PV-Ladenachweis erforderlich. Ein hoher
+SOC allein ist keine pauschale Entladefreigabe.
+
+### Gestufte Übernahme
+
+1. **48 V prüfen.** Bleibt 24 V am Netz, muss die Solarleistung zuerst den
+   nativen Bedarf tragen. Die Batteriemessung enthält bereits den Bedarf
+   eines laufenden Wandlers. Positiver Netzbezug mindert den Nachweis.
+   Das ESS muss einen plausiblen solaren Ladepfad ohne Netzladeziel melden.
+2. **48 V bestätigen.** Nach dem Abschaltauftrag zählen erst die bestätigte
+   Quellenstellung und neue Messwerte. Eine verspätete Rückmeldung darf
+   weder einen weiteren Auftrag auslösen noch die Frist verlängern.
+   Bleibt die Versorgung der nativen Last stabil, ist 48 V aus und 24 V an
+   ein zulässiger Dauerzustand.
+3. **24 V separat prüfen.** Für den Wechsel auf den Wandler muss der Plan
+   beide Lasten tragen. Die gemessene verbleibende Leistung muss den
+   zusätzlichen Wandlerbedarf abdecken. Im ESS ist dafür eine unabhängige
+   48-V-AUS-Rückmeldung erforderlich. Die bestehende Überlappung und
+   Mindestlaufzeit gelten weiter. Bei konfigurierter KNX-Rückmeldung kann
+   der Manager die Statusadresse vor Ablauf der 15-minütigen Gültigkeit
+   mit `knx.read` abfragen. Die erste Auffrischung ist drei Minuten vor
+   Ablauf möglich, eine Wiederholung frühestens nach zwei Minuten. Nur
+   eingehende Meldungen von der konfigurierten Adresse und dem passenden
+   Absender gelten als Nachweis. Die Abfrage selbst erteilt keine Freigabe.
+   Vor dem Zuschalten des Wandlers muss die Gültigkeit noch für die
+   vorgesehene Überlappung reichen.
+4. **Bei voller Batterie** kann nachgewiesener PV-Export statt zusätzlicher
+   Ladung zählen. Der Nachweis berücksichtigt die Grenzen des Ladepfads,
+   Eigenbedarf und Wirkungsgrad. Bei 0 W Ladung ohne belegten Überschuss
+   gibt es daraus keine Freigabe.
+
+Beispiel mit 35 W nativem Bedarf und 93 W am 24-V-Ausgang. Bei 93 %
+Wandlerwirkungsgrad braucht der Wandler 100 W. Für 48 V allein gilt bei
+weiterlaufendem Netzteil für 24 V der native Bedarf. Für beide Lasten sind
+135 W am Bus erforderlich. Ein Wandler mit 525 W Obergrenze braucht dafür
+keine dauerhafte Reserve von 525 W.
+
+### Abweichungen und Rückkehr
+
+Bei einer geplanten Batteriephase zählt die erlaubte Nettoentnahme an den
+Batterieklemmen einschließlich einer vorgesehenen AC-Abgabe. Die Steuerung
+rechnet die Speicherenergien mit den Lade- und Entladewirkungsgraden auf
+diese Messgrenze um. Eine Entladung oberhalb der erlaubten Leistung zuzüglich
+5 W Messband ist ein Hinweis auf eine Abweichung. Beim Phasenwechsel zählt die
+alte planmäßige Entladung nicht als Fehlzeit.
+
+Für eine wirtschaftliche PV-Entscheidung zählt die Dauer der passenden
+Leistungsbilanz in einem 15-Minuten-Fenster. Mindestens zehn Minuten müssen
+die Richtung bestätigen. Ein Wasserkocher mit 2 kW für drei Minuten
+beeinflusst Energie und SOC. Durch seine hohe Leistung erhält er bei der
+Quellenentscheidung kein höheres Gewicht als jede andere dreiminütige
+Abweichung. Fällt die Leistung genau vor dem Abschaltauftrag ab,
+wartet die Freigabe auf eine aktuelle passende Messung. Eine kurze
+Spitze mit anschließender Erholung zählt nicht zum Beginn eines späteren
+Defizits. Bei einem länger anhaltenden ungeplanten Defizit soll zunächst
+das 24-V-Netzteil übernehmen. Erst wenn die native Last weiterhin nicht
+gedeckt ist, wird auch 48 V über die Spannungsregelung angefordert.
+
+Nach einer Überlast während einer geplanten Batteriephase kann sich die
+zusätzliche AC-Last nach der Invertersperre ins Netz verlagern. In diesem
+Fall prüft der Manager auch den gemessenen Netzbezug. Er berücksichtigt
+den erwarteten Hausbedarf, zusätzliche Lasten und die Netzteilaufnahme.
+Der Ablauf der Mindestlaufzeit allein erlaubt keinen erneuten Versuch,
+solange der Mehrbedarf weiter besteht. Der Rückweg in den Batteriebetrieb
+erfordert eine Erholung über das Bewertungsfenster. Eine davon unabhängige
+solare Deckung kann den Wechsel ebenfalls erlauben.
+
+Fehlende oder zu alte Daten unterbrechen den Nachweis. Die Höchstdauer
+für den 48-V-Versuch beträgt 17 Minuten einschließlich Rückmeldung.
+Nach einem gescheiterten Versuch gilt eine Sperre von 30 Minuten. Eine
+unveränderte Bindung erhält die Sperre über den Neustart. Ein abgebrochener
+Versuch startet sie neu. Messzeiten werden nach einem Neustart neu aufgebaut.
+Manuelle Schalthoheit, Netzverlust, SOC-Schutz und elektrische Spannungsgrenzen
+sind von der wirtschaftlichen Zeitbewertung unabhängig.

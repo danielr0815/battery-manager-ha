@@ -1,11 +1,13 @@
 """Live admission of optional 24 V source changes (BM-ENER-327–336)."""
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
@@ -16,11 +18,17 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_DCDC_SWITCH,
+    CONF_RESERVE_GRID_ENTITY,
+    CONF_RESERVE_MODE,
+    CONF_RESERVE_TRANSFER_VERIFIED,
     CONF_SOC_EXPECTATION_GRID_SETPOINT_ENTITY,
     CONF_SUPPORT_DC24_SWITCH,
     CONF_SUPPORT_DC48_SWITCH,
+    CONF_SUPPORT_SWITCH_DELAY_S,
     LIVE_AC_POWER_KEYS,
 )
+from .core.model import PlanInputs, PlanResult, SystemConfig
+from .core.reserve_energy import dc_loads
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 
 if TYPE_CHECKING:
@@ -39,10 +47,150 @@ ESS_MEASUREMENTS = (AC_IN, AC_OUT, ESS_SETPOINT)
 POWER_KEYS = (PV_ENTITY, BATTERY_ENTITY, IMPORT_ENTITY)
 MAX_AGE = 60
 MAX_48_STATUS_AGE = 900
+# A single unsolicited OFF expires before a full window plus overlap.
+# Leave room for a second read if the first response is lost.
+KNX_REFRESH_LEAD = 180
+KNX_READ_INTERVAL = 120
 WINDOW = 300
 MIN_RUN = 1800
+# A full second window, plus time for physical feedback and reconciliation.
+PLAN_WINDOW = 900
+TRIAL_TIMEOUT = PLAN_WINDOW + 2 * MAX_AGE
+# Keep a few watts of meter scatter out of a sustained plan deviation.
+DRAW_TOLERANCE_W = 5.0
 PV_REASON = "dc_pv_supply"
 HOLD_REASON = "dc_reserve_holding"
+
+
+@dataclass(frozen=True)
+class DcPowerPlan:
+    """Expected watts on the battery bus, before removing either supply."""
+
+    native_w: float
+    converter_w: float
+    solar_w: float
+    battery_phase: bool
+    battery_draw_w: float
+    converter_available: bool
+    psu24_available: bool
+    grid_with_psu24_w: float
+    psu48_input_w: float
+
+    def overdrawn(self, battery_w: float) -> bool:
+        return -battery_w > self.battery_draw_w + DRAW_TOLERANCE_W
+
+    def grid_matches(self, imported_w: float, psu48: bool) -> bool:
+        expected = self.grid_with_psu24_w + (self.psu48_input_w if psu48 else 0)
+        return imported_w <= expected + DRAW_TOLERANCE_W
+
+    @classmethod
+    def from_plan(
+        cls, config: SystemConfig, inputs: PlanInputs, result: PlanResult
+    ) -> DcPowerPlan:
+        slot = inputs.slots[0]
+        native, rail = dc_loads(config, slot)
+        flow = result.trajectory.flows[0]
+        charger = config.charger
+        available = (
+            slot.pv_wh - slot.ac_wh - flow.extra_ac_wh - flow.feedin_wh
+        ) / slot.duration
+        solar = (
+            max(0.0, min(available, charger.max_power_w) - charger.standby_power_w)
+            * charger.eta
+        )
+        decision = result.trajectory.reserve_decision
+        battery_phase = bool(
+            decision
+            and decision.reason
+            not in (
+                PV_REASON,
+                HOLD_REASON,
+                "dc_support_protection",
+                "soc_coordinate_hold",
+            )
+            and flow.battery_discharge_wh > flow.battery_charge_wh
+            and not result.support_dc24_now
+        )
+        # Core energy is on the stored side. The live meter is on the
+        # battery terminals and includes planned AC delivery as well as DC.
+        draw = (
+            flow.battery_discharge_wh * config.battery.eta_discharge
+            - flow.battery_charge_wh / config.battery.eta_charge
+        ) / slot.duration
+        converter = config.support.dcdc_max_power_w
+        psu = config.support.psu24_max_power_w
+        return cls(
+            native / slot.duration,
+            rail / slot.duration / config.support.dcdc_eta,
+            solar,
+            battery_phase,
+            max(0.0, draw) if battery_phase else 0.0,
+            converter is None or rail <= converter * slot.duration,
+            psu is None or rail <= psu * slot.duration,
+            (slot.ac_wh + flow.extra_ac_wh + rail / config.support.psu24_eta)
+            / slot.duration,
+            native / slot.duration / config.support.psu48_eta,
+        )
+
+
+class BalanceWindow:
+    """Elapsed agreement with a proposal. Extra HA reports carry no weight."""
+
+    def __init__(self) -> None:
+        self.changes: deque[tuple[float, bool]] = deque()
+        self.valid_until = 0.0
+        self.observed_at = 0.0
+        self.since: float | None = None
+
+    def observe(
+        self, now: float, valid_until: float | None, matches: bool = True
+    ) -> None:
+        if valid_until is None or now > self.valid_until or now < self.observed_at:
+            self.changes.clear()
+            self.since = None
+        if valid_until is None:
+            return
+        self.valid_until = valid_until
+        self.observed_at = now
+        if (
+            self.since is not None
+            and not matches
+            and self.changes[-1][1]
+            and now - self.since <= WINDOW
+        ):
+            # A brief kettle run followed by recovery must not move the
+            # start of a later evening deficit into the afternoon.
+            self.since = None
+        if not self.changes or self.changes[-1][1] != matches:
+            self.changes.append((now, matches))
+        while len(self.changes) > 1 and self.changes[1][0] <= now - PLAN_WINDOW:
+            self.changes.popleft()
+        if self.since is None and matches:
+            self.since = now
+        elif not matches and now - self.changes[-1][0] > WINDOW:
+            self.since = None
+
+    def ready(self, now: float, *, deviation: bool = False) -> bool:
+        start = now - PLAN_WINDOW
+        if (
+            not self.changes
+            or self.changes[0][0] > start
+            or now > self.valid_until
+            or (
+                deviation
+                and (
+                    self.since is None or self.since > start or not self.changes[-1][1]
+                )
+            )
+        ):
+            return False
+        end = now
+        agreed = 0.0
+        for at, matches in reversed(self.changes):
+            if matches:
+                agreed += end - max(start, at)
+            end = at
+        return agreed >= PLAN_WINDOW - WINDOW
 
 
 @dataclass
@@ -94,15 +242,36 @@ class Dc24Stability:
         self.owner = owner
         self.completed: tuple[bool, float] | None = None
         self.restored: tuple[bool, float] | None = None
-        self.pv = EvidenceWindow()
         self.discharge = EvidenceWindow()
         self.listeners: list[Callable[[], None]] = []
         self.samples: dict[str, tuple[float, float] | None] = {}
         self.knx48: tuple[bool, float] | None = None
-        self.admitted: tuple[bool, str, int] | None = None
-        self.admission_until: float | None = None
+        self._knx_reads: dict[str, float] = {}
         self.qualification = "missing_measurement"
         self.ready = (False, False)
+        self.reset_pair()
+
+    def reset_pair(self) -> None:
+        self._reset_pair_evidence()
+        self.trial_started: float | None = None
+        self.retry_until: float | None = None
+        self.grid_recovery = False
+
+    def _reset_pair_evidence(self) -> None:
+        # A new owner or grid episode cannot inherit the admission used
+        # for the actual 24 V OFF, even when both relays look unchanged.
+        self.pv = EvidenceWindow()
+        self.admitted: tuple[bool, str, int] | None = None
+        self.admission_until: float | None = None
+        self.ready = (False, self.ready[1])
+        self.pre48 = BalanceWindow()
+        self.post48 = BalanceWindow()
+        self.deficit = BalanceWindow()
+        self.grid_clear = BalanceWindow()
+        self._last48: bool | None = None
+        self._battery_phase = False
+        self.solar24 = BalanceWindow()
+        self.qualification48 = "missing_measurement"
 
     @property
     def binding(self) -> tuple[str, ...]:
@@ -187,6 +356,18 @@ class Dc24Stability:
             "binding": list(self.binding),
             "psu": retained[0],
             "at": retained[1],
+            **(
+                {
+                    "pair": self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH),
+                    "retry_until": self.retry_until,
+                    "trial_started": self.trial_started,
+                    **({"grid_recovery": True} if self.grid_recovery else {}),
+                }
+                if self.retry_until is not None
+                or self.trial_started is not None
+                or self.grid_recovery
+                else {}
+            ),
         }
 
     def restore(self, value: object) -> None:
@@ -202,6 +383,20 @@ class Dc24Stability:
             and 0 < at <= dt_util.utcnow().timestamp()
         ):
             self.restored = psu, float(at)
+            if value.get("pair") == self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH):
+                self.grid_recovery = psu and value.get("grid_recovery") is True
+                now = dt_util.utcnow().timestamp()
+                retry = value.get("retry_until")
+                if isinstance(retry, (float, int)) and now < retry <= now + MIN_RUN:
+                    self.retry_until = float(retry)
+                # Restart loses continuous evidence during an unfinished trial.
+                started = value.get("trial_started")
+                if (
+                    isinstance(started, (float, int))
+                    and not isinstance(started, bool)
+                    and 0 < started <= now
+                ):
+                    self.retry_until = now + MIN_RUN
 
     def start(self) -> None:
         if self.enabled and not self.listeners:
@@ -209,14 +404,17 @@ class Dc24Stability:
             keys = self._power_keys()
             ids = {cfg[key] for key in keys if cfg.get(key)}
             binding48 = self._status48_binding() if self.ess_mode else ""
-            if self.ess_mode and (psu := cfg.get(CONF_SUPPORT_DC48_SWITCH)):
+            if psu := cfg.get(CONF_SUPPORT_DC48_SWITCH):
                 ids.add(psu)
                 if binding48.startswith("binary_sensor."):
                     ids.add(binding48)
             now = dt_util.utcnow().timestamp()
             self.samples = {key: self._power(key, now) for key in keys}
+            grid = cfg.get(CONF_RESERVE_GRID_ENTITY)
             self.listeners = [
-                async_track_state_change_event(self.owner.hass, ids, self._changed),
+                async_track_state_change_event(
+                    self.owner.hass, ids | {grid} if grid else ids, self._changed
+                ),
                 async_track_state_report_event(self.owner.hass, ids, self._changed),
             ]
             if "@" in binding48:
@@ -234,23 +432,88 @@ class Dc24Stability:
         self.samples.clear()
         self.knx48 = None
 
+    async def async_refresh_48_feedback(self) -> None:
+        """Ask for the status object. Only an incoming telegram is evidence."""
+        c = self.owner
+        binding = self._status48_binding()
+        if not (self.ess_mode and self.listeners and "@" in binding):
+            return
+        cfg = c.raw_config
+        envelope = c.live_ac.envelope
+        plan = self.power_plan
+        now = dt_util.utcnow()
+        if (
+            c._actuation_shutdown
+            or not c._control_ready
+            or cfg.get(CONF_RESERVE_MODE) != "active"
+            or not cfg.get(CONF_RESERVE_TRANSFER_VERIFIED)
+            or c.support_handed_over("dc24")
+            or c._published_support_handover_revision != c._support_handover_revision
+            or envelope is None
+            or now >= envelope.expires
+            or not c.published_pv_authority_valid()
+            or envelope.dc24_reason in ("dc_support_protection", "soc_coordinate_hold")
+            or plan is None
+            or plan.battery_phase
+            or not plan.converter_available
+            or plan.solar_w < plan.native_w + plan.converter_w
+            or self.retry_until is not None
+            or c._reserve_grid_available() is not True
+            or self.source() is not True
+            or not (actor := cfg.get(CONF_SUPPORT_DC48_SWITCH))
+            or c._entity_tristate(actor) is not False
+            or (
+                (command := c._supply_actor_requests.get(actor)) is not None
+                and (command.desired or command.state != "confirmed")
+            )
+        ):
+            return
+        at = now.timestamp()
+        expiry = self._psu48_off_until(at)
+        address = binding.partition("@")[0]
+        if (
+            (expiry is not None and expiry - at > KNX_REFRESH_LEAD)
+            or at < self._knx_reads.get(address, 0) + KNX_READ_INTERVAL
+            or not c.hass.services.has_service("knx", "read")
+        ):
+            return
+        self._knx_reads[address] = at
+        try:
+            await c.hass.services.async_call("knx", "read", {"address": address})
+        except HomeAssistantError:
+            # Unloading KNX between the service check and dispatch leaves
+            # the previous evidence deadline unchanged.
+            return
+
     @callback
     def _changed(self, event) -> None:
         now = dt_util.utcnow().timestamp()
         entity_id, state = event.data["entity_id"], event.data["new_state"]
         cfg = self.owner.raw_config
+        if entity_id == cfg.get(CONF_RESERVE_GRID_ENTITY):
+            old = event.data.get("old_state")
+            if old is None or state is None or old.state != state.state:
+                self._reset_pair_evidence()
+            return
         for key in self._power_keys():
             if cfg.get(key) == entity_id:
                 self.samples[key] = self._power(key, now, (key, state))
-        if entity_id == cfg.get(CONF_SUPPORT_DC48_SWITCH) and (
-            state is None or state.state != "off"
-        ):
-            self.knx48 = None
+        if entity_id == cfg.get(CONF_SUPPORT_DC48_SWITCH):
+            if state is None or state.state != "off":
+                self.knx48 = None
+            if (
+                state is None
+                or state.state != "on"
+                or state.attributes.get("assumed_state")
+                or state.attributes.get("restored")
+            ):
+                self.pre48.observe(now, None)
         self._refresh_evidence(
             unsafe_48_event=(
-                self.ess_mode
-                and entity_id
-                in (cfg.get(CONF_SUPPORT_DC48_SWITCH), self._status48_binding())
+                (
+                    entity_id == cfg.get(CONF_SUPPORT_DC48_SWITCH)
+                    or (self.ess_mode and entity_id == self._status48_binding())
+                )
                 and (
                     state is None
                     or state.state != "off"
@@ -281,6 +544,8 @@ class Dc24Stability:
         now = dt_util.utcnow().timestamp()
         if unsafe_48_event:
             self.pv.observe(now, None)
+            self.post48.observe(now, None)
+            self.solar24.observe(now, None)
         if self.admitted and (
             (unsafe_48_event and self.admitted[1] == PV_REASON)
             or not self.overlap(self.admitted[1])
@@ -293,8 +558,8 @@ class Dc24Stability:
             self.owner._schedule_replan()
 
     def reset(self) -> None:
-        self.completed = self.restored = self.admitted = None
-        self.pv = EvidenceWindow()
+        self.reset_pair()
+        self.completed = self.restored = None
         self.discharge = EvidenceWindow()
         self.ready = (False, False)
 
@@ -375,34 +640,296 @@ class Dc24Stability:
             self.completed = (
                 restored if restored and restored[0] == source else (source, now)
             )
-            self.pv = EvidenceWindow()
+            # Blocking the inverter can move an overload to the mains. The
+            # now lower battery current alone cannot prove it has gone away.
+            self.grid_recovery = bool(
+                source
+                and (
+                    (restored and restored[0] and self.grid_recovery)
+                    or (
+                        self.admitted
+                        and self.admitted[1] == HOLD_REASON
+                        and (plan := self.power_plan)
+                        and plan.battery_phase
+                    )
+                )
+            )
+            self._reset_pair_evidence()
             self.discharge = EvidenceWindow()
-            self.admitted = None
             self.owner._save_persistent_state()
         if source is None:
+            self.qualification48 = "source_unconfirmed"
             self.pv.observe(now, None)
             self.discharge.observe(now, None)
+            self.pre48.observe(now, None)
+            self.post48.observe(now, None)
+            self.solar24.observe(now, None)
+            self.deficit.observe(now, None)
+            self.grid_clear.observe(now, None)
             return
+        battery = self._measurement(BATTERY_ENTITY, now)
+        if self.owner.raw_config.get(
+            CONF_SUPPORT_DC48_SWITCH
+        ) and not self.owner.support_handed_over("dc48"):
+            self._observe_pair(now, source, battery)
         pv_until = self.pv_valid_until(now)
         self.pv.observe(now, pv_until if source else None)
-        battery = self._measurement(BATTERY_ENTITY, now)
+        if self.power_plan is not None:
+            self.solar24.observe(
+                now,
+                self._balance_expiry(now, pv_until, rail_transfer=True)
+                if source
+                else None,
+                pv_until is not None,
+            )
         self.discharge.observe(
             now, battery[1] if not source and battery and battery[0] <= -50 else None
         )
 
+    @property
+    def power_plan(self) -> DcPowerPlan | None:
+        envelope = self.owner.live_ac.envelope
+        if (
+            envelope is not None
+            and self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH)
+            and not self.owner.support_handed_over("dc48")
+        ):
+            return envelope.dc_plan
+        return None
+
+    def _balance_expiry(
+        self, now: float, until: float | None, *, rail_transfer: bool = False
+    ) -> float | None:
+        # A kettle is a valid adverse observation. A missing meter,
+        # contradictory relay or requested grid charge is a break in proof.
+        if until is None and self.qualification in (
+            "pv_below_threshold",
+            "battery_margin",
+            "ess_solar_path_unproven",
+        ):
+            samples = [self._measurement(key, now) for key in self._power_keys()]
+            expiry = min((sample[1] if sample else 0) for sample in samples)
+            if rail_transfer and self.ess_mode:
+                # The tolerated time belongs only to a power deviation.
+                # It cannot bridge a missing independent 48 V OFF report.
+                expiry = min(expiry, self._psu48_off_until(now) or 0)
+            return expiry or None
+        return until
+
+    def _confirmed_48_state(self) -> bool | None:
+        actor = self.owner.raw_config[CONF_SUPPORT_DC48_SWITCH]
+        state = self.owner._entity_tristate(actor)
+        command = self.owner._supply_actor_requests.get(actor)
+        if command and (command.state != "confirmed" or command.desired is not state):
+            return None
+        return state
+
+    def _observe_pair(
+        self, now: float, source: bool, battery: tuple[float, float] | None
+    ) -> None:
+        state = self._confirmed_48_state()
+        plan = self.power_plan
+        before = after = None
+        match = False
+        if plan is None:
+            self.qualification48 = "plan_evidence_missing"
+        elif state is True and self.ess_mode and not self._status48_binding():
+            self.qualification48 = "ess_48v_off_unproven"
+        elif state is not None:
+            # The running DC/DC is already reflected at the battery terminals.
+            # Only replace the expected native demand when shedding 48 V.
+            until = self._solar_until(
+                now,
+                plan.native_w if state else 0.0,
+                before48=state,
+                rail_transfer=False,
+            )
+            self.qualification48 = self.qualification
+            match = until is not None
+            if state:
+                before = self._balance_expiry(now, until)
+            else:
+                after = self._balance_expiry(now, until)
+        else:
+            self.qualification48 = "source_unconfirmed"
+        self.pre48.observe(now, before, match)
+        self.post48.observe(now, after, match)
+        # Compare actual net draw only on stable sources. An open OFF is
+        # neither evidence of success nor a reason to issue a counter-command.
+        battery_phase = bool(plan and plan.battery_phase)
+        if self._last48 is not state or self._battery_phase != battery_phase:
+            self._last48 = state
+            self._battery_phase = battery_phase
+            self.deficit = BalanceWindow()
+            self.grid_clear = BalanceWindow()
+        if self.grid_recovery and source and plan and battery_phase:
+            imported = (
+                self._measurement(IMPORT_ENTITY, now)
+                if state is not None and self.owner._inverter_limit_confirmed(True)
+                else None
+            )
+            self.grid_clear.observe(
+                now,
+                imported[1] if imported else None,
+                bool(
+                    imported
+                    and state is not None
+                    and plan.grid_matches(imported[0], state)
+                ),
+            )
+        self.deficit.observe(
+            now,
+            battery[1] if battery and state is not None and plan else None,
+            bool(battery and plan and plan.overdrawn(battery[0])),
+        )
+
+    def sustained_deficit(self, now: float) -> bool:
+        return self.deficit.ready(now, deviation=True)
+
+    def pending48_off(self) -> bool:
+        actor = self.owner.raw_config[CONF_SUPPORT_DC48_SWITCH]
+        command = self.owner._supply_actor_requests.get(actor)
+        return bool(command and not command.desired and command.state == "pending")
+
+    def require48(self, *, allow_trial: bool) -> str | None:
+        """Return a reason to request support through the voltage gate."""
+        self.observe()
+        now = dt_util.utcnow().timestamp()
+        source = self.source()
+        actor = self.owner.raw_config[CONF_SUPPORT_DC48_SWITCH]
+        active = self.owner._entity_tristate(actor)
+        plan = self.power_plan
+        if self.retry_until is not None:
+            if now < self.retry_until:
+                return "pv_retry_hold"
+            self.retry_until = None
+        if self.trial_started is not None:
+            if (
+                self.post48.ready(now) and now <= self.trial_started + TRIAL_TIMEOUT
+            ) or (
+                allow_trial
+                and plan
+                and plan.battery_phase
+                and active is False
+                and not self.pending48_off()
+            ):
+                self.trial_started = None
+            elif (
+                (active is False or self.pending48_off())
+                and now < self.trial_started + TRIAL_TIMEOUT
+                and not self.sustained_deficit(now)
+            ):
+                return None
+            else:
+                self.trial_started = None
+                self.retry_until = now + MIN_RUN
+                return "pv_retry_hold"
+        if active is not False:
+            if active is None or source is None:
+                return "source_unconfirmed"
+            if not allow_trial or plan is None:
+                return "plan_evidence_missing"
+            if plan.battery_phase:
+                return "battery_margin" if self.sustained_deficit(now) else None
+            if self.qualification48 != "qualified" or not self.pre48.ready(now):
+                return (
+                    self.qualification48
+                    if self.qualification48 != "qualified"
+                    else "live_window"
+                )
+        elif (
+            allow_trial
+            and plan
+            and (source or not plan.psu24_available)
+            and self.sustained_deficit(now)
+        ):
+            self.retry_until = now + MIN_RUN
+            return "pv_retry_hold"
+        return None
+
     def pv_valid_until(self, now: float) -> float | None:
+        plan = self.power_plan
+        required = self._rail_upper()
+        if plan is not None:
+            if (
+                not plan.converter_available
+                or required is None
+                or plan.converter_w > required
+            ):
+                self.qualification = "converter_capacity"
+                return None
+            required = plan.converter_w
+        return self._solar_until(now, required)
+
+    def _solar_until(
+        self,
+        now: float,
+        rail_upper: float | None,
+        *,
+        before48: bool = False,
+        rail_transfer: bool = True,
+    ) -> float | None:
         pv, battery, imported = (self._measurement(key, now) for key in POWER_KEYS)
-        rail_upper = self._rail_upper()
         if pv is None or battery is None or imported is None or rail_upper is None:
             self.qualification = "missing_measurement"
-        elif pv[0] < 100:
+            return None
+        plan = self.power_plan
+        until = min(pv[1], battery[1], imported[1])
+        margin = battery[0] - max(0, imported[0])
+        exporting = False
+        if plan is not None:
+            envelope = self.owner.live_ac.envelope
+            assert envelope is not None
+            config = envelope.config
+            charger = config.charger
+            soc = self.owner.voltage_gate.forecast_soc(dt_util.utcnow())
+            if (
+                soc is not None
+                and soc >= config.battery.soc_max_percent
+                and imported[0] < 0
+                and battery[0] >= 0
+            ):
+                # A full battery may curtail charging. Only count real export
+                # once, at the AC input limit and with conversion losses.
+                export = min(-imported[0], pv[0], charger.max_power_w)
+                usable = max(0.0, export - charger.standby_power_w) * charger.eta
+                exporting = usable >= rail_upper and usable > 0
+                margin = max(margin, usable)
+        if self.ess_mode:
+            proof = self._ess_valid_until(
+                now,
+                until,
+                before48=before48,
+                exporting=exporting,
+                rail_transfer=rail_transfer,
+            )
+            if proof is None:
+                return None
+            until = proof
+        elif (
+            not before48
+            and (actor := self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH))
+            and (
+                self.owner._entity_tristate(actor) is not False
+                or (
+                    (request := self.owner._supply_actor_requests.get(actor))
+                    is not None
+                    and (request.desired or request.state != "confirmed")
+                )
+            )
+        ):
+            self.qualification = "48v_off_unproven"
+            return None
+        if pv[0] <= 0 or (plan is None and pv[0] < 100):
             self.qualification = "pv_below_threshold"
-        elif battery[0] - max(0, imported[0]) < rail_upper:
+        elif plan is not None and (
+            plan.solar_w < (plan.native_w if before48 else plan.native_w + rail_upper)
+            or (before48 and plan.solar_w <= 0)
+        ):
+            self.qualification = "plan_margin"
+        elif margin < rail_upper or (before48 and margin <= 0):
             self.qualification = "battery_margin"
         else:
-            until = min(pv[1], battery[1], imported[1])
-            if self.ess_mode:
-                return self._ess_valid_until(now, until)
             self.qualification = "qualified"
             return until
         return None
@@ -438,7 +965,15 @@ class Dc24Stability:
             return None
         return reported + MAX_48_STATUS_AGE
 
-    def _ess_valid_until(self, now: float, until: float) -> float | None:
+    def _ess_valid_until(
+        self,
+        now: float,
+        until: float,
+        *,
+        before48: bool,
+        exporting: bool,
+        rail_transfer: bool,
+    ) -> float | None:
         cfg = self.owner.raw_config
         keys = self._power_keys()
         if len({cfg.get(key) for key in keys}) != len(keys):
@@ -455,10 +990,30 @@ class Dc24Stability:
         )
         if ac_in is None or ac_out is None or target is None or override is None:
             self.qualification = "ess_measurement_missing"
-        elif reason := ess_path_block(ac_in[0], ac_out[0], target[0], override[0]):
-            self.qualification = reason
-        elif (off_until := self._psu48_off_until(now)) is None:
+        elif (
+            off_until := self._psu48_off_until(now) if rail_transfer else until
+        ) is None:
             self.qualification = "ess_48v_off_unproven"
+        elif (
+            reason := ess_path_block(ac_in[0], ac_out[0], target[0], override[0])
+        ) and not (
+            exporting
+            and reason == "ess_solar_path_unproven"
+            and ac_in[0] == ac_out[0] < 0
+        ):
+            self.qualification = reason
+        elif (
+            before48
+            and not exporting
+            and (envelope := self.owner.live_ac.envelope)
+            and envelope.dc_plan
+            and (
+                (ac_in[0] - ac_out[0] - envelope.config.charger.standby_power_w)
+                * envelope.config.charger.eta
+                < envelope.dc_plan.native_w
+            )
+        ):
+            self.qualification = "ess_solar_path_unproven"
         else:
             self.qualification = "qualified"
             return min(until, ac_in[1], ac_out[1], target[1], override[1], off_until)
@@ -474,9 +1029,25 @@ class Dc24Stability:
             return None if self.overlap(reason) else self.qualification
         if source is None:
             return "source_unconfirmed"
-        result = economic_block(
-            now, self.completed[1], reason, self.discharge if target else self.pv
-        )
+        plan = self.power_plan
+        planned = plan is not None
+        if plan:
+            if target and not plan.psu24_available:
+                return "psu24_capacity"
+            if not target and (
+                not plan.converter_available
+                or plan.converter_w > (self._rail_upper() or 0)
+            ):
+                return "converter_capacity"
+        if planned and reason in (PV_REASON, HOLD_REASON):
+            if now < self.completed[1] + MIN_RUN:
+                return "minimum_runtime"
+            ready = self.sustained_deficit(now) if target else self.solar24.ready(now)
+            result = None if ready else "live_window"
+        else:
+            result = economic_block(
+                now, self.completed[1], reason, self.discharge if target else self.pv
+            )
         if result == "live_window":
             return (
                 self.qualification
@@ -488,16 +1059,35 @@ class Dc24Stability:
                     else result
                 )
             )
+        if result is None and not target:
+            if (
+                self.grid_recovery
+                and plan
+                and plan.battery_phase
+                and not self.grid_clear.ready(now, deviation=True)
+            ):
+                return "grid_load_deviation"
+            if reason == PV_REASON and not self._witness_covers_overlap(now):
+                return "ess_48v_off_unproven"
         if result is None:
             self.admitted = target, reason, revision
             self.admission_until = (
-                self.discharge.valid_until
+                (self.deficit if planned else self.discharge).valid_until
                 if reason == HOLD_REASON
-                else self.pv.valid_until
+                else (self.solar24 if planned else self.pv).valid_until
                 if reason == PV_REASON
+                else self.grid_clear.valid_until
+                if self.grid_recovery and plan and plan.battery_phase and not target
                 else None
             )
         return result
+
+    def _witness_covers_overlap(self, now: float) -> bool:
+        if not self.ess_mode:
+            return True
+        delay = float(self.owner.raw_config.get(CONF_SUPPORT_SWITCH_DELAY_S, 3))
+        until = self._psu48_off_until(now)
+        return until is not None and until > now + delay
 
     def overlap(self, reason: str) -> bool:
         now = dt_util.utcnow().timestamp()
@@ -505,14 +1095,36 @@ class Dc24Stability:
             self.qualification = "measurement_gap"
             return False
         if reason == PV_REASON:
+            if self.source() is True and not self._witness_covers_overlap(now):
+                self.qualification = "ess_48v_off_unproven"
+                return False
             self.admission_until = self.pv_valid_until(now)
             return self.admission_until is not None
+        plan = self.power_plan
+        if reason == "dc_market_supply" and self.admission_until is not None:
+            imported = self._measurement(IMPORT_ENTITY, now)
+            if imported is None:
+                self.qualification = "missing_measurement"
+                return False
+            if self.source() is True and (
+                not plan
+                or not self.owner._inverter_limit_confirmed(True)
+                or (state := self._confirmed_48_state()) is None
+                or not plan.grid_matches(imported[0], state)
+            ):
+                self.qualification = "grid_load_deviation"
+                return False
+            self.admission_until = imported[1]
         if reason == HOLD_REASON:
             battery = self._measurement(BATTERY_ENTITY, now)
             if battery is None:
                 self.qualification = "missing_measurement"
                 return False
-            if self.source() is False and battery[0] > -50:
+            # Recheck the overload until the PSU joins the rail. Its own
+            # contribution will then reduce the measured draw as intended.
+            if self.source() is False and (
+                not plan.overdrawn(battery[0]) if plan else battery[0] > -50
+            ):
                 self.qualification = "source_recovered"
                 return False
             if self.pv_valid_until(now) is not None:

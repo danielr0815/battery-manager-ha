@@ -7278,6 +7278,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._support_state[key] = False
             if key == "dc24":
                 self.dc24_stability.reset()
+            else:
+                self.dc24_stability.reset_pair()
             for entity in actors:
                 if entity:
                     self._supply_actor_requests.pop(entity, None)

@@ -34,6 +34,7 @@ from .core.live_ac import (
 )
 from .core.live_dc import pv_covers_dc
 from .core.model import PlanInputs, PlanResult, SocCoordinateSnapshot, SystemConfig
+from .dc24_stability import PV_REASON, DcPowerPlan
 from .load_actuation import RevokedLoadStart
 from .load_safety import effective_start_power_w, stop_unsafe_loads
 from .planning import planning_boundary
@@ -59,6 +60,7 @@ class LiveACEnvelope:
     plan_inputs: PlanInputs | None = None
     dc24_reason: str | None = None
     market_dc24_target: bool | None = None
+    dc_plan: DcPowerPlan | None = None
 
 
 # Keep an energy buffer independent of a partial calendar-hour slot.
@@ -161,6 +163,9 @@ class LiveACRuntime:
                 inputs,
                 decision.reason,
                 decision.market_dc24_target,
+                DcPowerPlan.from_plan(config, inputs, result)
+                if result.trajectory.flows
+                else None,
             )
             if config.reserve.enabled and decision is not None
             else None
@@ -663,12 +668,25 @@ class LiveACRuntime:
         await stop_unsafe_loads(c)
         envelope = self.envelope
         now = dt_util.now()
-        if (
+        stability = c.dc24_stability
+        # A missing replacement plan cannot extend a failed PV trial. Use
+        # the same protection owner that maintains the voltage handover.
+        pair_pending = stability.enabled and (
+            stability.trial_started is not None or stability.retry_until is not None
+        )
+        stale_pair = pair_pending and (
+            envelope is None
+            or dt_util.as_utc(now) >= envelope.expires
+            or not self._forecast_evidence_valid(envelope, dt_util.as_utc(now))
+        )
+        voltage_handover = (
             envelope is not None
             and envelope.config.support.adaptive_voltage_gate
             and dt_util.as_utc(now) >= envelope.expires
             and c.source_phases.handover_sources(dt_util.as_utc(now)).get("dc48")
-            and (c._switch_task is None or c._switch_task.done())
+        )
+        if (stale_pair or voltage_handover) and (
+            c._switch_task is None or c._switch_task.done()
         ):
             # Finish voltage hysteresis before PV reconciliation can wait
             # for a fresh plan. The protection owner rechecks under its lock.
@@ -679,13 +697,18 @@ class LiveACRuntime:
             )
         await self._reconcile_pv_sources()
         envelope = self.envelope
+        check_pair = pair_pending or (
+            stability.enabled
+            and envelope is not None
+            and (envelope.dc24_reason == PV_REASON or envelope.dc_plan is not None)
+        )
         if (
             envelope is not None
-            and envelope.config.support.adaptive_voltage_gate
+            and (envelope.config.support.adaptive_voltage_gate or check_pair)
             and dt_util.utcnow() < envelope.expires
             and self._forecast_evidence_valid(envelope, dt_util.utcnow())
             and (c._switch_task is None or c._switch_task.done())
-            and (envelope.dc_sources[1] or c._support_state["dc48"])
+            and (check_pair or envelope.dc_sources[1] or c._support_state["dc48"])
         ):
             await c._execute_coordinated_support(
                 dict(zip(("dc24", "dc48"), envelope.dc_sources, strict=True)),
@@ -693,6 +716,8 @@ class LiveACRuntime:
                 envelope.config,
                 dt_util.now(),
             )
+            if check_pair:
+                await stability.async_refresh_48_feedback()
         # Same ownership lock as planned source transfers; never race a PSU ON.
         async with c._switch_lock:
             live = self.refresh()
