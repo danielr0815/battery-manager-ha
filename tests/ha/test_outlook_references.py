@@ -599,3 +599,167 @@ async def test_provisional_reference_withdraws_on_loss(
     await hass.async_block_till_done()
     assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
     assert m.capture() is None
+
+
+@pytest.mark.parametrize("intake", [45, 37])
+async def test_margin_dip_during_planning_rechecks_actual_delivery(
+    measurement, runtime, intake
+):
+    """The solver may finish between a short dip and the next grid report."""
+    m = measurement
+    await m.report(61, grid=110, pv=85, watts=0)
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.kind == "estimate"
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(
+            min_soc_percent=69, flows=[SimpleNamespace(soc_end_percent=69)]
+        ),
+        estimate_stop="forecast_ends",
+        estimate_until=dt_util.utcnow().timestamp() + 3600,
+        estimate_end_soc=69,
+    )
+    await m.report(grid=46, pv=85, watts=0, seconds=1)
+    await m.report(grid=46, pv=85, watts=0, ac=intake, seconds=1)
+    published = m.outlook.publish(m.inputs, result, _SUPPORT, dt_util.utcnow())
+    assert published["uncertainty_reason"] == "grid_dip"
+    assert published["grid_seconds"] == 0
+    assert published["grid_import_w"] == 46
+    assert read_supply_evidence(runtime.owner, m.inputs, dt_util.utcnow())[0] is None
+    if intake == 37:
+        # 37 W AC cannot account for 35 W DC at the configured efficiency.
+        assert published["status"] == "unavailable"
+        assert published["reason"] == "changed"
+        return
+    assert published["status"] == "estimated"
+    assert published["soc"] == [69, 69]
+    runtime.owner.data = {"soc_outlook": published}
+    runtime.owner.async_update_listeners = lambda: None
+    await m.report(grid=46, pv=85, watts=0, ac=37, seconds=1)
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert runtime.owner.data["soc_outlook"]["last_stop"] == "ac_change"
+
+
+async def test_late_meter_then_unavailable_cannot_exclude_the_same_interval_twice(
+    measurement, hass, freezer
+):
+    m = measurement
+    await m.report(61, grid=110, watts=0)
+    assert m.capture().power_w == 0
+    await m.report(seconds=20, grid=110, watts=0, skip=(_METER,))
+    await m.report(seconds=11, grid=110, watts=0, skip=(_METER,))
+    assert m.capture().power_w == 0
+    assert m.outlook.detail["uncertainty_reason"] == "ac_gap"
+    freezer.tick(0.1)
+    _set(hass, _METER, "unavailable")
+    await hass.async_block_till_done()
+    freezer.tick(1)
+    _set(hass, _METER, 45)
+    await hass.async_block_till_done()
+    await m.report(seconds=1, grid=110, watts=0)
+    assert m.capture() is None
+    assert m.outlook.last_issue == "unavailable"
+    assert not m.outlook.gaps
+
+
+@pytest.mark.parametrize(("draw", "overlap"), [(-35, False), (-80, False), (-70, True)])
+async def test_discharge_ending_before_meter_timeout_is_not_erased(
+    measurement, draw, overlap, hass, freezer
+):
+    m = measurement
+    await m.report(61, grid=110, watts=0)
+    assert m.capture().power_w == 0
+    # The battery has recovered before the missing AC report is noticed.
+    await m.report(seconds=5, grid=110, watts=draw, skip=(_METER,))
+    if overlap:
+        # The last reported battery value still applied at the AC boundary.
+        freezer.tick(1)
+        _set(hass, _METER, 45)
+        await hass.async_block_till_done()
+    await m.report(seconds=15, grid=110, watts=0, skip=(_METER,))
+    await m.report(seconds=11, grid=110, watts=0, skip=(_METER,))
+    await m.report(seconds=9, grid=110, watts=0)
+    assert m.capture() is None
+    assert not m.outlook.gaps
+
+
+async def test_partial_then_full_loss_revokes_display_before_replanning(
+    measurement, runtime
+):
+    m = measurement
+    await m.report(61, grid=110, watts=0)
+    assert m.capture().power_w == 0
+    runtime.owner.data = {
+        "soc_outlook": {"status": "estimated", "basis": "grid_import"}
+    }
+    runtime.owner.async_update_listeners = lambda: None
+    await m.report(seconds=1, grid=110, watts=-6, skip=(_METER,))
+    await m.report(seconds=1, grid=110, watts=-35, skip=(_METER,))
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert m.capture() is None
+
+
+async def test_explicit_meter_outage_cannot_hide_a_completed_battery_pulse(
+    measurement, hass, freezer
+):
+    m = measurement
+    await m.report(61, grid=110, watts=0, pv=0)
+    assert m.capture().power_w == 0
+    await m.report(seconds=1, grid=110, watts=-70, skip=(_METER,))
+    await m.report(seconds=19, grid=110, watts=0, skip=(_METER,))
+    freezer.tick(1)
+    _set(hass, _METER, "unavailable")
+    await hass.async_block_till_done()
+    await m.report(seconds=1, grid=110, watts=0)
+    await m.report(seconds=10, grid=110, watts=0)
+    # Even an independent zero-PV witness cannot erase 19 s of actual draw.
+    assert m.capture() is None
+    assert not m.outlook.gaps
+
+
+@pytest.mark.parametrize("event", ["grid_dip", "charge_pulse"])
+async def test_uncertainty_expires_at_the_common_measurement_endpoint(
+    measurement, event
+):
+    m = measurement
+    pv = 100 if event == "grid_dip" else 0
+    steady = {"grid": 110, "pv": pv, "watts": 0}
+    await m.report(61, **steady)
+    assert m.capture().power_w == 0
+    learned = tuple(m.outlook.learning.windows)
+    disturbance = {"grid": 46} if event == "grid_dip" else {"watts": 20}
+    await m.report(seconds=10, **(steady | disturbance))
+    await m.report(seconds=5, **steady)
+    await m.report(59, **steady)
+    await m.report(seconds=15, **steady)
+    # Wall time now reaches 1815 s, the meter only covers through 1800 s.
+    await m.report(seconds=15, skip=(_METER,), **steady)
+    assert m.capture().power_w == 0
+    assert m.outlook.detail["uncertainty_reason"] == event
+    assert tuple(m.outlook.learning.windows) == learned
+    await m.report(seconds=1, **steady)
+    assert m.capture().power_w == 0
+    assert not m.outlook.detail["uncertain"]
+    if pv == 0:
+        assert len(m.outlook.learning.windows) > len(learned)
+
+
+async def test_explicit_unavailability_ends_grid_continuation_even_if_ac_returns_first(
+    measurement, hass, freezer
+):
+    m = measurement
+    steady = {"grid": 110, "pv": 100, "watts": 0}
+    await m.report(61, **steady)
+    assert m.capture().power_w == 0
+    await m.report(seconds=1, **(steady | {"grid": 46}))
+    await m.report(seconds=2, **steady)
+    assert m.capture().reference_w == 35
+    freezer.tick(1)
+    _set(hass, _METER, "unavailable")
+    await hass.async_block_till_done()
+    freezer.tick(1)
+    _set(hass, _METER, 45)
+    await hass.async_block_till_done()
+    await m.report(seconds=1, **steady)
+    assert m.capture() is None
+    await m.report(seconds=1, **(steady | {"grid": 46}))
+    assert m.capture() is None

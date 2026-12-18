@@ -1599,6 +1599,10 @@ Object.assign(STRINGS.en, {
   outlook_changed: "Observation changed during planning",
   outlook_topology_changed: "Supply state changed",
   outlook_unavailable: "No comparable measurements yet",
+  outlook_grid_dip: "Less certain forecast after a brief dip in grid import",
+  outlook_ac_gap: "Less certain forecast due to a delayed 48 V power reading",
+  outlook_charge_pulse: "Less certain forecast after a brief battery charge",
+  outlook_interrupted: "Less certain forecast due to interrupted measurements",
   outlook_provisional: "Preliminary forecast based on a shorter observation period",
   outlook_warming: "Collecting comparable readings",
   profile_age_hours: "Measurement age",
@@ -1639,6 +1643,10 @@ Object.assign(STRINGS.de, {
   outlook_changed: "Messphase w\xE4hrend der Planung ge\xE4ndert",
   outlook_topology_changed: "Versorgungszustand ge\xE4ndert",
   outlook_unavailable: "Noch keine vergleichbaren Messwerte",
+  outlook_grid_dip: "Prognose unsicherer durch kurzzeitig niedrigen Netzbezug",
+  outlook_ac_gap: "Prognose unsicherer durch versp\xE4teten 48-V-Leistungswert",
+  outlook_charge_pulse: "Prognose unsicherer nach kurzer Batterieladung",
+  outlook_interrupted: "Prognose unsicherer durch unterbrochene Messungen",
   outlook_provisional: "Vorl\xE4ufige Prognose mit verk\xFCrzter Messzeit",
   outlook_warming: "Vergleichbare Messwerte werden gesammelt",
   profile_age_hours: "Messalter",
@@ -2434,8 +2442,20 @@ function outlookExplanation(hass, outlook) {
       darkness: "outlook_basis_dark",
       reference: "outlook_basis_reference"
     };
-    if (Object.hasOwn(basis, outlook.basis))
+    if (outlook.uncertain === true) {
+      const interruption = {
+        grid_dip: "outlook_grid_dip",
+        ac_gap: "outlook_ac_gap",
+        charge_pulse: "outlook_charge_pulse"
+      };
+      parts.push(
+        t(
+          Object.hasOwn(interruption, outlook.uncertainty_reason) ? interruption[outlook.uncertainty_reason] : "outlook_interrupted"
+        )
+      );
+    } else if (Object.hasOwn(basis, outlook.basis)) {
       parts.push(t(basis[outlook.basis]));
+    }
     const end = time(outlook.end_at);
     if (end !== "\u2014") parts.push(`${t("outlook_until")} ${end}`);
     const residual = reportNumber(hass, outlook.residual_w);

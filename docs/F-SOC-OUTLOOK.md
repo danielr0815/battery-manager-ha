@@ -1,5 +1,97 @@
 # SOC, Quellen und Prognosequalität ab 0.77.0
 
+## Spezifikation für kurze Messunterbrechungen nach 0.77.9
+
+Die folgenden Regeln ändern ausschließlich die bedingte SOC-Anzeige.
+Sie ersetzen für eine bereits bestätigte Versorgung die bisherigen
+Abbruchregeln bei kurzen Einbrüchen der Netzreserve und bei verspäteten
+48-V-AC-Meldungen. Die Karte und der Sensor zeigen weiterhin einen Verlauf.
+Wechselt der gerundete BMS-Wert von 18 auf 17 %, folgt die Kurve dem
+aktuellen Startwert. Bei 35 W gedecktem Bedarf, 0 W Entnahme und sonst
+unverändertem Betrieb dürfen weder ein Netzbezug von 46 W für 1,998 s
+bei Sollwert 0 W noch ein AC-Messalter von 30,013 s einen fiktiven
+Abfall auf 5 % verursachen. Auch mehrere kurze Unterbrechungen innerhalb
+einer halben Stunde sind bis zu den gemeinsamen Grenzwerten zulässig.
+Kurze Ladeimpulse über 15 W unterbrechen die Schätzung. Bei stabiler
+Spannung, unverändertem SOC und vergleichbarer Aufnahme darf sie nach
+dem Impuls wieder einsetzen, ohne die Ladung fortzuschreiben.
+Der Nutzer muss während und nach der Lücke erkennen können, dass die
+Schätzung unsicherer ist.
+
+Anhaltend zu geringer Netzbezug benötigt weiterhin einen unabhängigen
+Beleg. Eine echte Entladung, ein Leistungsausfall, ein unklarer
+Quellenzustand, eine abweichende BMS-Koordinate oder veraltete
+Pflichtmessungen dürfen durch die Überbrückung keine zusätzliche
+Stützung erhalten. Unbeobachtete Zeit liefert weder Energie noch
+Vergleichsmessungen. Bei Überschreitung der Zeit- oder Energiegrenzen
+endet die Ausnahme auch ohne Neuplanung. Keine Überbrückung im
+vorläufigen Anlauf oder für explizit ungültige Messwerte.
+
+Die vorhandene Behandlung der 24-V- und 48-V-Zweige, der
+Spannungshysterese nach PV-Ladung und der lokalen, an Anlage und BMS
+gebundenen Vergleichswerte aus 24, 48 und höchstens 72 Stunden gilt
+weiter. Ein Neustart erhält die qualifizierten Vergleichswerte. Er
+verwirft offene Intervalle und erfordert erneut frische Messungen für
+den vorläufigen Anlauf. Schaltplan, Sicherheitskurve und die strengen
+Messnachweise bleiben unverändert. Die Abnahme umfasst historische
+Ereignisabstände, wiederholte Einbrüche, Grenzüberschreitungen, Ausfall
+bei eingeschaltetem Relais, Neustart und jahreszeitliche PV-Wechsel.
+
+### Design und Grenzwerte
+
+Die folgenden Werte sind Annahmen des Anzeigemodells. Der strenge
+Netznachweis im Planner und die Freigaben verwenden sie nicht.
+
+- Erst eine regulär ausgewertete Halbstunde mit mehr als 50 W
+  Netzreserve erlaubt eine kurze Abweichung. Für jeden Abschnitt zählt
+  die zuletzt gemessene Leistung bis zum nächsten Bericht. Innerhalb
+  der letzten 1800 s dürfen insgesamt höchstens 30 s bei 40 bis 50 W
+  Reserve liegen. Die Summe der Fehlbeträge gegenüber 50 W darf
+  0,05 Wh nicht übersteigen. Das entspricht beispielsweise 18 s bei
+  40 W. Höhere Werte gleichen die Fehlbeträge nicht aus. Während eines
+  Einbruchs begrenzt die zuletzt belegte Lieferleistung gemeinsam mit
+  aktueller AC-Aufnahme und gemessener Restentladung die Anrechnung.
+  Ein kleiner Einbruch begründet selbst keinen neuen Netzbeleg.
+  Endet die Unsicherheit während einer laufenden Berechnung, darf der
+  wieder vollständige Netzbeleg eine bereits berechnete, höchstens
+  gleich starke Stützung derselben Episode bestätigen. Das gilt auch
+  in Gegenrichtung. Die Anzeige identifiziert dazu die eigene
+  Überbrückung am konkreten Messobjekt. Eine andere Referenz ersetzt
+  den Netzbeleg bei der Veröffentlichung weiterhin nicht.
+- Meldet nur der AC-Zähler verspätet, darf nach regulärer Qualifikation
+  die letzte Messung höchstens 65 s alt sein. Das deckt zwei
+  30-s-Berichtsintervalle mit etwas Zeit für die Übermittlung ab. Im
+  gleitenden Fenster dürfen höchstens 180 s fehlen. Die gesamte Zeit
+  zwischen den beiden AC-Berichten entfällt aus der Mittelung. Für die
+  Mittelwerte bleiben 1800 tatsächlich beobachtete Sekunden erforderlich.
+  Beim Wiederanschluss dürfen sich AC-Leistung um höchstens 5 W und
+  Spannung um höchstens 0,04 V geändert haben. Der SOC muss gleich sein.
+  Eine explizite Meldung `unavailable` unterliegt weiterhin der gesonderten
+  Zwei-Sekunden-Regel mit sofortigem Widerruf.
+- Während der Überbrückung beendet eine Entladung über 4 W die
+  Anrechnung sofort. Erreicht eine Entladung über 4 W bereits die
+  gesamte bestätigte Stützleistung, wird auch außerhalb einer Lücke
+  der angezeigte Verlauf sofort widerrufen. Kürzere Impulse bleiben
+  in der zeitgewichteten Energiebilanz enthalten. Standby bis
+  einschließlich 5 W, eine ungültige
+  Messung, ein Quellenwechsel oder ein Spannungsveto sperren die
+  Fortführung ebenfalls. Zeitgeber überwachen die Fristen. Die
+  Überbrückung ändert weder eine Relaisanforderung noch die
+  Spannungsgrenzen. Die vorhandene Wh-Bilanz einer PV-Übernahme und
+  ihre getrennten Wiederanlaufbedingungen gelten unverändert.
+- Nach bestätigter Netzbeobachtung dürfen Ladeimpulse über 15 W
+  zusammen höchstens 30 s und 0,25 Wh tatsächliche Ladeenergie je
+  1800 s erreichen. Bis zur Rückkehr auf höchstens 15 W bleibt die
+  Schätzung widerrufen. Spannung, SOC und AC-Aufnahme müssen die
+  gleichen Toleranzen wie bei der AC-Wiederkehr einhalten. Solche
+  Fenster liefern keine neue Vergleichsmessung.
+- `soc_outlook` meldet die Unsicherheit über `uncertain` und
+  `uncertainty_reason` (`grid_dip`, `ac_gap` oder `charge_pulse`), auch solange die
+  Unterbrechung noch im Fenster liegt. `grid_dip_seconds`,
+  `grid_deficit_wh`, `ac_age_seconds` und `excluded_seconds` machen
+  die Grenzen prüfbar. Die ununterbrochene Zeit `grid_seconds` bleibt
+  unabhängig davon nachvollziehbar.
+
 ## Spezifikation
 
 Die automatische AC-Freigabe verlangt vor und nach dem Schalten bestätigte Quellen und aktuellen SOC oberhalb der Wechselrichtergrenze. Widersprüche zwischen physischer Rückmeldung und Schalter entwerten eine Beobachtung. Die vorsichtige Speicherplanung bleibt unabhängig von der angezeigten Prognose. Die Anzeige soll die Restentladung bei aktiver Netzversorgung mit vorhandenen Messungen nachvollziehbar darstellen und die Qualität offenlegen. Ein Ausfall, unerwarteter Wechsel oder nicht plausibler Energiefluss beendet die Anrechnung.

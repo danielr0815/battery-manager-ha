@@ -110,6 +110,65 @@ _GAP_TOLERANCE = {
     _PV_POWER: 0.0,
 }
 _STANDBY_W = 5
+# Only an already qualified display observation may cross these boundaries.
+# Two nominal publication intervals plus delivery jitter, at most 10% missing.
+_AC_GRACE = 65
+_AC_MISSING_SECONDS = 180
+_GRID_DIP_W = 10
+_GRID_DEFICIT_WH = 0.05
+
+
+class _Excursions:
+    """Rolling duration and Wh of positive excursions with no cancellation."""
+
+    def __init__(self, budget_wh: float) -> None:
+        self.budget_wh = budget_wh
+        self.closed: deque[tuple[float, float, float]] = deque()
+        self.active: _Reading | None = None
+        self.last_end: float | None = None
+
+    def affects(self, end: float) -> bool:
+        # A time budget may already be clear while a slower channel still
+        # closes a window containing the disturbance. Never train on it.
+        return self.active is not None or (
+            self.last_end is not None and self.last_end > end - _WINDOW
+        )
+
+    def totals(self, at: float) -> tuple[float, float]:
+        cutoff = at - _WINDOW
+        while self.closed and self.closed[0][1] <= cutoff:
+            self.closed.popleft()
+        seconds = energy = 0.0
+        for start, end, watts in self.closed:
+            duration = end - max(start, cutoff)
+            seconds += duration
+            energy += duration * watts
+        if self.active:
+            duration = at - self.active.at
+            seconds += duration
+            energy += duration * self.active.value
+        return seconds, energy / 3600
+
+    def update(self, at: float, watts: float | None) -> None:
+        if self.active and self.active.value == watts:
+            return
+        if self.active and at > self.active.at:
+            self.closed.append((self.active.at, at, self.active.value))
+            self.last_end = at
+        self.active = _Reading(at, watts) if watts is not None else None
+
+    def deadline(self, at: float) -> float:
+        seconds, wh = self.totals(at)
+        if len(self.closed) >= _MAX_SAMPLES:
+            return at - 1
+        if self.active is None:
+            return float("inf")
+        # A previous interval may age out before the timer fires. Recompute
+        # on expiry, rather than extending a budget on every new sample.
+        left = _MAX_PULSE_SECONDS - seconds
+        if self.active.value > 0:
+            left = min(left, (self.budget_wh - wh) * 3600 / self.active.value)
+        return at + left
 
 
 def _age_limit(key: str) -> int:
@@ -320,6 +379,16 @@ class SocOutlook:
         self.paused: float | None = None
         self.before_gap: dict[str, _Reading] = {}
         self.gaps: deque[tuple[float, float, float]] = deque()
+        self.grid_dips = _Excursions(_GRID_DEFICIT_WH)
+        self.charge_pulses = _Excursions(_MAX_EXCESS_WH)
+        self.confirmed_w: float | None = None
+        self._grid_continuation: SupplyEstimate | None = None
+        self.confirmed_min_ac_w = 0.0
+        self.ac_frame: dict[str, _Reading] = {}
+        self.draw_since_ac = False
+        self.late_ac = False
+        self.charge_frame: dict[str, _Reading] = {}
+        self.pending_frame: dict[str, _Reading] = {}
         self.last_channel: str | None = None
         self.last_issue: str | None = None
         self.age_seconds: float | None = None
@@ -516,8 +585,70 @@ class SocOutlook:
             grid_setpoint_w=readings[_GRID_SETPOINT].value,
         )
 
+    def _age(self, key: str) -> float:
+        if key == AC and self.late_ac:
+            missing = sum(b - a for a, b, _ in self.gaps)
+            return min(_AC_GRACE, _AC_MISSING_SECONDS - missing)
+        return _age_limit(key)
+
     def _oldest(self) -> str:
-        return min(self.readings, key=lambda k: self.readings[k].at + _age_limit(k))
+        return min(self.readings, key=lambda k: self.readings[k].at + self._age(k))
+
+    def _uncertainty(self, at: float, end: float | None = None) -> dict[str, Any]:
+        if end is None:
+            end = min(r.at for r in self.readings.values())
+        seconds, wh = self.grid_dips.totals(at)
+        pulses, charge = self.charge_pulses.totals(at)
+        reason = None
+        if self.late_ac or any(duration == 0 for _, _, duration in self.gaps):
+            reason = "ac_gap"
+        elif self.charge_pulses.affects(end):
+            reason = "charge_pulse"
+        elif self.grid_dips.affects(end):
+            reason = "grid_dip"
+        return dict(
+            uncertain=reason is not None,
+            uncertainty_reason=reason,
+            grid_dip_seconds=round(seconds, 3),
+            grid_deficit_wh=round(wh, 6),
+            charge_pulse_seconds=round(pulses, 3),
+            charge_pulse_wh=round(charge, 6),
+            ac_age_seconds=round(at - self.readings[AC].at, 3),
+        )
+
+    def _mark_uncertain(self, at: float) -> None:
+        published = (getattr(self.owner, "data", None) or {}).get("soc_outlook")
+        if published and published.get("status") == "estimated":
+            if self.readings[AC].value < published.get(
+                "reference_min_ac_w", self.confirmed_min_ac_w
+            ):
+                self._withdraw("ac_change", at)
+                return
+            detail = self._uncertainty(at)
+            if published.get("uncertainty_reason") != detail["uncertainty_reason"]:
+                published.update(detail)
+                self.owner.async_update_listeners()
+
+    def _lose_margin(self, at: float) -> None:
+        if self.late_ac or self.charge_frame:
+            self.reset("grid_margin", at)
+            return
+        published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
+        if published.get("status") == "estimated" and (
+            published.get("basis", "grid_import") == "grid_import"
+            or published.get("provisional")
+        ):
+            self._withdraw("grid_margin", at)
+        self.confirmed_w = None
+        self._grid_continuation = None
+        self.grid_dips = _Excursions(_GRID_DEFICIT_WH)
+
+    def _comparable(self, frame: dict[str, _Reading]) -> bool:
+        return all(
+            abs(self.readings[k].value - frame[k].value) <= tolerance + 1e-9
+            for k, tolerance in ((VOLTAGE, 0.04), (CONF_SOC_ENTITY, 0), (AC, 5))
+            if k in frame
+        )
 
     def _track_drain(self, transfer: _Transfer, topology: _Topology) -> bool:
         """Allow one bounded discharge after the 24 V rail has returned."""
@@ -534,9 +665,13 @@ class SocOutlook:
             transfer.energy = replace(energy, drain_started_at=transfer.drain_start)
         return True
 
-    def _deadline(self) -> float:
+    def _deadline(self, at: float) -> float:
         key = self._oldest()
-        deadline = self.readings[key].at + _age_limit(key)
+        deadline = min(
+            self.readings[key].at + self._age(key),
+            self.grid_dips.deadline(at),
+            self.charge_pulses.deadline(at),
+        )
         if self.pv is not None:
             deadline = min(deadline, self.pv.at + _MAX_AGE)
         if self.paused is not None:
@@ -544,12 +679,38 @@ class SocOutlook:
         return deadline
 
     def _expired(self, at: float) -> bool:
-        if not self.readings or at <= self._deadline():
+        if not self.readings or at <= self._deadline(at):
             return False
+        if at > self.charge_pulses.deadline(at):
+            self.reset("charging", at)
+            return True
+        if at > self.grid_dips.deadline(at):
+            self._lose_margin(at)
+            if not self.readings:
+                return True
+            if at <= self._deadline(at):
+                return False
         key = self._oldest()
         if BATTERY in self.readings and at - self.readings[BATTERY].at > _MAX_AGE:
             self.scores.gap()
-        if at - self.readings[key].at > _age_limit(key):
+        if (
+            key == AC
+            and not self.late_ac
+            and at - self.readings[key].at > _MAX_AGE
+            and self.confirmed_w is not None
+            and self.ac_frame
+            and self.paused is None
+            and self.window.pulse is None
+            and not self.draw_since_ac
+            and not self.charge_frame
+            and self._comparable(self.ac_frame)
+        ):
+            self.late_ac = True
+            if at <= self._deadline(at):
+                self._mark_uncertain(at)
+                return False
+            key = self._oldest()
+        if at - self.readings[key].at > self._age(key):
             self.reset("telemetry", at, key, "timeout")
         elif self.paused is not None and at - self.paused > _GAP_LIMIT:
             self.reset("telemetry", at, AC, "gap_limit")
@@ -564,8 +725,13 @@ class SocOutlook:
         at = now.timestamp()
         if self.start_at is not None and not self._expired(at):
             self._cancel_expiry = async_call_later(
-                self.owner.hass, self._deadline() - at + 0.001, self._expire
+                self.owner.hass, self._deadline(at) - at + 0.001, self._expire
             )
+
+    def _reschedule(self) -> None:
+        if self._cancel_expiry:
+            self._cancel_expiry()
+        self._expire(dt_util.utcnow())
 
     def reset(
         self, reason: str, at: float, key: str | None = None, issue: str | None = None
@@ -582,6 +748,15 @@ class SocOutlook:
         self.pv = None
         self.before_gap.clear()
         self.gaps.clear()
+        self.grid_dips = _Excursions(_GRID_DEFICIT_WH)
+        self.charge_pulses = _Excursions(_MAX_EXCESS_WH)
+        self.confirmed_w = None
+        self._grid_continuation = None
+        self.ac_frame.clear()
+        self.draw_since_ac = False
+        self.late_ac = False
+        self.charge_frame.clear()
+        self.pending_frame.clear()
         self.start_at = None
         self.generation = None
         self.readings.clear()
@@ -780,12 +955,18 @@ class SocOutlook:
                 and state.state == "unavailable"
                 and state.last_updated == event.time_fired
                 and self.paused is None
+                and not self.late_ac
+                and not self.charge_frame
                 and not self.before_gap
                 and (self.pv_entity is None or self.pv is not None)
                 and self.readings[AC].value > _STANDBY_W
                 and self.window.pulse is None
+                and not self.draw_since_ac
             ):
                 self._withdraw("telemetry", at, AC, "unavailable")
+                self.confirmed_w = None
+                self._grid_continuation = None
+                self.grid_dips = _Excursions(_GRID_DEFICIT_WH)
                 self.reason = "telemetry"
                 self.paused = at
                 self.before_gap = self.readings.copy()
@@ -842,6 +1023,102 @@ class SocOutlook:
                 and current[role].at < reading.at
             }
         return True
+
+    def _continuation(self, key: str, reading: _Reading) -> bool:
+        """Check the live reports before reusing a qualified interval."""
+        at = reading.at
+        published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
+        # HA callbacks for the same reporting round may arrive in any
+        # order. Check the first post-recovery values even if the ending
+        # battery/AC reading arrived before the other channels.
+        if self.pending_frame:
+            if not self._comparable(self.pending_frame):
+                self.reset("telemetry", at, key, "gap_change")
+                return False
+            self.pending_frame.pop(key, None)
+        if self.late_ac:
+            if not self._comparable(self.ac_frame):
+                self.reset("telemetry", at, key, "gap_change")
+                return False
+            if key == AC:
+                # Zero explicit downtime distinguishes a late publication
+                # from an unavailable state. Exclude the entire interval.
+                self.gaps.append((self.ac_frame[AC].at, at, 0.0))
+                self.late_ac = False
+                self._await_frame(self.ac_frame, at)
+        if self.charge_frame and not self._comparable(self.charge_frame):
+            self.reset("charging", at)
+            return False
+        if key == AC and reading.value <= _STANDBY_W:
+            self._contradiction(at)
+            self.reset("ac_change", at)
+            return False
+        if (
+            key == AC
+            and reading.value
+            < published.get("reference_min_ac_w", self.confirmed_min_ac_w)
+            and self._uncertainty(at)["uncertain"]
+            and published.get("status") == "estimated"
+        ):
+            self._withdraw("ac_change", at)
+        if key == BATTERY:
+            if reading.value < -4 and self._uncertainty(at)["uncertain"]:
+                self.reset("sustained_draw", at)
+                return False
+            if (
+                reading.value < -4
+                and self.confirmed_w is not None
+                and -reading.value >= self.confirmed_w
+                and published.get("status") == "estimated"
+            ):
+                # Full loss of the credited contribution is already visible
+                # at the battery, even before the next AC meter report.
+                self._withdraw("pulse", at)
+            if reading.value > _MAX_CHARGE_W:
+                if self.late_ac or self.window.pulse is not None:
+                    self.reset("charging", at)
+                    return False
+                if not self.charge_frame:
+                    self.charge_frame = self.readings.copy()
+                    self._withdraw("charging", at)
+                    self.reason = "charging"
+                self.charge_pulses.update(at, reading.value)
+                self._reschedule()
+            elif self.charge_frame:
+                self.charge_pulses.update(at, None)
+                self._await_frame(self.charge_frame, at)
+                self.charge_frame.clear()
+        return bool(self.readings)
+
+    def _await_frame(self, frame: dict[str, _Reading], at: float) -> None:
+        self.pending_frame = {
+            key: frame[key]
+            for key in (VOLTAGE, CONF_SOC_ENTITY, AC)
+            if self.readings[key].at < at
+        }
+
+    def _grid(self, at: float) -> None:
+        margin = self.readings[_GRID_POWER].value - max(
+            0, self.readings[_GRID_SETPOINT].value
+        )
+        if self.paused is not None or margin <= GRID_IMPORT_MARGIN_W:
+            self.grid_since = None
+            if (
+                self.confirmed_w is not None
+                and self.paused is None
+                and self.window.pulse is None
+                and margin >= GRID_IMPORT_MARGIN_W - _GRID_DIP_W
+            ):
+                deficit = GRID_IMPORT_MARGIN_W - margin
+                if not self.grid_dips.active or self.grid_dips.active.value != deficit:
+                    self.grid_dips.update(at, deficit)
+                    self._mark_uncertain(at)
+                    self._reschedule()
+            else:
+                self._lose_margin(at)
+        elif self.grid_since is None:
+            self.grid_dips.update(at, None)
+            self.grid_since = at
 
     @callback
     def observe(self, event: Event[Any]) -> None:
@@ -1024,9 +1301,14 @@ class SocOutlook:
         if key == VOLTAGE and reading.value > topology.threshold_v:
             self.reset("voltage", at)
             return
+        if self.confirmed_w is not None and not self._continuation(key, reading):
+            return
         if key in self.window.probes:
             self.window.probes[key].append(reading)
-        if key in (AC, BATTERY) and (reason := self.window.add(key, reading)):
+        # A charging impulse is accounted for separately, never subtracted
+        # from discharge. The signed battery score above still sees it.
+        sample = _Reading(at, 0) if key == BATTERY and self.charge_frame else reading
+        if key in (AC, BATTERY) and (reason := self.window.add(key, sample)):
             if reason == "sustained_draw":
                 self._contradiction(at)
             self.reset(reason, at)
@@ -1038,32 +1320,28 @@ class SocOutlook:
             self._expire(dt_util.utcnow())
             if not self.readings:
                 return
-        if (
-            self.paused is not None
-            or self.readings[_GRID_POWER].value
-            <= max(0, self.readings[_GRID_SETPOINT].value) + GRID_IMPORT_MARGIN_W
-        ):
-            # Remove only a forecast depending on the grid margin. The
-            # original measurements remain useful for independent evidence.
-            if (
-                self.grid_since is not None
-                and (
-                    published.get("basis", "grid_import") == "grid_import"
-                    or published.get("provisional")
-                )
-                and published.get("status") == "estimated"
-            ):
-                self._withdraw("grid_margin", at)
-            self.grid_since = None
-        elif self.grid_since is None:
-            self.grid_since = at
+        if key == AC or not self.ac_frame:
+            self.ac_frame = self.readings.copy()
+            self.draw_since_ac = self.readings[BATTERY].value < -4
+        elif key == BATTERY and reading.value < -4:
+            # A pulse entirely inside an unclosed AC interval would otherwise
+            # disappear from the integration when that gap is excluded.
+            self.draw_since_ac = True
+        self._grid(at)
+        if not self.readings:
+            return
         end = min(v.at for v in self.readings.values())
-        while self.gaps and self.gaps[0][1] <= end - _WINDOW:
+        # A newer gap pushes the left edge back too. Expiring the first
+        # gap after 1800 wall-clock seconds alone would lose valid history
+        # and re-enter warm-up exactly half an hour after every outage.
+        skipped = sum(b - a for a, b, _ in self.gaps)
+        while self.gaps and self.gaps[0][0] <= end - _WINDOW - skipped:
+            skipped -= self.gaps[0][1] - self.gaps[0][0]
             _, self.start_at, _ = self.gaps.popleft()
         if key in (AC, BATTERY):
             # A zero-PV proof may close up to one report later than the
             # other channels. Keep its left endpoint until capture.
-            cutoff = end - _WINDOW - _MAX_AGE - sum(b - a for a, b, _ in self.gaps)
+            cutoff = end - _WINDOW - _MAX_AGE - skipped
             values = self.window.samples[key]
             while len(values) > 1 and values[1].at <= cutoff:
                 values.popleft()
@@ -1071,6 +1349,7 @@ class SocOutlook:
     def capture(
         self, inputs: PlanInputs, support: SupportParams, now: datetime
     ) -> SupplyEstimate | None:
+        self._grid_continuation = None
         transfer = self.transfer
         if transfer is not None and now.timestamp() >= transfer.energy.began_at:
             # Once there is a new complete window, prefer it to the old
@@ -1103,6 +1382,7 @@ class SocOutlook:
             or self.start_at is None
             or self._expired(at)
             or self.paused is not None
+            or self.charge_frame
         ):
             return None
         for entity, key in self.channels.items():
@@ -1118,7 +1398,7 @@ class SocOutlook:
                         return None
                 continue
             current = self.readings[key]
-            limit = _GRID_SETPOINT_MAX_AGE if key == _GRID_SETPOINT else _MAX_AGE
+            limit = self._age(key)
             if (
                 state is None
                 or not 0 <= at - current.at <= limit
@@ -1142,6 +1422,10 @@ class SocOutlook:
             self.reset("coordinate_changed", at)
             return None
         end = min(r.at for r in self.readings.values())
+        if self.gaps and self.gaps[-1][2] == 0 and end < self.gaps[-1][1]:
+            # The AC meter can recover before the next other report.
+            # The last common endpoint is still the start of the gap.
+            end = min(end, self.gaps[-1][0])
         if (
             self.pv is not None
             and self.pv_free_since is not None
@@ -1160,8 +1444,11 @@ class SocOutlook:
             "grid_import_w": self.readings[_GRID_POWER].value,
             "grid_setpoint_w": self.readings[_GRID_SETPOINT].value,
             "gap_seconds": round(sum(g[2] for g in self.gaps), 3),
-            "excluded_seconds": round(skipped, 3),
+            "excluded_seconds": round(
+                skipped + (at - self.readings[AC].at if self.late_ac else 0), 3
+            ),
             "basis": "unconfirmed",
+            **self._uncertainty(at, end),
         }
         self.reason = "warming"
         # Until the regular half hour closes, use the whole episode. A
@@ -1173,6 +1460,7 @@ class SocOutlook:
             or provisional
             and (self.gaps or grid_seconds < span)
             or self.gaps
+            and self.gaps[-1][2] > 0
             and self.gaps[-1][1] > end
             or self.before_gap
             or any(
@@ -1185,7 +1473,7 @@ class SocOutlook:
             self.reason = "pulse"
             return None
         draw, intake, excess = self.window.average(
-            end, tuple((a, b) for a, b, _ in self.gaps), duration
+            end, tuple((a, b) for a, b, _ in self.gaps if b <= end), duration
         )
         native = support.native48_base_w
         cap = support.psu48_max_power_w
@@ -1233,7 +1521,7 @@ class SocOutlook:
             basis = "darkness"
         sample = (
             self.window.learned_window(end, draw, intake, duration)
-            if not self.gaps
+            if not self.gaps and not self.detail["uncertain"]
             else None
         )
         stable = (
@@ -1263,8 +1551,27 @@ class SocOutlook:
             self.owner._save_persistent_state()
         return_basis = basis
         reference = None
-        if grid_seconds >= _WINDOW:
+        if self.confirmed_w is not None and self.detail["uncertain"]:
+            # The core distinguishes current grid proof from a bounded
+            # reference. Preserve the actual grid reading even during a dip.
             basis = "grid_import"
+            reference = min(
+                self.confirmed_w,
+                native - residual,
+                self.readings[AC].value * support.psu48_eta,
+            )
+            residual = native - reference
+            self.detail.update(
+                reference_w=round(reference, 2),
+                missing_w=round(residual - draw, 2),
+            )
+        elif grid_seconds >= _WINDOW:
+            basis = "grid_import"
+            if not self.gaps and min(intake, self.readings[AC].value) > _STANDBY_W:
+                self.confirmed_w = min(
+                    native - residual, self.readings[AC].value * support.psu48_eta
+                )
+                self.confirmed_min_ac_w = (native - residual - 0.25) / support.psu48_eta
         else:
             ac_w = self.readings[AC].value
             reference = min(native - residual, ac_w * support.psu48_eta)
@@ -1326,7 +1633,7 @@ class SocOutlook:
             valid_until=horizon,
             provisional=provisional,
         )
-        return SupplyEstimate(
+        estimate = SupplyEstimate(
             at,
             span,
             horizon,
@@ -1342,6 +1649,9 @@ class SocOutlook:
                 at, gate.learner, gate.monitor, support, topology.threshold_v
             ),
         )
+        if basis == "grid_import" and reference is not None:
+            self._grid_continuation = estimate
+        return estimate
 
     def _return_sample(
         self,
@@ -1395,6 +1705,7 @@ class SocOutlook:
     ) -> dict[str, Any] | None:
         if self.topology is None:
             return None
+        previous_continuation = self._grid_continuation
         current = self.capture(inputs, support, now)
         captured = inputs.supply_estimate
         trajectory = result.estimated_trajectory
@@ -1413,6 +1724,15 @@ class SocOutlook:
             captured is None
             or current.episode_start != captured.episode_start
             or current.kind != captured.kind
+            # Only our own bounded grid continuation can replace or be
+            # replaced by the continuous proof while planning. Other
+            # references use the same kind but have different provenance.
+            and not (
+                captured.kind == "estimate"
+                and current is self._grid_continuation
+                or current.kind == "estimate"
+                and captured is previous_continuation
+            )
             or current.provisional != captured.provisional
             or (current.bridge is None) != (captured.bridge is None)
             or current.bridge is not None
@@ -1433,6 +1753,13 @@ class SocOutlook:
         if trajectory is None:
             self._forget()
             return {**data, "reason": result.estimate_stop}
+        if data.get("basis") == "grid_import":
+            # A new plan may already have reduced its credit after an AC
+            # drop. Validate that plan, not the original higher delivery.
+            data["reference_min_ac_w"] = max(
+                data.get("reference_min_ac_w", 0),
+                (support.native48_base_w - captured.power_w - 0.25) / support.psu48_eta,
+            )
         if getattr(trajectory, "return_support_used", False):
             observed = captured.return_evidence
             live = current.return_evidence

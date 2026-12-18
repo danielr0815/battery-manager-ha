@@ -889,8 +889,22 @@ export function outlookExplanation(hass, outlook) {
       darkness: "outlook_basis_dark",
       reference: "outlook_basis_reference",
     };
-    if (Object.hasOwn(basis, outlook.basis))
+    if (outlook.uncertain === true) {
+      const interruption = {
+        grid_dip: "outlook_grid_dip",
+        ac_gap: "outlook_ac_gap",
+        charge_pulse: "outlook_charge_pulse",
+      };
+      parts.push(
+        t(
+          Object.hasOwn(interruption, outlook.uncertainty_reason)
+            ? interruption[outlook.uncertainty_reason]
+            : "outlook_interrupted",
+        ),
+      );
+    } else if (Object.hasOwn(basis, outlook.basis)) {
       parts.push(t(basis[outlook.basis]));
+    }
     const end = time(outlook.end_at);
     if (end !== "—") parts.push(`${t("outlook_until")} ${end}`);
     const residual = reportNumber(hass, outlook.residual_w);

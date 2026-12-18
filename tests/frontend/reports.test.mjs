@@ -861,3 +861,30 @@ test("only an active preliminary SOC estimate carries the warm-up label", () => 
     /Vorläufige/,
   );
 });
+
+test("the SOC note distinguishes carried support from fresh grid evidence", () => {
+  const de = { ...hass, language: "de" };
+  for (const [uncertainty_reason, expected] of Object.entries({
+    grid_dip: /niedrigen Netzbezug/,
+    ac_gap: /verspäteten 48-V-Leistungswert/,
+    charge_pulse: /kurzer Batterieladung/,
+    unknown: /unterbrochene Messungen/,
+  })) {
+    const estimate = {
+      status: "estimated",
+      basis: "grid_import",
+      uncertain: true,
+      uncertainty_reason,
+      residual_w: 0,
+    };
+    const note = outlookExplanation(de, estimate);
+    assert.match(note, expected);
+    assert.match(note, /Restlast am Akku 0 W/);
+    assert.doesNotMatch(note, /Batteriemessung bei Netzbezug/);
+    assert.match(outlookExplanation(hass, estimate), /^Less certain forecast/);
+    assert.doesNotMatch(
+      outlookExplanation(de, { ...estimate, status: "unavailable" }),
+      /Prognose unsicherer/,
+    );
+  }
+});
