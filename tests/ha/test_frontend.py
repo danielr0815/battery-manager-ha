@@ -72,13 +72,13 @@ async def test_global_setup_isolates_optional_card_and_sweep_failures(
     )
     monkeypatch.setattr(
         battery_manager,
-        "_async_sweep_download_dir",
+        "setup_downloads",
         AsyncMock(side_effect=OSError("downloads")),
     )
 
     assert await battery_manager.async_setup(hass, {})
     assert "Could not register the bundled dashboard card" in caplog.text
-    assert "Could not sweep stale download exports" in caplog.text
+    assert "Could not register private downloads" in caplog.text
 
 
 async def test_card_resource_registration_waits_for_ha_started(hass, monkeypatch):

@@ -3,7 +3,7 @@
 > Start here if you want to work on the code. This is the map; the other docs in
 > `docs/` are the detailed design records for individual subsystems.
 >
-> Status: **0.47.1, 2026-09-28**. Current behavior and migration contracts:
+> **0.79.0, 2026-12-26** · [Design and acceptance criteria](F-079.md) ·
 > [CURRENT_CONTRACTS.md](CURRENT_CONTRACTS.md). Historical design records explain
 > why rules exist; they do not override the current contracts.
 
@@ -17,7 +17,7 @@ Aktuelle Erweiterung: [Hausversorgung, Rückladepflichten und Speicherziele](F-H
 (0.63.0). Sie beschreibt die zusätzliche Budgetzertifizierung, allgemeine
 Speicher-Recovery und die getrennte Eingangs-Schalthoheit.
 
-[Deutscher Architektur- und Betriebsleitfaden (v0.57.1)](BATTERY_MANAGER_GUIDE.md)
+[Deutscher Architektur- und Betriebsleitfaden (v0.79.0)](BATTERY_MANAGER_GUIDE.md)
 mit Reservepolitik, Quellensteuerung, Messanforderungen und Diagnosewegen.
 Historische Befunde und lokale Aufbewahrung: [Untersuchungsindex](investigations/README.md).
 
@@ -87,7 +87,18 @@ bundles them into the existing integration resource; CI rejects source/bundle dr
 | File | Role |
 |---|---|
 | `__init__.py` | Setup/unload/reload, the export services, and serving + registering the dashboard card. |
-| `coordinator.py` | The heart. A `DataUpdateCoordinator` that runs the update cycle (below), reads inputs, calls `plan`, actuates the support PSUs and load switches, writes the F-FEEDIN feed-in setpoint, keeps the F-REALIZED-SURPLUS measured day counters, and holds the F-N2 manual-override, R2 controller and feed-in manual-mode state machines + persistence. |
+| `coordinator.py` | Entry lifecycle, input capture, plan and actor authority, timers and dispatch to the modules below. |
+| `planning_cycle.py`, `planning.py`, `system_config.py` | Build the immutable configuration, turn a Snapshot into a CyclePlan, supervise executor cancellation and determine the earliest hard boundary. |
+| `plan_publication.py`, `load_decision.py` | Prepare the entity payload and resolve candidate loads, active windows and dwell constraints. |
+| `actor_dispatch.py`, `load_actuation.py` | Check ownership before dispatch, journal supply changes and reconcile actual feedback. |
+| `coordinated_supply.py`, `rail_transfer.py` | Coordinate inverter limits and rail transfer. RailOverlap tracks uninterrupted source permission through the final OFF request. |
+| `feedin_control.py`, `feedin_actuation.py` | Calculate and authorize a setpoint, journal it and attribute reports. An outstanding zero remains attached to its original helper. |
+| `power_calibration.py` | Reserve a run against its original binding, sample the power, then release or recover the correct actuators. |
+| `realized_surplus.py` | Integrate delivered export separately from meter readings. Use UTC for elapsed time and local dates for daily accounts. |
+| `runtime_store.py`, `runtime_persistence.py`, `runtime_restore.py` | Verify critical writes, serialize durable state and recover ownership and pending work. |
+| `presence_model.py`, `presence.py`, `presence_history.py` | Decide from time and evidence, subscribe to HA, and partition historical intervals. The profile learner owns manual preferences and correction history. |
+| `operation_recorder.py`, `operation_archive.py`, `archive_storage.py` | Collect evidence from configured sources, segment and store it separately from fast runtime checkpoints. |
+| `downloads.py` | Verify the requesting account and expiry before returning an export through authenticated HA WebSocket. |
 | `gate_learning.py`, `voltage_gate.py` | Recent SOC/voltage learning and fresh telemetry adapter. The coordinated supply owner remains the only PSU actor. |
 | `soc_consistency.py`, `psu_observation.py` | Bounded publication-level energy/SOC reconciliation and source-generation-bound electrical observations; neither module sends commands or guarantees future PSU delivery. |
 | `reserve_runtime.py` | Historical observation reference and reserve-policy migration marker; publishes the core decision without deriving a separate control target. |
@@ -96,7 +107,36 @@ bundles them into the existing integration resource; CI rejects source/bundle dr
 | `history_profile.py` | The consumption learner: fetches recorder LTS, cleans out self-controlled loads, and builds the AC/DC profile + uncertainty bands. |
 | `sensor.py`, `binary_sensor.py`, `switch.py`, `entity.py` | The entity platforms + the shared base entity. Device model (HA 2026.8, core PR #175785): one main device per config entry plus one device per subentry (`ensure_devices`, linked `via_device_id`); pre-2026.8 all entities shared the single entry device, which 2026.8.0 broke (registry migration: entry version 2.4 in `__init__.py`). |
 | `const.py` | Config keys, defaults (`DEFAULT_CONFIG`), and tuning constants. Effectively the settings reference. |
-| `frontend/battery-manager-forecast-card.js` | The bundled Lovelace cards (SOC forecast + consumption forecast) rendered from the `soc_forecast` sensor — one module, two registered card types. |
+| `frontend/battery-manager-forecast-card.js` | Checked-in build of the five cards and private download panel. Edit the repository-level `frontend/` sources. |
+
+### Boundaries introduced in 0.79.0
+
+Previously one coordinator update assembled measurements, ran the planner,
+selected commands and generated the dashboard payload in one method. The
+current cycle captures inputs once and publishes actor authority before
+yielding to dispatch. A publication alone cannot authorize an arbitrary
+queued command. Shutdown, manual takeover, stale evidence, a changed binding
+or an elapsed deadline can still revoke it. An expired permission can stop
+an export even when a refresh is waiting for the planning lock.
+
+| Refactoring comparison | Before the extraction | After the extraction |
+|---|---:|---:|
+| Coordinator lines | 11,732 | 7,929 |
+| Serialized refresh | 1,000 | 84 |
+| Coordinated supply entry point | 1,420 | 63 |
+| 24 V sequence entry point | 323 | 61 |
+| Load switching entry point | 383 | 42 |
+
+These counts compare the isolated pre- and post-extraction versions. The
+later timer fixes are separate. A 36-scenario comparison reproduced the
+same ordered HA calls and simulated device commands. The two traces can
+describe the same command and must be compared separately.
+
+The frontend uses `collection.js` to select relevant entities, including
+the compatibility path when HA does not supply a registry. Shared number,
+time and unit formatting lives in `presentation.js` and `time.js`. CSS
+sources are under `frontend/styles/`. A report-only update keeps the
+current chart, keyboard focus and the selected period where available.
 
 ## A planning run (the core, at a glance)
 
@@ -122,12 +162,13 @@ bundles them into the existing integration resource; CI rejects source/bundle dr
 5. **Support escalation** — if the battery would still fall through its floor,
    schedule the 24 V / 48 V grid PSUs as last-resort protection.
 
-The allocation gates of both passes share **one** implementation in
-`core/optimize.py` (consolidated 2026-07 from the former pass-1/pass-2
-duplicate copies — no behaviour delta): `_spread_candidate` (energy spread +
-seamless-spill trim), `_gate_trial` (re-simulation + the floor-guard-parity
-check), `_accept_candidate` (book-keeping) and `_final_note` (the `why`
-string). The `slots_serviceable` floor-guard-parity gate uses
+The allocation passes in `core/allocation.py` share candidate construction,
+physical simulation, feasibility checks and acceptance. A forecast hour
+may contain more than one physical interval. `core/simulation_steps.py`
+splits at actual run ends and PV boundaries, then preserves within-slot
+extrema and the delivered export profile. `core/reserve_energy.py` contains
+the battery step and rail terms shared with the reserve calculation.
+The `slots_serviceable` floor-guard-parity gate uses
 `max(soc_min_percent, inverter_min_soc_percent)` as its cutoff — the same
 floor the simulator itself applies to the inverter, so the planner vetoes
 exactly the slots the simulation would ride at its own floor.
@@ -138,31 +179,21 @@ The output is a single consistent `PlanResult` (one trajectory). Details:
 
 ## The coordinator update cycle
 
-`BatteryManagerCoordinator._async_update_data` is the most important HA-layer
-flow to understand. It runs every ~5 minutes (30 s during startup) and on
-debounced input changes, in this order:
+`_async_update_data` serializes planning. Startup, periodic refreshes,
+debounced changes and exact plan deadlines share the following sequence.
 
-1. `_update_support_modes()` — reconcile the F-N2 manual-override state **first**
-   (its result feeds the simulation's forced-on flags).
-2. Read inputs: `_get_soc`, `_get_forecasts` (bail with `UpdateFailed` if
-   missing), `build_system_config`, `_get_load_states`, `_get_appliance_runs`,
-   `_learned_series` (the learned profile + uncertainty bands).
-3. `build_slots(...)` → the per-hour inputs; compute the dynamic buffer.
-4. `plan(config, inputs)` in an executor (the core is sync/CPU-bound).
-5. Post-process: `_apply_threshold_inertia`, `_apply_hysteresis` (the inverter
-   recommendation).
-6. Actuate: `_apply_support_switching` → `_run_dc48_controller` (R2) →
-   `_apply_load_switching` → `_update_feedin_mode` + `_apply_feedin` (the
-   F-FEEDIN setpoint executor, incl. the event-driven battery-power trim that
-   also fires on tracked battery-power updates between planning cycles).
-7. Diagnostics: `_update_power_warnings`, `_update_gate_calibration`.
-8. Assemble the `data` dict the entities read (`soc_forecast`, `hourly_details`,
-   plan params, support modes, …) — and, once the per-day breakdown stands,
-   `_update_realized_surplus(now, daily_surplus)`: the F-REALIZED-SURPLUS
-   measured day counters (export meter + per-load energy counters). Booked last
-   so the runtime counters and the feed-in integral are current and the fresh
-   forecast is in scope for the Ist+forecast mix; the `realized` key is omitted
-   entirely when no export meter is configured.
+1. Reconcile manual supply modes, outstanding commands and restart evidence.
+2. `_capture_plan_inputs` reads SOC, PV and prices, actual appliance and
+   load state, history, reserve and availability. Missing required inputs
+   stop planning while protective actions retain their own paths.
+3. `planning_cycle.calculate` builds the physical horizon and runs the
+   planner through the cancellable executor.
+4. `_publish_actor_authority` publishes the effective plan to the actors.
+   `_arm_plan_boundary` keeps the earliest applicable hard expiry.
+5. `_actuate_plan` applies the control decision through the source, load
+   and feed-in owners. Each owner rechecks its evidence at dispatch.
+6. Assemble diagnostics and the measured day balance in the HA payload.
+   An absent export meter leaves the optional measured summary absent.
 
 Actuation runs in **entry-scoped background tasks**, detached from refresh
 cancellation. Supply transitions preserve their ordered lock. Ordinary loads
@@ -174,8 +205,7 @@ flushed on unload.
 
 ## Key state machines (read the code comments)
 
-Two parts of `coordinator.py` are subtle and heavily commented with the *why*
-(often the incident or review round that motivated them):
+Start with the following ownership transitions when debugging an actuator.
 
 - **F-N2 manual override** (`_update_support_modes`, `async_set_support_manual`,
   the make-before-break `_sequence_dc24`): a support PSU switched on externally

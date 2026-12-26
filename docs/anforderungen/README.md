@@ -1,6 +1,8 @@
 # Battery Manager · Anforderungsspezifikation
 
-**Fassung 1.1 · 28. November 2026.** Der Betreiber hat die drei Entscheidungen zum 24-V-Quellenwechsel, zur Herkunft der Aktorrückmeldung und zum erneuten Export nach einem Schutzstopp verbindlich freigegeben. Die fachliche Freigabe der übrigen Gesamtausgabe steht aus. Bezugsstände der Umsetzung sind weiterhin `v0.70.0` (`4bc96b1`) und der gesicherte lokale Stand mit Manifestversion `0.71.0`. [Freigaben und Standortnachweis](abnahme.md#entscheidungen-für-den-betreiber)
+**Fassung 1.2 · 26. Dezember 2026 · Zielstand 0.79.0.** Die sechs Kapitel enthalten 433 fortgeführte Anforderungen und sieben neue Präsenzverträge. [Entscheidungen und Standortnachweis](abnahme.md) trennen D1 bis D3 von der noch offenen Betreiberfreigabe der Gesamtausgabe. Die [Umsetzungsübersicht](../F-079.md) führt die 73 Befunde. Die neuen Downloadverträge ersetzen die frühere öffentliche Bereitstellung.
+
+Die Spalte F/U behält bei unveränderten Zeilen die historische Einstufung des Quellenstands 0.70/0.71. Maßgeblich für die aktuelle Nachweislage sind die verlinkten Tests und das [Prüfregister](pruefregister.md). Ein genannter Test dokumentiert seinen Zweck. Sein Erfolg gehört zusammen mit dem geprüften Quellstand ins Abnahmeprotokoll.
 
 ## Zweck, Beteiligte und Grenzen
 
@@ -95,7 +97,7 @@ Jede Tabellenzeile enthält eine dauerhafte ID, einen fachlichen Satz, ein beoba
 | Feld | Bedeutung |
 |---|---|
 | **F · Fachlicher Ursprung/Freigabe** | **B** = aus einem verbindlichen Fachvertrag übernommen oder vom Betreiber ausdrücklich freigegeben. **I** = aus beobachtbarem Verhalten rekonstruiert, fachliche Validierung ausstehend. **E** = vorgeschlagener oder in Klärung befindlicher Vertrag. Für eine neu erteilte Freigabe nennt das Entscheidungsprotokoll Anlass und Umfang. Die formale Freigabe der neuen Gesamtfassung wird im Abnahmedokument geführt. |
-| **U · Umsetzung** | **R** = Umsetzung dem Bezugsrelease zugeordnet. **L** = im lokalen Nachfolgestand vorhanden. **T** = bekannte Teilumsetzung oder Abweichung. **?** = Umsetzung noch offen oder nicht festgestellt. R und L benennen einen Stand, kein erfolgreiches Prüfergebnis. |
+| **U · Umsetzung** | **79** = neuer oder ersetzter Vertrag für 0.79.0. **R** = Umsetzung dem Bezugsrelease zugeordnet. **L** = im lokalen Nachfolgestand vorhanden. **T** = bekannte Teilumsetzung oder Abweichung. **?** = Umsetzung noch offen oder nicht festgestellt. R und L benennen einen Stand, kein erfolgreiches Prüfergebnis. |
 | **Nachweis** | Benannter Test = vorhandener Prüffall für die genannte Aussage. „Teilnachweis“ bzw. „Prüffall offen“ grenzt die belegte Aussage ein. Bei Inspektion ist die zu prüfende Fundstelle angegeben. Tatsächlich durchgeführte Prüfungen und deren Stand stehen in der Abnahme. |
 
 Die Redaktionsregeln orientieren sich an ISO/IEC/IEEE 29148, dem INCOSE *Guide to Writing Requirements* und dem IREB-Lehrstoff. Jede normative Aussage soll für ihren Adressaten verständlich sein und sich unabhängig widerlegen lassen. Grenzwerte stammen aus einem belegten Vertrag. Prüfbedingungen, Beispiele und Entwurfsentscheidungen stehen außerhalb des Anforderungssatzes. Bei fachlichen Änderungen gilt **Spezifikation → Design → Implementierung**. [ISO/IEC/IEEE 29148](https://www.iso.org/standard/72089.html) · [INCOSE, Guide to Writing Requirements v4](https://www.incose.org/wp-content/uploads/legacy/working-groups/requirements-wg/guidetowritingrequirements/incose_rwg_gtwr_v4_summary_sheet.pdf) · [IREB Foundation Level](https://cpre.ireb.org/en/process/level-1) · [Projektregeln](../../AGENTS.md)

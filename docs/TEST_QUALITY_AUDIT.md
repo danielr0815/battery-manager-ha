@@ -4,7 +4,18 @@
 sondern die Frage, ob ein Test ein von außen beobachtbares Verhalten, eine
 fachliche Regel oder einen expliziten Fehlervertrag beweist.
 
-## Methode und Ergebnis
+## Nachprüfung für 0.79.0
+
+Vier Fälle in [test_history_recorder.py](../tests/ha/test_history_recorder.py) delegieren den Mengenvergleich vollständig an `_assert_series`. Der Helfer prüft Länge, fehlende Stunden und die tatsächlich gemessenen Stundenwerte. Die Namen der vier Aufrufer lauten
+
+- `test_support_path_exclusions_end_to_end`
+- `test_psu_counter_gap_reset_and_zero_use_single_physical_hours`
+- `test_psu_dst_uses_each_counter_or_power_row_once`
+- `test_psu_prior_hour_preserves_household_balance_and_state_fallbacks`
+
+Der Zwei-Speicher-Test trennt Einrichtung, Beobachtung und Ablauf. Der geschlossene Betriebstag vergleicht Archiv und Replay mit einer eigenen Last- und Zählerrechnung. Der Test der PV-Übergabe berechnet die Messwerte im 30-Sekunden-Takt unabhängig von der rollierenden Prognose. Veränderte Schaltfolgen, fehlende Zählerstunden und eine unzulässige Änderung der Steuerung durch die Schätzung bleiben dadurch direkt beobachtbar.
+
+## Historische Methode und Ergebnis
 
 - Alle Testfunktionen wurden per AST auf `assert`, `pytest.raises` und
   Mock-Verifikationen geprüft. Es gibt keine tautologischen `assert True`-

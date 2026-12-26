@@ -86,11 +86,14 @@ async def test_confirmation_timeout_uses_production_deadline(hass):
         async def __aexit__(self, *args):
             return False
 
-    with patch.object(
-        load_actuation.asyncio, "timeout", return_value=Expired()
-    ) as timeout:
+    with (
+        patch.object(asyncio.get_running_loop(), "time", return_value=42.0),
+        patch.object(
+            load_actuation.asyncio, "timeout_at", return_value=Expired()
+        ) as timeout,
+    ):
         assert not await load_actuation.confirm_state(hass, PLUG, True)
-    timeout.assert_called_once_with(30)
+    timeout.assert_called_once_with(42.0 + 30.0)
 
 
 async def test_failed_off_retries_only_known_state_after_sixty_seconds(hass):

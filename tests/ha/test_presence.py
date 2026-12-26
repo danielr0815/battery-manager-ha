@@ -133,9 +133,13 @@ def test_return_without_exit_and_persistent_pet():
     assert t.at(53000, {DOOR: "on"}) == "vacation"
     assert t.at(53005, {DOOR: "off"}) == "vacation"
     assert t.at(53010, {HALL: "on"}) == "visit"
-    assert t.at(54800) == "visit"
-    assert t.at(54801) == "home"
-    assert t.data["return_at"] == 53000
+    # Ten seconds after opening is outside the correlation window. The
+    # uninterrupted detector signal must now prove the entire stay.
+    assert not t.data["visit_door"]
+    assert t.at(54801) == "visit"
+    assert t.at(54810) == "visit"
+    assert t.at(54811) == "home"
+    assert t.data["return_at"] == 53010
 
 
 async def setup_presence(hass, mode):
@@ -146,9 +150,9 @@ async def setup_presence(hass, mode):
         version=2,
         data={
             "soc_entity": "sensor.test_soc",
-            "pv_forecast_today": "sensor.pv_today",
-            "pv_forecast_tomorrow": "sensor.pv_tomorrow",
-            "pv_forecast_day_after": "sensor.pv_day_after",
+            "pv_forecast_today_entity": "sensor.pv_today",
+            "pv_forecast_tomorrow_entity": "sensor.pv_tomorrow",
+            "pv_forecast_day_after_entity": "sensor.pv_day_after",
         },
         options={**CONFIG, "presence_mode": mode},
     )
@@ -440,10 +444,12 @@ async def test_manual_off_persists_until_a_new_trip(hass, monkeypatch):
     p.update(50000)
     assert not c.learner.vacation_active
     p.update(60000, restart=True)
+    assert p.snapshot(60000)["blocked"] is True
     assert not c.learner.vacation_active
     p.states[HALL] = "on"
     p.update(61000)
     p.update(63000)
+    assert p.snapshot(63000)["blocked"] is False
     p.states.update({HALL: "off", DOOR: "on"})
     p.update(64000)
     p.states[DOOR] = "off"
@@ -451,3 +457,233 @@ async def test_manual_off_persists_until_a_new_trip(hass, monkeypatch):
     p.update(110000)
     assert c.learner.vacation_active
     await hass.async_block_till_done()
+
+
+async def test_absence_action_fails_on_unwritten_store_then_can_be_retried(
+    hass, freezer, monkeypatch
+):
+    from copy import deepcopy
+
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.util.file import WriteError
+
+    from custom_components.battery_manager.history_profile import ProfileLearner
+
+    freezer.move_to("2026-12-10T01:00:00Z")
+    c = await setup_presence(hass, "off")
+    previous = deepcopy(c.learner.data)
+    await c.learner._store.async_save(previous)
+    real_write = c.learner._store._async_write_data
+
+    async def disk_full(data):
+        raise WriteError("disk full")
+
+    monkeypatch.setattr(c.learner._store, "_async_write_data", disk_full)
+    payload = {
+        "entry_id": c.entry.entry_id,
+        "start": "2026-12-08T02:00:00Z",
+        "end": "2026-12-08T14:00:00Z",
+    }
+    with pytest.raises(HomeAssistantError, match="Could not save"):
+        await hass.services.async_call(
+            DOMAIN, "correct_absence", payload, blocking=True, return_response=True
+        )
+    assert c.learner.data == previous
+    assert c.learner._repairing is False
+    restored = ProfileLearner(hass, c.entry)
+    await restored.async_load()
+    assert restored.data == previous
+    monkeypatch.setattr(c.learner._store, "_async_write_data", real_write)
+    saved = await hass.services.async_call(
+        DOMAIN, "correct_absence", payload, blocking=True, return_response=True
+    )
+    assert saved["correction_id"]
+    restored = ProfileLearner(hass, c.entry)
+    await restored.async_load()
+    assert saved["correction_id"] in restored.data["absence_entries"]
+    await hass.services.async_call(
+        DOMAIN,
+        "revert_absence",
+        {"entry_id": c.entry.entry_id, "correction_id": saved["correction_id"]},
+        blocking=True,
+        return_response=True,
+    )
+    assert not c.learner.data["absence_corrections"]
+
+
+async def test_manual_vacation_survives_reload_without_presence_model(
+    hass, hass_storage
+):
+    c = await setup_presence(hass, "off")
+    entry = c.entry
+    store_key = c.learner._store.key
+    assert not c.learner.data["presence"]
+    for enabled in (True, False):
+        await c.learner.async_set_vacation(enabled)
+        assert c.learner._store.write_pending()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        c = entry.runtime_data
+        assert c.learner.vacation_active is enabled
+        assert not c.learner.data["presence"]
+    await c.learner.async_set_vacation(True)
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert store_key not in hass_storage
+    assert not c.learner._store.write_pending()
+
+
+async def test_vacation_reload_retries_failed_delayed_store_write(hass, monkeypatch):
+    from homeassistant.util.file import WriteError
+
+    c = await setup_presence(hass, "off")
+    await c.learner.async_set_vacation(True)
+    store = c.learner._store
+    real_write = store._async_write_data
+
+    async def disk_full(data):
+        raise WriteError("disk full")
+
+    monkeypatch.setattr(store, "_async_write_data", disk_full)
+    await store._async_handle_write_data()
+    assert store._data is None  # The HA Store consumed the failed write.
+    assert store.write_pending()
+    monkeypatch.setattr(store, "_async_write_data", real_write)
+    assert await hass.config_entries.async_reload(c.entry.entry_id)
+    assert c.entry.runtime_data.learner.vacation_active
+    assert not store.write_pending()
+
+
+@pytest.mark.parametrize("lead", [-5, -1, 0, 1, 5])
+def test_entry_order_counts_the_first_door_as_entry(lead):
+    t = Trace()
+    t.leave()
+    t.at(50000)
+    start = 51000
+    for at, changes in sorted(
+        [(start, {DOOR: "on"}), (start + lead, {HALL: "on"})], key=lambda item: item[0]
+    ):
+        t.at(at, changes)
+    t.at(start + 10, {DOOR: "off"})
+    t.at(start + 25, {HALL: "off"})
+    assert t.data["visit_at"] == start
+    assert t.at(start + 1800) == "visit"
+    assert t.at(start + 1801) == "home"
+
+
+@pytest.mark.parametrize("pause,final", [(300, "home"), (900, "visit"), (960, "visit")])
+def test_followup_visit_starts_fresh_only_after_confirmed_quiet(pause, final):
+    t = Trace()
+    t.leave()
+    t.at(50000)
+    t.at(51000, {DOOR: "on", HALL: "on"})
+    t.at(51002, {DOOR: "off"})
+    t.at(51598, {DOOR: "on"})
+    t.at(51600, {DOOR: "off", HALL: "off"})
+    # No intervening tick: the next edge itself closes the previous quiet span.
+    new_entry = 51600 + pause
+    t.at(new_entry, {DOOR: "on", HALL: "on"})
+    t.at(new_entry + 2, {DOOR: "off"})
+    assert t.at(new_entry + 1350) == final
+    assert t.data["desired"] == (pause >= 900)
+    if pause >= 900:
+        assert t.data["visit_at"] == new_entry
+
+
+def test_short_high_impulse_can_precede_entry_but_not_prove_return_alone():
+    for gap in (5, 6):
+        t = Trace()
+        t.leave()
+        t.at(50000)
+        t.at(51000, {HALL: "on"})
+        t.at(51001, {HALL: "off"})
+        t.at(51000 + gap, {DOOR: "on"})
+        t.at(51006, {DOOR: "off"})
+        assert t.at(53000) == ("home" if gap == 5 else "vacation")
+
+
+async def test_presence_registry_cycle_only_removes_diagnostics(hass):
+    c = await setup_presence(hass, "auto")
+    entry = c.entry
+    registry = er.async_get(hass)
+
+    def diagnoses():
+        return tuple(
+            registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_presence_{key}"
+            )
+            for key in ("state", "reason", "since", "duration")
+        )
+
+    original = diagnoses()
+    assert all(original)
+    for mode in ("off", "auto"):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "presence_mode": mode}
+        )
+        await hass.async_block_till_done()
+        assert diagnoses() == ((None,) * 4 if mode == "off" else original)
+        for entity in original:
+            assert (hass.states.get(entity) is None) is (mode == "off")
+        assert registry.async_get_entity_id(
+            "switch", DOMAIN, f"{entry.entry_id}_vacation_mode"
+        )
+
+
+@pytest.mark.parametrize("delay", [5, 6, 1799])
+def test_door_lead_requires_prompt_evidence(delay):
+    t = Trace()
+    t.leave()
+    t.at(50000)
+    t.at(51000, {DOOR: "on"})
+    t.at(51001, {DOOR: "off"})
+    t.at(51000 + delay, {HALL: "on"})
+    t.at(51001 + delay, {HALL: "off"})
+    assert t.at(53000) == ("home" if delay == 5 else "vacation")
+
+
+@pytest.mark.parametrize("mode", ["auto", "observe"])
+async def test_reasons_and_deadlines_use_current_evidence(hass, mode):
+    c = await setup_presence(hass, mode)
+    p = c.presence
+
+    def event(t, **changes):
+        p.states.update(changes)
+        p.update(t)
+        return p.snapshot(t)
+
+    def deadline(snapshot):
+        return snapshot["next_action"], datetime.fromisoformat(
+            snapshot["next_at"]
+        ).timestamp()
+
+    initial = event(0)
+    assert initial["reason"] == "no_departure"
+    assert initial["profile"] == "regular" and not initial["blocked"]
+    assert {row["entity_id"] for row in initial["sensors"]} == set(OFF)
+    event(1, **{DOOR: "on"})
+    assert deadline(event(10, **{DOOR: "off"})) == ("empty", 910)
+    assert deadline(event(910)) == ("vacation", 43210)
+    event(920, **{ROOM: "on", LOW: "on", PET: "on"})
+    evidence = {row["entity_id"]: row for row in event(930)["sensors"]}
+    assert evidence[PET]["reason"] == "support" and not evidence[PET]["counts"]
+    assert evidence[HALL]["reason"] == "quiet"
+    assert evidence[DOOR]["reason"] == "door"
+    assert evidence[ROOM]["remaining_s"] == 170
+    assert evidence[LOW]["remaining_s"] == 590
+    event(931, **{ROOM: "off", LOW: "off"})
+    vacation = event(43210)
+    assert vacation["automatic_desired"]
+    assert vacation["profile"] == ("vacation" if mode == "auto" else "regular")
+    entered = event(50000, **{DOOR: "on", HALL: "on", ROOM: "on", LOW: "on"})
+    assert deadline(entered) == ("return", 51800)
+    evidence = {row["entity_id"]: row for row in entered["sensors"]}
+    assert evidence[HALL]["reason"] == "active"
+    assert evidence[ROOM]["reason"] == evidence[LOW]["reason"] == "corroborated"
+    event(50001, **{DOOR: "off"})
+    event(50100, **{DOOR: "on"})
+    assert deadline(event(50101, **{DOOR: "off"})) == ("tail", 51001)
+    assert deadline(event(50110, **{HALL: "off", ROOM: "off", LOW: "off"})) == (
+        "empty",
+        51010,
+    )
+    assert deadline(event(50111, **{HALL: "on"})) == ("return", 51800)
+    assert event(50112, **{HALL: "unavailable"})["reason"] == "missing"

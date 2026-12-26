@@ -13,31 +13,38 @@ from datetime import UTC, date, datetime, timedelta
 from statistics import median
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
     Context,
-    Event,
-    EventStateChangedData,
-    EventStateReportedData,
     HomeAssistant,
     State,
     callback,
 )
 from homeassistant.exceptions import (
     HomeAssistantError,
-    ServiceNotFound,
     UnsupportedStorageVersionError,
 )
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_state_change_event,
-    async_track_state_report_event,
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from . import (
+    actor_dispatch,
+    feedin_actuation,
+    feedin_control,
+    load_decision,
+    plan_publication,
+    planning_cycle,
+    power_calibration,
+    realized_surplus,
+    runtime_restore,
+    system_config,
+)
 from .actor_ownership import (
     COLLISION_OWNER,
     LOAD_ACTOR_KEYS,
@@ -55,20 +62,15 @@ from .appliance_learning import (
     measurement,
     observation_block,
     program_name,
-    start_advice_block,
 )
 from .appliance_runtime import ApplianceRuntime, PlanningSignature
 from .cascade_manager import CascadeManager
 from .const import (
-    ACTOR_CONFIRM_TIMEOUT_S,
     APPLIANCE_DETECTION_MAX_DROPOUT_MIN,
     APPLIANCE_RUNNING_STATES,
-    CASCADE_OFF_CONFIRM_GRACE_S,
-    CASCADE_SAFE_OFF_RECOVERY_S,
     CONF_APPLIANCE_DETECTION_ENTITY,
     CONF_APPLIANCE_ENERGY_ENTITY,
     CONF_APPLIANCE_OFF_THRESHOLD_W,
-    CONF_APPLIANCE_OPPORTUNISTIC,
     CONF_APPLIANCE_POWER_ENTITY,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
     CONF_APPLIANCE_PROGRAM_ENTITY,
@@ -81,22 +83,14 @@ from .const import (
     CONF_BATTERY_VOLTAGE_ENTITY,
     CONF_BUFFER_MAX_PERCENT,
     CONF_BUFFER_MIN_PERCENT,
-    CONF_CASCADE_ACTOR_TIMEOUT_S,
     CONF_CASCADE_MEMBER_IDS,
     CONF_CASCADE_TERMINAL_LOAD_ID,
-    CONF_DC24_SHARE_PERCENT,
-    CONF_DCDC_EFFICIENCY,
-    CONF_DCDC_MAX_CURRENT_A,
-    CONF_DCDC_OUTPUT_VOLTAGE_V,
     CONF_DCDC_SWITCH,
     CONF_EXPORT_METER_ENTITY,
     CONF_FEEDIN_BATTERY_POWER_ENTITY,
-    CONF_FEEDIN_DEADLINE_HOUR,
     CONF_FEEDIN_ENABLED,
-    CONF_FEEDIN_MAX_W,
     CONF_FEEDIN_MIN_SOC,
     CONF_FEEDIN_SETPOINT_ENTITY,
-    CONF_GATE_SOC_PERCENT,
     CONF_HOUSE_SOC_STALE_EDGE_HIGH_SOC,
     CONF_HOUSE_SOC_STALE_EDGE_LOW_SOC,
     CONF_HOUSE_SOC_STALE_EDGE_PERCENT,
@@ -104,69 +98,36 @@ from .const import (
     CONF_INVERTER_BLOCK_SWITCH,
     CONF_INVERTER_LIMIT_ENTITY,
     CONF_LOAD_AVAILABILITY_ENTITY,
-    CONF_LOAD_BATTERY_TOLERANCE,
-    CONF_LOAD_CAPACITY_WH,
     CONF_LOAD_CHARGE_ENABLE,
     CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
     CONF_LOAD_CONTROL_SWITCH,
-    CONF_LOAD_DISCHARGE_FLOOR_SOC,
     CONF_LOAD_ENERGY_ENTITY,
     CONF_LOAD_ENERGY_LIMITED,
-    CONF_LOAD_ETA_CHARGE,
-    CONF_LOAD_ETA_DISCHARGE,
-    CONF_LOAD_HANDOVER_TIMEOUT_S,
-    CONF_LOAD_IN_HOUSE,
     CONF_LOAD_INPUT_POWER_ENTITY,
-    CONF_LOAD_MAX_CHARGE_POWER_W,
-    CONF_LOAD_MAX_OUTPUT_POWER_W,
-    CONF_LOAD_MAX_PASSTHROUGH_POWER_W,
     CONF_LOAD_MIN_OFF_MIN,
     CONF_LOAD_MIN_RUNTIME_MIN,
-    CONF_LOAD_OUTPUT_OVERHEAD_W,
     CONF_LOAD_OUTPUT_POWER_ENTITY,
     CONF_LOAD_OUTPUT_SWITCH,
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_POWER_W,
     CONF_LOAD_POWER_WARNING_DWELL_MIN,
     CONF_LOAD_POWER_WARNING_PCT,
-    CONF_LOAD_PRIORITY,
-    CONF_LOAD_RECOVERY_SOC,
     CONF_LOAD_REQUIRE_POWER_FEEDBACK,
     CONF_LOAD_SOC_ENTITY,
     CONF_LOAD_TANK_FULL_RUNTIME_MIN,
-    CONF_LOAD_TARGET_SOC,
-    CONF_LOAD_WAKE_TIMEOUT_S,
-    CONF_NATIVE48_BASE_W,
-    CONF_PREDRAIN_PV_CONFIDENCE,
-    CONF_PSU24_EFFICIENCY,
-    CONF_PSU24_MAX_CURRENT_A,
-    CONF_PSU24_OUTPUT_VOLTAGE_V,
     CONF_PSU48_CTRL_LOG_ONLY,
-    CONF_PSU48_EFFICIENCY,
-    CONF_PSU48_MAX_CURRENT_A,
     CONF_PSU48_OFF_VOLTAGE_V,
     CONF_PSU48_ON_VOLTAGE_V,
-    CONF_PSU48_OUTPUT_VOLTAGE_V,
     CONF_PV_FORECAST_DAY_AFTER,
     CONF_PV_FORECAST_MODE,
     CONF_PV_FORECAST_TODAY,
     CONF_PV_FORECAST_TOMORROW,
-    CONF_PV_WINDOW_END_HOUR,
     CONF_RESERVE_GRID_ENTITY,
     CONF_RESERVE_MODE,
-    CONF_RESERVE_TRANSFER_VERIFIED,
-    CONF_RESERVE_UPPER_FACTOR,
     CONF_SOC_ENTITY,
-    CONF_STRONG_PV_CUTOFF_W,
-    CONF_SUPPORT_DC24_ACTIVATE_SOC,
-    CONF_SUPPORT_DC24_RECOVERY_SOC,
     CONF_SUPPORT_DC24_SWITCH,
-    CONF_SUPPORT_DC48_ACTIVATE_SOC,
-    CONF_SUPPORT_DC48_POWER_W,
-    CONF_SUPPORT_DC48_RECOVERY_SOC,
     CONF_SUPPORT_DC48_SWITCH,
     CONF_SUPPORT_SWITCH_DELAY_S,
-    CONF_UPPER_PV_RESERVE,
     CONF_WARNING_NOTIFY_ON_RESOLVE,
     CONF_WARNING_NOTIFY_TARGETS,
     DC48_CTRL_DWELL_OFF_S,
@@ -178,14 +139,9 @@ from .const import (
     DEFAULT_CONFIG,
     DEFAULT_LOAD_CONFIG,
     DOMAIN,
+    FEEDIN_BOOKING_STORE_KEY,
     FEEDIN_MANUAL_GRACE_S,
-    FEEDIN_REANCHOR_DEADBAND_W,
-    FEEDIN_REANCHOR_MIN_INTERVAL_S,
     FEEDIN_SETPOINT_EXPORT_SIGN,
-    FEEDIN_STABLE_SPREAD_W,
-    FEEDIN_STABLE_WINDOW_S,
-    FEEDIN_TRIM_DEADBAND_W,
-    FEEDIN_UPWARD_MIN_INTERVAL_S,
     FREEZE_STALE_HOURS,
     HOUSE_SOC_STALE_CHECK_MAX_PERCENT,
     HOUSE_SOC_STALE_CHECK_MIN_PERCENT,
@@ -212,14 +168,11 @@ from .const import (
     PREDRAIN_BLOCK_LOG_SHIFT_MIN,
     PREDRAIN_BLOCK_STABLE_MINUTES,
     PREDRAIN_BLOCK_STABLE_PLANS,
-    PREDRAIN_PV_CONFIDENCE_DEFAULT,
     PV_CURVE_AC_ETA_MIN,
     PV_FORECAST_MODE_AUTO,
     PV_FORECAST_MODE_DAILY,
     PV_FORECAST_MODE_HOURLY,
     REALIZED_ENERGY_UNIT_FACTORS_WH,
-    REALIZED_JUMP_MAX_FACTOR,
-    REALIZED_JUMP_MAX_WH,
     REC_FLICKER_CONTINUATION_MIN,
     REC_FLICKER_MAX_CONTINUATIONS,
     REC_FLICKER_PINGPONG_WINDOW_MIN,
@@ -229,20 +182,15 @@ from .const import (
     STARTUP_RETRY_ATTEMPTS,
     STARTUP_SOC_GRACE_S,
     STORAGE_VERSION,
-    STRONG_PV_CUTOFF_W_DEFAULT,
     SUBENTRY_TYPE_APPLIANCE,
     SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
     SUPPORT_HANDOVER_STORE_KEY,
-    SUPPORT_MODE_AUTO,
-    SUPPORT_MODE_MANUAL,
     SUPPORT_SWITCH_FAIL_ALERT,
     TANK_LEARN_SAMPLES,
     TANK_WARN_LEAD_MIN,
     UPDATE_INTERVAL_SECONDS,
-    UPPER_PV_RESERVE_DEFAULT,
 )
-from .consumption_projection import project_consumption, projected_grid
 from .coordinated_supply import (
     capture_supply_request,
     execute_coordinated_support,
@@ -251,21 +199,11 @@ from .coordinated_supply import (
 )
 from .core import (
     DAY_TYPE_ABSENCE,
-    Appliance,
     ApplianceRun,
-    BatteryParams,
-    CascadeMember,
     CascadeRuntimeState,
-    ControlParams,
-    ConverterParams,
-    FeedInParams,
-    LoadCascade,
-    LoadProfile,
     PlanInputs,
     PlanResult,
     PVParams,
-    SupportParams,
-    SurplusLoad,
     SurplusLoadState,
     SystemConfig,
     aggregate_hours,
@@ -276,26 +214,25 @@ from .core import (
     quantile_band_slots,
     slot_starts,
 )
+from .core.forecast_hours import HourlyForecast
 from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S
 from .core.model import (
     ConsumptionUncertaintyInterval,
     ConsumptionUncertaintySnapshot,
-    ReserveParams,
     SocCoordinateSnapshot,
-    Trajectory,
 )
-from .core.optimize import elapsed_to_max
-from .core.policy import DC_SOURCE_START_MARGIN_PERCENT
 from .core.series import fixed_local_time
-from .core.simulation_steps import switching_schedule
 from .daily_pv import DailyPVCache, forecast_energy_wh
 from .dc24_stability import Dc24Stability
 from .execution import execution_attributes, load_execution
+from .feedin_actuation import FeedInStop as _FeedInStop
+from .feedin_actuation import FeedInWrite as _FeedInWrite
 from .history_profile import ProfileLearner
 from .live_ac import LiveACRuntime
 from .load_actuation import (
     LOAD_RETRY_INTERVAL_S,
     ActorRequest,
+    CalibrationBinding,
     LoadAction,
     LoadOnEdge,
     bind_coordinate_request,
@@ -304,26 +241,19 @@ from .load_actuation import (
     confirms_load_on,
     coordinate_request_current,
     coordinate_request_revoked,
-    end_interrupted_load_run,
     execute_load_switching,
     input_diagnostics,
-    input_off_allowed,
     reconcile_feedback,
     reject_foreign_load_on,
     remember_displaced_start,
     restore_confirmed_load_runs,
-    restore_coordinate_cleanup,
-    restore_load_booking,
-    restore_load_on_edges,
 )
 from .load_safety import (
     POWER_MEASUREMENT_MAX_AGE_SECONDS,
     GridStopEvidence,
     availability_reported,
-    grid_guard_diagnostic,
     load_sources_available,
     queue_unavailable_load_stop,
-    record_grid_stop,
     start_blocked,
 )
 from .localization import message
@@ -336,232 +266,33 @@ from .planning import (
     PLANNING_MIN_REPLAN_SPACING_S,
     PLANNING_SOC_TOLERANCE_PERCENT,
     PlanningRunner,
+    feedin_inputs,
     planning_boundary,
 )
+from .planning_cycle import ControlDecision, CyclePlan, Snapshot
 from .presence import PresenceController
-from .rail_feedback import RAIL_FEEDBACK_KEYS, RAIL_REPORT_MAX_AGE, RailFeedback
+from .rail_feedback import RAIL_FEEDBACK_KEYS, RailFeedback, valid_binding
+from .rail_transfer import GRID_REPORT_MAX_AGE as _GRID_REPORT_MAX_AGE
+from .rail_transfer import RailOverlap
+from .rail_transfer import grid_report_value as _grid_report_value
+from .rail_transfer import inverter_report_confirms as _inverter_report_confirms
 from .reserve_runtime import (
     RESERVE_POLICY_VERSION,
     ReserveRuntime,
-    joint_diagnostics,
-    reserve_diagnostics,
 )
 from .runtime_persistence import persistent_payload
-from .source_health import source_health
+from .runtime_restore import _stored_wh as _stored_wh
+from .runtime_store import RuntimeStore as _RuntimeStore
+from .source_health import soc_percent, soc_unit_valid, source_health
 from .source_phases import SourcePhases
-from .supply_forecast import published_supply_forecast, read_supply_evidence
+from .supply_forecast import read_supply_evidence
+from .system_config import ordered_load_subentries as ordered_load_subentries
 from .voltage_gate import CoordinatePlanChanged, VoltageGateRuntime, requested_dc48
 
+_profile_sources = plan_publication.profile_sources
+
+
 _LOGGER = logging.getLogger(__name__)
-
-
-def _inverter_report_confirms(state: State | None, target: bool | float) -> bool:
-    if (
-        state is None
-        or state.attributes.get("assumed_state")
-        or state.attributes.get("restored")
-    ):
-        return False
-    if isinstance(target, bool):
-        return state.state == ("on" if target else "off")
-    try:
-        return abs(float(state.state) - target) < 0.1
-    except ValueError:
-        return False
-
-
-@dataclass
-class _FeedInWrite:
-    entity_id: str
-    power_w: float
-    context_id: str
-
-
-@dataclass
-class _FeedInStop:
-    entity_id: str
-    reason: str
-    needs_zero_report: bool = False
-
-
-class _RuntimeStore(Store):
-    """Coordinator runtime store whose migration can never crash the entry
-    setup.
-
-    HA's default ``_async_migrate_func`` raises NotImplementedError for any
-    envelope mismatch, which ``Store.async_load`` only swallows for a
-    same-major minor diff — so bumping STORAGE_VERSION without a migration
-    would kill the whole entry setup on the first load after the update
-    (same incident class as the LEARNED_STORE_MAJOR pin, see
-    history_profile._LearnedProfileStore). Everything in this store is a
-    cache or a re-derivable latch (SOC cache, plug ownership, learned power,
-    runtime counters), so any combination we do not explicitly migrate is
-    discarded with a warning instead of raising.
-    """
-
-    _pending_booking: tuple[str, Callable[[dict[str, Any]], bool]] | None = None
-    _written_booking: str | None = None
-
-    def __init__(
-        self, hass: HomeAssistant, version: int, key: str, *, atomic_writes: bool
-    ) -> None:
-        super().__init__(hass, version, key, atomic_writes=atomic_writes)
-        self._booking_lock = asyncio.Lock()
-
-    async def async_book_feedin(
-        self, context_id: str, payload: Callable[[], dict[str, Any]]
-    ) -> bool:
-        """Require a successful Store write with this export before dispatch."""
-        return await self._async_book(
-            context_id,
-            payload,
-            lambda payload: any(
-                write["context_id"] == context_id
-                for write in payload.get("feedin_stop", {}).get("open_exports", ())
-            ),
-        )
-
-    async def async_book_rail_off(
-        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
-    ) -> bool:
-        """Require the same actuator and exact OFF command in the write."""
-
-        def contains_command(payload: dict[str, Any]) -> bool:
-            command = payload.get("support_commands_pending", {}).get(entity_id, {})
-            return (
-                command.get("context_id") == context_id
-                and command.get("on") is False
-                and command.get("state") == "pending"
-            )
-
-        def pending_payload() -> dict[str, Any]:
-            data = payload()
-            data["support_commands_pending"][entity_id]["state"] = "pending"
-            return data
-
-        return await self._async_book(context_id, pending_payload, contains_command)
-
-    async def async_cancel_rail_off(
-        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
-    ) -> bool:
-        """Verify that an undispatched OFF is absent from the durable state."""
-
-        def omits_command(payload: dict[str, Any]) -> bool:
-            command = payload.get("support_commands_pending", {}).get(entity_id, {})
-            return command.get("context_id") != context_id
-
-        return await self._async_book(context_id, payload, omits_command)
-
-    async def async_book_knx_on_retry(
-        self, entity_id: str, context_id: str, payload: Callable[[], dict[str, Any]]
-    ) -> bool:
-        """Persist the ambiguous older ON before another ON can be sent."""
-
-        def contains_command(payload: dict[str, Any]) -> bool:
-            command = payload.get("support_commands_pending", {}).get(entity_id, {})
-            return (
-                command.get("context_id") == context_id
-                and command.get("on") is True
-                and command.get("knx_on_retried") is True
-            )
-
-        return await self._async_book(context_id, payload, contains_command)
-
-    async def _async_book(
-        self,
-        context_id: str,
-        payload: Callable[[], dict[str, Any]],
-        contains_command: Callable[[dict[str, Any]], bool],
-    ) -> bool:
-        async with self._booking_lock:
-            self._pending_booking = (context_id, contains_command)
-            self._written_booking = None
-            try:
-                # Another checked write may have updated the runtime while
-                # this one waited for the booking lock.
-                write = asyncio.create_task(self.async_save(payload()))
-                try:
-                    await asyncio.shield(write)
-                except asyncio.CancelledError:
-                    # The executor write may outlive its awaiter. Drain it
-                    # before releasing the lock to a compensating write.
-                    with contextlib.suppress(Exception):
-                        await write
-                    raise
-                return self._written_booking == context_id
-            finally:
-                self._pending_booking = None
-
-    async def _async_write_data(self, data: dict) -> None:
-        booking = self._pending_booking
-        if booking is not None and "data_func" in data:
-            data["data"] = data.pop("data_func")()
-        await super()._async_write_data(data)
-        if booking is not None:
-            context_id, contains_command = booking
-            if contains_command(data["data"]):
-                self._written_booking = context_id
-
-    async def _async_migrate_func(
-        self, old_major_version: int, old_minor_version: int, old_data: Any
-    ) -> Any:
-        if old_major_version in (1, STORAGE_VERSION):
-            # Same envelope major: minor diffs are compatible — the payload
-            # is a flat dict whose keys are each restored defensively
-            # (.get + isinstance checks) in async_load_persistent_state.
-            return old_data
-        _LOGGER.warning(
-            "Discarding persisted runtime state: unsupported store envelope "
-            "version %s.%s (expected major %s); the cached values are "
-            "re-derived at runtime",
-            old_major_version,
-            old_minor_version,
-            STORAGE_VERSION,
-        )
-        return None
-
-
-def _profile_sources(predictions: Sequence[Mapping[str, Any]]) -> dict[datetime, str]:
-    """The original local hour and offset survive splits and the autumn fold."""
-    return {
-        datetime.fromisoformat(item["start"]).replace(
-            minute=0, second=0, microsecond=0
-        ): "/".join(
-            "L" if item[path]["source"] == "learned" else "S" for path in ("ac", "dc")
-        )
-        for item in predictions
-    }
-
-
-def _power_cap(voltage_v: Any, current_a: Any) -> float | None:
-    """Rail-side power cap V_out x I_max; 0 A (or less) means uncapped."""
-    current = float(current_a)
-    if current <= 0:
-        return None
-    return float(voltage_v) * current
-
-
-def _optional_positive(values: Any, key: str) -> float | None:
-    """Translate an optional positive numeric config field into the core."""
-    value = values.get(key)
-    return float(value) if value not in (None, "") else None
-
-
-def _gate_soc(percent: Any) -> float | None:
-    """48 V PSU gate SOC; >= 100 % means always open (no gate)."""
-    value = float(percent)
-    return value if value < 100.0 else None
-
-
-def _stored_wh(value: Any) -> float:
-    """Defensive store restore for a Wh counter: numbers pass through,
-    anything else (missing, None, corrupt) starts neutral at 0."""
-    return (
-        float(value)
-        if isinstance(value, int | float) and math.isfinite(value) and value >= 0
-        else 0.0
-    )
-
 
 # Each channel may independently provide its AC-side version of the curve.
 _WH_PERIOD_ATTRS = (
@@ -569,31 +300,6 @@ _WH_PERIOD_ATTRS = (
     ("wh_period_p10", "wh_period_ac_p10"),
     ("wh_period_p90", "wh_period_ac_p90"),
 )
-
-
-def ordered_load_subentries(entry: ConfigEntry) -> list[tuple[str, ConfigSubentry]]:
-    """Load subentries in effective priority order (F-LOAD-PRIORITY R3).
-
-    Single source of truth for load ordering: the planner core treats the
-    ORDER of `SystemConfig.loads` as priority (docs/ALGORITHM.md D-A4), so this
-    is where a stored per-load priority materialises. Sort key per load:
-    `(stored priority if present else insertion position + 1, insertion
-    position)` — an entry with NO stored priorities anywhere sorts exactly like
-    the raw insertion order (the pre-v0.8.2 behaviour, regression anchor), and
-    in a mixed legacy state stored values win positions with the insertion
-    order breaking ties (R7).
-    """
-    loads = [
-        (subentry_id, subentry)
-        for subentry_id, subentry in entry.subentries.items()
-        if subentry.subentry_type == SUBENTRY_TYPE_LOAD
-    ]
-
-    def sort_key(indexed: tuple[int, tuple[str, ConfigSubentry]]) -> tuple[int, int]:
-        position, (_subentry_id, subentry) = indexed
-        return (int(subentry.data.get(CONF_LOAD_PRIORITY, position + 1)), position)
-
-    return [pair for _, pair in sorted(enumerate(loads), key=sort_key)]
 
 
 class PvPlanningEvidenceLost(UpdateFailed):
@@ -610,6 +316,16 @@ class _PvEvidenceCheck:
     totals: tuple[float | None, ...]
     checked_at: datetime
     expires: datetime
+
+
+def effective_config(entry: ConfigEntry) -> dict[str, Any]:
+    """Resolve defaults consistently for startup and live option comparison."""
+    stored = {**entry.data, **entry.options}
+    # Coordinated installations default to active unless explicitly disabled.
+    stored.setdefault(
+        CONF_RESERVE_MODE, "active" if stored.get(CONF_INVERTER_LIMIT_ENTITY) else "off"
+    )
+    return {**DEFAULT_CONFIG, **stored}
 
 
 class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -630,14 +346,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Alias kept deliberately (R10): the code base reads `self.entry`
         # everywhere; `self.config_entry` is the base-class attribute.
         self.entry = entry
-        stored_config = {**entry.data, **entry.options}
-        self.raw_config = {**DEFAULT_CONFIG, **stored_config}
-        # Operator request 2026-09-26: forecast control starts immediately on
-        # coordinated installations. Preserve an explicitly selected off/shadow.
-        if CONF_RESERVE_MODE not in stored_config:
-            self.raw_config[CONF_RESERVE_MODE] = (
-                "active" if stored_config.get(CONF_INVERTER_LIMIT_ENTITY) else "off"
-            )
+        self.raw_config = effective_config(entry)
         # Single source of truth for the version, set from manifest.json in
         # async_setup_entry (the device sw_version — avoids a hard-coded
         # constant drifting from the manifest).
@@ -783,6 +492,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "above_min_soc": None,
         }
         self._switch_lock = asyncio.Lock()
+        # Feed-in exclusively owns its helper through actor claims. A slow
+        # helper or export booking cannot delay a protective DC/DC start.
+        self._feedin_lock = asyncio.Lock()
         self._switch_task: asyncio.Task | None = None
         self._switch_startup_protection = False
         self._startup_supply_retry = False
@@ -834,6 +546,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # probe never changes the persisted learned value.
         self._load_power_calibration_id: str | None = None
         self._load_power_calibration_task: asyncio.Task | None = None
+        self._load_power_calibration_binding: CalibrationBinding | None = None
+        self._load_power_calibration_abort_requested = False
         self._load_power_calibration_restored: str | None = None
         self._load_power_calibration_release: set[str] = set()
         self._load_power_calibration_diag: dict[str, dict[str, Any]] = {}
@@ -861,6 +575,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._store = _RuntimeStore(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}", atomic_writes=True
         )
+        # A blocked export disk write cannot serialize a protective KNX ON
+        # retry, which has its own durable obligation in the main store.
+        self._feedin_booking_store = _RuntimeStore(
+            hass,
+            STORAGE_VERSION,
+            f"{DOMAIN}.{FEEDIN_BOOKING_STORE_KEY}.{entry.entry_id}",
+            atomic_writes=True,
+        )
+        self._feedin_booking_generation = 0
         self._support_handover_store = Store[dict[str, list[str | None]]](
             hass,
             1,
@@ -876,6 +599,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_load_switch: dict[str, datetime] = {}
         self._plan_boundary_cancel: Callable[[], None] | None = None
         self._plan_boundary_at: datetime | None = None
+        self._published_plan_boundaries: tuple[datetime, ...] = ()
         self._plan_refresh_cancel: Callable[[], None] | None = None
         self._plan_prefetched_boundary: datetime | None = None
         self._plan_boundary_tasks: set[asyncio.Task] = set()
@@ -1036,13 +760,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # and the last counter readings they were derived from — one dict in
         # exactly the persisted shape so _persistent_payload is a straight
         # copy. `date` is the LOCAL ISO date the day counters belong to
-        # (None until the first tick). The companions stay in-memory:
-        # `_realized_last_ts` holds the reading timestamps (the jump filter's
-        # elapsed-hours input — a restored reading must not inherit a
-        # downtime gap as elapsed time, so it falls back to the absolute
-        # cap), `_realized_relearn` marks counters whose next valid state is
-        # a fresh baseline after an unavailable/unknown dropout (the outage
-        # gap is never dumped as one delta), and `_realized_runtime_base` is
+        # (None until the first tick). Store UTC meter timestamps alongside
+        # the Wh readings to preserve jump filtering through a clock change.
+        # Omit disconnected meters so downtime cannot be credited. Only
+        # _realized_runtime_base is volatile. It is
         # the runtime-counter checkpoint of the prevented-export estimate for
         # loads without an energy counter.
         # `external_debt_wh` is the not-yet-applied remainder of the
@@ -1058,7 +779,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "feedin_wh": 0.0,
             "true_export_total_wh": 0.0,
             "external_debt_wh": 0.0,
-            "last_readings": {},
+            "last_readings_wh": {},
         }
         self._realized_last_ts: dict[str, datetime] = {}
         self._realized_relearn: set[str] = set()
@@ -1134,385 +855,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._reserve_runtime.restore(data.get("reserve") if data else None)
         self.voltage_gate.restore(data.get("voltage_gate") if data else None)
         if data:
-            # Cache entries are keyed by subentry AND carry the source entity
-            # id so a reconfigured load never reuses another device's SOC.
-            self._load_soc_cache = {
-                k: v
-                for k, v in data.get("load_soc", {}).items()
-                if isinstance(v, dict) and "soc" in v
-            }
-            # Historical booleans carry no wiring identity and cannot safely
-            # grant control over an input reconfigured while HA was offline.
-            self._load_plug_owned_entities = {
-                k: entity
-                for k, entity in data.get("plug_owned_entities", {}).items()
-                if k in self.entry.subentries
-                and self.entry.subentries[k].data.get(CONF_LOAD_CONTROL_SWITCH)
-                == entity
-                and data.get("plug_owned", {}).get(k) is True
-            }
-            self._load_plug_owned = dict.fromkeys(self._load_plug_owned_entities, True)
-            for load_id, stamp in data.get("load_input_on_since", {}).items():
-                parsed = (
-                    dt_util.parse_datetime(stamp) if isinstance(stamp, str) else None
-                )
-                if load_id in self._load_plug_owned_entities and parsed is not None:
-                    self._load_input_on_since[load_id] = parsed
-            # The switch dwell survives restarts: a wiped timestamp allowed
-            # switching right after boot (co-factor of the 2026-07-05
-            # night-charge incident). The live power-sample buffer is
-            # deliberately NOT persisted — a stale window (last readings of a
-            # finished charge) would otherwise serve as fresh measurement;
-            # the LEARNED write-through value below carries across restarts.
-            for k, v in data.get("last_load_switch", {}).items():
-                ts = dt_util.parse_datetime(v) if isinstance(v, str) else None
-                if ts is not None:
-                    self._last_load_switch[k] = ts
-            # F-SUBHOUR: restore the frozen run deadline so a restart mid-run
-            # still force-offs at the planned time (the poll enforces it; a past
-            # deadline offs on the first refresh) — never uncapped (R13).
-            for k, v in data.get("load_run_deadline", {}).items():
-                ts = dt_util.parse_datetime(v) if isinstance(v, str) else None
-                if ts is not None:
-                    self._load_run_deadline[k] = ts
-            self._load_bm_enabled = {
-                k: bool(v)
-                for k, v in data.get("load_bm_enabled", {}).items()
-                if (sub := self.entry.subentries.get(k)) is not None
-                and sub.subentry_type == SUBENTRY_TYPE_LOAD
-            }
-            generations = data.get("load_control_generation")
-            self._load_control_generation = (
-                {
-                    key: value
-                    for key, value in generations.items()
-                    if key in self.entry.subentries
-                    and type(value) is int
-                    and value >= 0
-                }
-                if isinstance(generations, dict)
-                else {}
-            )
-            self._load_released_actors = {
-                str(key): [actor for actor in actors if isinstance(actor, str)]
-                for key, actors in data.get("load_released_actors", {}).items()
-                if isinstance(actors, list)
-                and (sub := self.entry.subentries.get(key)) is not None
-                and sub.subentry_type == SUBENTRY_TYPE_LOAD
-            }
-            cascade_state = data.get("cascade_state")
-            if isinstance(cascade_state, dict):
-                self._cascade_state = {
-                    str(k): dict(v)
-                    for k, v in cascade_state.items()
-                    if isinstance(v, dict)
-                }
-                # Wake indexes, deadlines and proof phases describe one live
-                # process and are invalid after HA downtime.  The manager
-                # releases a disabled chain or reclassifies an enabled chain's
-                # confirmed live actor vector before execution resumes.
-                self.cascade_manager.normalize_restored_state()
-            self._load_runtime_seconds = {
-                k: float(v) for k, v in data.get("load_runtime_seconds", {}).items()
-            }
-            # F-PLANNER-HONESTY R3: restore the learned planning power; entries
-            # whose load subentry vanished are dropped (a re-created load must
-            # not inherit another device's power).
-            self._load_learned_power_w = {
-                k: float(v)
-                for k, v in data.get("load_learned_power", {}).items()
-                if k in self.entry.subentries
-            }
-            restored_calibration = data.get("load_power_calibration_active")
-            if isinstance(
-                restored_calibration, str
-            ) and self.power_calibration_supported(restored_calibration):
-                self._load_power_calibration_restored = restored_calibration
-            # F-L7 latched power warning: restore per-load, dropping entries
-            # whose subentry vanished (a re-created load must not inherit a
-            # stale warning). The dwell timer is intentionally NOT restored.
-            self._load_power_warning = {
-                k: bool(v)
-                for k, v in data.get("load_power_warning", {}).items()
-                if k in self.entry.subentries
-            }
-            # V6 (F-TANK): restore the learned tank samples and the pending
-            # tank-full runtime capture, dropping entries whose subentry vanished
-            # (a re-created load must not inherit another device's tank model).
-            self._load_tank_samples = {
-                k: [float(x) for x in v]
-                for k, v in data.get("load_tank_samples", {}).items()
-                if k in self.entry.subentries and isinstance(v, list)
-            }
-            self._load_tank_full_min = {
-                k: float(v)
-                for k, v in data.get("load_tank_full_min", {}).items()
-                if k in self.entry.subentries
-            }
-            # F-EXECUTOR-GUARDS G2 + F4 (7-day live audit 2026-08-02): restore
-            # latch AND evidence clock. The clock re-arms as now - elapsed_s,
-            # so the reload/downtime gap itself is never credited as freeze
-            # evidence (downtime is not evidence — the payload stores the
-            # ACCUMULATED seconds, not the wall-clock start). Entries whose
-            # load subentry vanished are dropped (a re-created load must not
-            # inherit a stale latch); corrupt entries are skipped like every
-            # other block here.
-            restore_now = dt_util.utcnow()
-            for k, v in data.get("load_soc_stale_guard", {}).items():
-                if k not in self.entry.subentries or not isinstance(v, dict):
-                    continue
-                soc = v.get("soc")
-                elapsed = v.get("elapsed_s")
-                if not isinstance(soc, int | float) or not isinstance(
-                    elapsed, int | float
-                ):
-                    continue
-                self._load_soc_frozen[k] = (
-                    float(soc),
-                    restore_now - timedelta(seconds=max(0.0, float(elapsed))),
-                )
-                if v.get("latched"):
-                    self._load_soc_stale[k] = float(soc)
-            for k, v in data.get("load_freeze_guard", {}).items():
-                if k not in self.entry.subentries or not isinstance(v, dict):
-                    continue
-                soc = v.get("soc")
-                power = v.get("power")
-                elapsed = v.get("elapsed_s")
-                if (
-                    not isinstance(soc, int | float)
-                    or not isinstance(power, int | float)
-                    or not isinstance(elapsed, int | float)
-                ):
-                    continue
-                self._load_freeze_ref[k] = (
-                    float(soc),
-                    float(power),
-                    restore_now - timedelta(seconds=max(0.0, float(elapsed))),
-                    bool(v.get("rec_seen")),
-                )
-                if v.get("latched"):
-                    self._load_freeze_stale.add(k)
-            # The tick cursor (_load_run_since) is intentionally not restored —
-            # see _persistent_payload; the first tick re-arms it so a restart gap
-            # is never credited as runtime.
-            # F-SUBHOUR H1: restore appliance run starts (a still-running
-            # appliance keeps its real elapsed; a finished one is popped on the
-            # next _get_appliance_runs when detection reads not-running).
-            self._appliance_learning.restore(data.get("appliance_energy_samples", {}))
-            self._appliance_learning.restore_programs(
-                data.get("appliance_program_samples", {})
-            )
-            self._appliance_learning.restore_metadata(
-                data.get("appliance_metadata", {}), now=dt_util.utcnow()
-            )
-            for k, v in data.get("appliance_started", {}).items():
-                ts = dt_util.parse_datetime(v) if isinstance(v, str) else None
-                if ts is not None:
-                    self._appliance_started[k] = ts
-                    self._appliance_started_restored.add(k)
-            # Support-PSU manual override (F-N2) survives restarts, together
-            # with the last known BM support state: after a restart, "PSU is
-            # on but we never switched it on" must only read as manual when
-            # the BM really did not have it on before. Flags of a PSU whose
-            # switch was removed from the config are dropped — they could
-            # never be cleared again and would poison the simulation.
-            for key, conf_key in (
-                ("dc24", CONF_SUPPORT_DC24_SWITCH),
-                ("dc48", CONF_SUPPORT_DC48_SWITCH),
-            ):
-                if not self.raw_config.get(conf_key):
-                    continue
-                self._support_manual[key] = bool(
-                    data.get("support_manual", {}).get(key, False)
-                )
-                self._support_state[key] = bool(
-                    data.get("support_state", {}).get(key, False)
-                )
-            self._support_migration = dict(data.get("support_migration") or {})
-            pending = data.get("support_commands_pending", {})
-            coordinated = bool(self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY))
-            for actor_key in (
-                CONF_SUPPORT_DC24_SWITCH,
-                CONF_SUPPORT_DC48_SWITCH,
-                CONF_DCDC_SWITCH,
-            ):
-                entity = self.raw_config.get(actor_key)
-                command = pending.get(entity)
-                if (
-                    entity
-                    and (coordinated or self.rail_feedback.is_rail_actor(entity))
-                    and command
-                    and (requested := dt_util.parse_datetime(command["at"]))
-                ):
-                    restored_state = command.get("state")
-                    retried = command.get("knx_on_retried") is True
-                    if restored_state != "service_failed" and not (
-                        command["on"] is True
-                        and self.rail_feedback.is_coordinated_knx_dcdc(entity)
-                        and (
-                            restored_state == "on_unmet"
-                            or (retried and restored_state == "confirmed")
-                        )
-                    ):
-                        restored_state = "pending"
-                    self._supply_actor_requests[entity] = ActorRequest(
-                        command["on"],
-                        requested,
-                        restored_state,
-                        context_id=command.get("context_id"),
-                        knx_on_retried=retried,
-                    )
-            retry = data.get("unconfirmed_dcdc_off", {})
-            if retry.get("entity") == self.raw_config.get(CONF_DCDC_SWITCH):
-                self._unconfirmed_dcdc_off = set(retry.get("contexts", ()))
-            self.source_phases.restore(data.get("source_phases"), dt_util.utcnow())
-            self.dc24_stability.restore(data.get("dc24_stability"))
-            if (
-                self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
-                and data.get("support_control_mode") != "coordinated"
-            ):
-                # Legacy 'manual' can mean an external automation toggled a
-                # relay. Never reinterpret it as a new explicit grid request.
-                self._support_migration = {
-                    "legacy_manual_requests_cleared": dict(self._support_manual)
-                }
-                self._support_manual = {"dc24": False, "dc48": False}
-                _LOGGER.info(
-                    "Coordinated DC control enabled; legacy manual requests cleared"
-                )
-            elif self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
-                if any(self._support_manual.values()):
-                    self._support_migration["forced_on_requests_cleared"] = dict(
-                        self._support_manual
-                    )
-                self._support_manual = {"dc24": False, "dc48": False}
-            # R2 controller-caused-off flag survives the reload that a config
-            # change (e.g. log_only) triggers — only meaningful while the 48 V
-            # switch is configured and the path is in manual mode.
-            if (
-                self.raw_config.get(CONF_SUPPORT_DC48_SWITCH)
-                and self._support_manual["dc48"]
-            ):
-                self._dc48_ctrl_caused_off = bool(
-                    data.get("dc48_ctrl_caused_off", False)
-                )
-            # Pre-0.6.5 store: no ownership record exists. The first mode
-            # pass adopts an already-on PSU instead of flipping it to
-            # manual (the old version may have switched it on itself).
-            self._support_adopt_once = "support_state" not in data
-            # D-A8 stage 2: the data-loss clock and the shed latch survive
-            # restarts — a reboot must not reset the 2 h budget (an outage
-            # spanning a restart would else never escalate) and must not
-            # re-fire an already-executed shed (the latch is "once per
-            # episode", not "once per session"). The latch is only honoured
-            # together with a valid timestamp (inconsistent store = re-derive
-            # from scratch rather than blocking loads forever).
-            stale_since = data.get("stale_since")
-            self._data_stale_since = (
-                dt_util.parse_datetime(stale_since)
-                if isinstance(stale_since, str)
-                else None
-            )
-            self._stale_shed_active = (
-                bool(data.get("stale_shed_active", False))
-                and self._data_stale_since is not None
-            )
-            self._stale_shed_pending = set(data.get("stale_shed_pending", []))
-            for entity, request in data.get("load_actor_requests", {}).items():
-                stamp = dt_util.parse_datetime(request.get("requested_at", ""))
-                owner = request.get("owner")
-                if isinstance(owner, str) and owner.startswith("load:"):
-                    sub = self.entry.subentries.get(owner.removeprefix("load:"))
-                    if (
-                        sub is None
-                        or sub.subentry_type != SUBENTRY_TYPE_LOAD
-                        or entity not in (sub.data.get(key) for key in LOAD_ACTOR_KEYS)
-                    ):
-                        continue
-                if stamp is not None:
-                    restored = ActorRequest(
-                        bool(request["desired"]),
-                        stamp,
-                        request.get("state", "pending"),
-                        owner,
-                        request.get("sent") is True,
-                        context_id=request.get("context_id")
-                        if isinstance(request.get("context_id"), str)
-                        else None,
-                    )
-                    if "booking" not in request or restore_load_booking(
-                        self, entity, restored, request["booking"]
-                    ):
-                        self._load_actor_requests[entity] = restored
-            for load_id, enabled in self._load_bm_enabled.items():
-                if not enabled:
-                    self._release_load_control(load_id)
-            restore_load_on_edges(self, data.get("load_on_edges"))
-            restore_coordinate_cleanup(self, data.get("revoked_load_starts"))
-            # F-FEEDIN: the runtime switch, the manual-mode deadline and our
-            # last written setpoint survive restarts — after a reboot "setpoint
-            # ≠ ours" must still be judgeable as an external override instead
-            # of being silently adopted (F-N2 pattern). The in-flight grace
-            # anchor and the delivered-Wh integral are deliberately volatile.
-            self._feedin_switch_on = bool(data.get("feedin_switch_on", True))
-            manual_until = data.get("feedin_manual_until")
-            if isinstance(manual_until, str):
-                with contextlib.suppress(ValueError):
-                    self._feedin_manual_until = date.fromisoformat(manual_until)
-            last_written = data.get("feedin_last_written_w")
-            if isinstance(last_written, int | float):
-                self._feedin_last_written_w = float(last_written)
-            owned = data.get("feedin_owned_entity")
-            if isinstance(owned, str) and owned:
-                self._feedin_owned_entity = owned
-            self._restore_feedin_stop(data.get("feedin_stop"))
-            # F-REALIZED-SURPLUS: the measured day counters, the monotone
-            # true-export total and the last counter readings survive
-            # restarts (decision 8); a missing/corrupt block starts neutral.
-            # The companions (reading timestamps, re-learn flags, runtime
-            # checkpoints) are deliberately volatile — see __init__.
-            realized = data.get("realized")
-            if isinstance(realized, dict):
-                stored_date = realized.get("date")
-                last_readings = realized.get("last_readings")
-                self._realized = {
-                    "date": stored_date if isinstance(stored_date, str) else None,
-                    "lost_wh": _stored_wh(realized.get("lost_wh")),
-                    "prevented_wh": _stored_wh(realized.get("prevented_wh")),
-                    "feedin_wh": _stored_wh(realized.get("feedin_wh")),
-                    "true_export_total_wh": _stored_wh(
-                        realized.get("true_export_total_wh")
-                    ),
-                    "external_debt_wh": _stored_wh(realized.get("external_debt_wh")),
-                    "last_readings": (
-                        {
-                            k: float(v)
-                            for k, v in last_readings.items()
-                            if isinstance(v, int | float)
-                            and math.isfinite(v)
-                            and v >= 0
-                        }
-                        if isinstance(last_readings, dict)
-                        else {}
-                    ),
-                }
-            # F-FEEDIN/F-REALIZED-SURPLUS: the delivered-Wh integral lives in
-            # the persisted realized block now — restore it so a restart no
-            # longer re-integrates from 0. The tick cursor re-arms at now:
-            # the downtime gap is never credited (same rule as the runtime
-            # tick cursor).
-            restored_at = dt_util.now()
-            if (
-                self._realized["date"] == restored_at.date().isoformat()
-                and self._realized["feedin_wh"] > 0.0
-            ):
-                self._feedin_delivered = (
-                    restored_at.date(),
-                    self._realized["feedin_wh"],
-                    restored_at,
-                )
+            runtime_restore.load_ownership(self, data)
+            runtime_restore.load_learning(self, data)
+            runtime_restore.appliance_runs(self, data)
+            runtime_restore.supply(self, data)
+            runtime_restore.pending_actions(self, data)
+            runtime_restore.meter_balances(self, data)
 
+        await self._restore_feedin_state(data or {})
         if (
             self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
             and (handovers := await self._support_handover_store.async_load())
@@ -1549,7 +899,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.voltage_gate.start_observing()
         if data:
             restore_confirmed_load_runs(self)
-            self._track_feedin_orphans()
+        self._track_feedin_orphans()
         if self._runtime_save_pending:
             self._save_persistent_state()
         if starting_control:
@@ -1568,6 +918,20 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self.operation_recorder.schedule_storage()
         self._store.async_delay_save(self._persistent_payload, 10)
+
+    async def async_book_terminal_test(
+        self, cascade_id: str, snapshot: dict[str, Any] | None
+    ) -> bool:
+        # Verify the durable pause, control generation and safety marker as
+        # well as the restore vector, including a deliberate removal.
+        expected = self.cascade_manager.persistent_state_snapshot()[cascade_id]
+        return (
+            self._control_ready
+            and expected.get("terminal_test_restore") == snapshot
+            and await self._store.async_book_terminal_test(
+                cascade_id, expected, self._persistent_payload
+            )
+        )
 
     async def async_flush_persistent_state(self) -> None:
         """Write the persistent state immediately, cancelling any pending
@@ -1615,7 +979,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 entities.append(cfg[key])
         if not planning_only:
             for key in RAIL_FEEDBACK_KEYS.values():
-                if (binding := cfg.get(key)) and binding.startswith("binary_sensor."):
+                if valid_binding(binding := cfg.get(key)) and binding.startswith(
+                    "binary_sensor."
+                ):
                     entities.append(binding)
         # The R2 48 V controller (v0.7.7) reads battery_voltage_entity but it
         # is deliberately NOT tracked: an analog voltage sags/rises every few
@@ -1705,346 +1071,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def build_system_config(self) -> SystemConfig:
         """Translate entry data + subentries into the core SystemConfig."""
-        cfg = self.raw_config
-        phase24, phase48 = self.source_phases.deadlines(dt_util.utcnow())
-        loads = []
-        appliances = []
-        cascades = []
-        # F-LOAD-PRIORITY R3: the planner core reads priority from the ORDER of
-        # SystemConfig.loads, so the loads are built in effective priority order
-        # (stored per-load priority, legacy fallback: insertion position).
-        for subentry_id, subentry in ordered_load_subentries(self.entry):
-            data = subentry.data
-            loads.append(
-                SurplusLoad(
-                    load_id=subentry_id,
-                    name=subentry.title,
-                    nominal_power_w=float(data[CONF_LOAD_POWER_W]),
-                    battery_tolerance=float(data.get(CONF_LOAD_BATTERY_TOLERANCE, 15.0))
-                    / 100.0,
-                    min_runtime_min=int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)),
-                    # Back-compat: an existing load without the key keeps its
-                    # symmetric dwell (min_off == min_runtime), see F-SUBHOUR R14.
-                    min_off_min=int(
-                        data.get(
-                            CONF_LOAD_MIN_OFF_MIN,
-                            data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30),
-                        )
-                    ),
-                    energy_limited=bool(data.get(CONF_LOAD_ENERGY_LIMITED, False)),
-                    capacity_wh=float(data.get(CONF_LOAD_CAPACITY_WH, 0.0)),
-                    target_soc_percent=float(data.get(CONF_LOAD_TARGET_SOC, 100.0)),
-                    recovery_soc_percent=(
-                        float(data[CONF_LOAD_RECOVERY_SOC])
-                        if data.get(CONF_LOAD_ENERGY_LIMITED)
-                        and data.get(CONF_LOAD_RECOVERY_SOC) is not None
-                        else None
-                    ),
-                    eta_charge=float(data.get(CONF_LOAD_ETA_CHARGE, 1.0))
-                    if data.get(CONF_LOAD_ENERGY_LIMITED)
-                    else 1.0,
-                    max_charge_power_w=(
-                        float(data[CONF_LOAD_MAX_CHARGE_POWER_W])
-                        if data.get(CONF_LOAD_ENERGY_LIMITED)
-                        and data.get(CONF_LOAD_MAX_CHARGE_POWER_W) is not None
-                        else None
-                    ),
-                    # F-GATE-TOPUP R1: a configured charge-enable gate means the
-                    # G1 dwell-exempt target stop delivers exactly `rem`, so the
-                    # planner may book the final sub-quantum top-up.
-                    gate_stop_capable=bool(data.get(CONF_LOAD_CHARGE_ENABLE)),
-                )
-            )
-        for subentry_id, subentry in self.entry.subentries.items():
-            data = subentry.data
-            if subentry.subentry_type == SUBENTRY_TYPE_APPLIANCE:
-                appliances.append(
-                    Appliance(
-                        appliance_id=subentry_id,
-                        name=subentry.title,
-                        run_energy_wh=self._appliance_learning.energy(
-                            subentry_id,
-                            float(data[CONF_APPLIANCE_RUN_ENERGY_WH]),
-                            self._appliance_program(subentry_id, data),
-                        ),
-                        run_duration_h=self._appliance_duration(
-                            data, dt_util.utcnow(), subentry_id
-                        ),
-                        opportunistic_start=bool(
-                            data.get(CONF_APPLIANCE_OPPORTUNISTIC, False)
-                            and start_advice_block(self.hass, data, dt_util.utcnow())
-                            is None
-                        ),
-                    )
-                )
-
-        load_subentries = self.entry.subentries
-        for cascade_id, subentry in self.entry.subentries.items():
-            if subentry.subentry_type != SUBENTRY_TYPE_CASCADE:
-                continue
-            members: list[CascadeMember] = []
-            for member_id in subentry.data.get(CONF_CASCADE_MEMBER_IDS, []):
-                member_entry = load_subentries.get(member_id)
-                if member_entry is None:
-                    # Invalid references remain stored and fail closed in the
-                    # executor.  Excluding them here keeps the pure core from
-                    # accepting a topology it cannot model.
-                    members = []
-                    break
-                values = member_entry.data
-
-                members.append(
-                    CascadeMember(
-                        load_id=member_id,
-                        discharge_floor_soc_percent=float(
-                            values.get(CONF_LOAD_DISCHARGE_FLOOR_SOC, 20.0)
-                        ),
-                        recovery_soc_percent=float(
-                            values.get(CONF_LOAD_RECOVERY_SOC, 50.0)
-                        ),
-                        eta_charge=float(values.get(CONF_LOAD_ETA_CHARGE, 1.0)),
-                        eta_discharge=float(values.get(CONF_LOAD_ETA_DISCHARGE, 1.0)),
-                        max_charge_power_w=_optional_positive(
-                            values, CONF_LOAD_MAX_CHARGE_POWER_W
-                        ),
-                        max_output_power_w=_optional_positive(
-                            values, CONF_LOAD_MAX_OUTPUT_POWER_W
-                        ),
-                        max_passthrough_power_w=_optional_positive(
-                            values, CONF_LOAD_MAX_PASSTHROUGH_POWER_W
-                        ),
-                        output_overhead_w=float(
-                            values.get(CONF_LOAD_OUTPUT_OVERHEAD_W, 0.0)
-                        ),
-                    )
-                )
-            terminal_id = subentry.data.get(CONF_CASCADE_TERMINAL_LOAD_ID)
-            if members and terminal_id in load_subentries:
-                cascades.append(
-                    LoadCascade(
-                        cascade_id=cascade_id,
-                        members=tuple(members),
-                        terminal_load_id=terminal_id or "",
-                        # Worst-case time until useful Aux power is proven:
-                        # every member may consume its wake timeout, every
-                        # required actor edge its confirmation timeout, and
-                        # the source proof uses the configured handover bound.
-                        # The pure Core reserves this before useful energy.
-                        startup_transition_s=(
-                            sum(
-                                float(
-                                    load_subentries[member.load_id].data.get(
-                                        CONF_LOAD_WAKE_TIMEOUT_S, 60
-                                    )
-                                )
-                                for member in members
-                            )
-                            + max(
-                                float(
-                                    load_subentries[member.load_id].data.get(
-                                        CONF_LOAD_HANDOVER_TIMEOUT_S, 180
-                                    )
-                                )
-                                for member in members
-                            )
-                            + (3 * len(members) + 3)
-                            * (
-                                float(
-                                    subentry.data.get(
-                                        CONF_CASCADE_ACTOR_TIMEOUT_S,
-                                        ACTOR_CONFIRM_TIMEOUT_S,
-                                    )
-                                )
-                                + CASCADE_SAFE_OFF_RECOVERY_S
-                            )
-                            # Up to N gates, N-1 skipped outputs and Root can
-                            # need delayed OFF confirmation before Aux proof.
-                            + 2 * len(members) * CASCADE_OFF_CONFIRM_GRACE_S
-                        ),
-                    )
-                )
-
-        support_configured = bool(
-            cfg.get(CONF_SUPPORT_DC24_SWITCH)
-            or cfg.get(CONF_SUPPORT_DC48_SWITCH)
-            or cfg.get(CONF_INVERTER_LIMIT_ENTITY)
-        )
-
-        support_voltage = (
-            self._read_float(cfg[CONF_BATTERY_VOLTAGE_ENTITY])
-            if cfg.get(CONF_BATTERY_VOLTAGE_ENTITY)
-            else None
-        )
-        if support_voltage is not None and not 40 <= support_voltage <= 60:
-            support_voltage = None
-        adaptive_voltage, voltage_until = self.voltage_gate.voltage_snapshot()
-        coordinated = bool(cfg.get(CONF_INVERTER_LIMIT_ENTITY))
-        manual24 = coordinated and self._support_manual["dc24"]
-        manual48 = coordinated and self._support_manual["dc48"]
-        reserve_active = cfg.get(CONF_RESERVE_MODE) == "active" and coordinated
-        return SystemConfig(
-            reserve=ReserveParams(
-                enabled=reserve_active,
-                upper_pv_factor=float(cfg.get(CONF_RESERVE_UPPER_FACTOR, 1.2)),
-                # Operator 2026-10-06: leave roughly 15 SOC points available
-                # when future DC needs do not require the full battery.
-                soft_soc_ceiling_percent=85.0,
-                dc_start_margin_percent=DC_SOURCE_START_MARGIN_PERCENT,
-            ),
-            battery=BatteryParams(
-                capacity_wh=float(cfg["battery_capacity_wh"]),
-                soc_min_percent=float(cfg["battery_min_soc_percent"]),
-                soc_max_percent=float(cfg["battery_max_soc_percent"]),
-                eta_charge=float(cfg["battery_charge_efficiency"]),
-                eta_discharge=float(cfg["battery_discharge_efficiency"]),
-            ),
-            charger=ConverterParams(
-                max_power_w=float(cfg["charger_max_power_w"]),
-                eta=float(cfg["charger_efficiency"]),
-                standby_power_w=float(cfg["charger_standby_power_w"]),
-            ),
-            inverter=ConverterParams(
-                max_power_w=float(cfg["inverter_max_power_w"]),
-                eta=float(cfg["inverter_efficiency"]),
-                standby_power_w=float(cfg["inverter_standby_power_w"]),
-            ),
-            pv=PVParams(
-                peak_power_w=float(cfg["pv_max_power_w"]),
-                morning_start_hour=int(cfg["pv_morning_start_hour"]),
-                morning_end_hour=int(cfg["pv_morning_end_hour"]),
-                afternoon_end_hour=int(cfg["pv_afternoon_end_hour"]),
-                morning_ratio=float(cfg["pv_morning_ratio"]),
-            ),
-            ac_profile=LoadProfile(
-                base_w=float(cfg["ac_base_load_w"]),
-                variable_w=float(cfg["ac_variable_load_w"]),
-                variable_start_hour=int(cfg["ac_variable_start_hour"]),
-                variable_end_hour=int(cfg["ac_variable_end_hour"]),
-            ),
-            dc_profile=LoadProfile(
-                base_w=float(cfg["dc_base_load_w"]),
-                variable_w=float(cfg["dc_variable_load_w"]),
-                variable_start_hour=int(cfg["dc_variable_start_hour"]),
-                variable_end_hour=int(cfg["dc_variable_end_hour"]),
-            ),
-            control=ControlParams(
-                inverter_min_soc_percent=float(cfg["inverter_min_soc_percent"]),
-                soc_buffer_percent=float(cfg["soc_buffer_percent"]),
-                # Grid-support escalation thresholds (D-A9) as absolute SOC %,
-                # independent of the planning buffer (D-C8). Neutral defaults
-                # reproduce the historical hard-coded thresholds.
-                support_dc24_activate_soc=float(cfg[CONF_SUPPORT_DC24_ACTIVATE_SOC]),
-                support_dc24_recovery_soc=float(cfg[CONF_SUPPORT_DC24_RECOVERY_SOC]),
-                support_dc48_activate_soc=float(cfg[CONF_SUPPORT_DC48_ACTIVATE_SOC]),
-                support_dc48_recovery_soc=float(cfg[CONF_SUPPORT_DC48_RECOVERY_SOC]),
-                hysteresis_percent=float(cfg["hysteresis_percent"]),
-                threshold_inertia_percent=float(cfg["threshold_inertia_percent"]),
-                min_switch_interval_s=int(cfg["min_switch_interval_s"]),
-                # F-PREDRAIN two-buffer pre-drain (docs/F-PREDRAIN.md §3). The
-                # absent-key fallbacks are the RECOMMENDED live values (NOT the
-                # neutral core defaults), so an un-reconfigured install runs with
-                # the feature active. pv_window_end_hour has no default: absent =
-                # unset (None), deriving the window purely from the forecast.
-                # A stored import_trade_ratio key is deliberately ignored —
-                # retired by F-STRICT-SURPLUS R1 (loads never buy import).
-                predrain_pv_confidence=float(
-                    cfg.get(CONF_PREDRAIN_PV_CONFIDENCE, PREDRAIN_PV_CONFIDENCE_DEFAULT)
-                ),
-                upper_pv_reserve=float(
-                    cfg.get(CONF_UPPER_PV_RESERVE, UPPER_PV_RESERVE_DEFAULT)
-                ),
-                strong_pv_cutoff_w=float(
-                    cfg.get(CONF_STRONG_PV_CUTOFF_W, STRONG_PV_CUTOFF_W_DEFAULT)
-                ),
-                pv_window_end_hour=(
-                    int(cfg[CONF_PV_WINDOW_END_HOUR])
-                    if cfg.get(CONF_PV_WINDOW_END_HOUR) is not None
-                    else None
-                ),
-            ),
-            support=SupportParams(
-                configured=support_configured,
-                coordinated=coordinated,
-                dc24_available=bool(
-                    cfg.get(CONF_SUPPORT_DC24_SWITCH) and cfg.get(CONF_DCDC_SWITCH)
-                )
-                and not manual24,
-                dc48_available=bool(cfg.get(CONF_SUPPORT_DC48_SWITCH)) and not manual48,
-                dc24_active=not manual24
-                and self._support_state["dc24"]
-                and (
-                    not reserve_active
-                    or "dc24" not in self._reserve_legacy_hold_sources
-                ),
-                dc48_active=not manual48
-                and self._support_state["dc48"]
-                and (
-                    not reserve_active
-                    or "dc48" not in self._reserve_legacy_hold_sources
-                ),
-                psu48_bus_voltage_v=adaptive_voltage
-                if cfg.get(CONF_INVERTER_LIMIT_ENTITY)
-                and cfg.get(CONF_BATTERY_VOLTAGE_ENTITY)
-                else support_voltage,
-                adaptive_voltage_gate=bool(
-                    cfg.get(CONF_INVERTER_LIMIT_ENTITY)
-                    and cfg.get(CONF_BATTERY_VOLTAGE_ENTITY)
-                ),
-                psu48_on_voltage_v=float(cfg[CONF_PSU48_ON_VOLTAGE_V]),
-                psu48_off_voltage_v=float(cfg[CONF_PSU48_OFF_VOLTAGE_V]),
-                psu48_live_until=voltage_until,
-                psu48_gate_bands=self.voltage_gate.bands(dt_util.now()),
-                dc24_phase_until=phase24 if reserve_active else 0.0,
-                dc48_phase_until=phase48 if reserve_active else 0.0,
-                dc48_power_w=float(cfg.get(CONF_SUPPORT_DC48_POWER_W, 60.0)),
-                # Only the legacy override guarantees a planner target. A
-                # released relay has no guaranteed contribution to the plan.
-                dc24_forced_on=not coordinated and self._support_manual["dc24"],
-                dc48_forced_on=not coordinated and self._support_manual["dc48"],
-                # F-N3 two-bus device parameters (docs/DC_TOPOLOGY.md). A
-                # 0 A current means "uncapped" (None); the rail-side power
-                # cap is V_out x I_max.
-                native48_base_w=float(cfg[CONF_NATIVE48_BASE_W]),
-                dc24_share=float(cfg[CONF_DC24_SHARE_PERCENT]) / 100.0,
-                dcdc_eta=float(cfg[CONF_DCDC_EFFICIENCY]),
-                dcdc_output_voltage_v=float(cfg[CONF_DCDC_OUTPUT_VOLTAGE_V]),
-                dcdc_max_power_w=_power_cap(
-                    cfg[CONF_DCDC_OUTPUT_VOLTAGE_V], cfg[CONF_DCDC_MAX_CURRENT_A]
-                ),
-                psu24_eta=float(cfg[CONF_PSU24_EFFICIENCY]),
-                psu24_output_voltage_v=float(cfg[CONF_PSU24_OUTPUT_VOLTAGE_V]),
-                psu24_max_power_w=_power_cap(
-                    cfg[CONF_PSU24_OUTPUT_VOLTAGE_V], cfg[CONF_PSU24_MAX_CURRENT_A]
-                ),
-                psu48_eta=float(cfg[CONF_PSU48_EFFICIENCY]),
-                psu48_output_voltage_v=float(cfg[CONF_PSU48_OUTPUT_VOLTAGE_V]),
-                psu48_max_power_w=_power_cap(
-                    cfg[CONF_PSU48_OUTPUT_VOLTAGE_V], cfg[CONF_PSU48_MAX_CURRENT_A]
-                ),
-                # Gate (phase 3): >= 100 % means always open (None).
-                gate_soc_percent=_gate_soc(cfg[CONF_GATE_SOC_PERCENT]),
-            ),
-            # F-FEEDIN early grid feed-in (docs/F-FEEDIN.md): the absent-key
-            # fallbacks read neutral (disabled), so a pre-feature install
-            # plans bit-identically; the recommended live values come from
-            # DEFAULT_CONFIG (merged into raw_config).
-            feedin=FeedInParams(
-                enabled=bool(cfg.get(CONF_FEEDIN_ENABLED, False)),
-                automatic_enabled=self.feedin_enabled(),
-                max_w=float(cfg.get(CONF_FEEDIN_MAX_W, 1000.0)),
-                min_soc_percent=float(cfg.get(CONF_FEEDIN_MIN_SOC, 30.0)),
-                deadline_hour=int(cfg.get(CONF_FEEDIN_DEADLINE_HOUR, 9)),
-                # Manual mode (R9, operator decision 2026-08-08): the plan and
-                # the chart mirror the operator-owned setpoint for the rest of
-                # today (0 W books nothing); tomorrow plans automatically
-                # only if the runtime switch is on. Unreadable -> None;
-                # automatic_enabled still keeps a paused schedule empty.
-                manual_w=self._feedin_manual_plan_w(),
-            ),
-            loads=tuple(loads),
-            appliances=tuple(appliances),
-            cascades=tuple(cascades),
-        )
+        return system_config.build(self)
 
     def _cascade_runtime_state(self, cascade_id: str) -> CascadeRuntimeState:
         """Expose the persisted executor episode to the stateless core."""
@@ -2106,8 +1133,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 for key, role in power_roles.items()
             },
             boundaries={role: role for role in power_roles.values()},
+            normalizers={"house_soc": soc_percent},
         )
         rows.extend(grid_measurement_health(self.hass, self.raw_config, now))
+        if self.raw_config.get(CONF_DCDC_SWITCH) or self.raw_config.get(
+            CONF_SUPPORT_DC24_SWITCH
+        ):
+            rows.extend(self.rail_feedback.diagnostics())
         for key, subentry in self.entry.subentries.items():
             if subentry.subentry_type != SUBENTRY_TYPE_APPLIANCE:
                 continue
@@ -2172,15 +1204,21 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # by _update_house_soc_watchdog on the first CHANGED reading.
         if self._house_soc_stale is not None:
             return None
-        value = self._read_float(self.raw_config[CONF_SOC_ENTITY])
-        if value is not None and 0.0 <= value <= 100.0:
+        state = self.hass.states.get(self.raw_config[CONF_SOC_ENTITY])
+        if not soc_unit_valid(state):
+            # A replaced or misconfigured sensor invalidates the prior binding.
+            self._last_valid_soc = self._last_soc_update = None
+            return None
+        value = soc_percent(state)
+        if value is not None:
             self._last_valid_soc = value
             self._last_soc_update = now
             return value
         if (
             self._last_valid_soc is not None
             and self._last_soc_update is not None
-            and now - self._last_soc_update
+            and timedelta(0)
+            <= dt_util.as_utc(now) - dt_util.as_utc(self._last_soc_update)
             <= timedelta(hours=MAX_HISTORICAL_SOC_AGE_HOURS)
         ):
             return self._last_valid_soc
@@ -2218,9 +1256,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Unlatch: any DIFFERENT live reading (INFO once, G2 pattern).
         In-memory only — a restart re-accumulates the evidence energy.
         """
-        raw = self._read_float(self.raw_config[CONF_SOC_ENTITY])
-        if raw is not None and not 0.0 <= raw <= 100.0:
-            raw = None  # implausible: the normal path rejects it the same way
+        raw = soc_percent(self.hass.states.get(self.raw_config[CONF_SOC_ENTITY]))
         if raw is not None and (
             raw < HOUSE_SOC_STALE_CHECK_MIN_PERCENT
             or raw > HOUSE_SOC_STALE_CHECK_MAX_PERCENT
@@ -2441,8 +1477,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Quantile changes can alter whether the stress calculation uses the
         # measured band or its scalar fallback, even if the median stays put.
         return len(captured) == len(refreshed) and all(
-            (old.pv_wh, old.pv_p10_wh, old.pv_p90_wh)
-            == (new.pv_wh, new.pv_p10_wh, new.pv_p90_wh)
+            (old.pv_wh, old.pv_p10_wh, old.pv_p90_wh, old.pv_segments, old.source_band)
+            == (
+                new.pv_wh,
+                new.pv_p10_wh,
+                new.pv_p90_wh,
+                new.pv_segments,
+                new.source_band,
+            )
             for old, new in zip(captured, refreshed, strict=True)
         )
 
@@ -2701,6 +1743,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             datetime,
             tuple[tuple[bool, datetime, bool, int], float, float | None, float | None],
         ] = {}
+        physical = HourlyForecast()
         for offset, entity in enumerate(self._pv_forecast_bindings()):
             state = self.hass.states.get(entity)
             fresh = False
@@ -2742,10 +1785,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 rank = (fresh, published, hour.date() == target, offset)
                 previous = selected.get(hour)
                 if previous is None or rank > previous[0]:
+                    physical.select(hour, median)
                     selected[hour] = (rank, wh, p10.get(hour), p90.get(hour))
         self._maybe_warn_hourly_empty(bool(selected))
         return (
-            {hour: value[1] for hour, value in selected.items()} or None,
+            physical or None,
             {hour: value[2] for hour, value in selected.items() if value[2] is not None}
             or None,
             {hour: value[3] for hour, value in selected.items() if value[3] is not None}
@@ -2787,27 +1831,34 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return sources
 
     def _quantile_coverage(self, inputs) -> dict[str, dict[str, Any]]:
-        """Per forecast day: fraction of DAYLIGHT slots (pv_wh > 0) carrying a
-        P10/P90 band, plus a source label (F-QUANTILE-BANDS R7). Computed from
-        the same D2 band predicate the planner gates with, so the operator can
-        literally watch the bands mature bin by bin."""
+        """Weight each productive source hour by its actual horizon duration.
+
+        One daylight hour can begin with a dark PV period. A load release
+        within that hour must not remove the dark period from the weight.
+        Keep both local autumn hours distinct by their UTC offsets.
+        """
         band = quantile_band_slots(inputs.slots)
-        daylight: dict[str, int] = {}
-        banded: dict[str, int] = {}
-        days: list[str] = []
+        daylight: dict[str, float] = {}
+        banded: dict[str, float] = {}
+        hours: dict[tuple[str, int, timedelta | None], tuple[float, bool, bool]] = {}
         for slot, has_band in zip(inputs.slots, band, strict=True):
             day = slot.start.date().isoformat()
-            if day not in daylight:
-                days.append(day)
-                daylight[day] = 0
-                banded[day] = 0
-            if slot.pv_wh <= 0.0:
-                continue
-            daylight[day] += 1
-            if has_band:
-                banded[day] += 1
+            daylight.setdefault(day, 0.0)
+            banded.setdefault(day, 0.0)
+            key = day, slot.start.hour, slot.start.utcoffset()
+            duration, productive, evidenced = hours.get(key, (0.0, False, False))
+            hours[key] = (
+                duration + slot.duration,
+                productive or slot.pv_wh > 0,
+                evidenced or has_band,
+            )
+        for (day, _, _), (duration, productive, evidenced) in hours.items():
+            if productive:
+                daylight[day] += duration
+                if evidenced:
+                    banded[day] += duration
         coverage: dict[str, dict[str, Any]] = {}
-        for day in days:
+        for day in daylight:
             total, hits = daylight[day], banded[day]
             source = "scalar" if hits == 0 else "p10/p90" if hits == total else "mixed"
             coverage[day] = {
@@ -3412,6 +2463,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._load_plug_owned[load_id] = False
         self._load_plug_owned_entities.pop(load_id, None)
         self._load_input_on_since.pop(load_id, None)
+        binding = self._load_power_calibration_binding
+        if binding is not None and binding.load_id == load_id:
+            self._load_power_calibration_binding = replace(
+                binding, stop_plug=False, plug_context=None, manual_input=True
+            )
         plug = sub.data.get(CONF_LOAD_CONTROL_SWITCH)
         if isinstance(plug, str):
             request = self._load_actor_requests.get(plug)
@@ -3488,10 +2544,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._load_on_edges.pop(actor, None)
         self._complete_power_calibration_release(load_id)
         if self._load_power_calibration_id == load_id:
-            self._load_power_calibration_id = None
+            already_aborting = self._load_power_calibration_abort_requested
+            starting = (
+                self.load_power_calibration_diagnostics(load_id)["state"] == "starting"
+            )
+            self._load_power_calibration_abort_requested = True
+            self._load_power_calibration_binding = None
             self._set_power_calibration_diag(load_id, state="aborted")
             task = self._load_power_calibration_task
-            if task is not None:
+            if task is not None and not starting and not already_aborting:
                 task.cancel()
         self.cascade_manager.release_member_control(load_id)
 
@@ -3552,6 +2613,39 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             request.state = "coordinate_changed"
             coordinate_request_revoked(self, entity_id, request)
             return False
+        calibration = (
+            request.command.calibration_confirmation if request.command else None
+        )
+        binding = self._load_power_calibration_binding
+        if (
+            desired
+            and calibration is not None
+            and binding is not None
+            and binding.plug == entity_id
+            and binding.manual_input
+        ):
+            request.state = "service_failed"
+            return False
+        if (
+            desired
+            and calibration is not None
+            and binding is not None
+            and binding.plug == entity_id
+            and context is not None
+        ):
+            binding = replace(binding, stop_plug=True, plug_context=context.id)
+            self._load_power_calibration_binding = binding
+            if (
+                not await self._store.async_book_load_calibration(
+                    binding, self._persistent_payload
+                )
+                or self._load_power_calibration_binding is not binding
+                or self._load_actor_requests.get(entity_id) is not request
+                or not coordinate_request_current(self)
+                or self._entity_tristate(entity_id) is not False
+            ):
+                request.state = "service_failed"
+                return False
         request.sent = True
         if not desired and request.command is not None:
             command = request.command
@@ -3585,7 +2679,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not switched:
             request.state = "service_failed"
             return False
-        confirmed = await confirm_state(self.hass, entity_id, desired)
+        if desired and calibration is not None:
+            confirmed = await confirm_state(
+                self.hass,
+                entity_id,
+                True,
+                deadline=asyncio.get_running_loop().time() + calibration.timeout,
+            )
+        else:
+            confirmed = await confirm_state(self.hass, entity_id, desired)
         if (
             self._load_actor_requests.get(entity_id) is not request
             or request.state == "coordinate_changed"
@@ -3606,33 +2708,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return True
 
     def power_calibration_supported(self, load_id: str) -> bool:
-        """Whether a load has every actor/sensor needed for a manual probe."""
-        subentry = self.entry.subentries.get(load_id)
-        if (
-            subentry is None
-            or subentry.subentry_type != SUBENTRY_TYPE_LOAD
-            or not self.load_bm_enabled(load_id)
-        ):
-            return False
-        data = subentry.data
-        if not (
-            data.get(CONF_LOAD_ENERGY_LIMITED)
-            and data.get(CONF_LOAD_CONTROL_SWITCH)
-            and data.get(CONF_LOAD_POWER_ENTITY)
-        ):
-            return False
-        # A cascade has exactly one actor owner. A per-member calibration must
-        # never bypass CascadeManager's wake/handover/safe-off state machine.
-        return not any(
-            load_id in cascade.data.get(CONF_CASCADE_MEMBER_IDS, [])
-            for cascade in self.entry.subentries.values()
-            if cascade.subentry_type == SUBENTRY_TYPE_CASCADE
-        )
+        return power_calibration.supported(self, load_id)
 
     def power_calibration_button_available(self, load_id: str) -> bool:
         """The active load's button remains available so a second press aborts."""
-        return self.power_calibration_supported(load_id) and (
-            self._load_power_calibration_id in (None, load_id)
+        return (
+            self.power_calibration_supported(load_id)
+            and self.load_bm_enabled(load_id)
+            and self._load_power_calibration_id in (None, load_id)
+            and self._load_power_calibration_restored is None
         )
 
     def load_power_calibration_diagnostics(self, load_id: str) -> dict[str, Any]:
@@ -3662,61 +2746,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_toggle_load_power_calibration(self, load_id: str) -> None:
         """Start a bounded manual probe, or abort it on a second button press."""
-        task = self._load_power_calibration_task
-        if task is not None and not task.done():
-            if self._load_power_calibration_id != load_id:
-                raise HomeAssistantError(
-                    "Another surplus-load power calibration is already running"
-                )
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-            return
-        if not self.power_calibration_supported(load_id):
-            raise HomeAssistantError(
-                "Power calibration needs an energy-limited, directly controlled "
-                "load with a power-feedback sensor and no cascade ownership"
-            )
-        data = self.entry.subentries[load_id].data
-        if self._charging_is_active(data):
-            raise HomeAssistantError(
-                "Power calibration can only start while the load is not charging"
-            )
-        baseline = self._read_power_w(data[CONF_LOAD_POWER_ENTITY])
-        if baseline is None:
-            raise HomeAssistantError("The load power-feedback sensor is unavailable")
-        if baseline >= self._load_standby_bar(data):
-            raise HomeAssistantError(
-                "The load already draws power; calibration needs an idle baseline"
-            )
-
-        control_generation = self._load_control_generation.get(load_id, 0)
-        self._load_power_calibration_id = load_id
-        self._load_power_calibration_restored = None
-        self._set_power_calibration_diag(
-            load_id,
-            state="starting",
-            samples=0,
-            baseline_w=round(baseline, 1),
-            result_w=None,
-            error=None,
-        )
-        # Persist actor ownership BEFORE applying grid power. A clean reload can
-        # then stop a probe interrupted between any two awaits below.
-        await self.async_flush_persistent_state()
-        if (
-            not self.load_bm_enabled(load_id)
-            or self._load_control_generation.get(load_id, 0) != control_generation
-        ):
-            self._load_power_calibration_id = None
-            return
-        self._load_power_calibration_task = self.entry.async_create_background_task(
-            self.hass,
-            self._run_load_power_calibration(
-                load_id, dict(data), baseline, control_generation=control_generation
-            ),
-            name=f"battery_manager_power_calibration_{load_id}",
-        )
+        await power_calibration.toggle(self, load_id)
 
     async def _run_load_power_calibration(
         self,
@@ -3729,219 +2759,33 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Actuate, sample new sensor publications, learn their median, release."""
         if control_generation is None:
             control_generation = self._load_control_generation.get(load_id, 0)
-        if (
-            not self.load_bm_enabled(load_id)
-            or self._load_control_generation.get(load_id, 0) != control_generation
-        ):
-            return
-        loop = asyncio.get_running_loop()
-        started_at = loop.time()
-        measurement_started_at: float | None = None
-        samples: list[float] = []
-        power_entity = data[CONF_LOAD_POWER_ENTITY]
-        baseline_state = self.hass.states.get(power_entity)
-        last_buffered_update = (
-            baseline_state.last_reported if baseline_state is not None else None
+        await power_calibration.run(
+            self,
+            power_calibration.CalibrationRun(
+                load_id, data, baseline_w, control_generation
+            ),
+            power_calibration.CalibrationLimits(
+                actor_confirm_timeout_s=POWER_CALIBRATION_ACTOR_CONFIRM_TIMEOUT_S,
+                jump_fraction=POWER_CALIBRATION_JUMP_FRACTION,
+                max_total_s=POWER_CALIBRATION_MAX_TOTAL_S,
+                min_measure_s=POWER_CALIBRATION_MIN_MEASURE_S,
+                min_sample_interval_s=POWER_CALIBRATION_MIN_SAMPLE_INTERVAL_S,
+                min_samples=POWER_CALIBRATION_MIN_SAMPLES,
+                poll_s=POWER_CALIBRATION_POLL_S,
+                start_wait_s=POWER_CALIBRATION_START_WAIT_S,
+            ),
         )
-        last_buffered_at: float | None = None
-        activation_attempted = False
-        cancelled = False
-        try:
-            plug_was_on = self._entity_is_on(data[CONF_LOAD_CONTROL_SWITCH])
-            activation_attempted = True
-            await self._execute_load_switching(
-                [
-                    (
-                        load_id,
-                        data,
-                        True,
-                        plug_was_on,
-                        0.0,
-                        False,
-                        "manual power calibration",
-                        True,  # explicit operator-authorised G4/plan bypass
-                    )
-                ]
-            )
-            # A blocking HA service call only waits for the service handler; a
-            # physical Shelly may publish its new state seconds later. The
-            # v0.27.0 live Fossibot-B probe checked exactly once here, mistook
-            # that propagation delay for an actor failure and immediately ran
-            # the release OFF before the power station could wake. Keep the
-            # overall four-minute cap, but give both plug and optional gate a
-            # bounded confirmation window before sampling starts.
-            self._set_power_calibration_diag(load_id, state="waiting_for_actor")
-            actor_deadline = loop.time() + POWER_CALIBRATION_ACTOR_CONFIRM_TIMEOUT_S
-            while self._charging_is_active(data) is not True:
-                if loop.time() >= actor_deadline:
-                    raise HomeAssistantError(
-                        "The load did not confirm charging active within "
-                        f"{POWER_CALIBRATION_ACTOR_CONFIRM_TIMEOUT_S:g} seconds"
-                    )
-                await asyncio.sleep(POWER_CALIBRATION_POLL_S)
-            self._set_power_calibration_diag(load_id, state="waiting_for_power")
-
-            while loop.time() - started_at < POWER_CALIBRATION_MAX_TOTAL_S:
-                await asyncio.sleep(POWER_CALIBRATION_POLL_S)
-                now_mono = loop.time()
-                raw = self._read_power_w(power_entity)
-                state = self.hass.states.get(power_entity)
-                if raw is None or state is None:
-                    continue
-
-                jump_w = abs(raw - baseline_w)
-                jump_threshold_w = POWER_CALIBRATION_JUMP_FRACTION * float(
-                    data[CONF_LOAD_POWER_W]
-                )
-                if measurement_started_at is None and (
-                    jump_w >= jump_threshold_w
-                    or now_mono - started_at >= POWER_CALIBRATION_START_WAIT_S
-                ):
-                    measurement_started_at = now_mono
-                    self._set_power_calibration_diag(load_id, state="measuring")
-
-                if measurement_started_at is None:
-                    continue
-                # last_reported advances even when the sensor publishes the
-                # same numeric value again; last_updated intentionally does
-                # not. A stable 500 W report every 30 s is still four real
-                # measurements and must therefore fill the buffer.
-                is_new_publication = state.last_reported != last_buffered_update
-                sample_interval_ok = (
-                    last_buffered_at is None
-                    or now_mono - last_buffered_at
-                    >= POWER_CALIBRATION_MIN_SAMPLE_INTERVAL_S
-                )
-                if (
-                    is_new_publication
-                    and sample_interval_ok
-                    and raw >= self._load_standby_bar(data)
-                ):
-                    samples.append(raw)
-                    last_buffered_update = state.last_reported
-                    last_buffered_at = now_mono
-                    self._set_power_calibration_diag(
-                        load_id, samples=len(samples), last_sample_w=round(raw, 1)
-                    )
-
-                measured_for = now_mono - measurement_started_at
-                enough = len(samples) >= POWER_CALIBRATION_MIN_SAMPLES or (
-                    measured_for >= POWER_CALIBRATION_MIN_MEASURE_S and bool(samples)
-                )
-                if enough:
-                    learned = round(float(median(samples)), 1)
-                    self._load_learned_power_w[load_id] = learned
-                    self._load_power_samples.pop(load_id, None)
-                    self._warn_estimate_overrun(
-                        load_id,
-                        self.entry.subentries[load_id].title,
-                        learned,
-                        data,
-                    )
-                    self._set_power_calibration_diag(
-                        load_id,
-                        state="successful",
-                        samples=len(samples),
-                        result_w=learned,
-                        completed_at=dt_util.now().isoformat(),
-                    )
-                    break
-            else:
-                raise HomeAssistantError(
-                    "No usable power samples arrived within the four-minute limit"
-                )
-        except asyncio.CancelledError:
-            cancelled = True
-            self._set_power_calibration_diag(load_id, state="aborted")
-            raise
-        except Exception as err:  # actuator/sensor failure must not poison learning
-            _LOGGER.warning("Load power calibration for %s failed: %s", load_id, err)
-            self._set_power_calibration_diag(
-                load_id, state="failed", error=str(err), samples=len(samples)
-            )
-        finally:
-            # Release ownership to a FRESH plan. While the marker is present the
-            # executor skipped this load, so no normal plan could terminate the
-            # grid-powered probe halfway through its measurement.
-            self._load_power_calibration_id = None
-            activation_attempted = (
-                activation_attempted
-                and self.load_bm_enabled(load_id)
-                and self._load_control_generation.get(load_id, 0) == control_generation
-            )
-            self._load_power_calibration_restored = (
-                load_id if activation_attempted else None
-            )
-            if activation_attempted:
-                self._load_power_calibration_release.add(load_id)
-            await self.async_flush_persistent_state()
-            if activation_attempted:
-                if not self._actuation_shutdown:
-                    with contextlib.suppress(Exception):
-                        await self.async_request_refresh()
-                    switch_task = self._load_switch_task
-                    if switch_task is not None and not switch_task.done():
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await switch_task
-                # A failed refresh never reached the release branch. Do not
-                # leave an explicitly grid-powered probe running indefinitely.
-                if load_id in self._load_power_calibration_release:
-                    await self._execute_load_switching(
-                        [
-                            (
-                                load_id,
-                                data,
-                                False,
-                                self._entity_is_on(data[CONF_LOAD_CONTROL_SWITCH]),
-                                0.0,
-                                False,
-                                "power calibration release fallback",
-                                True,
-                            )
-                        ]
-                    )
-            else:
-                self._load_power_calibration_release.discard(load_id)
-                await self.async_flush_persistent_state()
-            if self._load_power_calibration_task is asyncio.current_task():
-                self._load_power_calibration_task = None
-            if cancelled:
-                _LOGGER.info("Load power calibration for %s aborted", load_id)
-            self.async_update_listeners()
 
     def _complete_power_calibration_release(self, load_id: str) -> None:
         self._load_power_calibration_release.discard(load_id)
         if self._load_power_calibration_restored == load_id:
             self._load_power_calibration_restored = None
+            self._load_power_calibration_binding = None
         self._save_persistent_state()
 
     async def async_recover_power_calibration(self) -> None:
         """Stop a probe that was persisted active across an integration reload."""
-        load_id = self._load_power_calibration_restored
-        if load_id is None or not self.power_calibration_supported(load_id):
-            return
-        data = dict(self.entry.subentries[load_id].data)
-        await self._execute_load_switching(
-            [
-                (
-                    load_id,
-                    data,
-                    False,
-                    self._entity_is_on(data[CONF_LOAD_CONTROL_SWITCH]),
-                    0.0,
-                    False,
-                    "interrupted power calibration recovery",
-                    True,
-                )
-            ]
-        )
-        if self._charging_is_active(data) is False:
-            self._complete_power_calibration_release(load_id)
-            await self.async_flush_persistent_state()
-        else:
-            _LOGGER.error(
-                "Interrupted power calibration for %s could not be stopped", load_id
-            )
+        await power_calibration.recover(self)
 
     def _load_is_running(
         self, load_id: str, data: Mapping[str, Any], now: datetime
@@ -4625,7 +3469,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         off_th = min(float(data.get(CONF_APPLIANCE_OFF_THRESHOLD_W, on_th)), on_th)
         if state.attributes.get("unit_of_measurement") == "kW":
             power *= 1000
-        return math.isfinite(power) and power >= (off_th if latched else on_th)
+        threshold = off_th if latched else on_th
+        return math.isfinite(power) and power > 0 and power >= threshold
 
     def _appliance_program(self, key: str, data: Mapping[str, Any]) -> str | None:
         """Selected program is a preview only; a running cycle uses active program."""
@@ -5355,6 +4200,24 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._feedin_force_zero(f"no valid input data ({missing})")
             raise UpdateFailed(f"No valid input data available ({missing})")
 
+        capture, config, inputs = await self._capture_plan_inputs(
+            now, captured_monotonic, soc, forecasts, feedin_delivered_at_capture
+        )
+        selected = await planning_cycle.calculate(self, capture, config, inputs)
+        self._publish_actor_authority(selected)
+        decision = self._control_decision(selected)
+        await self._actuate_plan(selected, decision)
+        return plan_publication.publish(self, selected, decision)
+
+    async def _capture_plan_inputs(
+        self,
+        now: datetime,
+        captured_monotonic: float,
+        soc: float,
+        forecasts: list[float | None],
+        feedin_delivered_at_capture: float,
+    ) -> tuple[Snapshot, SystemConfig, PlanInputs]:
+        """Freeze authority and diagnostics together before any recovery await."""
         # The feed-in manual verdict must precede the config build: in manual
         # mode the planner books the operator-owned setpoint for the rest of
         # today (R9, operator decision 2026-08-08), so the plan would be one
@@ -5443,6 +4306,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if supply is None or supply.kind != "direct"
                 else None,
             )
+        capture = Snapshot(
+            now,
+            captured_monotonic,
+            soc,
+            forecasts,
+            handover_revision,
+            load_states,
+            soc_observations,
+            execution_by_id,
+            appliance_runs,
+            appliance_signature,
+            feedin_delivered_at_capture,
+            profile_diag,
+            forecast_predictions,
+            market_diag,
+        )
         # Snapshot SOC, weather and supply evidence without yielding between
         # the reads. A recovery notification may yield to newer HA reports.
         await self._note_data_recovered()
@@ -5467,136 +4346,26 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "soc_buffer_effective": config.control.soc_buffer_percent,
             }
         profile_diag.update(buffer_diag)
-        reserve_mode = self.raw_config.get(CONF_RESERVE_MODE, "off")
-        reserve_path = reserve_mode != "off" and config.support.coordinated
-        reserve_diag: dict[str, Any] = {"mode": "off"}
-        reserve_preparing = False
-        reserve_inverter_limit_w = None
-        if reserve_path:
-            # A known PV-only increase may raise intent. Missing observations
-            # must never turn grid-supported charging into a solar credit.
-            pv_entity = self.raw_config.get("operation_pv_power_entity")
-            import_entity = self.raw_config.get("operation_import_power_entity")
-            pv_value = self._reserve_power(pv_entity)
-            import_value = self._reserve_power(import_entity)
-            solar_only = (
-                pv_value is not None
-                and pv_value > 0
-                and import_value is not None
-                and import_value <= 0
-                and all(
-                    not self.raw_config.get(key)
-                    or self._entity_tristate(self.raw_config[key]) is False
-                    for key in (CONF_SUPPORT_DC24_SWITCH, CONF_SUPPORT_DC48_SWITCH)
-                )
-            )
-            # Configuration changes reset the retained intent, never impose
-            # a learning/soak delay on the forecast-driven policy.
-            signature = repr(
-                tuple(
-                    sorted(
-                        (key, value)
-                        for key, value in self.raw_config.items()
-                        if key != CONF_RESERVE_MODE
-                    )
-                )
-            )
-            self._reserve_runtime.observe(
-                now,
-                soc,
-                solar_only=solar_only,
-                preparing=self._reserve_preparing,
-                signature=signature,
-            )
-            inputs = replace(
-                inputs, reserve_hold_soc_percent=self._reserve_runtime.hold_soc
-            )
-            # The baseline is observable even in active mode, so added reserve
-            # import is never misreported as import purchased by optional loads.
-            baseline_config = replace(
-                config, reserve=replace(config.reserve, enabled=False)
-            )
-            baseline = await self._async_plan("baseline", baseline_config, inputs)
-            reserve_config = replace(
-                config, reserve=replace(config.reserve, enabled=True)
-            )
-            if self._reserve_grid_available() is not True:
-                reserve_config = replace(
-                    reserve_config,
-                    support=replace(
-                        reserve_config.support,
-                        dc24_available=False,
-                        dc48_available=False,
-                        dc24_forced_on=False,
-                        dc48_forced_on=False,
-                    ),
-                )
-            elif not self.raw_config.get(CONF_RESERVE_TRANSFER_VERIFIED):
-                # Immediate planning does not prove an autonomous rail fallback.
-                # Keep the DC/DC supplying 24 V until that path is confirmed.
-                reserve_config = replace(
-                    reserve_config,
-                    support=replace(
-                        reserve_config.support,
-                        dc24_available=False,
-                        dc24_forced_on=False,
-                    ),
-                )
-            candidate = await self._async_plan("reserve", reserve_config, inputs)
-            active = config.reserve.enabled
-            reserve_diag = reserve_diagnostics(
-                reserve_config,
-                inputs,
-                candidate,
-                baseline,
-                self._reserve_runtime,
-                "active" if active else "shadow",
-            )
-            reserve_diag["dc24_transfer_verified"] = bool(
-                self.raw_config.get(CONF_RESERVE_TRANSFER_VERIFIED)
-            )
-            market_diag["avoided_grid_import_wh"] = sum(
-                max(
-                    0.0,
-                    flow.inverter_output_wh
-                    - reserve_config.inverter.standby_power_w
-                    * sum(
-                        (interval.end.timestamp() - interval.start.timestamp()) / 3600
-                        for interval in flow.switching_schedule
-                        if interval.inverter_on
-                    ),
-                )
-                for flow in candidate.trajectory.flows
-            )
-            joint = joint_diagnostics(candidate.trajectory.reserve_decision)
-            if joint is not None:
-                if not market_diag["enabled"]:
-                    joint["joint_status"] = "market_off"
-                market_diag["joint"] = joint
-                market_diag["preferred_intervals"] = joint["economic_intervals"]
-            reserve_diag["market"] = market_diag
-            reserve_diag["requested_mode"] = reserve_mode
-            reserve_diag["grid_available"] = self._reserve_grid_available()
-            reserve_diag["solar_credit_verified"] = solar_only
-            reserve_diag["forecast_archive"] = "operation_history:7d_raw/30d_report"
-            config, result = (
-                (reserve_config, candidate) if active else (baseline_config, baseline)
-            )
-            first = (
-                candidate.trajectory.flows[0] if candidate.trajectory.flows else None
-            )
-            reserve_preparing = bool(
-                active
-                and first
-                and not first.support_dc24_start
-                and (first.inverter_start or first.reserve_dc_ceiling_percent < soc)
-            )
-            if active:
-                reserve_inverter_limit_w = (
-                    max(0, int(first.inverter_limit_w)) if first else 0
-                )
-        else:
-            result = await self._async_plan("standard", config, inputs)
+        return capture, config, inputs
+
+    def _publish_actor_authority(self, plan: CyclePlan) -> None:
+        """Commit one validated revision synchronously before any actuator can run."""
+        config, inputs, result = plan.config, plan.inputs, plan.result
+        capture = plan.snapshot
+        now, handover_revision, captured_monotonic = (
+            capture.now,
+            capture.handover_revision,
+            capture.captured_monotonic,
+        )
+        forecast_predictions, profile_diag = (
+            capture.forecast_predictions,
+            capture.profile_diag,
+        )
+        reserve_path, reserve_diag = plan.reserve_path, plan.reserve_diag
+        reserve_preparing, reserve_inverter_limit_w = (
+            plan.reserve_preparing,
+            plan.reserve_inverter_limit_w,
+        )
         self._ensure_planning_inputs(inputs, handover_revision=handover_revision)
         activated = dt_util.utcnow()
         if (
@@ -5658,6 +4427,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             self._expected_battery_power_w = None
 
+    def _control_decision(self, plan: CyclePlan) -> ControlDecision:
+        config, inputs, result = plan.config, plan.inputs, plan.result
+        capture = plan.snapshot
+        now, soc = capture.now, capture.soc
         threshold = self._apply_threshold_inertia(result.threshold_percent, config)
         if config.reserve.enabled:
             # Stopping is immediate; release still observes the existing dwell.
@@ -5707,6 +4480,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         floor_guard = self._update_floor_guard(
             soc, config, pv_power_w, running_load_power_w, now
         )
+        return ControlDecision(threshold, recommendation, pv_power_w, floor_guard)
+
+    async def _actuate_plan(self, plan: CyclePlan, decision: ControlDecision) -> None:
+        """Enforce ownership and floor guard before loads, then feed-in and learning."""
+        config, inputs, result = plan.config, plan.inputs, plan.result
+        capture = plan.snapshot
+        now, soc, load_states, handover_revision = (
+            capture.now,
+            capture.soc,
+            capture.load_states,
+            capture.handover_revision,
+        )
+        pv_power_w, floor_guard = decision.pv_power_w, decision.floor_guard
         # The shadow overlay is never published. The current revision and its
         # complete command authority must already agree before this await.
         shadow_active = await self._latch_shadow_active(config, inputs, load_states)
@@ -5760,526 +4546,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._startup_complete = True
             self.update_interval = timedelta(seconds=UPDATE_INTERVAL_SECONDS)
 
-        load_plans: dict[str, dict[str, Any]] = {}
-        load_states_by_id = {state.load_id: state for state in load_states}
-        # Anchor for the per-load today/tomorrow split: the plan's slot-0 day
-        # (same convention as the aggregate _daily_surplus_breakdown / the
-        # sensor's _per_day_attrs) — NOT each load's own first booking day, so a
-        # load that only runs tomorrow correctly reads today=0.0.
-        day_anchor = inputs.slots[0].start.date() if inputs.slots else None
-        for load_plan, load in zip(result.load_plans, config.loads, strict=True):
-            load_state = load_states_by_id[load_plan.load_id]
-            planning_power_w = load_state.planning_power_w(load)
-            if load_state.saturated_power_w is not None:
-                planning_power_source = "saturated"
-            elif load_state.measured_power_w is not None and (
-                load_state.measured_power_w > 0
-            ):
-                planning_power_source = "live"
-            elif load_state.learned_power_w is not None and (
-                load_state.learned_power_w > 0
-            ):
-                planning_power_source = "learned"
-            else:
-                planning_power_source = "configured"
-            pass_by_slot: dict[int, int] = {}
-            for start, count, pass_no, _wh in load_plan.allocations:
-                for j in range(start, start + count):
-                    pass_by_slot[j] = pass_no
-            # Explain-plan (F-PLANNER-HONESTY R14): the acceptance reason per
-            # covered slot. zip is deliberately non-strict — a legacy plan
-            # without reasons renders its schedule without the `why` key.
-            why_by_slot: dict[int, str] = {}
-            for (start, count, _p, _wh2), why in zip(
-                load_plan.allocations, load_plan.reasons, strict=False
-            ):
-                for j in range(start, start + count):
-                    why_by_slot[j] = why
-            # Booked energy per SLOT (operator ask 2026-08-03: the card's hover
-            # readout shows the energy of the hovered hour per lane). The
-            # allocation carries the energy of the whole booking, so it is
-            # split across its slots by the run hours actually committed there
-            # — F-SUBHOUR: a slot may run only a fraction of its duration, so
-            # an equal split would misreport the last hour of a run.
-            wh_by_slot: dict[int, float] = {}
-            for start, count, _p3, booked_wh in load_plan.allocations:
-                covered = range(start, start + count)
-                hours = [
-                    (
-                        load_plan.run_hours[j]
-                        if load_plan.run_hours and j < len(load_plan.run_hours)
-                        else 1.0
-                    )
-                    for j in covered
-                ]
-                total_h = sum(hours)
-                for j, h in zip(covered, hours, strict=True):
-                    wh_by_slot[j] = (
-                        booked_wh * h / total_h if total_h > 0 else booked_wh / count
-                    )
-            if load_plan.allocations:
-                _LOGGER.debug(
-                    "Load %s planned: %s",
-                    load.name,
-                    "; ".join(
-                        f"pass {p} from slot {s} ({c} slot(s), {wh:.0f} Wh)"
-                        for s, c, p, wh in load_plan.allocations
-                    ),
-                )
-            diag = self._load_warning_diag.get(load_plan.load_id, {})
-            since = diag.get("since")
-            load_plans[load_plan.load_id] = {
-                "name": load.name,
-                "storage": asdict(load_plan.storage)
-                if load_plan.storage is not None
-                else None,
-                **input_diagnostics(self, load_plan.load_id),
-                "available": load_state.available
-                and load_sources_available(
-                    self, self.entry.subentries[load_plan.load_id].data
-                ),
-                "soc_percent": load_state.soc_percent,
-                "soc_observation": soc_observations.get(load_plan.load_id),
-                "target_soc_percent": load.target_soc_percent
-                if load.energy_limited
-                else None,
-                "observed_power_w": load_state.measured_power_w,
-                "not_before": next(
-                    (
-                        state.not_before.isoformat()
-                        for state in inputs.load_states
-                        if state.load_id == load.load_id
-                        and state.not_before is not None
-                    ),
-                    None,
-                ),
-                "execution": execution_by_id[load_plan.load_id],
-                "feedin_waiting_for_confirmation": (
-                    config.feedin.enabled
-                    and config.feedin.automatic_enabled
-                    and not load.energy_limited
-                    and not load_state.feedin_ready
-                ),
-                # Effective active: whole-slot active_now capped by the frozen
-                # sub-hour deadline (F-SUBHOUR R8/R12), so the binary sensor an
-                # operator's automation follows flips off at the run's end.
-                "active": self._effective_load_active(load_plan, now),
-                # F-PREDRAIN-BLOCK: the load's pass-3 block window + the
-                # stability-gate progress (None when the plan books none).
-                "predrain_block": self._predrain_block_attr(load_plan, inputs),
-                "rejected_candidates": [
-                    {"start": inputs.slots[index].start.isoformat(), "reason": reason}
-                    for index, reason in load_plan.rejected_candidates
-                ],
-                "planned_hours": sum(load_plan.schedule),
-                "planned_energy_kwh": round(load_plan.planned_energy_wh / 1000.0, 3),
-                # Per-load today/tomorrow planned energy (analogous to the
-                # aggregate loads_today/tomorrow_kwh) so the card can show a
-                # per-load heute/morgen split; `daily` sums to
-                # planned_energy_kwh (rounding aside).
-                **self._load_per_day_kwh(load_plan, inputs, day_anchor),
-                "charging_active": self._load_charging_active.get(load_plan.load_id),
-                "power_warning": self._load_power_warning.get(load_plan.load_id, False),
-                "expected_power_w": diag.get("expected_w"),
-                "measured_power_w": diag.get("measured_w"),
-                # F-PLANNER-HONESTY R5: the run-max learned planning power an
-                # OFF load is evaluated with (None until the first learned run).
-                "learned_power_w": self._load_learned_power_w.get(load_plan.load_id),
-                # The exact scalar consumed by this planning run, not merely
-                # the persisted learned fallback. During a run the robust live
-                # estimate wins; F5 may temporarily supply saturated (~0 W).
-                "planning_power_w": round(planning_power_w, 1),
-                "planning_power_source": planning_power_source,
-                # F-EXECUTOR-GUARDS R8: True while a stale guard holds the load
-                # unavailable — the G2 stale-SOC latch (frozen reading during
-                # active charging) OR the F4 telemetry-freeze watchdog (SOC and
-                # power frozen for hours despite an active recommendation).
-                "soc_stale": (
-                    load_plan.load_id in self._load_soc_stale
-                    or load_plan.load_id in self._load_freeze_stale
-                ),
-                "deviating_since": since.isoformat() if since else None,
-                "schedule": [
-                    {
-                        "start": slot.start.isoformat(),
-                        "end": (
-                            slot.start
-                            + timedelta(
-                                hours=(
-                                    load_plan.run_hours[slot.index]
-                                    if load_plan.run_hours
-                                    else slot.duration
-                                )
-                            )
-                        ).isoformat(),
-                        # 1 = direct surplus, 2 = preemptive ("zielbasiert")
-                        "pass": pass_by_slot.get(slot.index),
-                        # Booked energy of THIS slot (Wh) — the card's hover
-                        # readout renders it per lane.
-                        "wh": round(wh_by_slot.get(slot.index, 0.0), 1),
-                        # Acceptance reason (R14); absent for legacy plans.
-                        **(
-                            {"why": why_by_slot[slot.index]}
-                            if slot.index in why_by_slot
-                            else {}
-                        ),
-                    }
-                    for slot, on in zip(inputs.slots, load_plan.schedule, strict=True)
-                    if on
-                ],
-                "managed_by_cascade": (
-                    next(
-                        (
-                            cascade.cascade_id
-                            for cascade in config.cascades
-                            if load_plan.load_id
-                            in (
-                                *(member.load_id for member in cascade.members),
-                                cascade.terminal_load_id,
-                            )
-                        ),
-                        None,
-                    )
-                    if load_plan.managed_by_cascade
-                    else None
-                ),
-            }
-
-        trajectory = result.trajectory
-        soc_expectation = None
-        if config.support.adaptive_voltage_gate:
-            trajectory, soc_expectation = published_supply_forecast(
-                self, inputs, result, dt_util.now()
-            )
-        outlook = (
-            self.voltage_gate.outlook.publish(
-                inputs, result, config.support, dt_util.now()
-            )
-            if config.support.adaptive_voltage_gate
-            else None
-        )
-
-        local_now = fixed_local_time(now)
-
-        def forecast_fields(
-            trajectory: Trajectory, expectation: dict[str, Any] | None
-        ) -> dict[str, Any]:
-            """Project a single accepted dispatch consistently across HA entities."""
-            soc_forecast = [{"t": local_now.isoformat(), "soc": round(soc, 1)}]
-            operating = trajectory is not result.trajectory
-            if operating:
-                soc_forecast[0]["safety_soc"] = round(soc, 1)
-            # F-FEEDIN: the per-slot planned feed-in power rides on each forecast
-            # point (only when the schedule is populated — the card renders its
-            # lane purely on attribute presence, keeping old backends compatible).
-            feedin_schedule = result.feedin_schedule_w
-            for i, (slot, flow) in enumerate(
-                zip(inputs.slots, trajectory.flows, strict=True)
-            ):
-                point = {
-                    "t": (slot.start + timedelta(hours=slot.duration)).isoformat(),
-                    "soc": round(flow.soc_end_percent, 1),
-                }
-                if operating:
-                    point["safety_soc"] = round(
-                        result.trajectory.flows[i].soc_end_percent, 1
-                    )
-                if config.support.coordinated:
-                    point["support_mode"] = flow.support_mode
-                    point["psu24_wh"] = round(flow.psu24_delivered_wh, 2)
-                    point["psu48_wh"] = round(flow.psu48_delivered_wh, 2)
-                    point["unserved_dc_wh"] = round(flow.unserved_dc_wh, 2)
-                # Grid-support flags for the slot ending at this point, so the card
-                # can render a 24 V / 48 V support lane. Only emitted when active,
-                # to keep the forecast attribute compact.
-                if flow.support_dc24:
-                    point["dc24"] = True
-                if flow.support_dc48:
-                    point["dc48"] = True
-                if feedin_schedule:
-                    point["feedin"] = round(feedin_schedule[i], 1)
-                soc_forecast.append(point)
-
-            sources = _profile_sources(forecast_predictions)
-
-            def source_at(start: datetime) -> str:
-                return sources.get(
-                    fixed_local_time(start).replace(minute=0, second=0, microsecond=0),
-                    "S/S",
-                )
-
-            hourly_details = [
-                {
-                    "hour": slot.index,
-                    "datetime": slot.start.isoformat(),
-                    "duration_minutes": int(slot.duration * 60),
-                    "initial_soc_percent": flow.soc_start_percent,
-                    "final_soc_percent": flow.soc_end_percent,
-                    "pv_production_wh": slot.pv_wh,
-                    "ac_consumption_wh": slot.ac_wh + flow.extra_ac_wh,
-                    "dc_consumption_wh": slot.dc_wh,
-                    "surplus_load_wh": flow.extra_ac_wh,
-                    "grid_import_wh": flow.grid_import_wh,
-                    "grid_export_wh": flow.grid_export_wh,
-                    "battery_charge_wh": flow.battery_charge_wh,
-                    "battery_discharge_wh": flow.battery_discharge_wh,
-                    "inverter_enabled": flow.inverter_on,
-                    "support_dc24": flow.support_dc24,
-                    "support_dc48": flow.support_dc48,
-                    # F-N3 two-bus diagnostics (docs/DC_TOPOLOGY.md).
-                    "psu48_delivered_wh": flow.psu48_delivered_wh,
-                    "psu24_delivered_wh": flow.psu24_delivered_wh,
-                    "psu_grid_import_wh": flow.psu_grid_import_wh,
-                    "dcdc_input_wh": flow.dcdc_input_wh,
-                    "dcdc_loss_wh": flow.dcdc_loss_wh,
-                    "unserved_dc_wh": flow.unserved_dc_wh,
-                    "gate_open": flow.gate_open,
-                    "support_mode": flow.support_mode,
-                    "profile_sources": source_at(slot.start),
-                }
-                for slot, flow in zip(inputs.slots, trajectory.flows, strict=True)
-            ]
-
-            # Consumption forecast for the bundled consumption card (operator
-            # request 2026-08-08): per slot the planned consumption in W, split
-            # by voltage level. ac_w = base profile + appliance runs (slot.ac_wh);
-            # the planned surplus loads ride as their OWN layer (extra_ac_wh).
-            # The DC total splits into 24 V rail / native 48 V exactly like the
-            # kernel (fixed native48 base first, then dc24_share of the
-            # remainder) — an approximation, there is no separate 24 V
-            # measurement. src carries the L(earned)/S(tatic) origin per path so
-            # the card can tint fallback slots.
-            consumption_forecast = []
-            for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
-                dc_w = slot.dc_wh / slot.duration
-                native48_base_w = min(dc_w, config.support.native48_base_w)
-                rail_w = (dc_w - native48_base_w) * config.support.dc24_share
-                consumption_forecast.append(
-                    {
-                        "t": slot.start.isoformat(),
-                        "duration_h": slot.duration,
-                        "ac_w": round(slot.ac_wh / slot.duration, 1),
-                        "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
-                        **project_consumption(slot, flow, config.support, profile_diag),
-                        "dc24_w": round(rail_w, 1),
-                        "dc48_w": round(dc_w - rail_w, 1),
-                        "src": source_at(slot.start),
-                    }
-                )
-
-            grid_forecast = projected_grid(trajectory, consumption_forecast)
-            for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
-                details["grid_import_wh"] = flow.grid_import_wh
-                details["grid_export_wh"] = flow.grid_export_wh
-                details["psu_grid_import_wh"] = flow.psu_grid_import_wh
-            daily_surplus = self._daily_surplus_breakdown(inputs, result, grid_forecast)
-            return {
-                "soc_forecast": soc_forecast,
-                "soc_expectation": expectation,
-                "hourly_details": hourly_details,
-                "consumption_forecast": consumption_forecast,
-                "min_soc_forecast_percent": trajectory.min_soc_percent,
-                "max_soc_forecast_percent": trajectory.max_soc_percent,
-                "hours_to_max_soc": elapsed_to_max(inputs, trajectory)
-                if operating
-                else result.hours_to_max_soc,
-                "grid_import_kwh": round(grid_forecast.total_import_wh / 1000, 3),
-                "grid_export_kwh": round(grid_forecast.total_export_wh / 1000, 3),
-                "lost_surplus_kwh": round(grid_forecast.total_export_wh / 1000, 3),
-                # F-PERDAY-SURPLUS R1: per-calendar-day lost-surplus / import split
-                # (single source for the today/tomorrow sensor attributes and the
-                # dashboard cards); the sums equal the totals above (rounding aside).
-                "daily_surplus": daily_surplus,
-                "coordinated_support": {
-                    **getattr(self, "_coordinated_support_diag", {}),
-                    "enabled": config.support.coordinated,
-                    "forecast_mode": flows[0].support_mode if flows else "unknown",
-                    "forecast_unserved_dc_wh": round(
-                        sum(f.unserved_dc_wh for f in trajectory.flows), 2
-                    ),
-                    "psu48_power_source": (
-                        "estimate"
-                        if trajectory is result.estimated_trajectory
-                        else inputs.psu48_supply.kind
-                        if operating and inputs.psu48_supply
-                        else "unknown"
-                    ),
-                    "manual_requests": dict(self._support_manual),
-                    "migration": dict(self._support_migration),
-                },
-            }
-
-        if (
-            outlook is not None
-            and outlook["status"] == "estimated"
-            and result.estimated_trajectory is not None
-        ):
-            # The measurement may be revoked between plan publications.
-            # Keep a matching conservative projection with no evidence credit.
-            fallback = forecast_fields(
-                result.trajectory,
-                {
-                    "status": "unqualified",
-                    "reason": "supply_evidence_changed",
-                },
-            )
-            projection = forecast_fields(
-                result.estimated_trajectory,
-                {
-                    "status": "available",
-                    "basis": "conditional",
-                    "operating_forecast": True,
-                    "end_at": dt_util.as_local(
-                        datetime.fromtimestamp(outlook["end_at"], UTC)
-                    ).isoformat(),
-                    "end_soc": outlook["end_soc"],
-                    "stop_reason": outlook["reason"],
-                },
-            )
-            projection["_outlook_fallback"] = fallback
-            for key in ("grid_import_kwh", "grid_export_kwh"):
-                outlook[key] = projection[key]
-        else:
-            projection = forecast_fields(trajectory, soc_expectation)
-        # F-REALIZED-SURPLUS: advance the measured day counters (export meter,
-        # per-load energy counters, feed-in integral) against the fresh
-        # per-day forecast, so the `realized` block below can mix Ist +
-        # Restprognose. Runs every successful cycle; None without an export
-        # meter (the key then stays absent — backend-compat).
-        # Telemetry may already have booked newer meter readings while the
-        # CPU worker ran. Account live readings at publication, not capture.
-        published_at = dt_util.now()
-        realized = self._update_realized_surplus(
-            published_at, projection["daily_surplus"]
-        )
-        self._planned_feedin_delivered_wh = feedin_delivered_at_capture
-        self._planned_appliance_signature = appliance_signature
-        self.appliances.plan_updated(
-            result, inputs, floor_guard, config, appliance_signature
-        )
-
-        scores = self.voltage_gate.outlook.scores
-        if outlook is not None and outlook["status"] == "estimated":
-            scores.record(
-                projection["soc_forecast"],
-                outlook,
-                dt_util.utcnow().timestamp(),
-                config.battery.capacity_wh,
-            )
-        return {
-            "valid": True,
-            "last_update": now,
-            "outlook_validation": scores.report(),
-            "plan_metadata": dict(self._plan_metadata),
-            "inverter_control": self.inverter_control_snapshot(),
-            # Publications can arrive during CPU work. Their age is measured
-            # at publication of the result, not at the older plan-input time.
-            "source_health": self.source_health_snapshot(dt_util.utcnow(), market_diag),
-            "input_soc_percent": soc,
-            "input_forecasts_kwh": forecasts,
-            "soc_threshold_percent": threshold,
-            "inverter_recommendation": recommendation,
-            # G4 floor guard: surfaced for diagnostics and operator automations.
-            "floor_guard_active": floor_guard,
-            **projection,
-            # F-REALIZED-SURPLUS: measured day counters + Ist/forecast mixes
-            # (only with an export meter configured — see above).
-            **({"realized": realized} if realized is not None else {}),
-            # F-PREDRAIN diagnostics (docs/F-PREDRAIN.md §3.5) for the SOC-forecast
-            # sensor (WP4): per-day PV source, the traded import, the stressed
-            # reserve and the derived per-day PV-window end hours.
-            "pv_source": dict(self._pv_source_by_day),
-            # F-QUANTILE-BANDS R7: per-day band coverage of daylight slots, so
-            # the maturing P10/P90 evidence is observable from the sensor.
-            "quantile_coverage": self._quantile_coverage(inputs),
-            "import_trade_used_wh": round(result.import_trade_used_wh, 1),
-            "stressed_min_soc": (
-                round(result.stressed_min_soc_percent, 2)
-                if result.stressed_min_soc_percent is not None
-                else None
-            ),
-            # F-NIGHT-RESCUE R7: end of the merge-bounded T* horizon (null =
-            # full-horizon scan) — makes 04:13-class threshold jumps explicable.
-            "threshold_horizon_end": (
-                result.threshold_horizon_end.isoformat()
-                if result.threshold_horizon_end is not None
-                else None
-            ),
-            # Full-episode stressed export behind the T* terminal-credit ramp.
-            # Unlike the horizon end this remains informative below 250 Wh.
-            "threshold_merge_margin_wh": round(result.threshold_merge_margin_wh, 1),
-            "pv_window_ends": dict(result.pv_window_ends),
-            "feedin_decisions": [
-                {"start": inputs.slots[i].start.isoformat(), "reason": reason}
-                for i, reason in result.feedin_decisions
-            ],
-            "load_plans": load_plans,
-            "cascade_plans": self.cascade_manager.payload(result, config, inputs.slots),
-            # Detected appliance runs (washer, dishwasher, …) for the forecast
-            # card: they already shape the AC consumption forecast but were
-            # invisible on the card (operator request 2026-08-08). One block
-            # per run: now -> now + remaining_hours, carrying the remaining
-            # energy like a load slot's `wh`.
-            "appliance_plans": [
-                {
-                    "name": self.entry.subentries[run.appliance_id].title,
-                    "active": True,
-                    "schedule": [
-                        {
-                            "start": local_now.isoformat(),
-                            "end": (
-                                local_now + timedelta(hours=run.remaining_hours)
-                            ).isoformat(),
-                            "wh": round(run.remaining_energy_wh, 1),
-                        }
-                    ],
-                }
-                for run in appliance_runs
-                if run.appliance_id in self.entry.subentries
-            ],
-            "soc_outlook": outlook,
-            "switching_schedule": [
-                {
-                    "start": interval.start.isoformat(),
-                    "end": interval.end.isoformat(),
-                    "inverter_on": interval.inverter_on,
-                    "dc24_on": interval.support_dc24,
-                    "dc48_on": interval.support_dc48,
-                }
-                for interval in switching_schedule(
-                    inputs.slots, result.trajectory.flows
-                )
-            ],
-            # Static planning context for the bundled forecast card
-            "plan_params": {
-                "battery_min_soc_percent": config.battery.soc_min_percent,
-                "battery_max_soc_percent": config.battery.soc_max_percent,
-                "inverter_min_soc_percent": config.control.inverter_min_soc_percent,
-                "soc_buffer_percent": config.control.soc_buffer_percent,
-            },
-            # G4: while the floor guard is active an appliance start would run
-            # grid-fed too — the advisory must not invite one.
-            "appliance_windows": {
-                k: (bool(v) and not floor_guard)
-                for k, v in result.appliance_windows.items()
-            },
-            "support_dc24": self.support_active("dc24"),
-            "support_dc48": self.support_active("dc48"),
-            "support_dc24_mode": "manual" if self._support_manual["dc24"] else "auto",
-            "support_dc48_mode": "manual" if self._support_manual["dc48"] else "auto",
-            # F-FEEDIN R7: executor mode for the feed-in mode sensor (mirrors
-            # the support mode keys above).
-            "feedin_mode": (
-                SUPPORT_MODE_MANUAL if self.feedin_manual() else SUPPORT_MODE_AUTO
-            ),
-            "support_dc48_controller": dict(self._dc48_ctrl_diag),
-            "reserve": dict(self._reserve_diag),
-            "live_ac": dict(self.live_ac.diagnostics),
-            "load_grid_guard": grid_guard_diagnostic(self),
-            "consumption_profile": profile_diag,
-            "gate_calibration": self._gate_calibration_diag(config),
-        }
-
     def _daily_surplus_breakdown(
         self, inputs, result, trajectory=None
     ) -> list[dict[str, Any]]:
@@ -6315,232 +4581,23 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _counter_delta(
         self, entity_id: str, power_w: float | None, now: datetime
     ) -> float | None:
-        """Advance the persisted last reading of a kWh energy counter and
-        return the plausible Wh delta since the previous reading, else None.
-
-        Jump filter (operator decision 7): negative deltas (counter reset /
-        telemetry glitch) and deltas above the plausibility cap are dropped —
-        but the reading STILL advances either way, otherwise a single bad
-        jump would poison every later delta (the inflated baseline would keep
-        producing huge deltas forever). The cap is REALIZED_JUMP_MAX_FACTOR x
-        planning power x elapsed hours, where the elapsed time is measured
-        since the reading's VALUE last changed — NOT since our last read: a
-        coarse counter (the Fritz!Powerline publishes in ~0.1 kWh chunks) sits
-        unchanged for many cycles and then delivers the whole accrual window in
-        one delta, so a per-read elapsed would false-positive on every
-        legitimate chunk. EVERY caller passes a power — including the export
-        meter, which used to fall back to the flat absolute cap and therefore
-        discarded a whole legitimate accrual after any cycle gap (planner
-        failure, HA restart); since the baseline advances anyway, that energy
-        was lost forever (review 2026-08-03). The absolute REALIZED_JUMP_MAX_WH
-        now only covers a reading restored from the store, which carries no
-        timestamp and thus no elapsed time.
-
-        The reading is scaled by the counter's OWN unit (`_energy_unit_factor`)
-        instead of assuming kWh: the options-flow selector filters by device
-        class only, so a Wh-unit counter is a valid pick and would otherwise be
-        read 1000x too large — every delta swallowed by the filter, all realized
-        sensors stuck at 0 with nothing but a DEBUG line (review 2026-08-03).
-
-        While the sensor is unavailable/unknown nothing is booked and the
-        next valid state RE-LEARNS the baseline instead of dumping the outage
-        gap as one delta.
-        """
-        readings: dict[str, float] = self._realized["last_readings"]
-        value = self._read_float(entity_id)
-        if value is None:
-            if entity_id in readings:
-                self._realized_relearn.add(entity_id)
-            return None
-        last = readings.get(entity_id)
-        if (
-            last is None
-            or not math.isfinite(last)
-            or entity_id in self._realized_relearn
-        ):
-            # First ever reading, or the first valid state after a dropout:
-            # baseline only, no delta.
-            readings[entity_id] = value
-            self._realized_relearn.discard(entity_id)
-            self._realized_last_ts[entity_id] = now
-            return None
-        if value == last:
-            # No new energy: keep the accrual window open (see the docstring
-            # — the window anchors the jump cap of the NEXT change).
-            return None
-        last_ts = self._realized_last_ts.get(entity_id)
-        delta_wh = (value - last) * self._energy_unit_factor(entity_id)
-        readings[entity_id] = value
-        self._realized_last_ts[entity_id] = now
-        if delta_wh < 0.0:
-            # Counter reset or telemetry backwards jump: dropped (a monotone
-            # counter never legitimately decreases).
-            return None
-        cap = REALIZED_JUMP_MAX_WH
-        if power_w and last_ts is not None:
-            elapsed_h = (now - last_ts).total_seconds() / 3600.0
-            cap = REALIZED_JUMP_MAX_FACTOR * power_w * elapsed_h
-        if delta_wh > cap:
-            _LOGGER.debug(
-                "Realized surplus: dropping implausible counter jump of %s"
-                " (+%.0f Wh, cap %.0f Wh)",
-                entity_id,
-                delta_wh,
-                cap,
-            )
-            return None
-        return delta_wh
+        return realized_surplus.MeterWindow(
+            self._realized["last_readings_wh"],
+            self._realized_last_ts,
+            self._realized_relearn,
+            self._read_float,
+            self._energy_unit_factor,
+        ).delta(entity_id, power_w, now)
 
     def _update_realized_surplus(
         self, now: datetime, daily: list[dict[str, Any]]
     ) -> dict[str, Any] | None:
-        """Advance the realized (measured) surplus accounting and return the
-        `realized` data block, or None when no export meter is configured
-        (backend-compat: the key stays absent and everything behaves as
-        before).
-
-        Runs near the daily-breakdown assembly so the fresh per-day FORECAST
-        values (`daily`) are in scope: the today values mix realized
-        (measurement so far) + forecast for the rest of the day, tomorrow is
-        pure forecast (operator decisions 1/4/5). The counters themselves are
-        always maintained and persisted (even without an export meter — the
-        feed-in integral lives here since F-REALIZED-SURPLUS).
-        """
-        today = now.date()
-        state = self._realized
-        # Day rollover by LOCAL date (decision 8): the day counters restart
-        # at 0; the last readings carry over as the new day's baseline, so
-        # midnight itself never shows up as a counter jump.
-        if state["date"] != today.isoformat():
-            state["date"] = today.isoformat()
-            state["lost_wh"] = 0.0
-            state["prevented_wh"] = 0.0
-            state["feedin_wh"] = 0.0
-
-        changed = False
-        external_delta_wh = 0.0
-        prevented_delta_wh = 0.0
-        for subentry_id, subentry in self.entry.subentries.items():
-            if subentry.subentry_type != SUBENTRY_TYPE_LOAD:
-                continue
-            # Jump-filter cap power: the learned planning power wins (it is
-            # what the load really draws), the nominal power is the fallback.
-            power_w = self._load_learned_power_w.get(subentry_id) or float(
-                subentry.data.get(CONF_LOAD_POWER_W, 0.0)
-            )
-            energy_entity = subentry.data.get(CONF_LOAD_ENERGY_ENTITY)
-            if energy_entity:
-                delta = self._counter_delta(energy_entity, power_w or None, now)
-                if delta is None:
-                    continue
-                changed = True
-                # Prevented realized (decision 5): the real energy of EVERY
-                # load with an energy counter.
-                prevented_delta_wh += delta
-                if not bool(subentry.data.get(CONF_LOAD_IN_HOUSE, True)):
-                    # External load (decision 3): fed THROUGH the export
-                    # measuring node, so its consumption sits falsely in the
-                    # export counter and is subtracted below.
-                    external_delta_wh += delta
-            else:
-                # No energy counter: estimate from the EXISTING runtime
-                # counter's delta x planning power instead of running a
-                # second runtime integrator. The checkpoint is in-memory; a
-                # restart re-arms it (the first delta after a restart is 0,
-                # the same bounded loss as the runtime cursor itself).
-                runtime_s = self._load_runtime_seconds.get(subentry_id, 0.0)
-                base = self._realized_runtime_base.get(subentry_id)
-                self._realized_runtime_base[subentry_id] = runtime_s
-                if base is not None and runtime_s > base:
-                    prevented_delta_wh += (runtime_s - base) / 3600.0 * power_w
-                    changed = True
-        state["prevented_wh"] += prevented_delta_wh
-
-        export_entity = self.raw_config.get(CONF_EXPORT_METER_ENTITY)
-        if export_entity:
-            # Cap power of the export meter: the plant can never export more
-            # than its PV peak (feed-in is passthrough, the battery is never
-            # discharged to the grid), so the jump filter scales with elapsed
-            # time like every load counter instead of falling back to the flat
-            # absolute floor — which used to discard a whole legitimate
-            # accrual after any cycle gap (review 2026-08-03).
-            export_delta = self._counter_delta(
-                export_entity, float(self.raw_config["pv_max_power_w"]), now
-            )
-            # Corrected export (decisions 3/4): export counter minus the real
-            # consumption of the external loads fed through it. The correction
-            # is CARRIED FORWARD as a debt instead of being clamped away: a
-            # coarse load counter delivers ~0.1 kWh in one chunk while the
-            # export meter advances a few Wh per cycle, so a per-cycle clamp
-            # discarded almost the entire correction and the artefact this
-            # exists to remove survived (review 2026-08-03). A load delta
-            # arriving on a cycle where the export meter did not move is debt
-            # too, not a loss.
-            pending = external_delta_wh + state["external_debt_wh"]
-            if export_delta is None:
-                if pending != state["external_debt_wh"]:
-                    state["external_debt_wh"] = pending
-                    changed = True
-            else:
-                corr = export_delta - pending
-                state["external_debt_wh"] = max(0.0, -corr)
-                corr = max(0.0, corr)
-                # Early feed-in (F-FEEDIN) counts as lost here — consistent
-                # with the planner — and is additionally counted separately
-                # below.
-                state["lost_wh"] += corr
-                state["true_export_total_wh"] += corr
-                changed = True
-        elif external_delta_wh:
-            # No export meter: nothing to correct, so no debt may accumulate.
-            state["external_debt_wh"] = 0.0
-
-        # Realized early feed-in (decision 6): bridge the executor's
-        # delivered-Wh integral (advanced in _apply_feedin via _feedin_tick,
-        # just before this runs) into the persisted counters — the same-day
-        # value only.
-        delivered = self._feedin_delivered
-        feedin_wh = (
-            delivered[1] if delivered is not None and delivered[0] == today else 0.0
-        )
-        if feedin_wh != state["feedin_wh"]:
-            state["feedin_wh"] = feedin_wh
-            changed = True
-
-        if changed:
-            self._save_persistent_state()
-
-        if not export_entity:
-            return None
-        return self._realized_forecast(today, daily)
+        return realized_surplus.update(self, now, daily)
 
     def _realized_forecast(
         self, today: date, daily: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        """Mix a projection with the same already-booked meter readings."""
-        state = self._realized
-        by_date = {entry["date"]: entry for entry in daily}
-        today_fc = by_date.get(today.isoformat(), {})
-        tomorrow_fc = by_date.get((today + timedelta(days=1)).isoformat(), {})
-        lost_realized = state["lost_wh"] / 1000.0
-        prevented_realized = state["prevented_wh"] / 1000.0
-        return {
-            "date": today.isoformat(),
-            "lost_surplus_realized_kwh": round(lost_realized, 3),
-            "lost_surplus_today_kwh": round(
-                lost_realized + today_fc.get("lost_surplus_kwh", 0.0), 3
-            ),
-            "lost_surplus_tomorrow_kwh": tomorrow_fc.get("lost_surplus_kwh", 0.0),
-            "prevented_export_realized_kwh": round(prevented_realized, 3),
-            "prevented_export_today_kwh": round(
-                prevented_realized + today_fc.get("prevented_export_kwh", 0.0), 3
-            ),
-            "prevented_export_tomorrow_kwh": tomorrow_fc.get(
-                "prevented_export_kwh", 0.0
-            ),
-            "early_feed_in_realized_kwh": round(state["feedin_wh"] / 1000.0, 3),
-            "true_export_total_kwh": round(state["true_export_total_wh"] / 1000.0, 3),
-        }
+        return realized_surplus.project(self._realized, today, daily)
 
     def feedin_delivered_today_kwh(self) -> float:
         """Realized early feed-in energy today in kWh (F-REALIZED-SURPLUS
@@ -7429,98 +5486,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _switch_entity_owned(
         self, entity_id: str, turn_on: bool, actor_owner: str | None
     ) -> bool:
-        # F-CASCADE-STORAGE final physical boundary (live 2026-09-01): the
-        # normal load-ID guards correctly exclude cascade members, yet the
-        # live Root still received a generic OFF every ~10 s while the cascade
-        # remained in waking_members.  Entity ownership is the invariant that
-        # matters physically.  Re-resolve it immediately before every service
-        # call, and require CascadeManager to present the owning cascade ID.
-        # This also fail-closes support/calibration/stale detached paths if a
-        # future refactor accidentally points them at a cascade actor.
-        if any(
-            self.support_handed_over(key)
-            and entity_id in self.support_handover_binding(key)
-            for key in self._support_manual
-        ):
-            return False
-        if entity_id in self.released_load_actors():
-            return False
-        if (
-            actor_owner
-            and self.cascade_manager.member_control_released(actor_owner)
-            and turn_on
-        ):
-            return False
-        claims = actor_claims(self.raw_config, self.entry.subentries)
-        normalized_owner = (
-            "cascade:" + actor_owner
-            if actor_owner is not None
-            and actor_owner in self.entry.subentries
-            and self.entry.subentries[actor_owner].subentry_type
-            == SUBENTRY_TYPE_CASCADE
-            else actor_owner
-        )
-        if not command_allowed(claims, entity_id, turn_on, normalized_owner):
-            _LOGGER.warning(
-                "Blocked actor request for %s (owner=%s)", entity_id, actor_owner
-            )
-            return False
-        reserved_by = self.cascade_manager.actor_owner(entity_id)
-        if (
-            reserved_by is not None
-            and actor_owner not in (reserved_by, COLLISION_OWNER)
-            and not (
-                actor_owner == SUPPLY_OWNER
-                and SUPPLY_OWNER in claims.get(entity_id, ())
-            )
-        ):
-            warning_key = (entity_id, actor_owner, turn_on)
-            if warning_key not in self._cascade_actor_block_warned:
-                self._cascade_actor_block_warned.add(warning_key)
-                _LOGGER.warning(
-                    "Blocked non-owner switch request for cascade actor %s"
-                    " (owner=%s, caller=%s, requested=%s)",
-                    entity_id,
-                    reserved_by,
-                    actor_owner or "generic",
-                    "ON" if turn_on else "OFF",
-                )
-            else:
-                _LOGGER.debug(
-                    "Repeated non-owner request remains blocked for cascade actor %s",
-                    entity_id,
-                )
-            return False
-        if not turn_on and actor_owner and actor_owner.startswith("load:"):
-            load_id = actor_owner.removeprefix("load:")
-            sub = self.entry.subentries.get(load_id)
-            if sub is None:
-                return False
-            if sub.data.get(
-                CONF_LOAD_CONTROL_SWITCH
-            ) == entity_id and not input_off_allowed(self, load_id):
-                return False
-        return True
-
-    async def _cancel_unsent_rail_off(
-        self, entity_id: str, context_id: str, previous: ActorRequest | None
-    ) -> None:
-        if previous is not None and previous.knx_on_retried:
-            self._supply_actor_requests[entity_id] = previous
-        else:
-            self._supply_actor_requests.pop(entity_id, None)
-        self.source_phases.cancel_request(entity_id)
-        # A delayed cleanup could make a never-sent command survive restart.
-        try:
-            cancelled = await self._store.async_cancel_rail_off(
-                entity_id, context_id, self._persistent_payload
-            )
-        except Exception:
-            _LOGGER.exception("Could not cancel the pending 24 V OFF")
-            cancelled = False
-        if not cancelled:
-            _LOGGER.error("24 V OFF cancellation is not durable for %s", entity_id)
-            self._save_persistent_state()
+        return actor_dispatch.owned(self, entity_id, turn_on, actor_owner)
 
     async def _switch_entity(
         self,
@@ -7532,252 +5498,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         grid_stop: GridStopEvidence | None = None,
         may_dispatch: Callable[[], bool] | None = None,
     ) -> bool:
-        if not self._switch_entity_owned(entity_id, turn_on, actor_owner):
-            return False
-        service = "turn_on" if turn_on else "turn_off"
-        service_domain = "homeassistant"
-        native_rail_off = False
-        supply_request = None
-        previous = None
-        retry_unmet = None
-        rail_actor = actor_owner == SUPPLY_OWNER and self.rail_feedback.is_rail_actor(
-            entity_id
+        return await actor_dispatch.switch(
+            self,
+            actor_dispatch.SwitchCommand(
+                entity_id, turn_on, actor_owner, context, grid_stop, may_dispatch
+            ),
         )
-        if actor_owner == SUPPLY_OWNER and (
-            self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
-            or (
-                rail_actor
-                and self.raw_config.get(CONF_DCDC_SWITCH)
-                and self.raw_config.get(CONF_SUPPORT_DC24_SWITCH)
-            )
-        ):
-            if (
-                not turn_on
-                and entity_id == self.raw_config.get(CONF_SUPPORT_DC24_SWITCH)
-                and self._unconfirmed_dcdc_off
-            ):
-                reconcile_supply_feedback(self, self.raw_config.get(CONF_DCDC_SWITCH))
-                if self._unconfirmed_dcdc_off:
-                    return False
-            reconcile_supply_feedback(self, entity_id)
-            if (
-                not turn_on
-                and entity_id == self.raw_config.get(CONF_DCDC_SWITCH)
-                and self._unconfirmed_dcdc_off
-            ):
-                return self._entity_tristate(entity_id) is False
-            if (
-                turn_on
-                and entity_id == self.raw_config.get(CONF_DCDC_SWITCH)
-                and self._unconfirmed_dcdc_off
-                and self.rail_feedback.binding(entity_id)
-            ):
-                return False
-            previous = self._supply_actor_requests.get(entity_id)
-            if (
-                previous is not None
-                and previous.knx_on_retried
-                and not turn_on
-                and may_dispatch is None
-            ):
-                return False
-            retry_unmet = (
-                previous
-                if previous is not None and previous.state == "on_unmet"
-                else None
-            )
-            if retry_unmet is not None:
-                if not turn_on:
-                    # Current policy can use an observed OFF without a new
-                    # command that could later interrupt a handback.
-                    return self._entity_tristate(entity_id) is False
-                if not self.rail_feedback.knx_dcdc_on_unmet(
-                    entity_id, retry_unmet.requested_at
-                ):
-                    return False
-            retry_dcdc_off = False
-            if previous is not None and previous.state not in ("confirmed", "on_unmet"):
-                # An accepted request can reach a relay after HA returns.
-                # Never let one confirmation discharge two issued commands.
-                if not (
-                    previous.state == "service_failed"
-                    and not previous.desired
-                    and not turn_on
-                    and entity_id == self.raw_config.get(CONF_DCDC_SWITCH)
-                    and self._reserve_grid_available() is True
-                    and not self._unconfirmed_dcdc_off
-                    and not self.rail_feedback.binding(entity_id)
-                ):
-                    return previous.state == "pending" and previous.desired is turn_on
-                # The verified grid-return path can retry a failed DC/DC OFF
-                # with the PSU still supplying the rail. A later handover
-                # still requires separate feedback for both attempts.
-                self._unconfirmed_dcdc_off.add(previous.context_id or "")
-                retry_dcdc_off = True
-            state = self.hass.states.get(entity_id)
-            if (
-                state is not None
-                and not state.attributes.get("assumed_state")
-                and self._entity_tristate(entity_id) is turn_on
-            ):
-                return True
-            context = context or Context()
-            if retry_dcdc_off:
-                self._unconfirmed_dcdc_off.add(context.id)
-            supply_request = ActorRequest(
-                turn_on,
-                dt_util.now(),
-                context_id=context.id,
-                knx_on_retried=retry_unmet is not None
-                or bool(previous and previous.knx_on_retried),
-            )
-            if turn_on and self.rail_feedback.is_coordinated_knx_dcdc(entity_id):
-                supply_request.state = "dispatching_on"
-            self._supply_actor_requests[entity_id] = supply_request
-            self._save_persistent_state()
-            self.source_phases.requested(entity_id, turn_on)
-            if retry_unmet is not None:
-                try:
-                    durable = await self._store.async_book_knx_on_retry(
-                        entity_id, context.id, self._persistent_payload
-                    )
-                except Exception:
-                    _LOGGER.exception("Could not persist the repeated KNX ON")
-                    durable = False
-                if not durable or not self.rail_feedback.knx_dcdc_on_unmet(
-                    entity_id, retry_unmet.requested_at
-                ):
-                    self._supply_actor_requests[entity_id] = retry_unmet
-                    self.source_phases.cancel_request(entity_id)
-                    self._save_persistent_state()
-                    return False
-                supply_request.requested_at = dt_util.now()
-            if not turn_on and rail_actor and self.rail_feedback.binding(entity_id):
-                supply_request.state = "booked"
-                # Book OFF durably before dispatch. Otherwise a hard restart
-                # could reuse an ON report while the old OFF is still in transit.
-                try:
-                    durable = await self._store.async_book_rail_off(
-                        entity_id, context.id, self._persistent_payload
-                    )
-                except asyncio.CancelledError:
-                    await self._cancel_unsent_rail_off(entity_id, context.id, previous)
-                    raise
-                except Exception:
-                    _LOGGER.exception("Could not persist the pending 24 V OFF")
-                    durable = False
-                report = (
-                    self.rail_feedback.report(entity_id)
-                    if supply_request.knx_on_retried
-                    else None
-                )
-                can_send = not supply_request.knx_on_retried or (
-                    report is not None and report[0]
-                )
-                native_rail_off = may_dispatch is not None
-                if native_rail_off:
-                    # The generic forwarder yields before the actual actor
-                    # service accepts OFF. Use the guarded dispatch directly.
-                    service_domain = entity_id.partition(".")[0]
-                if (
-                    not durable
-                    or not can_send
-                    or self._actuation_shutdown
-                    or (
-                        native_rail_off
-                        and not self.hass.services.has_service(service_domain, service)
-                    )
-                    or not self._switch_entity_owned(entity_id, turn_on, actor_owner)
-                    or (may_dispatch is not None and not may_dispatch())
-                ):
-                    await self._cancel_unsent_rail_off(entity_id, context.id, previous)
-                    return False
-                supply_request.state = "pending"
-                supply_request.requested_at = dt_util.now()
-                # A restored request never has this same-process ON witness.
-                supply_request.sent = supply_request.knx_on_retried
-        recorder = getattr(self, "operation_recorder", None)
-        request = (
-            recorder.event(
-                "command_requested",
-                {
-                    "entity_id": entity_id,
-                    "service": service,
-                    "owner": actor_owner,
-                    **recorder.command_context(),
-                },
-            )
-            if recorder
-            else None
-        )
-        if (
-            grid_stop is not None
-            and not turn_on
-            and actor_owner is not None
-            and actor_owner.startswith("load:")
-        ):
-            record_grid_stop(self, grid_stop, actor_owner.removeprefix("load:"))
-        try:
-            await self.hass.services.async_call(
-                service_domain,
-                service,
-                {"entity_id": entity_id},
-                blocking=True,
-                context=context,
-            )
-        except Exception as err:
-            _LOGGER.error("%s failed for %s: %s", service, entity_id, err)
-            if supply_request is not None and supply_request.state in (
-                "pending",
-                "dispatching_on",
-            ):
-                if isinstance(err, ServiceNotFound) and not native_rail_off:
-                    # The service registry rejected the dispatch before a
-                    # relay could receive it. A later cycle may try again.
-                    if previous is not None and (
-                        retry_unmet is not None or previous.knx_on_retried
-                    ):
-                        self._supply_actor_requests[entity_id] = previous
-                        self._save_persistent_state()
-                    else:
-                        self._supply_actor_requests.pop(entity_id, None)
-                    if supply_request.context_id:
-                        self._unconfirmed_dcdc_off.discard(supply_request.context_id)
-                    self.source_phases.cancel_request(entity_id)
-                else:
-                    supply_request.state = "service_failed"
-            if recorder:
-                recorder.event(
-                    "command_result",
-                    {
-                        "request": request,
-                        "entity_id": entity_id,
-                        "success": False,
-                        "error": type(err).__name__,
-                    },
-                )
-            return False
-        except asyncio.CancelledError:
-            if supply_request is not None and supply_request.state in (
-                "pending",
-                "dispatching_on",
-            ):
-                supply_request.state = "service_failed"
-            if recorder:
-                recorder.event(
-                    "command_cancelled", {"request": request, "entity_id": entity_id}
-                )
-            raise
-        if recorder:
-            recorder.event(
-                "command_result",
-                {"request": request, "entity_id": entity_id, "success": True},
-            )
-        if supply_request is not None:
-            if supply_request.state == "dispatching_on":
-                supply_request.state = "pending"
-            reconcile_supply_feedback(self)
-        return True
 
     async def _set_number_value(
         self,
@@ -7787,64 +5513,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         actor_owner: str | None = None,
         context: Context | None = None,
     ) -> bool:
-        """Write a setpoint only after rechecking its current owner."""
-        if entity_id in self.released_load_actors():
-            return False
-        if not command_allowed(
-            actor_claims(self.raw_config, self.entry.subentries),
-            entity_id,
-            value != 0,
-            actor_owner,
-        ):
-            _LOGGER.warning("Rejected conflicting setpoint command for %s", entity_id)
-            return False
-        recorder = getattr(self, "operation_recorder", None)
-        request = (
-            recorder.event(
-                "command_requested",
-                {
-                    "entity_id": entity_id,
-                    "service": "set_value",
-                    "value": value,
-                    **recorder.command_context(),
-                },
-            )
-            if recorder
-            else None
+        return await actor_dispatch.set_number(
+            self, entity_id, value, actor_owner=actor_owner, context=context
         )
-        try:
-            await self.hass.services.async_call(
-                entity_id.partition(".")[0],
-                "set_value",
-                {"entity_id": entity_id, "value": value},
-                blocking=True,
-                context=context,
-            )
-        except Exception as err:
-            _LOGGER.error("set_value failed for %s: %s", entity_id, err)
-            if recorder:
-                recorder.event(
-                    "command_result",
-                    {
-                        "request": request,
-                        "entity_id": entity_id,
-                        "success": False,
-                        "error": type(err).__name__,
-                    },
-                )
-            return False
-        except asyncio.CancelledError:
-            if recorder:
-                recorder.event(
-                    "command_cancelled", {"request": request, "entity_id": entity_id}
-                )
-            raise
-        if recorder:
-            recorder.event(
-                "command_result",
-                {"request": request, "entity_id": entity_id, "success": True},
-            )
-        return True
 
     def _entity_is_on(self, entity_id: str) -> bool:
         state = self.hass.states.get(entity_id)
@@ -7881,6 +5552,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         first_on, then_off = (
             (psu_entity, dcdc_entity) if activate else (dcdc_entity, psu_entity)
         )
+        grid_entity = self.raw_config.get(CONF_RESERVE_GRID_ENTITY)
+        if activate and grid_entity and self._reserve_grid_available() is not True:
+            return False
         if not await self._switch_entity(first_on, True, actor_owner=SUPPLY_OWNER):
             return False
         if may_start is not None and not may_start():
@@ -7902,212 +5576,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return False
         # Overlap starts with physical ON, not with an accepted service. A late
         # publication retries through the same owner and receives the full delay.
-        soc_entity = self.raw_config.get(CONF_SOC_ENTITY)
-        soc_limits = tuple(
-            float(self.raw_config[key])
-            for key in (
-                "battery_min_soc_percent",
-                "inverter_min_soc_percent",
-                CONF_SUPPORT_DC24_ACTIVATE_SOC,
-                CONF_SUPPORT_DC24_RECOVERY_SOC,
-            )
-            if self.raw_config.get(key) is not None
+        overlap = RailOverlap(
+            self, first_on, grid_entity, proof, may_remove, require_inverter_block
         )
-
-        def soc_region(state: State) -> tuple[bool, ...] | None:
-            try:
-                value = float(state.state)
-            except ValueError:
-                return None
-            return (
-                tuple(value <= bound for bound in soc_limits)
-                if 0 <= value <= 100
-                else None
-            )
-
-        target_feedback = self.rail_feedback.binding(first_on)
-        target_is_knx = "@" in (target_feedback or "")
-        target_entity = target_feedback or first_on
-        guard_entities = {
-            entity
-            for entity in (
-                target_entity,
-                self.raw_config.get(CONF_RESERVE_GRID_ENTITY),
-                self.raw_config.get(CONF_SOC_ENTITY),
-            )
-            if entity and "@" not in entity
-        }
-        guard_entities.add(first_on)
-        inverter_limit = self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
-        inverter_switch = self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH)
-        inverter_targets: dict[str, bool | float] = {}
-        if require_inverter_block:
-            if not inverter_limit:
-                return False
-            inverter_targets[inverter_limit] = 0.0
-            if inverter_switch:
-                inverter_targets[inverter_switch] = True
-            guard_entities.update(inverter_targets)
-        inverter_proofs = {
-            entity: self.hass.states.get(entity) for entity in inverter_targets
-        }
-        if any(
-            not _inverter_report_confirms(state, inverter_targets[entity])
-            for entity, state in inverter_proofs.items()
-        ):
+        if not overlap.prepare(activate):
             return False
-        interrupted = False
-        inverter_block_interrupted = False
-        feedback_interrupted = False
-        last_target_report = proof[1]
-        last_target_state = (
-            None if target_is_knx else self.hass.states.get(target_entity)
-        )
-
-        def observe_target(
-            old: State,
-            new: State,
-            previous: datetime,
-            reported: datetime,
-        ) -> None:
-            nonlocal feedback_interrupted, last_target_report, last_target_state
-            if (
-                old is not last_target_state
-                or previous != last_target_report
-                or not timedelta(0) <= reported - previous <= RAIL_REPORT_MAX_AGE
-                or new.state != "on"
-                or new.attributes.get("assumed_state")
-                or new.attributes.get("restored")
-            ):
-                feedback_interrupted = True
-                return
-            last_target_report = reported
-            last_target_state = new
-
-        @callback
-        def observe_target_report(event: Event[EventStateReportedData]) -> None:
-            # Repeated reports update HA's state object in place. The event
-            # preserves the exact times of this link even if it is queued.
-            state = event.data["new_state"]
-            observe_target(
-                state,
-                state,
-                event.data["old_last_reported"],
-                event.data["last_reported"],
-            )
-
-        @callback
-        def observe_guard(event: Event[EventStateChangedData]) -> None:
-            nonlocal interrupted, inverter_block_interrupted, feedback_interrupted
-            old = event.data["old_state"]
-            new = event.data["new_state"]
-            entity = event.data["entity_id"]
-            if entity in inverter_targets:
-                if _inverter_report_confirms(new, inverter_targets[entity]):
-                    inverter_proofs[entity] = new
-                else:
-                    inverter_block_interrupted = True
-                return
-            if not target_is_knx and entity == target_entity:
-                if old is None or new is None:
-                    feedback_interrupted = True
-                else:
-                    observe_target(old, new, old.last_reported, new.last_updated)
-                return
-            if entity == first_on and target_is_knx:
-                if new is None or new.state not in ("on", "off"):
-                    interrupted = True
-                    self.rail_feedback.invalidate_connection(first_on)
-                return
-            if (
-                event.data["entity_id"] == soc_entity
-                and old is not None
-                and new is not None
-            ):
-                interrupted |= soc_region(old) != soc_region(new) or (
-                    may_remove is not None and not may_remove()
-                )
-                return
-            interrupted |= (
-                old is None
-                or new is None
-                or old.state != new.state
-                or bool(old.attributes.get("assumed_state"))
-                != bool(new.attributes.get("assumed_state"))
-                or bool(old.attributes.get("restored"))
-                != bool(new.attributes.get("restored"))
-            )
-
-        def may_dispatch() -> bool:
-            nonlocal inverter_block_interrupted, feedback_interrupted
-            # Identical reports preserve HA's state object. Any replacement
-            # needs the matching event to prove validity and advance the proof.
-            inverter_block_interrupted |= require_inverter_block and (
-                self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY) != inverter_limit
-                or self.raw_config.get(CONF_INVERTER_BLOCK_SWITCH) != inverter_switch
-                or any(
-                    self.hass.states.get(entity) is not witness
-                    for entity, witness in inverter_proofs.items()
-                )
-            )
-            current = self.rail_feedback.report(first_on)
-            # KNX records continuity on each telegram. For HA entities the
-            # latest report must already be part of the observed chain.
-            if (
-                current is None
-                or not current[0]
-                or self.rail_feedback.binding(first_on) != target_feedback
-                or (
-                    current[2] != proof[2]
-                    if target_is_knx
-                    else (
-                        current[1] != last_target_report
-                        or self.hass.states.get(target_entity) is not last_target_state
-                    )
-                )
-            ):
-                feedback_interrupted = True
-                return False
-            return (
-                not interrupted
-                and not inverter_block_interrupted
-                and not feedback_interrupted
-                and self._switch_entity_owned(first_on, True, SUPPLY_OWNER)
-                and (may_remove is None or may_remove())
-            )
-
-        unsub = async_track_state_change_event(self.hass, guard_entities, observe_guard)
-        unsub_report = (
-            None
-            if target_is_knx
-            else async_track_state_report_event(
-                self.hass, target_entity, observe_target_report
-            )
-        )
-        try:
-            await asyncio.sleep(delay_s)
-            if not may_dispatch():
-                return False
-            if not await self._switch_entity(
-                then_off,
-                False,
-                actor_owner=SUPPLY_OWNER,
-                may_dispatch=may_dispatch,
-            ):
-                return False
-        finally:
-            unsub()
-            if unsub_report is not None:
-                unsub_report()
-            if inverter_block_interrupted or feedback_interrupted:
-                self._schedule_replan()
-        pending_off = self._supply_actor_requests.get(then_off)
-        return (
-            self._entity_tristate(first_on) is True
-            and self._entity_tristate(then_off) is False
-            and (pending_off is None or pending_off.state in ("confirmed", "on_unmet"))
-            and (may_remove is None or may_remove())
-        )
+        return await overlap.transfer(then_off, delay_s, async_track_state_change_event)
 
     def _reserve_power(self, entity) -> float | None:
         state = self.hass.states.get(entity) if entity else None
@@ -8134,15 +5608,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         state = self.hass.states.get(entity) if entity else None
         if (
             state is None
-            or not 0 <= (dt_util.utcnow() - state.last_reported).total_seconds() <= 30
+            or not timedelta(0)
+            <= dt_util.utcnow() - state.last_reported
+            <= _GRID_REPORT_MAX_AGE
         ):
             return None
-        value = state.state.lower()
-        if value in ("on", "ac_input_1", "ac_input_2"):
-            return True
-        if value in ("off", "disconnected", "not_connected"):
-            return False
-        return None
+        return _grid_report_value(state)
 
     def _soc_permits_ac_release(self) -> bool:
         # A cached planning SOC cannot authorize a physical discharge. Use
@@ -8152,7 +5623,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         soc = self.voltage_gate._soc(dt_util.utcnow())
         return bool(
             state is not None
-            and state.attributes.get("unit_of_measurement") in (None, "", "%")
+            and soc_unit_valid(state)
             and not state.attributes.get("assumed_state")
             and not state.attributes.get("restored")
             and soc is not None
@@ -8531,6 +6002,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         economic SOC budget. Removal during reconciliation has no such proof.
         Manual source ownership is checked separately at every mutation.
         """
+        if not activate and self.voltage_gate._soc(dt_util.utcnow()) is None:
+            return False
         if self.voltage_gate.coordinate_permission_valid(coordinate) and (
             pv_plan is None or self.pv_plan_evidence_valid(*pv_plan)
         ):
@@ -9269,343 +6742,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._load_switch_task is not None and not self._load_switch_task.done():
             return
 
-        floor_guard = bool(self._floor_guard_active)
-        # D-A8 stage 2: while the stale-data shed latch is active, every
-        # controlled load is forced OFF dwell-exempt and nothing switches ON
-        # (the G4 semantics). Normally unreachable — a successful update
-        # releases the latch BEFORE this runs — but a latch restored from
-        # persistence or set after this cycle's data was read must never see
-        # a re-ON without valid data.
-        decided_at = dt_util.utcnow()
-        grid_observation = grid_guard_diagnostic(self, checked_at=decided_at)
-        grid_guard = grid_observation["active"]
-        grid_stop = (
-            GridStopEvidence(decided_at, "plan", grid_observation)
-            if grid_guard
-            else None
+        actions = load_decision.collect(
+            self, result, now, slot_durations, pv_power_w, shadow_active, pv_plan
         )
-        force_off = floor_guard or self._stale_shed_active or grid_guard
-        plans_by_id = {lp.load_id: lp for lp in result.load_plans}
-        cascade_managed = self.cascade_manager.managed_load_ids()
-        actions: list[LoadAction] = []
-        for subentry_id, subentry in self.entry.subentries.items():
-            if subentry.subentry_type != SUBENTRY_TYPE_LOAD or not self.load_bm_enabled(
-                subentry_id
-            ):
-                continue
-            data = subentry.data
-            plan = plans_by_id.get(subentry_id)
-            safety = self._load_safety_tasks.get(subentry_id)
-            if safety is not None and not safety.done():
-                continue
-            if subentry_id in cascade_managed or (
-                plan is not None and getattr(plan, "managed_by_cascade", False)
-            ):
-                # F-CASCADE-STORAGE: the central manager is the sole actor
-                # owner. Compatibility recommendation entities remain present
-                # but publish OFF with a managed_by_cascade marker.
-                self._load_charging_active[subentry_id] = False
-                self._load_run_deadline.pop(subentry_id, None)
-                self._cancel_off_timer(subentry_id)
-                continue
-            if not data.get(CONF_LOAD_CONTROL_SWITCH):
-                # Recommendation-only load: no switch to drive, but F-SUBHOUR R12
-                # still needs a sub-hour cap so the published `active` (which the
-                # operator's own automation follows) flips off at the deadline.
-                self._maintain_recommendation_deadline(
-                    subentry_id,
-                    data,
-                    plan if load_sources_available(self, data) else None,
-                    now,
-                    slot_durations,
-                )
-                continue
-            if end_interrupted_load_run(self, subentry_id, data):
-                self._save_persistent_state()
-            current = self._charging_is_active(data)
-            if current is None:
-                # Entity dropout: keep the last known charging state.
-                current = self._load_charging_active.get(subentry_id, False)
-            self._load_charging_active[subentry_id] = current
-            if self._load_power_calibration_id == subentry_id:
-                # Explicit operator ownership: the bounded task below samples
-                # this load outside the plan (and may knowingly buy grid power).
-                # Every other load continues through the normal executor.
-                self._load_run_deadline.pop(subentry_id, None)
-                self._cancel_off_timer(subentry_id)
-                continue
-            if not force_off and not load_sources_available(self, data):
-                queue_unavailable_load_stop(self, subentry_id, data)
-                continue
-            calibration_release = subentry_id in self._load_power_calibration_release
-            active_now = bool(plan and plan.active_now)
-            # F-PREDRAIN-BLOCK stability gate (R7): a pass-3 slot-0 only
-            # starts an OFF load after the block held stable (plans + time
-            # floor, see _update_predrain_block_evidence); a RUNNING load
-            # keeps its plan flag — the gate never cuts a run mid-block, the
-            # plan itself retracts the recommendation when the block vanishes.
-            slot0_pass = (
-                next(
-                    (
-                        pass_no
-                        for start, _count, pass_no, _wh in getattr(
-                            plan, "allocations", ()
-                        )
-                        if start == 0
-                    ),
-                    None,
-                )
-                if plan
-                else None
-            )
-            if active_now and not current and slot0_pass == 3:
-                active_now = subentry_id in self._predrain_block_stable
-            # F-SUBHOUR (approach A) + F-RESIDUAL-TOPUP R7: once a load's frozen
-            # sub-hour run deadline passes, force it OFF even if the plan still
-            # wants it on — the booked partial-hour energy has been delivered.
-            # Energy-limited loads are included as an UPPER CAP over their primary
-            # level-driven target-SOC stop (R8): the fossibot integration serves
-            # stale cached SOC with fresh timestamps, which would else hold the
-            # plan active for the whole slot hour and deliver real_power × 1 h
-            # against ~150 Wh of validated energy. The min_off dwell then blocks
-            # an immediate re-on (duty-cycling).
-            deadline = self._load_run_deadline.get(subentry_id)
-            # V9a: the switch-action reason, derived from the anlass at the
-            # decision point (the one INFO line the executor logs per confirmed
-            # switch). Refined below for target-SOC / flicker-continuation.
-            # F10 latch opportunistic hold: a latched load (F5 books 0 W, so the
-            # plan never asks for it) is held ON while the surplus gates hold —
-            # precedence over the deadline/quantum logic (but never over the G4
-            # floor guard). A stale sub-hour deadline from an earlier normal run
-            # (that then latched) is cleared so the held run is not force-offed;
-            # the run ends only on a gate loss or the latch release.
-            hold = self._latch_hold_ok(subentry_id, data, pv_power_w, shadow_active)
-            if force_off:
-                # G4 / stale-data shed: unsupervised operation is forbidden
-                # — force OFF, block ON.
-                desired = False
-                reason = (
-                    "G4 floor guard"
-                    if floor_guard
-                    else "stale-data load shed"
-                    if self._stale_shed_active
-                    else "measured grid import"
-                )
-            elif hold:
-                desired = True
-                reason = "latch hold"
-                self._load_latch_hold.add(subentry_id)
-                if subentry_id in self._load_run_deadline:
-                    self._load_run_deadline.pop(subentry_id, None)
-                    self._cancel_off_timer(subentry_id)
-            elif current and deadline is not None and now >= deadline:
-                # F-SEAMLESS-RUNS: THIS refresh's plan was recomputed with
-                # fresh remaining/SOC data BEFORE switching runs. If it
-                # re-booked a contiguous run starting now and the load is
-                # extension-eligible, continue seamlessly — no OFF/ON relay
-                # cycle, no compressor restart, no min_off pause. min_off is
-                # thereby armed only by DELIBERATE deactivations (plan-off,
-                # target stop, floor guard, deadline without re-booking) —
-                # the operator's min_off semantics (2026-07-18).
-                run_h = plan.active_run_hours(slot_durations) if plan else 0.0
-                if (
-                    active_now
-                    and run_h > 0.0
-                    and self._seamless_extension_ok(subentry_id, data)
-                ):
-                    off_at = now + timedelta(minutes=max(1, round(run_h * 60.0)))
-                    self._load_run_deadline[subentry_id] = off_at
-                    self._arm_off_timer(subentry_id, off_at)
-                    # Persist the extended deadline in THIS cycle so a
-                    # restart right after the boundary restores it.
-                    self._save_persistent_state()
-                    _LOGGER.info(
-                        "Load %s: plan re-booked %.2f h at the run deadline —"
-                        " extending seamlessly to %s",
-                        subentry.title,
-                        run_h,
-                        off_at,
-                    )
-                    continue  # no OFF, no dwell stamp
-                desired = False
-                reason = "quantum end"
-            else:
-                desired = active_now
-                reason = "plan slot" if active_now else "plan off"
-            if desired == current:
-                # A helper OFF is not proof that our input stop completed.
-                # Retained ownership makes this cleanup safe for passthrough.
-                plug = data[CONF_LOAD_CONTROL_SWITCH]
-                if (
-                    not desired
-                    and data.get(CONF_LOAD_CHARGE_ENABLE)
-                    and self._load_plug_owned.get(subentry_id, False)
-                    and self._entity_tristate(plug) is True
-                ):
-                    actions.append(
-                        LoadAction(
-                            subentry_id,
-                            dict(data),
-                            False,
-                            True,
-                            reason="unfinished input stop",
-                        )
-                    )
-                    continue
-                if calibration_release:
-                    if desired and plan is not None:
-                        # The fresh plan keeps the already-running probe load:
-                        # take it over seamlessly and restore the usual frozen
-                        # run deadline that the calibration ON deliberately did
-                        # not create.
-                        run_h = plan.active_run_hours(slot_durations)
-                        if run_h > 0.0:
-                            off_min = max(
-                                int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)),
-                                round(run_h * 60.0),
-                            )
-                            off_at = now + timedelta(minutes=off_min)
-                            self._load_run_deadline[subentry_id] = off_at
-                            self._arm_off_timer(subentry_id, off_at)
-                    self._complete_power_calibration_release(subentry_id)
-                # Orphan sweep (7-day live audit 2026-08-04): a gate left ON
-                # while the load is NOT charging and shall not charge is
-                # unreachable for every other path (desired == current here),
-                # so without this sweep it would stay on forever — the live
-                # gate sat orphaned for 3.4 days. The ON-path rollback in
-                # _execute_load_switching prevents NEW orphans; this heals a
-                # pre-existing one (and a failed rollback) within a cycle.
-                # LOAD_CONTROL.md §3: the gate may only be on while charging,
-                # so the OFF is always safe — and dwell-exempt like G1 (the
-                # gate switches no load-current path worth protecting). A
-                # failing OFF simply re-queues next cycle (bounded log via
-                # _switch_entity's ERROR, and the state IS broken then).
-                enable_entity = data.get(CONF_LOAD_CHARGE_ENABLE)
-                if not desired and enable_entity and self._entity_is_on(enable_entity):
-                    actions.append(
-                        LoadAction(
-                            subentry_id,
-                            dict(data),
-                            False,
-                            self._entity_is_on(data[CONF_LOAD_CONTROL_SWITCH]),
-                            0.0,
-                            False,  # a safety cleanup never seeds a flicker window
-                            "orphaned enable cleanup",
-                        )
-                    )
-                continue
-            # Split dwell (R14): ON->OFF is gated by the minimum ON time
-            # (min_runtime), OFF->ON by the minimum OFF time (min_off) — the
-            # latter protects compressor loads from short-cycling.
-            if current:  # pending switch OFF
-                dwell_min = int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30))
-                # F8: only a RECOMMENDATION-driven stop (the plan flickered /
-                # the deadline expired without a re-booking) is a flicker
-                # continuation candidate. A G4 floor-guard or G1 target-SOC
-                # stop is deliberate — it keeps the full min_off, and the
-                # continuation window must NOT undercut it (a G4 stop resuming
-                # within 5 min would else re-run the load grid-fed).
-                flicker_eligible = True
-                if force_off:
-                    # G4 / stale-data shed: the safety OFF is dwell-EXEMPT —
-                    # every dwell minute runs the load grid-fed/unsupervised
-                    # (the 06:21 incident lost ~10 min × 432 W exactly to
-                    # this hold). The confirmed switch still stamps the dwell
-                    # timestamp, so min_off fully gates the later re-on
-                    # (compressor protection).
-                    dwell_min = 0
-                    flicker_eligible = False
-                elif calibration_release:
-                    # Releasing a bounded manual probe is not a plan flicker;
-                    # its short duration must not be amplified to min_runtime.
-                    dwell_min = 0
-                    flicker_eligible = False
-                    reason = "power calibration complete"
-                elif subentry_id in self._load_latch_hold:
-                    # F10: a gate-loss stop that ends a latch hold is NOT a
-                    # recommendation-driven flap — it must not seed an F8
-                    # flicker continuation (which would waive min_off for a
-                    # following ON). Full min_runtime still gates this OFF, and
-                    # a later re-hold is normally min_off-gated.
-                    flicker_eligible = False
-                # F-EXECUTOR-GUARDS G1 (R1-R3): a target-SOC stop of an
-                # energy-limited load with a charge-enable gate is dwell-
-                # EXEMPT. min_runtime protects relays/compressors from short
-                # cycling, but the enable gate switches no load current path
-                # mechanically worth protecting (the plug — if switched at
-                # all — switches currentless in the ordered OFF branch), while
-                # every dwell minute overshoots the target at real power
-                # (~250 Wh in 30 min at ~505 W, landing at ~95 % for a 90 %
-                # target). Plug-only loads keep the full dwell (the plug relay
-                # is exactly what min_runtime protects); an absent SOC reading
-                # keeps it too (conservative). The confirmed switch still
-                # stamps the dwell timestamp, so min_off fully gates a re-on:
-                # a SOC hovering at the target cannot flap the switch (R2).
-                if data.get(CONF_LOAD_ENERGY_LIMITED) and data.get(
-                    CONF_LOAD_CHARGE_ENABLE
-                ):
-                    soc = (
-                        self._read_float(data[CONF_LOAD_SOC_ENTITY])
-                        if data.get(CONF_LOAD_SOC_ENTITY)
-                        else None
-                    )
-                    target = float(data.get(CONF_LOAD_TARGET_SOC, 100.0))
-                    if soc is not None and soc >= target:
-                        dwell_min = 0
-                        flicker_eligible = False
-                        if reason == "plan off":
-                            reason = "target SOC reached"
-            else:  # pending switch ON
-                flicker_eligible = False
-                dwell_min = int(
-                    data.get(
-                        CONF_LOAD_MIN_OFF_MIN,
-                        data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30),
-                    )
-                )
-                if calibration_release:
-                    dwell_min = 0
-                    reason = "power calibration plan takeover"
-                # F8 flicker continuation: a short plan flicker at a slot/
-                # quantum boundary (the recommendation drops for seconds-to-
-                # minutes and returns) would else be amplified into a full
-                # min_off pause. If the last stop was a recommendation-driven
-                # off (flicker_eligible, tracked in _load_last_off) and the
-                # recommendation returned within REC_FLICKER_CONTINUATION_MIN,
-                # treat this ON as a continuation of the same run and waive
-                # min_off — subject to a ping-pong cap so min_off still guards
-                # a genuinely flapping plan from short-cycling a compressor.
-                off_info = self._load_last_off.get(subentry_id)
-                if (
-                    off_info is not None
-                    and off_info[1]
-                    and self._flicker_continuation_ok(subentry_id, now, off_info[0])
-                ):
-                    dwell_min = 0
-                    reason = f"{reason} (flicker continuation)"
-            last = self._last_load_switch.get(subentry_id)
-            if last is not None and now - last < timedelta(minutes=dwell_min):
-                continue
-            # The dwell timestamp is stamped only on a CONFIRMED switch inside
-            # the executor — not here — so a failed actuation does not consume
-            # the dwell window and block an immediate retry (review #11).
-            plug_was_on = self._entity_is_on(data[CONF_LOAD_CONTROL_SWITCH])
-            # The planned contiguous run (h) lets the ON path freeze a deadline.
-            run_h = plan.active_run_hours(slot_durations) if plan else 0.0
-            actions.append(
-                LoadAction(
-                    subentry_id,
-                    dict(data),
-                    desired,
-                    plug_was_on,
-                    run_h,
-                    flicker_eligible,
-                    reason,
-                    pv_plan=pv_plan if desired else None,
-                    grid_stop=grid_stop if reason == "measured grid import" else None,
-                )
-            )
-
         if actions:
             self._load_switch_task = self.entry.async_create_background_task(
                 self.hass,
@@ -9697,6 +6836,57 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # F-FEEDIN early grid feed-in executor (docs/F-FEEDIN.md)
     # ------------------------------------------------------------------
 
+    def _persistent_feedin_state(self) -> dict[str, Any]:
+        return {
+            "feedin_booking_generation": self._feedin_booking_generation,
+            "feedin_switch_on": self._feedin_switch_on,
+            "feedin_manual_until": (
+                self._feedin_manual_until.isoformat()
+                if self._feedin_manual_until is not None
+                else None
+            ),
+            "feedin_last_written_w": self._feedin_last_written_w,
+            "feedin_owned_entity": self._feedin_owned_entity,
+            "feedin_stop": self._persistent_feedin_stop(),
+        }
+
+    async def _restore_feedin_state(self, data: dict[str, Any]) -> None:
+        def generation(payload: dict[str, Any]) -> int:
+            value = payload.get("feedin_booking_generation")
+            return value if type(value) is int and value > 0 else 0
+
+        try:
+            journal = await self._feedin_booking_store.async_load()
+        except UnsupportedStorageVersionError:
+            _LOGGER.warning("Could not read the newer feed-in booking store")
+            journal = None
+        # The main runtime file supersedes a booked intent as soon as it
+        # checkpoints the same generation, including after a settled zero.
+        if isinstance(journal, dict) and generation(journal) > generation(data):
+            data = journal
+        self._feedin_booking_generation = generation(data)
+        self._feedin_switch_on = bool(data.get("feedin_switch_on", True))
+        manual_until = data.get("feedin_manual_until")
+        if isinstance(manual_until, str):
+            with contextlib.suppress(ValueError):
+                self._feedin_manual_until = date.fromisoformat(manual_until)
+        last_written = data.get("feedin_last_written_w")
+        if isinstance(last_written, int | float):
+            self._feedin_last_written_w = float(last_written)
+        owned = data.get("feedin_owned_entity")
+        if isinstance(owned, str) and owned:
+            self._feedin_owned_entity = owned
+        self._restore_feedin_stop(data.get("feedin_stop"))
+        self._feedin_last_export = next(
+            (
+                write
+                for write in reversed(self._feedin_export_history.values())
+                if write.entity_id == self._feedin_owned_entity
+                and write.context_id not in self._feedin_revoked_exports
+            ),
+            None,
+        )
+
     def _feedin_entities(self) -> tuple[str, str] | None:
         """(setpoint, battery_power) entity ids when the feed-in wiring is
         configured — independent of the enable TOGGLE, so disabling the
@@ -9725,8 +6915,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             or state.attributes.get("restored")
         ):
             return None
-        value = self._read_power_w(state.entity_id)
-        return FEEDIN_SETPOINT_EXPORT_SIGN * value if value is not None else None
+        factor = self._feedin_setpoint_factor(state)
+        value = self._read_float(state.entity_id)
+        if factor is None or value is None:
+            return None
+        watts = FEEDIN_SETPOINT_EXPORT_SIGN * value * factor
+        return watts if math.isfinite(watts) else None
+
+    @staticmethod
+    def _feedin_setpoint_factor(state: State | None) -> float | None:
+        if state is None:
+            return None
+        # Unitless legacy helpers historically carry signed watts.
+        unit = state.attributes.get("unit_of_measurement")
+        if unit in (None, "", "W"):
+            return 1.0
+        return 1000.0 if unit == "kW" else None
 
     def _feedin_tick(self, now: datetime) -> float:
         """Integrate the applied setpoint into today's delivered feed-in energy
@@ -9742,7 +6946,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         applied_w = self._feedin_last_written_w or 0.0
         today = now.date()
         state = self._feedin_delivered
-        if state is not None and now <= state[2]:
+        if state is not None and now.timestamp() <= state[2].timestamp():
             # CPU planning can finish with a capture from before a live tick,
             # including before midnight. Never reset or rewind that integral.
             return state[1]
@@ -9750,7 +6954,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._feedin_delivered = (today, 0.0, now)
             return 0.0
         day, wh, tick = state
-        wh += applied_w * (now - tick).total_seconds() / 3600.0
+        wh += applied_w * (now.timestamp() - tick.timestamp()) / 3600.0
         self._feedin_delivered = (day, wh, now)
         return wh
 
@@ -9782,6 +6986,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         actual = self._feedin_read_power_w()
         if actual is None:
             return  # unavailable/unknown: no verdict
+        if feedin_actuation.revoke_on_unit_change(
+            self, entity_id, self.hass.states.get(entity_id), actual
+        ):
+            return
         if not self._feedin_adopted:
             self._feedin_adopted = True
             last = self._feedin_last_written_w
@@ -9950,6 +7158,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._queue_feedin_stop()
 
     def _check_live_feedin_stop(self, soc: float | None) -> None:
+        if self._withdraw_expired_feedin_permission():
+            return
         if self._feedin_entities() is not None and (
             reason := self._feedin_protection_reason(soc)
         ):
@@ -9957,8 +7167,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             self._queue_feedin_stop()
 
+    def _withdraw_expired_feedin_permission(self) -> bool:
+        permission = self._feedin_permission
+        if permission is None or not self._feedin_plan_expired(permission[1]):
+            return False
+        self._request_feedin_stop("feed-in plan expired")
+        return True
+
     async def _settle_feedin_stop(self) -> bool:
-        """Called under the switch lock, after the older service returns."""
+        """Called under the feed-in lock, after the older service returns."""
         tried: set[str] = set()
         while stop := next(
             (
@@ -10026,210 +7243,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         inputs: PlanInputs | None = None,
         trim: bool = True,
     ) -> None:
-        """Decision phase of the feed-in executor (F-FEEDIN R9/R10; two-phase
-        like _apply_load_switching).
-
-        desired base = the plan's slot-0 feed-in power, gated on: feature
-        enabled, runtime switch on and live SOC above `min_soc` (manual mode
-        returns earlier and never reaches a write). The G4 floor guard and the
-        D-A8 stale shed force 0 dwell-exempt — an unsupervised export must not
-        keep running (same argument as the load force-off).
-
-        On top of the plan value the EVENT-DRIVEN trim runs: this pass fires
-        on every tracked battery-power update (debounced fast update), not just on
-        the 5-min poll. Battery-power convention: positive = charging
-        (requirement 1).
-        """
-        entities = self._feedin_entities()
-        if entities is None:
-            return
-        if self._recover_feedin_startup_binding(now):
-            return
-        if self.feedin_manual():
-            return  # R7: the operator owns the setpoint — never write
-        today_only = inputs is not None and result.feedin_current_day_proven
-        if inputs is not None and not self.pv_plan_evidence_valid(
-            config, inputs, today_only=today_only
-        ):
-            await self._feedin_force_zero("PV forecast evidence lost before feed-in")
-            return
-        params = config.feedin
-        if reason := self._feedin_protection_reason(soc):
-            await self._feedin_force_zero(reason)
-            return
-        if self._pending_feedin_stops():
-            self._queue_feedin_stop()
-            return
-        plan_w = result.feedin_schedule_w[0] if result.feedin_schedule_w else 0.0
-        if plan_w <= 0.0 and (
-            self._feedin_open_exports
-            or (self._feedin_task is not None and not self._feedin_task.done())
-        ):
-            await self._feedin_force_zero("plan slot")
-            return
-        if self._feedin_entity_export_open(entities[0]):
-            return
-        if self._feedin_task is not None and not self._feedin_task.done():
-            return
-        current = self._feedin_read_power_w()
-        if current is None:
-            # Entity dropout: steer against the last value we wrote.
-            current = self._feedin_last_written_w
-        # Advance the delivered-energy integral (the realized accounting and
-        # sensor 7 read it). Its value is deliberately NOT used as a trim cap —
-        # see the upward-trim branch.
-        self._feedin_tick(now)
-        # R16 stability trace: one sample of the plan's slot-0 value per pass,
-        # pruned to the sliding window (cadence-free: debounced battery-power
-        # events and the 5-min poll both just append).
-        self._feedin_plan_trace.append((now, plan_w))
-        trace_cutoff = now - timedelta(seconds=FEEDIN_STABLE_WINDOW_S)
-        while self._feedin_plan_trace and self._feedin_plan_trace[0][0] < trace_cutoff:
-            self._feedin_plan_trace.popleft()
-        trace_values = [v for _, v in self._feedin_plan_trace]
-        plan_spread = max(trace_values) - min(trace_values) if trace_values else 0.0
-        if plan_spread <= FEEDIN_STABLE_SPREAD_W and self._feedin_brake_engaged:
-            self._feedin_brake_engaged = False
-            _LOGGER.info(
-                "Feed-in plan value stable again (spread %.0f W over %d s) — "
-                "setpoint brake released (F-FEEDIN R16)",
-                plan_spread,
-                FEEDIN_STABLE_WINDOW_S,
-            )
-        base_w = min(plan_w, params.max_w)
-        reason = "plan slot"
-
-        desired = base_w
-        trimmed = False
-        battery_power_w = self._read_power_w(entities[1])
-        if trim and base_w > 0.0 and battery_power_w is not None:
-            cur = current if current is not None else 0.0
-            if battery_power_w < -FEEDIN_TRIM_DEADBAND_W:
-                # Downward trim (requirement 10): the battery is DISCHARGING —
-                # the feed-in is eating into the battery (e.g. a kettle the
-                # forecast never saw). Cut the setpoint by the discharge amount
-                # IMMEDIATELY and unthrottled: seconds of unwanted discharge,
-                # not minutes; an internal input_number tolerates the write
-                # rate. Trim writes carry no deadband.
-                desired = max(0.0, cur + battery_power_w)
-                trimmed = True
-                reason = f"trim down (battery {battery_power_w:.0f} W)"
-            elif battery_power_w > FEEDIN_TRIM_DEADBAND_W:
-                # Upward trim: surplus the plan booked as export is charging
-                # the battery instead. Raise the setpoint by the charge amount
-                # (hold the battery at ~0 W, work the day's target off faster)
-                # — throttled to one raise per 60 s (anti-hunting against the
-                # external controller) and capped at min(max_w, remaining
-                # target as a rate) so the trim can never overshoot the booked
-                # energy.
-                last_up = self._feedin_last_upward_at
-                if last_up is None or now - last_up >= timedelta(
-                    seconds=FEEDIN_UPWARD_MIN_INTERVAL_S
-                ):
-                    today = now.date().isoformat()
-                    # `feedin_by_day_wh` is booked over `inputs.slots`, which
-                    # START at the current slot — it is ALREADY the remaining
-                    # amount for today. Subtracting the energy delivered
-                    # earlier today double-counted it and drove the cap to 0
-                    # for the rest of the day, silently disabling the upward
-                    # trim exactly when the plan still wanted export (review
-                    # 2026-08-03).
-                    remaining_wh = result.feedin_by_day_wh.get(today, 0.0)
-                    midnight = (now + timedelta(days=1)).replace(
-                        hour=0, minute=0, second=0, microsecond=0
-                    )
-                    hours_left = max(
-                        (midnight - now).total_seconds() / 3600.0, 1.0 / 60.0
-                    )
-                    rate_cap = min(params.max_w, remaining_wh / hours_left)
-                    raised = min(cur + battery_power_w, rate_cap)
-                    if raised > cur:
-                        desired = raised
-                        trimmed = True
-                        self._feedin_last_upward_at = now
-                        reason = f"trim up (battery +{battery_power_w:.0f} W)"
-
-        if not trim:
-            desired = min(base_w, current or 0.0)
-            trimmed = True  # A safety cap takes effect without re-anchor dwell.
-        if (
-            inputs is not None
-            and today_only
-            and max(desired, current or 0.0) > base_w
-            and not self.pv_plan_evidence_valid(config, inputs)
-        ):
-            desired = min(desired, base_w)
-            trimmed = True
-            reason = "cap at independently proven feed-in"
-
-        reanchored = False
-        if current is None:
-            write = desired != (self._feedin_last_written_w or 0.0)
-        elif trimmed:
-            # Trim writes carry no deadband (requirement 10) — but an UNCHANGED
-            # value must never be rewritten: a sustained discharge clamps the
-            # trim at 0 and re-wrote that same 0 on every pass, one INFO line
-            # and one service call per event for the whole episode (review
-            # 2026-08-03).
-            write = abs(desired - current) > 0.5
-        elif (desired > 0.0) != (current > 0.0):
-            write = True  # 0 <-> >0 transitions always write
-        else:
-            # Re-anchor: pull the setpoint back to the plan slot value once the
-            # trim increments drifted beyond the re-anchor deadband — the ONLY
-            # place the 25 W deadband applies. Throttled to the PLANNING
-            # interval: this pass also runs on every debounced battery-power
-            # event, so an ungated re-anchor undid each throttled upward trim
-            # seconds later and the setpoint oscillated against the external
-            # controller for the whole window (review 2026-08-03).
-            last_anchor = self._feedin_last_reanchor_at
-            write = abs(desired - current) > FEEDIN_REANCHOR_DEADBAND_W and (
-                last_anchor is None
-                or now - last_anchor
-                >= timedelta(seconds=FEEDIN_REANCHOR_MIN_INTERVAL_S)
-            )
-            reanchored = write
-        if not write:
-            return
-        if desired <= 0.0:
-            await self._feedin_force_zero(reason)
-            return
-        # R16 stability brake: an UPWARD write (plan slot, 0->>0 transition,
-        # upward trim or re-anchor — any source) follows the plan anchor only
-        # once the plan held within FEEDIN_STABLE_SPREAD_W across the sliding
-        # window; downward writes (incl. ->0 and every fail-safe) are never
-        # braked — in doubt the battery charges, not the grid. A braked write
-        # returns BEFORE the re-anchor stamp: the write never happened, so no
-        # throttle cursor may be consumed by it.
-        current_eff = (
-            current if current is not None else (self._feedin_last_written_w or 0.0)
-        )
-        if desired > current_eff and plan_spread > FEEDIN_STABLE_SPREAD_W:
-            if not self._feedin_brake_engaged:
-                self._feedin_brake_engaged = True
-                _LOGGER.info(
-                    "Feed-in setpoint held at %.0f W — the plan value is "
-                    "unstable (spread %.0f W over %d s, F-FEEDIN R16)",
-                    current_eff,
-                    plan_spread,
-                    FEEDIN_STABLE_WINDOW_S,
-                )
-            return
-        if reanchored:
-            self._feedin_last_reanchor_at = now
-        if inputs is not None:
-            self._feedin_permission = (config, inputs, base_w if today_only else None)
-        self._feedin_task = self.entry.async_create_background_task(
-            self.hass,
-            self._execute_feedin(
-                desired,
-                reason,
-                plan=(config, inputs) if inputs is not None else None,
-                independent_limit_w=base_w if today_only else None,
-                booked_entity=entities[0],
-            ),
-            name="battery_manager_feedin",
-            eager_start=False,
+        await feedin_control.apply(
+            self, result, config, soc, now, inputs=inputs, trim=trim
         )
 
     async def _execute_feedin(
@@ -10240,68 +7255,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         plan: tuple[SystemConfig, PlanInputs] | None = None,
         independent_limit_w: float | None = None,
         booked_entity: str | None = None,
+        reducing_from: PlanInputs | None = None,
     ) -> None:
-        """Actuation phase: write the setpoint under the switch lock, with the
-        in-flight guard re-check (mirrors _execute_load_switching)."""
-        async with self._switch_lock:
-            if await self._settle_feedin_stop():
-                return
-            entities = self._feedin_entities()
-            if entities is None or booked_entity not in (None, entities[0]):
-                return
-            entity_id = entities[0]
-            if self._feedin_manual_owns(entity_id):
-                return
-            while True:
-                if protection := self._feedin_actuation_protection(plan):
-                    desired_w, reason = 0.0, protection
-                permitted = self._permitted_feedin_power(
-                    desired_w, plan, independent_limit_w
-                )
-                if permitted <= 0.0:
-                    self._latch_feedin_stop(
-                        entity_id,
-                        reason
-                        if desired_w <= 0.0
-                        else ("PV forecast evidence lost before feed-in write"),
-                    )
-                    await self._settle_feedin_stop()
-                    return
-
-                def authorized(requested: float = permitted) -> bool:
-                    return (
-                        self._feedin_entities() == entities
-                        and self._feedin_actuation_protection(plan) is None
-                        and self._permitted_feedin_power(
-                            requested, plan, independent_limit_w
-                        )
-                        == requested
-                    )
-
-                await self._write_feedin_setpoint(
-                    entity_id, permitted, reason, positive_authorized=authorized
-                )
-                if self._feedin_manual_owns(entity_id):
-                    return
-                if protection := self._feedin_actuation_protection(plan):
-                    self._latch_feedin_stop(entity_id, protection)
-                elif self._feedin_entities() != entities:
-                    self._latch_feedin_stop(entity_id, "setpoint no longer wired")
-                elif (
-                    self._permitted_feedin_power(permitted, plan, independent_limit_w)
-                    <= 0.0
-                ):
-                    self._latch_feedin_stop(
-                        entity_id, "PV forecast evidence lost during feed-in write"
-                    )
-                if await self._settle_feedin_stop():
-                    return
-                desired_w = self._permitted_feedin_power(
-                    permitted, plan, independent_limit_w
-                )
-                if desired_w == permitted:
-                    return
-                reason = "PV forecast evidence lost during feed-in write"
+        await feedin_control.execute(
+            self,
+            feedin_control.FeedInOrder(
+                desired_w,
+                reason,
+                plan,
+                independent_limit_w,
+                booked_entity,
+                reducing_from,
+            ),
+        )
 
     def _feedin_protection_reason(self, soc: float | None) -> str | None:
         if not self.raw_config.get(CONF_FEEDIN_ENABLED):
@@ -10324,10 +7290,17 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _feedin_actuation_protection(
         self, plan: tuple[SystemConfig, PlanInputs] | None
     ) -> str | None:
+        if plan is not None and self._feedin_plan_expired(plan[1]):
+            return "feed-in plan expired"
         # Passes without captured inputs are also used by the deterministic
         # executor tests. The decision phase already checked their explicit SOC.
         soc = self._get_soc(dt_util.now()) if plan is not None else math.inf
         return self._feedin_protection_reason(soc)
+
+    @staticmethod
+    def _feedin_plan_expired(inputs: PlanInputs) -> bool:
+        boundary = planning_boundary(inputs)
+        return boundary is not None and dt_util.as_utc(dt_util.now()) >= boundary
 
     def _permitted_feedin_power(
         self,
@@ -10352,238 +7325,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reason: str,
         *,
         positive_authorized: Callable[[], bool] | None = None,
-    ) -> None:
-        # A service may publish before async_create_background_task returns.
-        # Task identity alone cannot distinguish that own write.
-        if entity_id in self.released_load_actors() or not command_allowed(
-            actor_claims(self.raw_config, self.entry.subentries),
-            entity_id,
-            desired_w > 0.0,
-            "feedin",
-        ):
-            return
-        context = Context()
-        value = round(FEEDIN_SETPOINT_EXPORT_SIGN * desired_w, 1) if desired_w else 0.0
-        self._feedin_write_pending = True
-        try:
-            if desired_w > 0.0:
-                request = _FeedInWrite(entity_id, abs(value), context.id)
-                self._feedin_booked_context = context.id
-                self._feedin_open_exports[context.id] = request
-                self._feedin_export_history[context.id] = request
-                durable = await self._store.async_book_feedin(
-                    context.id, self._persistent_payload
-                )
-                if (
-                    not durable
-                    or self._actuation_shutdown
-                    or self._feedin_manual_owns(entity_id)
-                    or self._pending_feedin_stops()
-                    or (positive_authorized is not None and not positive_authorized())
-                ):
-                    self._feedin_open_exports.pop(context.id, None)
-                    self._feedin_export_history.pop(context.id, None)
-                    self._feedin_revoked_exports.pop(context.id, None)
-                    self._save_persistent_state()
-                    return
-                self._feedin_last_export = request
-                self._feedin_owned_entity = entity_id
-                self._feedin_booked_context = None
-            else:
-                self._feedin_zero_contexts[entity_id] = context.id
-                self._feedin_zero_history.add(context.id)
-            before = self.hass.states.get(entity_id)
-            reported_before = before.last_reported if before is not None else None
-            written = await self._set_number_value(
-                entity_id, value, actor_owner="feedin", context=context
-            )
-        finally:
-            self._feedin_write_pending = False
-            self._feedin_booked_context = None
-        state = self.hass.states.get(entity_id)
-        actual = self._feedin_actual_power_w(state)
-        own_context = state is not None and context.id in (
-            state.context.id,
-            state.context.parent_id,
-        )
-        unambiguous_report = (
-            state is not None
-            and state.context.user_id is None
-            and not self._known_feedin_context(state.context)
-            and (state is not before or state.last_reported != reported_before)
-            and not self._feedin_revoked_matches(entity_id, desired_w, context.id)
-        )
-        confirmed = (
-            (own_context or unambiguous_report)
-            and actual is not None
-            and abs(actual - desired_w) <= 0.5
-        )
-        if (
-            desired_w > 0.0
-            and not confirmed
-            and actual is not None
-            and abs(actual - desired_w) <= 0.5
-            and self._feedin_revoked_matches(entity_id, desired_w, context.id)
-        ):
-            self._latch_feedin_stop(entity_id, "obsolete export order unclear")
-        if confirmed and desired_w > 0.0:
-            self._feedin_open_exports.pop(context.id, None)
-        if desired_w <= 0.0 and (stop := self._feedin_stops.get(entity_id)) is not None:
-            stop.needs_zero_report = not confirmed or self._feedin_entity_export_open(
-                entity_id
-            )
-        if not written and not confirmed:
-            if desired_w > 0.0:
-                self._latch_feedin_stop(entity_id, "unconfirmed export service failure")
-            return
-        if self.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY) == entity_id and (
-            desired_w > 0.0 or confirmed
-        ):
-            self._feedin_prev_written_w = self._feedin_last_written_w
-            self._feedin_last_written_w = desired_w
-            self._feedin_last_write_at = dt_util.now()
-        _LOGGER.info("Feed-in setpoint -> %.0f W (%s)", desired_w, reason)
-        self._save_persistent_state()
-
-    def _known_feedin_context(self, context: Context) -> bool:
-        return any(
-            key is not None
-            and (key in self._feedin_export_history or key in self._feedin_zero_history)
-            for key in (context.id, context.parent_id)
-        )
-
-    def _feedin_revoked_matches(
-        self, entity_id: str, power_w: float, exclude_context: str
     ) -> bool:
-        return any(
-            write.entity_id == entity_id
-            and write.context_id != exclude_context
-            and abs(write.power_w - power_w) <= 0.5
-            for write in self._feedin_revoked_exports.values()
+        return await feedin_actuation.write(
+            self, entity_id, desired_w, reason, positive_authorized=positive_authorized
         )
 
-    def _observe_feedin_feedback(self, entity_id: str, state: State | None) -> None:
-        """Apply only current, attributable setpoint feedback to the stop."""
-        if state is not self.hass.states.get(entity_id):
-            return  # A newer report already replaced this queued event.
-        stop = self._feedin_stops.get(entity_id)
-        watched = (
-            entity_id == self.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY)
-            or (stop is not None and stop.entity_id == entity_id)
-            or any(
-                w.entity_id == entity_id for w in self._feedin_revoked_exports.values()
-            )
-        )
-        if not watched:
-            return
-        actual = self._feedin_actual_power_w(state)
-        if state is None or actual is None:
-            return
-        context = state.context
-        if context.user_id is not None and not self._feedin_manual_owns(entity_id):
-            now = dt_util.now()
-            if entity_id == self.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY):
-                self._feedin_enter_manual(
-                    now, f"setpoint externally set to {actual:.0f} W"
-                )
-            else:
-                self._feedin_other_manual[entity_id] = now.date() + timedelta(days=1)
-                self._save_persistent_state()
-            return
-        if self._feedin_startup_recovery and entity_id == self._feedin_owned_entity:
-            self._recover_feedin_startup_binding(dt_util.now())
-        old = self._feedin_revoked_exports.get(context.id) or (
-            self._feedin_revoked_exports.get(context.parent_id)
-            if context.parent_id is not None
-            else None
-        )
-        reported = self._feedin_open_exports.get(context.id) or (
-            self._feedin_open_exports.get(context.parent_id)
-            if context.parent_id is not None
-            else None
-        )
-        if (
-            reported is None
-            and old is None
-            and context.user_id is None
-            and not self._known_feedin_context(context)
-        ):
-            candidates = [
-                write
-                for write in self._feedin_open_exports.values()
-                if write.entity_id == entity_id
-                and write.context_id != self._feedin_booked_context
-                and abs(write.power_w - actual) <= 0.5
-            ]
-            if len(candidates) == 1 and not self._feedin_revoked_matches(
-                entity_id, actual, candidates[0].context_id
-            ):
-                reported = candidates[0]
-                old = self._feedin_revoked_exports.get(reported.context_id)
-            elif candidates:
-                old = next(
-                    (
-                        write
-                        for write in self._feedin_revoked_exports.values()
-                        if write.entity_id == entity_id
-                        and abs(write.power_w - actual) <= 0.5
-                    ),
-                    None,
-                )
-        if (
-            old is None
-            and reported is None
-            and actual > 0.0
-            and not self._feedin_manual_owns(entity_id)
-            and not self._known_feedin_context(context)
-        ):
-            # Some number providers publish without the initiating context.
-            # Their current value can identify an old write only if it does
-            # not match the current intent.
-            last = self._feedin_last_export
-            if (
-                stop is not None
-                or last is None
-                or last.entity_id != entity_id
-                or abs(last.power_w - actual) > 0.5
-            ):
-                candidates = [
-                    write
-                    for write in self._feedin_revoked_exports.values()
-                    if write.entity_id == entity_id
-                    and abs(write.power_w - actual) <= 0.5
-                ]
-                if candidates:
-                    old = candidates[0]
-        if (
-            reported is not None
-            and reported.entity_id == entity_id
-            and abs(reported.power_w - actual) <= 0.5
-        ):
-            self._feedin_open_exports.pop(reported.context_id, None)
-            self._save_persistent_state()
-        if (
-            old is not None
-            and old.entity_id == entity_id
-            and abs(old.power_w - actual) <= 0.5
-        ):
-            self._latch_feedin_stop(entity_id, "obsolete export setpoint reported")
-            if (stop := self._feedin_stops.get(entity_id)) is not None:
-                stop.needs_zero_report = True
-                self._save_persistent_state()
-        elif (
-            stop is not None
-            and stop.entity_id == entity_id
-            and abs(actual) <= 0.5
-            and self._feedin_zero_contexts.get(entity_id)
-            in (context.id, context.parent_id)
-            and entity_id in self._feedin_zero_contexts
-            and not self._feedin_entity_export_open(entity_id)
-        ):
-            stop.needs_zero_report = False
-            if not self._feedin_write_pending:
-                self._complete_feedin_stop(stop)
-        self._queue_feedin_stop()
+    def _observe_feedin_feedback(
+        self, entity_id: str, state: State | None, previous: State | None = None
+    ) -> None:
+        feedin_actuation.observe(self, entity_id, state, previous)
 
     def feedin_stop_diagnostic(self) -> dict[str, Any]:
         stops = [asdict(stop) for stop in self._feedin_stops.values()]
@@ -10641,12 +7391,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 entity_id = write.get("entity_id")
                 power_w = write.get("power_w")
                 context_id = write.get("context_id")
+                # Legacy records omit the factor because their writer sent
+                # the watt value directly as the helper's raw setpoint.
+                factor = write.get("watts_per_unit", 1.0)
                 if (
                     isinstance(entity_id, str)
                     and isinstance(power_w, int | float)
                     and isinstance(context_id, str)
                 ):
-                    target[context_id] = _FeedInWrite(entity_id, power_w, context_id)
+                    target[context_id] = _FeedInWrite(
+                        entity_id,
+                        power_w,
+                        context_id,
+                        factor
+                        if type(factor) in (float, int) and factor in (1, 1000)
+                        else None,
+                    )
         self._feedin_export_history.update(self._feedin_revoked_exports)
         self._feedin_export_history.update(self._feedin_open_exports)
         stops = data.get("stops", [data.get("stop")])
@@ -10709,7 +7469,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _handle_feedin_orphan_feedback(self, event) -> None:
         if not self._actuation_shutdown:
             self._observe_feedin_feedback(
-                event.data["entity_id"], event.data["new_state"]
+                event.data["entity_id"],
+                event.data["new_state"],
+                event.data.get("old_state"),
             )
 
     def _setup_entity_listeners(self) -> None:
@@ -10789,7 +7551,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 CONF_FEEDIN_SETPOINT_ENTITY
             ):
                 self._observe_feedin_feedback(
-                    event.data["entity_id"], event.data["new_state"]
+                    event.data["entity_id"],
+                    event.data["new_state"],
+                    event.data.get("old_state"),
                 )
         reconcile_feedback(self, event)
         if event is not None:
@@ -10838,8 +7602,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and event.data["entity_id"] == self.raw_config[CONF_SOC_ENTITY]
         )
         if soc_event:
-            # Record even brief SOC protection while another protective path
-            # awaits feedback under the shared actuator lock.
+            # Record even brief SOC protection while an export awaits feedback.
             self._check_live_feedin_stop(self._get_soc(dt_util.now()))
         permission = self._feedin_permission
         if (
@@ -10935,10 +7698,18 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._plan_refresh_cancel = None
         now = dt_util.utcnow()
         captured = dt_util.as_utc(inputs.now)
-        boundary = planning_boundary(inputs)
+        boundary = planning_boundary(feedin_inputs(inputs, result))
         envelope = self.live_ac.envelope
         expires = envelope.expires if envelope is not None else None
-        exact = min((at for at in (boundary, expires) if at is not None), default=None)
+        # Publication precedes several awaits in _actuate_plan. Until the
+        # actuator accepts the replacement, the old export still owns its
+        # earlier expiry. Keep both new deadlines for the callback, even
+        # when the existing timer already points at the earliest boundary.
+        self._published_plan_boundaries = tuple(
+            at for at in (boundary, expires) if at is not None
+        )
+        self._withdraw_expired_feedin_permission()
+        exact = self._next_plan_boundary(now)
         self._arm_exact_plan_boundary(exact)
 
         soft = set()
@@ -10990,6 +7761,16 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         cancel = async_track_point_in_time(self.hass, refresh, due)
         self._plan_refresh_cancel = cancel
 
+    def _next_plan_boundary(self, after: datetime) -> datetime | None:
+        """Earliest remaining plan, live AC or currently authorized export edge."""
+        boundaries = self._published_plan_boundaries
+        permission = self._feedin_permission
+        if permission is not None:
+            expiry = planning_boundary(permission[1])
+            if expiry is not None:
+                boundaries = (*boundaries, expiry)
+        return min((at for at in boundaries if at > after), default=None)
+
     def _arm_exact_plan_boundary(self, at: datetime | None) -> None:
         if self._plan_boundary_at == at:
             return
@@ -11008,6 +7789,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._plan_boundary_at = None
             if self._actuation_shutdown:
                 return
+            # Re-read ownership at expiry. A successful handover keeps the
+            # new permission. A stalled handover must stop the old output
+            # before a refresh can queue behind it.
+            self._withdraw_expired_feedin_permission()
+            self._arm_exact_plan_boundary(self._next_plan_boundary(at))
             # The HA refresh lock queues this behind an unfinished preflight.
             # A debounced request could otherwise be deferred beyond the boundary.
             task = self.entry.async_create_background_task(
@@ -11020,6 +7806,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._plan_boundary_cancel = cancel
 
     def _cancel_plan_timers(self) -> None:
+        self._published_plan_boundaries = ()
         self._arm_exact_plan_boundary(None)
         if self._plan_refresh_cancel is not None:
             self._plan_refresh_cancel()

@@ -102,7 +102,13 @@ class OperationRecorder:
         if not self.coordinator._actuation_shutdown:
             self.history = restored
             if stored is not None and self.storage.last_error is None:
-                await self.storage.async_mark_restored()
+                try:
+                    await self.storage.async_mark_restored()
+                except OSError as err:
+                    # Only the obsolete backup is left. The committed manifest
+                    # remains authoritative and cleanup is retried at next boot.
+                    self.last_error = type(err).__name__
+                    _LOGGER.warning("Deferred archive backup cleanup: %s", err)
             self._storage_ready = not self.coordinator._actuation_shutdown
 
     def _sources(self):

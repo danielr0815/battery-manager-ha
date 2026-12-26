@@ -912,10 +912,11 @@ async def _setup_support(hass, notifications, *, dead_entities=(), register=True
     return entry, coordinator, call_log
 
 
-async def test_support_issue_after_three_consecutive_failures(hass):
+async def test_support_issue_after_three_consecutive_failures(hass, freezer):
     """One or two switch failures in a row are transient noise (the 5-min
     cycle retries anyway); the THIRD consecutive failure raises the repair
     issue + push, and the first success resets the streak and resolves it."""
+    freezer.move_to(MIDDAY)
     notifications: list[dict] = []
     entry, coordinator, _calls = await _setup_support(hass, notifications)
     registry = ir.async_get(hass)

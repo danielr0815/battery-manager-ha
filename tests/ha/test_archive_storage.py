@@ -424,3 +424,23 @@ async def test_disk_bound_is_checked_before_creating_transaction_files(
     assert store.last_error == "ValueError"
     assert sum(file.stat().st_size for file in store.path.iterdir()) <= initial + 1
     assert (store.path / "manifest.json").read_bytes() == committed
+
+
+async def test_retained_byte_limit_evicts_only_the_oldest_chunk(hass, monkeypatch):
+    assert archive_storage.RETAINED_BUDGET_BYTES == 48 * 1024 * 1024
+    history = _history()
+    store = ArchiveStorage(hass, "byte-retention")
+    await store.async_flush(history.snapshot())
+    manifest = json.loads((store.path / "manifest.json").read_bytes())
+    chunks = manifest["segments"][0]["chunks"]
+    assert len(chunks) == 2
+    total = sum(chunk["bytes"] for chunk in chunks)
+    monkeypatch.setattr(archive_storage, "RETAINED_BUDGET_BYTES", total)
+    await store.async_flush(history.snapshot())
+    assert await store.async_load() == history.export()
+    monkeypatch.setattr(archive_storage, "RETAINED_BUDGET_BYTES", total - 1)
+    await store.async_flush(history.snapshot())
+    restored = await store.async_load()
+    assert restored["segments"][0]["events"] == history.events[1:]
+    assert restored["segments"][0]["dropped_events"] == 1
+    assert restored["segments"][0]["daily"] == history.daily

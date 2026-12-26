@@ -296,7 +296,7 @@ Setup, value sources, limitations and migration:
 
 [Deutschsprachige Anforderungsspezifikation · Systemgrenze, Fachkapitel und Abnahme](docs/anforderungen/README.md)
 
-[**Deutscher Leitfaden: Architektur und Betrieb**](docs/BATTERY_MANAGER_GUIDE.md) (Stand v0.57.1) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
+[**Deutscher Leitfaden: Architektur und Betrieb**](docs/BATTERY_MANAGER_GUIDE.md) (Stand v0.79.0) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
 
 | Document | What it covers |
 |---|---|
@@ -348,23 +348,26 @@ sleeping powerstation is cached and survives restarts.
 Two services, `battery_manager.export_hourly_details` (the last plan's hourly
 table, or JSON lines with `as_table: false`) and
 `battery_manager.export_learned_profiles`, write into the integration's own
-export directory **`<config>/battery_manager/`**; with `download: true` the
-file goes to **`<config>/www/battery_manager/`** instead and a notification
-serves the `/local/` link. Hardened behaviour (v0.17.0):
+export directory **`<config>/battery_manager/`**. The allowed extensions
+are `.txt` and `.json`. Traversal, hidden files and links outside the export
+directory produce an action error.
 
-- Only `.txt` / `.json` filenames inside the export directories are accepted
-  (`.storage` and traversal are refused); failures are reported as **service
-  errors**, not just logged.
-- **Downloads expire after one hour** (the `/local/` tree is served without
-  authentication and the export contains learned household behaviour) — the
-  warning is part of the download notification.
-- Both services carry UI metadata (`name`/`description`) and an
-  `entry_id` `config_entry` selector for multi-entry safety.
+With **`download: true`**, open the notification using the same signed-in
+Home Assistant account that created the export. The link expires after one
+hour, including across restarts. An action without a user context always
+writes privately. No new files are served under `/local/`. Check any old
+files in `www/battery_manager` manually before deleting them. Their owner
+cannot be inferred from their name.
 
-> **Breaking change (v0.17.0):** exports no longer land directly in
-> `<config>/` / `<config>/www/` — automations that pass their own absolute
-> `file_path` outside `<config>/battery_manager/` now fail with a service
-> error. Point them at the new export directory instead.
+### Presence and vacation
+
+Presence detection is off by default. Observe records decisions until you
+change the mode. It never switches profiles. Automatic starts with a new
+door cycle. A short absence is tracked separately after 15 quiet minutes.
+After twelve hours the vacation profile applies from departure. A visit
+ending within 30 minutes preserves vacation once the home is quiet again.
+The three times can be adjusted. Choose Supporting for pet activity.
+Manual vacation choices take precedence. See the [operator guide](docs/BATTERY_MANAGER_GUIDE.md).
 
 ## License
 

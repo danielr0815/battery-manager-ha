@@ -1,17 +1,10 @@
-"""Export service hardening tests (security review 2026-07-30).
-
-The export services write learned household behaviour to disk; the tests pin
-the confinement to <config>/battery_manager/ (plain) and
-<config>/www/battery_manager/ (download), the .txt/.json whitelist, the
-1-hour TTL for files in the unauthenticated /local/ tree, and that service
-failures raise instead of only logging.
-"""
+"""Private export boundaries, authenticated downloads and HA service results."""
 
 import os
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigSubentry
@@ -27,10 +20,8 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.battery_manager import (
     _cascade_service_target,
     _export_coordinator,
-    _schedule_download_cleanup,
     _validate_cascade_service_target,
     _validate_file_path,
-    async_setup,
 )
 from custom_components.battery_manager.const import (
     CONF_PV_FORECAST_DAY_AFTER,
@@ -171,6 +162,7 @@ async def test_export_accepts_uppercase_whitelisted_extension(hass):
     "path_template",
     [
         "{config}/../evil.txt",  # classic traversal out of the config dir
+        "{config}/www/battery_manager/public.txt",
         "{config}/.storage/core.config_entries",  # the review's attack path
         "{config}/battery_manager/.storage/evil.txt",  # nested .storage component
     ],
@@ -266,57 +258,152 @@ async def test_export_learned_writes_json_snapshot(hass):
     assert '"workday"' in target.read_text(encoding="utf-8")
 
 
-async def test_download_export_is_deleted_after_ttl(hass):
-    """Download files are served WITHOUT login under /local/, so they expire
-    after 1 h; the notification must say exactly that."""
+async def test_anonymous_download_stays_private_and_never_touches_legacy_tree(hass):
+    public = Path(hass.config.config_dir) / "www" / DOMAIN
+    foreign = public / "nested" / "notes.txt"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("unrelated")
+    os.utime(foreign, (1, 1))
     entry = await _setup_entry(hass)
+    assert "battery-manager-download-legacy" in async_get_persistent_notifications(hass)
     _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
-
     await hass.services.async_call(
         DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, {"download": True}, blocking=True
     )
+    assert foreign.read_text() == "unrelated"
+    assert list(public.iterdir()) == [public / "nested"]
+    private = Path(hass.config.config_dir) / DOMAIN
+    assert (private / f"battery_manager_hourly_{entry.entry_id}.txt").read_text()
 
-    target = (
-        Path(hass.config.config_dir)
-        / "www"
-        / "battery_manager"
-        / f"battery_manager_hourly_{entry.entry_id}.txt"
-    )
-    assert target.is_file()
-    notifications = async_get_persistent_notifications(hass)
-    assert any(
-        "without login" in n["message"] and "/local/battery_manager/" in n["message"]
-        for n in notifications.values()
-    )
 
-    # The per-file timer fires once the TTL has passed.
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=1, seconds=1))
+@pytest.mark.parametrize("linked_base", [False, True])
+async def test_export_rejects_external_symlink(hass, tmp_path, linked_base):
+    entry = await _setup_entry(hass)
+    _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
+    base = Path(hass.config.config_dir) / DOMAIN
+    if linked_base:
+        base = tmp_path / "isolated" / DOMAIN
+        base.parent.mkdir()
+        base.symlink_to(tmp_path, target_is_directory=True)
+        with pytest.raises(ValueError, match="symbolic link"):
+            _validate_file_path(str(base / "file.txt"), base)
+        return
+    link = base / "outside"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EXPORT_HOURLY_DETAILS,
+            {"file_path": str(link / "file.txt")},
+            blocking=True,
+        )
+    assert not (tmp_path / "file.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("language", "lifetime", "owner"),
+    [("de", "Eine Stunde", "Konto"), ("en", "one hour", "signed-in account")],
+)
+async def test_download_bound_to_creator_and_independent_expiry(
+    hass, hass_ws_client, hass_admin_user, freezer, language, lifetime, owner
+):
+    hass.config.language = language
+    from homeassistant.core import Context
+
+    from custom_components.battery_manager.downloads import KEY, Downloads
+
+    entry = await _setup_entry(hass)
+    _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
+    registry = hass.data[KEY]
+    ws = await hass_ws_client(hass)
+
+    async def create(user_id):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EXPORT_HOURLY_DETAILS,
+            {
+                "download": True,
+                "as_table": False,
+                "file_path": hass.config.path("www", DOMAIN, "reports", "ä #1.txt"),
+            },
+            blocking=True,
+            context=Context(user_id=user_id),
+        )
+        return list(registry.entries)[-1]
+
+    async def read(key):
+        await ws.send_json_auto_id({"type": "battery_manager/download", "key": key})
+        return await ws.receive_json()
+
+    first = await create(hass_admin_user.id)
+    notification = f"battery-manager-download-{first}"
+    note = async_get_persistent_notifications(hass)[notification]
+    assert f"/battery-manager-download/{first}" in note["message"]
+    assert "/local/" not in note["message"]
+    assert lifetime in note["message"] and owner in note["message"]
+    assert not Path(hass.config.path("www", DOMAIN)).exists()
+    assert not (await read("missing"))["success"]
+    assert not (await read(await create("different-user")))["success"]
+    result = (await read(first))["result"]
+    assert result["name"] == "ä #1.txt" and "55" in result["content"]
+    freezer.tick(timedelta(seconds=3599))
+    assert (await read(first))["success"]
+    second = await create(hass_admin_user.id)
+    assert first != second
+    freezer.tick(timedelta(seconds=1))
+    assert not (await read(first))["success"]
+    assert (await read(second))["success"]
+    restored = Downloads(hass)
+    await restored.restore()
+    assert second in restored.entries
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
     await hass.async_block_till_done()
+    assert first not in restored.entries and second in restored.entries
+    assert notification not in async_get_persistent_notifications(hass)
+    freezer.tick(timedelta(hours=1))
+    async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
+    assert not registry.entries and not restored.entries
 
-    assert not target.exists()
 
+async def test_failed_download_save_never_announces_link(
+    hass, hass_admin_user, monkeypatch
+):
+    from unittest.mock import AsyncMock
 
-async def test_startup_sweep_removes_stale_downloads(hass):
-    """The TTL timer dies with the HA process; the setup sweep removes files
-    older than 1 h that survived a restart (fresh files stay)."""
-    download_dir = Path(hass.config.config_dir) / "www" / "battery_manager"
-    download_dir.mkdir(parents=True)
-    stale = download_dir / "stale.txt"
-    fresh = download_dir / "fresh.txt"
-    stale.write_text("old", encoding="utf-8")
-    fresh.write_text("new", encoding="utf-8")
-    old_ts = (dt_util.utcnow() - timedelta(hours=2)).timestamp()
-    os.utime(stale, (old_ts, old_ts))
+    from homeassistant.core import Context
 
-    with patch("custom_components.battery_manager.async_call_later") as schedule:
-        assert await async_setup(hass, {})
-    assert schedule.call_count == 1
-    assert 3590 < schedule.call_args.args[1] <= 3600
-    assert not stale.exists()
-    assert fresh.is_file()
-    await schedule.call_args.args[2](dt_util.utcnow())
-    assert not fresh.exists()
+    from custom_components.battery_manager.downloads import KEY
+
+    entry = await _setup_entry(hass)
+    _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
+    registry = hass.data[KEY]
+    original = registry.store._async_write_data
+    monkeypatch.setattr(registry.store, "_async_write_data", AsyncMock())
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EXPORT_HOURLY_DETAILS,
+            {"download": True},
+            blocking=True,
+            context=Context(user_id=hass_admin_user.id),
+        )
+    assert not registry.entries
+    assert not any(
+        key.startswith("battery-manager-download-")
+        for key in async_get_persistent_notifications(hass)
+    )
+    monkeypatch.setattr(registry.store, "_async_write_data", original)
+    key = await registry.create(hass_admin_user.id, "test.txt", "data")
+    monkeypatch.setattr(registry.store, "_async_write_data", AsyncMock())
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3601))
+    await hass.async_block_till_done()
+    assert key in registry.entries
+    monkeypatch.setattr(registry.store, "_async_write_data", original)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3662))
+    await hass.async_block_till_done()
+    assert key not in registry.entries
 
 
 def test_export_path_rejects_null_hidden_and_resolution_failures(tmp_path, monkeypatch):
@@ -464,69 +551,6 @@ def test_cascade_action_rejects_missing_or_inconsistent_targets(hass):
         )
 
 
-async def test_download_cleanup_tolerates_external_delete_and_reports_io_error(
-    hass, caplog
-):
-    """TTL cleanup races safely with an operator delete, but exposes genuine
-    filesystem failures in the log for diagnosis."""
-    missing = SimpleNamespace(unlink=Mock(side_effect=FileNotFoundError))
-    broken = SimpleNamespace(unlink=Mock(side_effect=OSError("read-only")))
-
-    _schedule_download_cleanup(hass, missing)
-    _schedule_download_cleanup(hass, broken)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=1, seconds=1))
-    await hass.async_block_till_done()
-    await hass.async_block_till_done()
-
-    missing.unlink.assert_called_once_with()
-    broken.unlink.assert_called_once_with()
-    assert "Could not delete expired download export: read-only" in caplog.text
-
-
-async def test_nested_download_link_preserves_and_quotes_relative_path(hass):
-    entry = await _setup_entry(hass)
-    _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
-    target = (
-        Path(hass.config.config_dir)
-        / "www"
-        / "battery_manager"
-        / "reports"
-        / "Bericht ä #1.json"
-    )
-    with patch("custom_components.battery_manager._schedule_download_cleanup"):
-        await hass.services.async_call(
-            DOMAIN,
-            SERVICE_EXPORT_HOURLY_DETAILS,
-            {"download": True, "file_path": str(target)},
-            blocking=True,
-        )
-    assert target.is_file()
-    notifications = async_get_persistent_notifications(hass)
-    assert any(
-        "/local/battery_manager/reports/Bericht%20%C3%A4%20%231.json" in item["message"]
-        for item in notifications.values()
-    )
-
-
-async def test_restart_rearms_nested_exports_for_remaining_ttl(hass):
-    from custom_components.battery_manager import _async_sweep_download_dir
-
-    base = Path(hass.config.config_dir) / "www" / "battery_manager" / "nested"
-    base.mkdir(parents=True)
-    target = base / "recent.json"
-    target.write_text("{}")
-    timestamp = 1800000000
-    os.utime(target, (timestamp - 1800, timestamp - 1800))
-    with (
-        patch("custom_components.battery_manager.time.time", return_value=timestamp),
-        patch("custom_components.battery_manager.async_call_later") as timer,
-    ):
-        await _async_sweep_download_dir(hass)
-    assert timer.call_args.args[1] == 1800
-    await timer.call_args.args[2](dt_util.utcnow())
-    assert not target.exists()
-
-
 async def test_repair_history_service_validates_date_and_refreshes(hass):
     """Explicit AC repair targets the selected entry and republishes its plan."""
     from datetime import date
@@ -578,3 +602,40 @@ async def test_service_remains_registered_after_entry_unload_and_reports_missing
             {"entry_id": entry.entry_id},
             blocking=True,
         )
+
+
+async def test_cancelled_download_cannot_overwrite_later_registry(hass, monkeypatch):
+    import asyncio
+
+    from custom_components.battery_manager.downloads import KEY, Downloads
+
+    await _setup_entry(hass)
+    registry = hass.data[KEY]
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = registry.store._async_write_data
+    snapshots = []
+
+    async def write(data):
+        snapshots.append(set(data["data"]))
+        if len(snapshots) == 1:
+            entered.set()
+            await release.wait()
+        await real(data)
+
+    monkeypatch.setattr(registry.store, "_async_write_data", write)
+    first = asyncio.create_task(registry.create("a", "original.txt", "A"))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(registry.create("b", "next.txt", "B"))
+    release.set()
+    key = await second
+    assert len(snapshots) == 2 and snapshots[1] == snapshots[0] | {key}
+    restored = Downloads(hass)
+    await restored.restore()
+    assert restored.entries == registry.entries
+    assert restored.entries[key]["content"] == "B"
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3601))
+    await hass.async_block_till_done()
+    assert not restored.entries

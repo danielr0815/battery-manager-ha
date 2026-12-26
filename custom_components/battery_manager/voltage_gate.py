@@ -36,6 +36,7 @@ from .net_discharge import (
 from .psu_observation import PsuObservationCapture, _unconfirmed
 from .soc_consistency import SocConsistencyMonitor, SocObservation
 from .soc_outlook import SocOutlook
+from .source_health import soc_percent
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -348,14 +349,13 @@ class VoltageGateRuntime:
             or state is None
             or self.owner._house_soc_stale is not None
             or not 0
-            <= (now - state.last_reported).total_seconds()
+            <= now.timestamp() - state.last_reported.timestamp()
             <= MEASUREMENT_MAX_AGE_SECONDS
         ):
             return None
         # Do not substitute the coordinator's historical fallback for a fresh
         # gate observation or permission to remove a protective source.
-        value = self.owner._read_float(entity)
-        return value if value is not None and 0 <= value <= 100 else None
+        return soc_percent(state)
 
     def forecast_soc(self, now: datetime) -> float | None:
         """Require a confirmed, fresh percentage to anchor measured supply."""

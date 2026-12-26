@@ -51,8 +51,12 @@ MESSAGES = {
         "Die Schaltgeräte der Netzstützung (48-V-Netzteil / 24-V-Versorgung) haben {count} Mal in Folge nicht reagiert: Der Aktionsaufruf schlug fehl oder die Umschaltung wurde nicht bestätigt. Bitte die konfigurierten Schalter prüfen. Im 5-Minuten-Takt wird es erneut versucht.",
     ),
     "download": (
-        "[Download {name}]({url}) — the file is reachable under /local/ without login and is deleted automatically after 1 hour.",
-        "[Datei herunterladen: {name}]({url}) — die Datei ist unter /local/ ohne Anmeldung erreichbar und wird nach einer Stunde automatisch gelöscht.",
+        "[Download export]({url}) · Available for one hour to the signed-in account that created it.",
+        "[Export herunterladen]({url}) · Eine Stunde lang mit dem Konto verfügbar, das den Export angefordert hat.",
+    ),
+    "legacy_exports": (
+        "Review existing files under www/battery_manager. They may be publicly accessible. Remove old exports after checking ownership.",
+        "Prüfe die Dateien unter www/battery_manager. Sie können öffentlich erreichbar sein. Entferne frühere Exporte nach Prüfung ihrer Herkunft.",
     ),
     "export_title": ("Battery Manager Export", "Battery Manager Export"),
 }

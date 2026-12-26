@@ -166,7 +166,11 @@ def test_projection_ends_at_first_supply_or_coverage_break(mode):
         first_slot, affected_slot, last_slot = inputs.slots
         inputs = replace(
             inputs,
-            slots=(first_slot, replace(affected_slot, start=midpoint), last_slot),
+            slots=(
+                first_slot,
+                replace(affected_slot, start=midpoint, duration=0.5),
+                last_slot,
+            ),
         )
     trajectory = replace(
         trajectory, flows=(first, replace(affected, **changes[mode]), last)

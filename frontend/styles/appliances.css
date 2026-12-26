@@ -1,0 +1,157 @@
+:host {
+  display: block;
+  color: var(--primary-text-color);
+}
+ha-card {
+  overflow: hidden;
+}
+.wrap {
+  padding: 16px;
+}
+h2 {
+  font-size: 20px;
+  margin: 0 0 16px;
+}
+h3 {
+  font-size: 17px;
+  margin: 0;
+}
+h4 {
+  font-size: 14px;
+  margin: 12px 0 6px;
+}
+.appliance {
+  border-top: 1px solid var(--divider-color, #ddd);
+  padding: 16px 0;
+}
+.appliance:first-of-type {
+  border-top: 0;
+}
+.heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.status {
+  font-size: 13px;
+  border: 1px solid var(--divider-color, #ddd);
+  border-radius: 12px;
+  padding: 2px 9px;
+}
+.muted,
+.source {
+  color: var(--secondary-text-color);
+  font-size: 13px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.metric span {
+  font-size: 13px;
+  color: var(--secondary-text-color);
+}
+.metric strong {
+  font-size: 16px;
+  font-weight: 500;
+}
+details {
+  margin: 8px 0;
+}
+summary {
+  cursor: pointer;
+  padding: 9px 0;
+  font-weight: 500;
+}
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  border: 1px solid var(--divider-color, #aaa);
+  border-radius: 5px;
+  padding: 6px 10px;
+  background: var(--card-background-color, #fff);
+}
+.entity {
+  border: 0;
+  background: none;
+  padding: 5px 0;
+  color: var(--primary-color, #1976d2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--primary-color, #1976d2);
+  outline-offset: 3px;
+}
+.table-scroll {
+  overflow: auto;
+  max-height: 360px;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+th,
+td {
+  text-align: left;
+  padding: 8px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--divider-color, #ddd);
+}
+th {
+  font-weight: 600;
+}
+td {
+  min-width: 90px;
+}
+p {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.warning {
+  color: var(--error-color, #b3261e);
+}
+.profile {
+  padding: 4px 0 12px;
+}
+.editor {
+  display: grid;
+  gap: 16px;
+  padding: 12px;
+}
+.editor label {
+  display: grid;
+  gap: 6px;
+}
+.editor input,
+.editor select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  background: var(--card-background-color, #fff);
+  border: 1px solid var(--divider-color, #888);
+  border-radius: 4px;
+}
+.editor select[multiple] {
+  min-height: 120px;
+}
+.editor small {
+  color: var(--secondary-text-color);
+}

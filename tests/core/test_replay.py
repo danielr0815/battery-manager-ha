@@ -142,3 +142,48 @@ def test_market_ranking_reason_is_checked_when_present_but_optional_in_old_recor
     assert not replay(record)[1]
     decision.pop("market_ranking_reason")
     assert replay(record) == (result, True)
+
+
+def test_replay_type_confusion_never_reaches_solver(monkeypatch):
+    from copy import deepcopy
+
+    from core import replay as module
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    config = SystemConfig()
+    inputs = PlanInputs(now, 50, (HourSlot(0, now, 1, 0, 0, 0, 0),))
+    original = recording(config, inputs, plan(config, inputs))
+
+    def unexpected(*args):
+        pytest.fail("invalid structure reached planner")
+
+    monkeypatch.setattr(module, "plan", unexpected)
+    for name in ("schema", "bool", "numeric", "result"):
+        damaged = deepcopy(original)
+        if name == "schema":
+            damaged["schema_version"] = True
+        elif name == "bool":
+            damaged["inputs"]["fields"]["slots"]["tuple"][0]["fields"]["ac_wh"] = False
+        elif name == "numeric":
+            damaged["config"]["fields"]["feedin"]["fields"]["enabled"] = 0
+        else:
+            damaged["result"] = None
+        with pytest.raises(ValueError):
+            replay(damaged)
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        {"tuple": ""},
+        {"mapping": {}},
+        {"mapping": ["xy"]},
+        {"mapping": [[1, 2], [1, 3]]},
+        {"mapping": [[{"mapping": []}, 0]]},
+        {"date": 12},
+        {"datetime": True},
+    ],
+)
+def test_malformed_json_containers_are_not_empty_observations(damaged):
+    with pytest.raises(ValueError):
+        decode(damaged)

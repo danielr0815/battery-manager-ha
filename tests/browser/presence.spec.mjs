@@ -141,3 +141,116 @@ test("consumption card updates live presence separately from the retained foreca
   await expect(page.locator("svg#chart")).toBeVisible();
   await expect(presence).toHaveCount(0);
 });
+
+test("linked live evidence overrides an available stale plan and retains the chart, disclosure and keyboard focus", async ({
+  page,
+}) => {
+  await page.evaluate((attrs) => {
+    window.mount("consumption", {
+      ...attrs,
+      presence_entity: "sensor.live",
+      consumption_profile: { presence: { state: "vacation" } },
+    });
+    window.publishPresence = (presence) => {
+      const hass = window.card._hass;
+      window.card.hass = {
+        ...hass,
+        language: "de",
+        states: {
+          ...hass.states,
+          "sensor.live": { state: presence.state, attributes: { presence } },
+        },
+      };
+    };
+    window.publishPresence({
+      state: "home",
+      mode: "observe",
+      source: "manual",
+      profile: "vacation",
+      reason: "no_departure",
+      sensors: [
+        {
+          entity_id: "binary_sensor.pet",
+          name: "Tierzimmer",
+          level: "support",
+          state: "on",
+          reason: "support",
+        },
+      ],
+    });
+  }, forecast);
+  const summary = page.locator(".presence-details summary");
+  await summary.press("Enter");
+  await expect(page.locator(".presence-context")).toContainText(
+    "Urlaub manuell aktiv. Die Erkennung beobachtet nur.",
+  );
+  await expect(page.locator(".presence-details")).toContainText(
+    "Noch keine Abreise erkannt",
+  );
+  await expect(page.locator(".sensor-evidence")).toContainText(
+    "Tierzimmer · Unterstützend · Ein · Bestätigt allein keine Anwesenheit",
+  );
+  await page.evaluate(() => {
+    window.beforeChart = window.card.shadowRoot.querySelector("#chart");
+    window.publishPresence({
+      state: "visit",
+      mode: "auto",
+      source: "off",
+      profile: "regular",
+      blocked: true,
+      reason: "visit",
+      visit_at: "2026-09-26T08:00:00Z",
+      next_at: "2026-09-26T08:15:00Z",
+      next_action: "return",
+      sensors: [
+        {
+          entity_id: "binary_sensor.hall",
+          name: "Hausflur",
+          level: "normal",
+          state: "on",
+          reason: "waiting",
+          remaining_s: 90,
+        },
+        {
+          entity_id: "binary_sensor.missing",
+          name: "Büro",
+          level: "high",
+          state: "unavailable",
+          reason: "missing",
+        },
+      ],
+    });
+  });
+  await expect(summary).toBeFocused();
+  await expect(page.locator(".presence-details")).toHaveAttribute("open", "");
+  await expect(page.locator(".presence-context")).toContainText("gesperrt");
+  await expect(page.locator(".presence-next")).toContainText(
+    /Besuchsbeginn.*10:00.*Rückkehr prüfen.*10:15/,
+  );
+  await expect(page.locator(".sensor-evidence")).toContainText(
+    "90 s verbleibend",
+  );
+  await expect(page.locator(".sensor-evidence")).toContainText(
+    "Büro · Hoch · Nicht verfügbar · Kein verwertbares Signal",
+  );
+  expect(
+    await page.evaluate(
+      () =>
+        window.beforeChart === window.card.shadowRoot.querySelector("#chart"),
+    ),
+  ).toBe(true);
+  await page.evaluate(() =>
+    window.publishPresence({
+      state: "home",
+      source: "off",
+      profile: "regular",
+      mode: "auto",
+      reason: "returned",
+      blocked: false,
+    }),
+  );
+  await expect(page.locator(".presence-context")).not.toContainText("gesperrt");
+  await expect(page.locator(".presence-details")).toContainText(
+    "Rückkehr bestätigt",
+  );
+});

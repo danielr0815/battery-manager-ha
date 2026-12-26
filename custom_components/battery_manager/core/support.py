@@ -7,13 +7,13 @@ transfer, rather than feeding a PSU for an entire hour before its threshold.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import fields, replace
-from typing import Any
+from dataclasses import replace
 
 from .model import HourFlows, HourSlot, PlanInputs, SystemConfig, Trajectory
+from .reserve_energy import dc_loads, rail_available
 from .simulate import step_hour
 from .simulation_steps import SUPPORT_STEP_HOURS as SUPPORT_STEP_HOURS
-from .simulation_steps import split_slot, switching_schedule
+from .simulation_steps import aggregate_flows, split_slot, step_extra, step_feedin
 
 
 def support_state(
@@ -50,20 +50,13 @@ def simulate_support(
     dc24, dc48 = config.support.dc24_active, config.support.dc48_active
     flows: list[HourFlows] = []
     dispatch: list[tuple[tuple[HourSlot, HourFlows, float], ...]] = []
-    energy_fields = [f.name for f in fields(HourFlows) if f.name.endswith("_wh")]
     for i, slot in enumerate(inputs.slots):
         scale = pv_scale if isinstance(pv_scale, (float, int)) else pv_scale[i]
         extra = extra_ac[i] if extra_ac else 0.0
         export = feedin[i] if feedin else 0.0
         support = config.support
-        rail_wh = (
-            max(0.0, slot.dc_wh - support.native48_base_w * slot.duration)
-            * support.dc24_share
-        )
-        if (
-            support.psu24_max_power_w is not None
-            and rail_wh > support.psu24_max_power_w * slot.duration
-        ):
+        _, rail_wh = dc_loads(config, slot)
+        if support.dc24_available and not rail_available(config, slot, rail_wh):
             # Never switch away from a working DC/DC to an undersized PSU.
             support = replace(support, dc24_available=False)
         effective = (
@@ -71,17 +64,18 @@ def simulate_support(
         )
         parts: list[HourFlows] = []
         for small, ratio in split_slot(slot):
+            actual_extra = step_extra(slot, small, extra, ratio)
             if support.adaptive_voltage_gate:
                 effective = replace(
                     effective, support=replace(effective.support, dc48_active=dc48)
                 )
             # Only PV sufficient for the full DC demand can release support.
             # The PSU's own charging must not create an AC cycling loop.
-            recovering = slot.pv_wh * scale > (
-                slot.ac_wh
-                + extra
-                + slot.dc_wh / support.dcdc_eta / config.charger.eta
-                + config.charger.standby_power_w * slot.duration
+            recovering = small.pv_wh * scale > (
+                small.ac_wh
+                + actual_extra
+                + small.dc_wh / support.dcdc_eta / config.charger.eta
+                + config.charger.standby_power_w * small.duration
             )
             dc24, dc48 = support_state(effective, soc, dc24, dc48, recovering)
             inv_threshold = max(threshold, config.control.inverter_min_soc_percent)
@@ -90,11 +84,11 @@ def simulate_support(
                 soc,
                 small,
                 inv_threshold,
-                extra * ratio,
+                actual_extra,
                 dc24,
                 dc48,
                 scale,
-                export * ratio,
+                step_feedin(slot, small, export),
             )
             # Reserve the next five-minute deficit before crossing a support
             # activation boundary, including response time in the grid.
@@ -108,11 +102,11 @@ def simulate_support(
                     soc,
                     small,
                     inv_threshold,
-                    extra * ratio,
+                    actual_extra,
                     dc24,
                     dc48,
                     scale,
-                    export * ratio,
+                    step_feedin(slot, small, export),
                 )
             parts.append(flow)
             dc48 = flow.support_dc48
@@ -131,30 +125,12 @@ def simulate_support(
                     for (small, _), part in zip(split_slot(slot), parts, strict=True)
                 )
             )
-        energies: dict[str, Any] = {
-            name: sum(float(getattr(p, name) or 0.0) for p in parts)
-            for name in energy_fields
-        }
         flows.append(
             replace(
-                first,
-                **energies,
-                soc_end_percent=soc,
-                inverter_on=all(p.inverter_on for p in parts),
+                aggregate_flows(slot, parts),
                 inverter_start=first.inverter_on,
-                switching_schedule=switching_schedule(
-                    (small for small, _ in split_slot(slot)), parts
-                ),
-                dc_deficit_intervals=tuple(
-                    interval
-                    for part in parts
-                    for interval in part.dc_deficit_intervals or ()
-                ),
-                support_dc24=any(p.support_dc24 for p in parts),
-                support_dc48=any(p.support_dc48 for p in parts),
                 support_dc24_start=first.support_dc24,
                 support_dc48_start=first.support_dc48,
-                gate_open=any(p.gate_open for p in parts),
                 support_mode=(
                     "dc48"
                     if first.support_dc48

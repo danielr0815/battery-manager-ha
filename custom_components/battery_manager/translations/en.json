@@ -242,8 +242,8 @@
               "support_dc48_power_w": "Power assumption for legacy control. Direct inverter control instead uses output voltage, maximum current and bus voltage.",
               "support_dc24_switch_entity": "Optional: switch of the 24 V PSU that supplies the DC loads from the grid in an emergency (instead of via the DC/DC converter from the battery). Switched directly.",
               "dcdc_switch_entity": "Optional: switch of the 48 V → 24 V DC/DC converter. Enables make-before-break changeover: new source on first, then old source off — the 24 V rail is never unpowered.",
-              "support_dc24_feedback": "Independent binary_sensor, KNX status group@sender, or the same switch with verified actual-state feedback.",
-              "support_dcdc_feedback": "Independent binary_sensor, KNX status group@sender, or the same switch with verified actual-state feedback.",
+              "support_dc24_feedback": "Use an independent binary sensor or KNX status group@sender. A switch must be the actor itself with actual feedback. KNX and template switches are ineligible. With unknown or unconfirmed feedback the existing source remains on.",
+              "support_dcdc_feedback": "Use an independent binary sensor or KNX status group@sender. A switch must be the actor itself with actual feedback. KNX and template switches are ineligible. With unknown or unconfirmed feedback the existing source remains on.",
               "support_switch_delay_s": "Wait time between switching the new 24 V source on and the old one off during changeover.",
               "support_dc24_power_entity": "Measures AC intake of the 24 V PSU. Separate DC output measurement improves loss attribution. Without an output sensor the existing approximation is retained. Missing operating-hour samples are excluded.",
               "support_dc24_activate_soc": "Battery SOC at or below which the 24 V grid PSU takes over the DC rail from the DC/DC converter (a last-resort protection level, independent of the planning buffer). Default 10 %.",
@@ -325,7 +325,9 @@
       "reserve_requires_coordinated_support": "Reserve requires the numeric inverter discharge limit.",
       "reserve_requires_grid_signal": "Active reserve requires a grid availability signal.",
       "reserve_requires_verified_transfer": "Verify and confirm autonomous 24 V fallback before activation.",
-      "actor_in_use": "This actor is already assigned to a load, cascade or supply path."
+      "actor_in_use": "This actor is already assigned to a load, cascade or supply path.",
+      "invalid_soc_unit": "The state of charge must be reported as a percentage.",
+      "invalid_export_unit": "The export helper must use watts or kilowatts."
     },
     "abort": {
       "already_configured": "This system is already configured.",
@@ -645,7 +647,9 @@
       "actor_in_use": "This actor is already assigned to a load, cascade or supply path.",
       "presence_invalid_delay": "Enter a positive whole number for each presence duration.",
       "presence_sources_required": "Select a door contact and at least one high-confidence or standard sensor.",
-      "presence_sources_not_distinct": "Assign each binary sensor only once, including the door contact."
+      "presence_sources_not_distinct": "Assign each binary sensor only once, including the door contact.",
+      "invalid_soc_unit": "The state of charge must be reported as a percentage.",
+      "invalid_export_unit": "The export helper must use watts or kilowatts."
     },
     "step": {
       "init": {
@@ -868,8 +872,8 @@
               "support_dc48_power_w": "Power assumption for legacy control. Direct inverter control instead uses output voltage, maximum current and bus voltage.",
               "support_dc24_switch_entity": "Optional: switch of the 24 V PSU that supplies the DC loads from the grid in an emergency (instead of via the DC/DC converter from the battery). Clear the field to disable.",
               "dcdc_switch_entity": "Optional: switch of the 48 V → 24 V DC/DC converter. Enables make-before-break changeover: new source on first, then old source off — the 24 V rail is never unpowered.",
-              "support_dc24_feedback": "Independent binary_sensor, KNX status group@sender, or the same switch with verified actual-state feedback.",
-              "support_dcdc_feedback": "Independent binary_sensor, KNX status group@sender, or the same switch with verified actual-state feedback.",
+              "support_dc24_feedback": "Use an independent binary sensor or KNX status group@sender. A switch must be the actor itself with actual feedback. KNX and template switches are ineligible. With unknown or unconfirmed feedback the existing source remains on.",
+              "support_dcdc_feedback": "Use an independent binary sensor or KNX status group@sender. A switch must be the actor itself with actual feedback. KNX and template switches are ineligible. With unknown or unconfirmed feedback the existing source remains on.",
               "support_switch_delay_s": "Wait time between switching the new 24 V source on and the old one off during changeover.",
               "support_dc24_power_entity": "Measures AC intake of the 24 V PSU. Separate DC output measurement improves loss attribution. Without an output sensor the existing approximation is retained. Missing operating-hour samples are excluded.",
               "support_dc24_activate_soc": "Battery SOC at or below which the 24 V grid PSU takes over the DC rail from the DC/DC converter (a last-resort protection level, independent of the planning buffer). Default 10 %.",
@@ -940,7 +944,7 @@
             },
             "data_description": {
               "feedin_enabled": "Plan and drive the early feed-in. Requires both entities below; the 'Early feed-in' switch can pause it day-to-day.",
-              "feedin_setpoint_entity": "input_number the external controller reads as the AC setpoint. NEGATIVE value = export: a planned 500 W feed-in is written as -500.",
+              "feedin_setpoint_entity": "input_number the external controller reads as the AC setpoint. For 500 W of export, the Battery Manager writes −500 for W or no unit and −0.5 for kW.",
               "feedin_battery_power_entity": "Battery power sensor (W), Victron convention: positive = charging, negative = discharging. Drives feed-in trimming and adaptive 48 V gate learning. Gate learning also uses this sensor when feed-in is disabled.",
               "feedin_max_w": "Upper cap of the feed-in setpoint (at most 2000 W).",
               "feedin_min_soc_percent": "Feed-in only runs above this SOC (must be above the battery minimum SOC).",
@@ -984,7 +988,7 @@
               "presence_visit_minutes": "Maximum brief visit duration"
             },
             "data_description": {
-              "presence_mode": "Observe logs transitions. Automatic mode can also control vacation mode and classify consumption history.",
+              "presence_mode": "Observe remains active until you change it and never switches vacation mode. Automatic requires a new door cycle. Leaving Automatic keeps an active vacation on under manual control. Assign each sensor only once.",
               "presence_door": "Binary sensor used to detect entry and exit. On means open.",
               "presence_high": "Activity counts immediately.",
               "presence_normal": "Activity counts after more than three minutes or when another regular sensor confirms it.",
@@ -1340,6 +1344,10 @@
     "actor_conflict": {
       "title": "Conflicting actor assignments",
       "description": "Actors {actors} have multiple owners. Affected optional loads cannot start; supply actors remain owned by source control. Remove duplicate assignments in integration options or load/cascade settings."
+    },
+    "duplicate_entry": {
+      "title": "Duplicate Battery Manager",
+      "description": "This additional entry remains blocked. Check the device assignments and keep only one active entry for this site."
     }
   },
   "services": {
@@ -1357,7 +1365,7 @@
         },
         "download": {
           "name": "Download",
-          "description": "Serve the file via /local/ as a browser download instead of writing it into the config directory. Download links need no login, so the file is deleted automatically after one hour."
+          "description": "Available for one hour to the requesting account only. Calls without a user account write a private file only."
         },
         "as_table": {
           "name": "As table",
@@ -1379,7 +1387,7 @@
         },
         "download": {
           "name": "Download",
-          "description": "Serve the file via /local/ as a browser download instead of writing it into the config directory. Download links need no login, so the file is deleted automatically after one hour."
+          "description": "Available for one hour to the requesting account only. Calls without a user account write a private file only."
         },
         "as_table": {
           "name": "As table",
@@ -1434,6 +1442,28 @@
         "end": {
           "name": "End of absence",
           "description": "Date and time the absence ended. The period must be in the past."
+        },
+        "preview": {
+          "name": "Preview",
+          "description": "Show affected days and hours before saving."
+        }
+      }
+    },
+    "revert_absence": {
+      "name": "Revert vacation correction",
+      "description": "Remove a previous vacation correction by its ID.",
+      "fields": {
+        "entry_id": {
+          "name": "Integration",
+          "description": "Battery Manager entry to update."
+        },
+        "correction_id": {
+          "name": "Correction ID",
+          "description": "Identifier returned when the correction was saved."
+        },
+        "preview": {
+          "name": "Preview",
+          "description": "Show affected days and hours before saving."
         }
       }
     }

@@ -1,9 +1,53 @@
 # Battery Manager Architektur und Betrieb
 
-Stand: v0.57.1, 12.10.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.79.0 vom 26.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
+
+## Einrichtung und Betrieb
+
+Pro HA-Instanz steuert ein Haupteintrag die Anlage. Bei einer Altinstallation
+mit mehreren Einträgen die Reparaturmeldung prüfen und die Gerätezuordnungen
+vor dem Entfernen eines Eintrags sichern. Eine Änderung nur der
+Benachrichtigungsziele oder der Entwarnungen erhält die laufende Steuerung.
+
+Für die Anwesenheitserkennung in den Optionen einen Türkontakt (Ein = offen)
+und mindestens einen hohen oder normalen Präsenzmelder wählen. Ein Melder
+darf nur einmal vorkommen. Für Räume mit Haustieren empfiehlt sich „Nur
+unterstützend“. Ein dauerhaft aktiver unterstützender Melder beendet keinen
+Urlaub. Die Auswertung verändert keine Geräteeinstellungen.
+
+- **Beobachten** bleibt an, bis Sie eine andere Betriebsart wählen. Es zeigt
+  die vermutete Abwesenheit und schaltet den Urlaubsmodus nie selbst.
+- **Automatisch** beginnt nach einem neuen Türzyklus. Nach 15 ruhigen Minuten
+  wird die Abwesenheit getrennt ausgewertet. Das reguläre Verbrauchsprofil
+  gilt weiter. Erst nach zwölf Stunden greift das Urlaubsprofil ab Abreise.
+- Bei einem kurzen Besuch darf der Gast nach genau 30 Minuten gehen. Die
+  spätere Leerstandsbestätigung zählt noch. Kommt jemand vor deren Abschluss
+  erneut herein, läuft die Frist seit dem ersten Eintritt weiter.
+- Wer Urlaub manuell einschaltet, behält die Kontrolle. Manuelles Ausschalten
+  sperrt ein erneutes automatisches Einschalten auf derselben Reise. Beim
+  Verlassen der Automatik bleibt ein laufender Urlaub manuell aktiv.
+
+Die Verbrauchskarte zeigt wirksames Profil, Entscheidungsgrund, Sperre und
+nächste Prüfung. Die Melderdetails erklären ignorierte Impulse und Restzeiten.
+Die [Fachspezifikation](F-PRESENCE.md) erläutert Neustart und Ausfälle.
+
+## Betrieb nach einem Neustart
+
+Ein Endlasttest sichert den alten Zustand vor dem ersten Auftrag.
+„Warten auf Mindestpause“ bedeutet, dass ein früher aktiver Verbraucher
+noch gesperrt ist. Währenddessen keine erneute Kalibrierung anstoßen.
+Fremdbedienung, fehlende Schreibbestätigung oder Schutzabschaltung können
+die Wiederherstellung abbrechen. Bei einem Fehler die Reparaturmeldung und
+den tatsächlichen Gerätezustand prüfen. Ein gesendeter Schaltauftrag belegt
+weder eine Kontaktstellung noch die elektrische Lastübernahme.
+
+Für einen Browserexport die Benachrichtigung mit demselben HA-Konto öffnen.
+Der Link gilt eine Stunde. Ohne Benutzerkontext bleibt der Export unter
+`<config>/battery_manager/`. Früher öffentlich abgelegte Exporte auf
+sensible Daten prüfen und nur selbst identifizierte Dateien entfernen.
 
 ## Architektur und Planung
 

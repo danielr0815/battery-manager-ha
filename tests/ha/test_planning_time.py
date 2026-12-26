@@ -77,7 +77,10 @@ async def test_exact_plan_boundary_requests_fresh_plan(
     freezer.move_to(now)
     slot = HourSlot(0, now, 1, 9, 1000, 0, 0)
     slots = (
-        (slot, HourSlot(1, now + timedelta(minutes=45), 0.25, 9, 250, 0, 0))
+        (
+            HourSlot(0, now, 0.75, 9, 750, 0, 0),
+            HourSlot(1, now + timedelta(minutes=45), 0.25, 9, 250, 0, 0),
+        )
         if kind == "release"
         else (slot,)
     )

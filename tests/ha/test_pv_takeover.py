@@ -357,6 +357,21 @@ async def test_full_battery_can_replace_24v_supply_on_verified_export(
         "soc_attributes": soc_attributes,
     }
     forecast = {"hold_dc24": True, "hold_dc48": True}
+    if soc_attributes.get("unit_of_measurement") == "V":
+        # A conflicting unit cannot build PlanInputs. Withdraw the valid SOC
+        # only after the plan has been installed and exercise the live owner.
+        report(hass, **{**no_charge, "soc_attributes": {"unit_of_measurement": "%"}})
+        await apply_plan(c, **forecast)
+        for _ in range(PLAN_WINDOW // 60):
+            tick(freezer, 60)
+            report(hass, **no_charge)
+            assert c._get_soc(dt_util.utcnow()) is None
+            await periodic_control(c)
+        # No 24 V transition. The loss of SOC requires 48 V protection.
+        assert commands(calls) == [(PSU48, True)]
+        assert hass.states.is_state(PSU24, "on")
+        assert hass.states.is_state(PSU48, "on")
+        return
     report(hass, **no_charge)
     await apply_plan(c, **forecast)
     await advance(c, hass, freezer, PLAN_WINDOW, forecast=forecast, **no_charge)

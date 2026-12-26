@@ -619,3 +619,47 @@ def _one_hour(attrs):
         + (points[right] - points[left]) * ((target - left) / (right - left)),
         1,
     )
+
+
+async def test_psu_snapshot_is_withdrawn_before_first_ha_publication(
+    forecast_sensor, hass, freezer, monkeypatch
+):
+    """The real planning snapshot can outlive its direct metering evidence."""
+    c, sensor = forecast_sensor
+    c.raw_config["support_dc48_output_power_entity"] = DC_OUTPUT
+    freezer.tick(timedelta(minutes=30))
+    c.voltage_gate.start_observing()
+    for _ in range(61):
+        freezer.tick(timedelta(seconds=30))
+        for entity, state_value in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state_value)
+        hass.states.async_set("binary_sensor.synthetic_grid", "on")
+        hass.states.async_set(DC_OUTPUT, "35", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+    hass.states.async_set(AC_INPUT, "50", {"unit_of_measurement": "W"})
+    fresh(hass, voltage=49.49, soc=69, power=0)
+    captured = []
+
+    async def calculate(_phase, config, inputs):
+        result = plan(config, inputs)
+        if result.operating_trajectory is not None:
+            assert inputs.psu48_supply is not None
+            assert inputs.psu48_supply.kind == "direct"
+            captured.append(result)
+            hass.states.async_set(DC_OUTPUT, "unavailable")
+        return result
+
+    monkeypatch.setattr(c, "_async_plan", calculate)
+    c.data = await c._async_update_data_serial()
+    c.async_update_listeners()
+    assert captured
+    _, inputs, result = c._last_planner_recording
+    assert result.operating_trajectory is not None
+    state = hass.states.get(sensor.entity_id)
+    assert state.attributes["soc_expectation"]["status"] != "available"
+    assert not state.attributes["soc_expectation"].get("operating_forecast")
+    assert [point["soc"] for point in state.attributes["forecast"]] == [
+        inputs.start_soc_percent,
+        *(round(flow.soc_end_percent, 1) for flow in result.trajectory.flows),
+    ]
+    assert c.data["min_soc_forecast_percent"] == result.trajectory.min_soc_percent

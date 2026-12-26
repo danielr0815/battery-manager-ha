@@ -17,6 +17,7 @@ from .allocation import (
 from .allocation import (
     allocate_loads as allocate_loads,
 )
+from .allocation_candidates import physical_inputs
 from .cascade import augment_cascade_plans
 from .dc_service import first_dc_service_regression, preserves_dc_service
 from .model import (
@@ -118,6 +119,7 @@ from .reserve import (
 from .reserve_sources import psu_ac_input_wh
 from .series import insert_appliance_run
 from .simulate import simulate
+from .simulation_steps import with_served_feedin
 from .storage import (
     effective_storage_config,
     required_dwell_energy,
@@ -439,7 +441,7 @@ def _prefer_house_supply(
         ):
             continue
         if any(
-            flow.soc_end_percent < floor - _EPS
+            flow.minimum_soc < floor - _EPS
             for flow, floor in zip(trial.flows, floors, strict=True)
         ):
             continue
@@ -452,7 +454,7 @@ def _prefer_house_supply(
             pv_scale=stress,
         )
         if any(
-            flow.soc_end_percent < floor - _EPS
+            flow.minimum_soc < floor - _EPS
             for flow, floor in zip(stressed.flows, floors, strict=True)
         ):
             continue
@@ -744,9 +746,9 @@ def plan_feedin(
                     j
                     for j in range(n)
                     if _z4_reject(
-                        stressed.flows[j].soc_end_percent,
+                        stressed.flows[j].minimum_soc,
                         floors[j],
-                        base_stress.flows[j].soc_end_percent,
+                        base_stress.flows[j].minimum_soc,
                     )
                     or j == dc_bad
                 ),
@@ -765,9 +767,9 @@ def plan_feedin(
                         last
                     ].soc_end_percent and not any(
                         _z4_reject(
-                            stressed.flows[j].soc_end_percent,
+                            stressed.flows[j].minimum_soc,
                             full_floor,
-                            base_stress.flows[j].soc_end_percent,
+                            base_stress.flows[j].minimum_soc,
                         )
                         for j in day_slots_today
                     ):
@@ -848,6 +850,7 @@ def appliance_windows(
     Disabled advisors have no entry; the HA layer explains configuration and
     live safety vetoes separately from this forecast decision.
     """
+    inputs = with_served_feedin(inputs, planned_trajectory, feedin_wh)
     windows: dict[str, bool] = {}
     buffer_floor = config.battery.soc_min_percent + config.control.soc_buffer_percent
     for appliance in config.appliances:
@@ -879,11 +882,7 @@ def appliance_windows(
         # no slots the trial imports 0 Wh and never degrades the min SOC, so
         # both gates below pass vacuously and the advisor used to green-light
         # a run on zero evidence.
-        horizon_ok = (
-            bool(traj.flows)
-            and sum(slot.duration for slot in inputs.slots) + _EPS
-            >= appliance.run_duration_h
-        )
+        horizon_ok = inputs.covers_run(appliance.run_duration_h)
         import_ok = traj.total_import_wh <= planned_trajectory.total_import_wh + _EPS
         soc_ok = not _degrades_min_soc(traj, planned_trajectory, buffer_floor)
         dc_ok = preserves_dc_service(traj, baseline=planned_trajectory)
@@ -998,7 +997,7 @@ def support_escalation(
         else:
             active = False
             for i, flow in enumerate(traj.flows):
-                if flow.soc_end_percent < dc24_activate:
+                if flow.minimum_soc < dc24_activate:
                     active = True
                 elif active and flow.soc_end_percent >= dc24_recovery:
                     active = False
@@ -1023,7 +1022,7 @@ def support_escalation(
     ):
         active = False
         for i, flow in enumerate(traj.flows):
-            if flow.soc_end_percent < dc48_activate:
+            if flow.minimum_soc < dc48_activate:
                 active = True
             elif active and flow.soc_end_percent >= dc48_recovery:
                 active = False
@@ -1105,6 +1104,13 @@ def _plan_legacy(
         recovery_cumulative_caps_wh=recovery_cumulative_caps_wh,
         recovery_targets_wh=recovery_targets_wh,
         priority_terminals=priority_terminals,
+    )
+    inputs = physical_inputs(
+        inputs,
+        config,
+        {item.load_id: item.run_hours for item in load_plans},
+        power_caps_w,
+        path_overheads,
     )
     # `alloc_traj` is the real allocation trajectory, including any manually
     # forced support.  R4 deliberately retains its established WITHOUT-support
@@ -1336,11 +1342,25 @@ def _plan_legacy(
 
 
 def _finalize_joint_plan(
-    config: SystemConfig, inputs: PlanInputs, result: PlanResult
+    config: SystemConfig,
+    inputs: PlanInputs,
+    result: PlanResult,
+    path_overheads: tuple[tuple[tuple[str, ...], float], ...] = (),
 ) -> PlanResult:
     """Spend the joint search allowance only after every cascade booking is fixed."""
     if not config.reserve.enabled or not config.support.coordinated:
         return result
+    inputs = physical_inputs(
+        inputs,
+        config,
+        {item.load_id: item.run_hours for item in result.load_plans},
+        {
+            load.load_id: load.max_charge_power_w
+            for load in config.loads
+            if load.max_charge_power_w is not None
+        },
+        path_overheads,
+    )
     extra_ac = tuple(flow.extra_ac_wh for flow in result.trajectory.flows)
     feedin = (
         tuple(
@@ -1350,6 +1370,7 @@ def _finalize_joint_plan(
         if result.feedin_schedule_w
         else None
     )
+    inputs = with_served_feedin(inputs, result.trajectory, feedin)
     with source_schedule_mode(True):
         trajectory = simulate(
             config,
@@ -1365,6 +1386,14 @@ def _finalize_joint_plan(
         # Joint source changes must preserve the already accepted complete
         # plan's certificate. On exhausted proof budget retain that exact plan.
         return result
+    feedin_schedule_w, feedin_by_day_wh = (
+        _served_feedin(inputs, trajectory, feedin) if feedin is not None else ((), {})
+    )
+    # A partial run can clip feed-in in a subset of the dispatch steps.
+    # Advisors and published stress replay the *served* booking, as consumers do.
+    if feedin is not None:
+        feedin = tuple(flow.feedin_wh for flow in trajectory.flows)
+        inputs = with_served_feedin(inputs, trajectory, feedin)
     advisories: dict[str, ApplianceAdvisory] = {}
     windows = appliance_windows(
         config,
@@ -1405,9 +1434,6 @@ def _finalize_joint_plan(
     max_soc = (
         trajectory.max_soc_percent if trajectory.flows else inputs.start_soc_percent
     )
-    feedin_schedule_w, feedin_by_day_wh = (
-        _served_feedin(inputs, trajectory, feedin) if feedin is not None else ((), {})
-    )
     return replace(
         result,
         trajectory=trajectory,
@@ -1433,24 +1459,24 @@ def _finalize_joint_plan(
 def elapsed_to_max(inputs: PlanInputs, trajectory: Trajectory) -> float:
     """A load release can split a physical hour into several dispatch slots."""
     elapsed = 0.0
+    maximum = trajectory.max_soc_percent
     for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
-        elapsed += slot.duration
-        if flow.soc_end_percent >= trajectory.max_soc_percent:
+        if flow.maximum_soc >= maximum:
+            elapsed += flow.peak_after_hours or slot.duration
             break
+        elapsed += slot.duration
     return round(elapsed, 6)
 
 
 def plan(config: SystemConfig, inputs: PlanInputs) -> PlanResult:
-    """Plan with a call-scoped reserve cache, also shared by nested cascades."""
+    """Share exact physical steps only for the life of this plan and its cascades."""
     config = effective_storage_config(config)
     inputs = required_dwell_energy(config, inputs)
-    if not config.reserve.enabled:
-        result = _plan_in_scope(config, inputs)
-    else:
-        with (
-            reserve_planning_scope(config, inputs),
-            source_schedule_mode(not config.support.coordinated),
-        ):
+    with reserve_planning_scope(config, inputs):
+        if config.reserve.enabled:
+            with source_schedule_mode(not config.support.coordinated):
+                result = _plan_in_scope(config, inputs)
+        else:
             result = _plan_in_scope(config, inputs)
     result = storage_diagnostics(config, inputs, result)
     return replace(
@@ -1565,6 +1591,17 @@ def _plan_in_scope(config: SystemConfig, inputs: PlanInputs) -> PlanResult:
     # reference prevents identity reuse while the candidates are compared.
     planning_snapshots: dict[int, tuple[Trajectory, PlanInputs]] = {}
 
+    path_overheads = tuple(
+        (
+            tuple(m.load_id for m in cascade.members[index + 1 :])
+            + (cascade.terminal_load_id,),
+            member.output_overhead_w,
+        )
+        for cascade in config.cascades
+        for index, member in enumerate(cascade.members)
+        if member.output_overhead_w > 0
+    )
+
     def replan(
         trial_inputs: PlanInputs,
         aux_segments: tuple[CascadeSourceSegment, ...] = (),
@@ -1594,16 +1631,6 @@ def _plan_in_scope(config: SystemConfig, inputs: PlanInputs) -> PlanResult:
             for cascade in config.cascades
             for index, member in enumerate(cascade.members)
             if member.max_passthrough_power_w is not None
-        )
-        path_overheads = tuple(
-            (
-                tuple(m.load_id for m in cascade.members[index + 1 :])
-                + (cascade.terminal_load_id,),
-                member.output_overhead_w,
-            )
-            for cascade in config.cascades
-            for index, member in enumerate(cascade.members)
-            if member.output_overhead_w > 0
         )
         remaining_overrides: dict[str, float] = {}
         recovery_targets: dict[str, float] = {}
@@ -1762,4 +1789,6 @@ def _plan_in_scope(config: SystemConfig, inputs: PlanInputs) -> PlanResult:
 
     accepted = augment_cascade_plans(config, inputs, replan(inputs), replan)
     _, accepted_inputs = planning_snapshots[id(accepted.trajectory)]
-    return _finalize_joint_plan(legacy_config, accepted_inputs, accepted)
+    return _finalize_joint_plan(
+        legacy_config, accepted_inputs, accepted, path_overheads
+    )

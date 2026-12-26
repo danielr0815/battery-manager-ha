@@ -5,6 +5,7 @@ const output =
 const result = await build({
   entryPoints: ["frontend/index.js"],
   bundle: true,
+  loader: { ".css": "text" },
   format: "esm",
   target: "es2022",
   write: false,

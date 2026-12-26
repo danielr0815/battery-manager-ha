@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
 from datetime import date, datetime
-from typing import Any
+from functools import cache
+from math import isfinite
+from types import UnionType
+from typing import Any, Literal, TypeAliasType, get_args, get_origin, get_type_hints
 
 from . import model
 from .model import PlanInputs, PlanResult, SystemConfig
@@ -45,6 +48,37 @@ def encode(value: Any) -> Any:
     raise ValueError(f"Unsupported recording value: {type(value).__name__}")
 
 
+@cache
+def _hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
+def _matches(value: Any, hint: Any) -> bool:
+    """Check trusted model annotations without JSON's bool/number coercions."""
+    if isinstance(hint, TypeAliasType):
+        return _matches(value, hint.__value__)
+    origin, args = get_origin(hint), get_args(hint)
+    if origin is UnionType:
+        return any(_matches(value, choice) for choice in args)
+    if origin is Literal:
+        return any(type(value) is type(v) and value == v for v in args)
+    if origin is tuple:
+        if len(args) == 2 and args[1] is ...:
+            return isinstance(value, tuple) and all(_matches(v, args[0]) for v in value)
+        return (
+            isinstance(value, tuple)
+            and len(value) == len(args)
+            and all(_matches(v, t) for v, t in zip(value, args, strict=True))
+        )
+    if origin is Mapping:
+        return isinstance(value, Mapping) and all(
+            _matches(k, args[0]) and _matches(v, args[1]) for k, v in value.items()
+        )
+    if hint is float:
+        return type(value) in (float, int) and isfinite(value)
+    return type(value) is hint
+
+
 def decode(value: Any) -> Any:
     """Decode only the schema's explicit, non-executable type vocabulary."""
     if not isinstance(value, dict):
@@ -57,19 +91,32 @@ def decode(value: Any) -> Any:
         and value["type"] in _TYPES
     ):
         try:
-            return _TYPES[value["type"]](
-                **{key: decode(item) for key, item in value["fields"].items()}
-            )
+            cls = _TYPES[value["type"]]
+            hints = _hints(cls)
+            values = {key: decode(item) for key, item in value["fields"].items()}
+            for key, item in values.items():
+                if key not in hints or not _matches(item, hints[key]):
+                    raise ValueError(f"Incorrect type for {key}")
+            return cls(**values)
         except (TypeError, AttributeError, ValueError) as err:
             raise ValueError(f"Invalid recording {value['type']}: {err}") from err
-    if set(value) == {"datetime"}:
+    if set(value) == {"datetime"} and isinstance(value["datetime"], str):
         return datetime.fromisoformat(value["datetime"])
-    if set(value) == {"date"}:
+    if set(value) == {"date"} and isinstance(value["date"], str):
         return date.fromisoformat(value["date"])
-    if set(value) == {"tuple"}:
+    if set(value) == {"tuple"} and isinstance(value["tuple"], list):
         return tuple(decode(item) for item in value["tuple"])
-    if set(value) == {"mapping"}:
-        return {decode(key): decode(item) for key, item in value["mapping"]}
+    if set(value) == {"mapping"} and isinstance(value["mapping"], list):
+        pairs = value["mapping"]
+        if not all(isinstance(pair, list) and len(pair) == 2 for pair in pairs):
+            raise ValueError("Invalid mapping entry")
+        try:
+            mapping = {decode(key): decode(item) for key, item in pairs}
+        except TypeError as err:
+            raise ValueError("Invalid mapping key") from err
+        if len(mapping) != len(pairs):
+            raise ValueError("Duplicate mapping key")
+        return mapping
     raise ValueError("Unknown recording structure or model type")
 
 
@@ -87,34 +134,31 @@ def recording(
 
 def replay(record: dict[str, Any]) -> tuple[PlanResult, bool]:
     """Recompute a recording and compare every result field, including timing."""
-    if record.get("schema_version") != SCHEMA_VERSION:
+    if (
+        type(record.get("schema_version")) is not int
+        or record["schema_version"] != SCHEMA_VERSION
+    ):
         raise ValueError("Unsupported planner recording schema")
     config, inputs = decode(record["config"]), decode(record["inputs"])
     if not isinstance(config, SystemConfig) or not isinstance(inputs, PlanInputs):
         raise ValueError("Recording must contain SystemConfig and PlanInputs")
-    result = plan(config, inputs)
     expected = decode(record["result"])
+    if not isinstance(expected, PlanResult):
+        raise ValueError("Recording must contain PlanResult")
+    result = plan(config, inputs)
     compared = result
-    if (
-        isinstance(expected, PlanResult)
-        and "appliance_advisories" not in record["result"]["fields"]
-    ):
+    if "appliance_advisories" not in record["result"]["fields"]:
         # Old recordings never captured these explanations. Compare every
         # previously recorded field, while new recordings check reasons too.
         compared = replace(result, appliance_advisories={})
-    if (
-        isinstance(expected, PlanResult)
-        and "reserve_decision" not in record["result"]["fields"]["trajectory"]["fields"]
-    ):
+    if "reserve_decision" not in record["result"]["fields"]["trajectory"]["fields"]:
         # A historical recording has no explanatory reserve snapshot to
         # compare. Its physical flows still participate in the comparison.
         compared = replace(
             compared,
             trajectory=replace(compared.trajectory, reserve_decision=None),
         )
-    if isinstance(expected, PlanResult) and len(expected.trajectory.flows) == len(
-        compared.trajectory.flows
-    ):
+    if len(expected.trajectory.flows) == len(compared.trajectory.flows):
         recorded_flows = record["result"]["fields"]["trajectory"]["fields"]["flows"][
             "tuple"
         ]
@@ -144,10 +188,7 @@ def replay(record: dict[str, Any]) -> tuple[PlanResult, bool]:
                 ),
             ),
         )
-    if (
-        isinstance(expected, PlanResult)
-        and compared.trajectory.reserve_decision is not None
-    ):
+    if compared.trajectory.reserve_decision is not None:
         recorded_decision = record["result"]["fields"]["trajectory"]["fields"].get(
             "reserve_decision"
         )

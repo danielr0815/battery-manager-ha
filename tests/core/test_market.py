@@ -335,3 +335,22 @@ def test_flat_and_absent_price_diagnostics_remain_distinct():
         ).reserve_decision.market_ranking_reason
         == "load_priority_partial"
     )
+
+
+@pytest.mark.parametrize(
+    "price,reason",
+    [
+        (300, "weighted_partial"),
+        (100, "load_priority_partial"),
+        (None, "load_priority_no_prices"),
+    ],
+)
+def test_ranking_reason_counts_uncovered_seconds_within_one_step(price, reason):
+    inputs = priced([(0, 500, 0)], [price, 100])
+    prices = tuple(
+        replace(p, end=START + timedelta(minutes=2)) if p.start == START else p
+        for p in inputs.market_prices
+    )
+    slot = replace(inputs.slots[0], duration=1 / 12, ac_wh=500 / 12)
+    result = simulate(plant(), replace(inputs, slots=(slot,), market_prices=prices), 20)
+    assert result.reserve_decision.market_ranking_reason == reason

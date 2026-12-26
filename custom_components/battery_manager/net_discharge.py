@@ -219,6 +219,8 @@ class _Topology:
         ):
             return "net_topology_unavailable"
         actors = _observation_actors(cfg)
+        if actors is None:
+            return "net_topology_unavailable"
         inputs = tuple(
             (key, entity.lower())
             for key in (*BATTERY_COORDINATE_KEYS, *_OPTIONAL_INPUTS)

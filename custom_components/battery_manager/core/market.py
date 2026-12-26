@@ -51,7 +51,9 @@ def peak_weights(prices: tuple[MarketPrice, ...]) -> tuple[float, ...]:
 
 
 def slot_weights(
-    slots: tuple[HourSlot, ...], prices: tuple[MarketPrice, ...]
+    slots: tuple[HourSlot, ...],
+    prices: tuple[MarketPrice, ...],
+    full_coverage: list[bool] | None = None,
 ) -> list[float | None]:
     """Duration-weighted signals with neutral preference for uncovered seconds.
 
@@ -69,6 +71,8 @@ def slot_weights(
     result: list[float | None] = []
     for slot in slots:
         if slot.start.tzinfo is None:
+            if full_coverage is not None:
+                full_coverage.append(False)
             result.append(None)
             continue
         start = slot.start.astimezone(UTC)
@@ -82,6 +86,8 @@ def slot_weights(
             covered += seconds
             total += seconds * weight
         seconds = (end - start).total_seconds()
+        if full_coverage is not None:
+            full_coverage.append(covered >= seconds)
         result.append(
             None
             if covered == 0

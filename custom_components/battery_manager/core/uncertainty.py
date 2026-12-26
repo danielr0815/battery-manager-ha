@@ -1,6 +1,7 @@
 """Forecast uncertainty shared by planning and reserve simulation."""
 
-from .model import PlanInputs, SystemConfig
+from .model import HourSlot, PlanInputs, SystemConfig
+from .simulation_steps import split_slot
 
 # Below 25 Wh forecast ratios are dominated by rounding/cold-start noise.
 QUANTILE_RATIO_MIN_WH = 25.0
@@ -10,6 +11,16 @@ QUANTILE_RATIO_MIN_WH = 25.0
 # One quarter of the physically bounded upper spread still avoids full P90
 # optimisation; DC obligations independently limit optional discharge.
 RESERVE_PV_SPREAD_SHARE = 0.25
+
+
+def valid_band(median: float, lower: float | None, upper: float | None) -> bool:
+    """Assess noise against the source hour, before any physical subdivision."""
+    return (
+        lower is not None
+        and upper is not None
+        and median >= QUANTILE_RATIO_MIN_WH
+        and upper - lower > max(1.0, 0.01 * median)
+    )
 
 
 def quantile_band_slots(slots) -> list[bool]:
@@ -27,10 +38,12 @@ def quantile_band_slots(slots) -> list[bool]:
     band: list[bool] = []
     for slot in slots:
         band.append(
-            slot.pv_p10_wh is not None
+            valid_band(slot.pv_wh, slot.pv_p10_wh, slot.pv_p90_wh)
+            if slot.source_band is None
+            else slot.source_band
+            and slot.pv_wh > 0
+            and slot.pv_p10_wh is not None
             and slot.pv_p90_wh is not None
-            and slot.pv_wh >= QUANTILE_RATIO_MIN_WH
-            and (slot.pv_p90_wh - slot.pv_p10_wh) > max(1.0, 0.01 * slot.pv_wh)
         )
     return band
 
@@ -65,7 +78,24 @@ def effective_uncertainty(
     return stress, optimism, band
 
 
-def reserve_preparation_scales(config: SystemConfig, inputs: PlanInputs) -> list[float]:
+def _reserve_spread_wh(slot: HourSlot, scale: float, peak: float) -> float:
+    """Clip each physical period before averaging the bounded upper spread."""
+    if slot.pv_segments:
+        return sum(
+            _reserve_spread_wh(part, scale, peak)
+            for part, _ in split_slot(slot, coordinated=False)
+        )
+    cap = peak * slot.duration
+    return RESERVE_PV_SPREAD_SHARE * max(
+        0.0, min(slot.pv_wh * scale, cap) - min(slot.pv_wh, cap)
+    )
+
+
+def reserve_preparation_scales(
+    config: SystemConfig,
+    inputs: PlanInputs,
+    physical: tuple[tuple[int, HourSlot, float], ...] | None = None,
+) -> list[float]:
     """Expected PV plus bounded, spread-dependent storage-space insurance.
 
     The upper series still describes uncertainty, not an expected sunny day.
@@ -76,16 +106,16 @@ def reserve_preparation_scales(config: SystemConfig, inputs: PlanInputs) -> list
     _, upper, _ = effective_uncertainty(
         inputs, config.control.predrain_pv_confidence, config.reserve.upper_pv_factor
     )
-    extras = [
-        RESERVE_PV_SPREAD_SHARE
-        * max(
-            0.0,
-            min(slot.pv_wh * scale, config.pv.peak_power_w * slot.duration)
-            - min(slot.pv_wh, config.pv.peak_power_w * slot.duration),
-        )
-        for slot, scale in zip(inputs.slots, upper, strict=True)
-    ]
+    # Keep the original hour's band decision on a physically finer grid.
+    # Uniform hours can still use one scale for all their five-minute steps.
+    slots = (
+        ((i, part) for i, part, _ in physical)
+        if physical is not None
+        else enumerate(inputs.slots)
+    )
     return [
-        1.0 + extra / slot.pv_wh if slot.pv_wh > 0 else 1.0
-        for slot, extra in zip(inputs.slots, extras, strict=True)
+        1.0 + _reserve_spread_wh(slot, upper[i], config.pv.peak_power_w) / slot.pv_wh
+        if slot.pv_wh > 0
+        else 1.0
+        for i, slot in slots
     ]

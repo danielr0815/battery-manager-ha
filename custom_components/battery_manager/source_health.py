@@ -19,6 +19,25 @@ _UNITS = {
 }
 
 
+def is_percent_unit(unit: object) -> bool:
+    """Legacy percentage sources may have no unit, but never a conflicting one."""
+    return unit in (None, "", "%")
+
+
+def soc_unit_valid(state: Any) -> bool:
+    return state is None or is_percent_unit(state.attributes.get("unit_of_measurement"))
+
+
+def soc_percent(state: Any) -> float | None:
+    if state is None or not soc_unit_valid(state):
+        return None
+    try:
+        value = float(state.state)
+    except ValueError, TypeError:
+        return None
+    return value if 0 <= value <= 100 else None
+
+
 def normalized_measurement(state, kind: str, *, signed: bool = False) -> float | None:
     """Return finite W/Wh with an explicit unit; never guess from entity names."""
     if state is None:

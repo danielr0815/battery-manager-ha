@@ -1,5 +1,21 @@
 # Architektur & Datenfluss
 
+## Aktualisierung 0.79.0
+
+Der Coordinator koordiniert Erfassung, Planung, Freigabe und Veröffentlichung.
+Die [Codeübersicht](../ARCHITECTURE.md) führt die jeweiligen Besitzer.
+Kalibrierung, Schaltversand und Bestätigung prüfen dieselbe Aktorbindung.
+Eine abgeschlossene Schutzabschaltung entzieht auch wartenden Starts ihre
+Berechtigung. Während der Überlappung zählen nur durchgehend belegte Freigaben.
+Bei geteilter Bedienung beendet ein verlorener Kontinuitätsnachweis die
+Wiederherstellung ohne weiteren Schaltauftrag.
+
+Der Planer trennt PV-Intervalle und Lastenden innerhalb derselben Stunde.
+Die Freigabe der Einspeisung endet an der ersten wirksamen Grenze. Die
+Verbrauchshistorie verrechnet bestätigten Urlaub vor Kurzabwesenheiten.
+Das [Prüfregister](../anforderungen/pruefregister.md) verknüpft die
+Verträge mit den Testfällen und grenzt die Standortnachweise ab.
+
 > **Einordnung 0.46.0:** Die folgenden Analysen und Nachträge dokumentieren
 > historische Entscheidungen. Aktuelle Verträge: [CURRENT_CONTRACTS](../CURRENT_CONTRACTS.md),
 > aktuelle Befehle und Releasefolge: [CONTRIBUTING](../../CONTRIBUTING.md),
@@ -73,14 +89,18 @@ seiteneffektfrei ist.
 | `forecast_hours.py` | Reduziert rohe `wh_period`-Buckets (15-min oder stündlich) auf eine naive-lokale Stunde→Wh-Map und berechnet den Tages-Residual für unabgedeckte Stunden. | `aggregate_hours`, `coverage_and_residual` |
 | `load_profile.py` | Reine Mathematik der Verbrauchsprofile: Tagestypen (`DAY_TYPE_WEEKDAY/WEEKEND/ABSENCE`), Quantile (`QUANTILE_KEYS` = p50/p80), gewichtete Quantile, Tages-Cleaning/Balancing, Bin-Aggregation. | `weighted_quantile`, `profile_value`, `aggregate_bins`, `day_type` |
 | `power_learning.py` | **F-ROBUST-POWER**: zeitgewichteter Fenster-Median der Ist-Leistung einer Last mit Warm-up, Dominanz-Bar und Fast-Adopt. Ersetzt den früheren EMA/Run-Max. | `robust_power_estimate`, `PowerEstimate` |
-| `__init__.py` | Re-Export-Fassade des Kerns (`plan`, `simulate`, `build_slots`, alle Dataclasses, die Profil-Helfer). | – |
+| `__init__.py` | Reserviert genau einen Steuereintrag und gibt Aktionen nach der Wiederherstellung frei. | `async_setup_entry`, `async_unload_entry` |
+| `downloads.py` | Kontogebundener Export mit absoluter Frist. | `Downloads`, `read_download` |
+| `presence_model.py`, `presence.py` | Zeitliche Evidenz, manuelle Wahl, gezielte Diagnose und Profilübergang. | `evaluate`, `PresenceController` |
 
 ### 2.2 HA-Schicht: `custom_components/battery_manager/`
 
 | Modul | Verantwortung | Einstiegspunkte |
 |---|---|---|
-| `coordinator.py` | **Das Herz** (~4730 Zeilen, Stand v0.17.0). Liest Eingänge, baut `SystemConfig`/`PlanInputs`, ruft den Kern, wendet Trägheit/Hysterese an, fährt Floor-Guard, Support-Schaltung, Lastschaltung, Power-Warnings, Tank-Prognose; hält sämtliche Latches und den persistierten Zustand. | `BatteryManagerCoordinator._async_update_data`, `build_system_config`, `_apply_load_switching` |
-| `__init__.py` | Plumbing: Coordinator verdrahten, `sw_version` aus dem Manifest lesen, Persistenz laden, Plattformen forwarden, die zwei Export-Services registrieren, Entry-Migration (v1→v2, minor 2/3), sauberes Unload mit Flush. Export-Pfade (v0.17.0): `<config>/battery_manager/`, Downloads `<config>/www/battery_manager/` mit 1-h-TTL + Start-Sweep; nur `.txt`/`.json`, `.storage` gesperrt, Fehler als Service-Fehler. | `async_setup_entry`, `async_migrate_entry`, `_async_setup_card` |
+| `coordinator.py` | Führt Eingänge, Fachmodule und Planung zusammen. | `BatteryManagerCoordinator`, `effective_config` |
+| `__init__.py` | Reserviert genau einen Steuereintrag und gibt Aktionen nach der Wiederherstellung frei. | `async_setup_entry`, `async_unload_entry` |
+| `downloads.py` | Kontogebundener Export mit absoluter Frist. | `Downloads`, `read_download` |
+| `presence_model.py`, `presence.py` | Zeitliche Evidenz, manuelle Wahl, gezielte Diagnose und Profilübergang. | `evaluate`, `PresenceController` |
 | `const.py` | Single Source of Truth für Config-Keys, Defaults (`DEFAULT_CONFIG`, `DEFAULT_LOAD_CONFIG`) und alle HA-seitigen Tunables. Re-exportiert `GATE_TOPUP_MIN_WH` und `MERGE_TERMINAL_RAMP_WH` aus `core/optimize.py` (deren Konsument ist der pure Kern, deshalb wohnen sie dort). | (nur Konstanten) |
 | `config_flow.py` | Config- und Options-Flow inkl. Subentry-Flows je Lastklasse und Appliance. Validiert Querbedingungen (soc_min < soc_max, PV-Fenster-Ordnung, buffer_min < buffer_max, `keep_on` ohne Charge-Enable). | `async_step_user`, Subentry-Flow-Handler |
 | `history_profile.py` | **Verbrauchslernen** (`ProfileLearner`): nächtlicher Lauf um `LEARNING_RUN_HOUR = 3`, liest Recorder-Statistiken, bereinigt Tage, subtrahiert Zusatzlasten (`in_house`-Semantik!), bildet p50/p80-Bins je (Pfad × Tagestyp × Stunde), rate-limitiert Änderungen, betreibt einen Bias-Watchdog. Eigener Store. | `ProfileLearner.async_run_learning`, `profiles_for_planning`, `planning_daytype`, `diagnostics` |

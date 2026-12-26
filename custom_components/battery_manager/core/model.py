@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from types import MappingProxyType
 from typing import Literal
@@ -916,9 +916,55 @@ class HourSlot:
     # and the whole test corpus bit-identical (R8).
     pv_p10_wh: float | None = None
     pv_p90_wh: float | None = None
+    # Evidence is assessed before a partial horizon or a runtime release
+    # prorates the published hour. None preserves hand-built / legacy slots.
+    source_band: bool | None = None
+    # Elapsed end and W of each published PV period within this interval.
+    pv_segments: tuple[tuple[float, float], ...] = ()
+    # Prefixes shorter than this interval (elapsed hours, W). Energy remains
+    # in the ordinary AC totals; these describe its placement, never a credit.
+    appliance_prefixes: tuple[tuple[float, float], ...] = ()
+    load_prefixes: tuple[tuple[float, float], ...] = field(
+        default=(), metadata={"record": False}
+    )
+
+    # A frozen served booking, attached only for equivalent counterfactuals.
+    feedin_segments: tuple[tuple[float, float], ...] = field(
+        default=(), metadata={"record": False}
+    )
+
+    @property
+    def instant(self) -> datetime:
+        return self.start.astimezone(UTC) if self.start.tzinfo else self.start
+
+    @property
+    def end_instant(self) -> datetime:
+        return self.instant + timedelta(hours=self.duration)
 
     def __post_init__(self) -> None:
         _require(self.duration > 0, "HourSlot.duration must be positive")
+        if self.pv_segments:
+            previous = energy = 0.0
+            for end, watts in self.pv_segments:
+                _require(
+                    previous < end <= self.duration and isfinite(watts) and watts >= 0,
+                    "Invalid PV period",
+                )
+                energy += (end - previous) * watts
+                previous = end
+            _require(
+                previous == self.duration and abs(energy - self.pv_wh) < 1e-6,
+                "PV periods must cover slot energy",
+            )
+        for hours, power in self.appliance_prefixes + self.load_prefixes:
+            _require(
+                0 < hours < self.duration and isfinite(power) and power > 0,
+                "Invalid physical run prefix",
+            )
+        _require(
+            sum(h * w for h, w in self.appliance_prefixes) <= self.ac_wh + 1e-6,
+            "Appliance prefixes exceed AC demand",
+        )
         _require(
             min(self.pv_wh, self.ac_wh, self.dc_wh) >= 0,
             "Slot energies must be nonnegative",
@@ -1328,6 +1374,22 @@ class SupplyEstimate:
         )
 
 
+def validate_runtime_ids(
+    loads: tuple[SurplusLoadState, ...],
+    appliances: tuple[ApplianceRun, ...],
+    cascades: tuple[CascadeRuntimeState, ...],
+) -> None:
+    """Reject ambiguous observations before summing runs or indexing by ID."""
+    for label, ids in (
+        ("load state", [load.load_id for load in loads]),
+        ("appliance run", [run.appliance_id for run in appliances]),
+        ("cascade state", [state.cascade_id for state in cascades]),
+    ):
+        _require(
+            all(ids) and len(ids) == len(set(ids)), f"Invalid or duplicate {label} IDs"
+        )
+
+
 @dataclass(frozen=True)
 class PlanInputs:
     """Everything a planning run needs, assembled by series.build_slots()."""
@@ -1389,15 +1451,15 @@ class PlanInputs:
             ),
             "Required AC must be finite and nonnegative",
         )
+        validate_runtime_ids(
+            self.load_states, self.appliance_runs, self.cascade_runtime_states
+        )
         for previous, current in zip(self.slots, self.slots[1:], strict=False):
             _require(
-                (
-                    current.start.timestamp() > previous.start.timestamp()
-                    if current.start.tzinfo is not None
-                    and previous.start.tzinfo is not None
-                    else current.start > previous.start
-                ),
-                "Slot starts must be strictly ordered",
+                (current.start.tzinfo is None) == (previous.start.tzinfo is None)
+                and current.instant > previous.instant
+                and current.instant >= previous.end_instant,
+                "Slot starts must be strictly ordered and intervals must not overlap",
             )
         for previous_price, current_price in zip(
             self.market_prices, self.market_prices[1:], strict=False
@@ -1407,6 +1469,18 @@ class PlanInputs:
                 "Market price intervals must not overlap",
             )
         _finite_fields(self)
+
+    def covers_run(self, duration_h: float) -> bool:
+        """A missing interval cannot count towards a start-now commitment."""
+        cursor = self.now.astimezone(UTC) if self.now.tzinfo else self.now
+        end = cursor + timedelta(hours=duration_h)
+        for slot in self.slots:
+            if slot.instant != cursor:
+                return False
+            cursor = slot.end_instant
+            if cursor >= end:
+                return True
+        return False
 
 
 @dataclass(frozen=True)
@@ -1487,6 +1561,31 @@ class HourFlows:
     # First-step intent survives a voltage-gated OFF, so live voltage can
     # restore support without inventing a new economic permission.
     support_dc48_requested: bool | None = None
+    # Preserve within-slot protection evidence across aggregation.
+    interior_min_soc: float | None = None
+    load_grid_deficit: bool = False
+    load_prefixes: tuple[tuple[float, float], ...] = ()
+
+    # Earliest physical maximum and the non-uniform delivered feed-in profile.
+    interior_max_soc: float | None = None
+    peak_after_hours: float | None = None
+    feedin_segments: tuple[tuple[float, float], ...] = ()
+
+    @property
+    def maximum_soc(self) -> float:
+        return (
+            self.soc_end_percent
+            if self.interior_max_soc is None
+            else max(self.interior_max_soc, self.soc_end_percent)
+        )
+
+    @property
+    def minimum_soc(self) -> float:
+        return (
+            self.soc_end_percent
+            if self.interior_min_soc is None
+            else min(self.interior_min_soc, self.soc_end_percent)
+        )
 
 
 ReserveDecisionReason = Literal[
@@ -1605,13 +1704,13 @@ class Trajectory:
     def min_soc_percent(self) -> float:
         if not self.flows:
             return self.end_soc_percent
-        return min(f.soc_end_percent for f in self.flows)
+        return min(f.minimum_soc for f in self.flows)
 
     @property
     def max_soc_percent(self) -> float:
         if not self.flows:
             return self.end_soc_percent
-        return max(f.soc_end_percent for f in self.flows)
+        return max(f.maximum_soc for f in self.flows)
 
 
 @dataclass(frozen=True)

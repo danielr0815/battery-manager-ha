@@ -162,7 +162,8 @@ def _slot_serviceable(flow, slot, inverter_floor: float) -> bool:
     """
     if (
         flow.soc_start_percent <= inverter_floor + _EPS
-        or flow.soc_end_percent <= inverter_floor + _EPS
+        or flow.minimum_soc <= inverter_floor + _EPS
+        or flow.load_grid_deficit
     ):
         return False
     grid_fed = not flow.inverter_on and (
@@ -251,18 +252,14 @@ def _refill_index(traj: Trajectory, i: int, soc_full: float) -> int:
     ahead (cloudy tail) the bet only settles at the horizon end.
     """
     return next(
-        (
-            j
-            for j in range(i, len(traj.flows))
-            if traj.flows[j].soc_end_percent >= soc_full
-        ),
+        (j for j in range(i, len(traj.flows)) if traj.flows[j].maximum_soc >= soc_full),
         len(traj.flows) - 1,
     )
 
 
 def _windowed_min_soc(traj: Trajectory, lo: int, hi: int) -> float:
     """Lowest end-of-slot SOC over the inclusive slot range [lo, hi]."""
-    return min(traj.flows[j].soc_end_percent for j in range(lo, hi + 1))
+    return min(traj.flows[j].minimum_soc for j in range(lo, hi + 1))
 
 
 def _committed_hours(load, slot) -> float:
@@ -327,6 +324,7 @@ def _quantised_hours(
         and load.gate_stop_capable
         and rem is not None
         and power_w is not None
+        and power_w > _EPS
         and rem >= GATE_TOPUP_MIN_WH
     ):
         # The 1e-9 shave keeps max(power_w, nominal) * commit_final strictly

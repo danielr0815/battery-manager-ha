@@ -6,6 +6,7 @@ including manual overrides. This module only reports the automatic decision.
 
 from typing import Any
 
+_PAIR_S = 5
 _NORMAL_S = 180
 _LOW_S = 600
 
@@ -42,7 +43,8 @@ def _evidence(
 def _home(data: dict[str, Any], returned: float | None = None) -> None:
     data.update(
         state="home",
-        reason="returned" if returned is not None else "home",
+        reason="returned" if returned is not None else "no_departure",
+        recent_at=None,
         desired=False,
         since=None,
         episode=None,
@@ -101,7 +103,7 @@ def evaluate(
     if restart or not known:
         # A gap can hide either edge. Never pair an old opening with a new
         # closing, or use unobserved time to prove a pending departure.
-        data.update(door=None, opened_at=None, entry_at=None)
+        data.update(door=None, opened_at=None, entry_at=None, recent_at=None)
         if data["state"] == "departing":
             _home(data)
         if data["state"] == "visit":
@@ -120,6 +122,16 @@ def evaluate(
     if (recovering or restart) and data["state"] == "away":
         # A long outage must not count towards the vacation threshold.
         data["since"] = now
+    # A new detector edge can arrive before the first timer tick at the
+    # deadline. Credit only the previously observed, uninterrupted silence.
+    quiet = data.get("quiet_at")
+    if (
+        data["state"] == "visit"
+        and data.get("exit_at") is not None
+        and quiet is not None
+        and now - quiet >= empty_s
+    ):
+        _absent(data, now, vacation_s)
     previous = data.get("door")
     data["door"] = door
     opened = previous == "off" and door == "on"
@@ -142,7 +154,13 @@ def evaluate(
                 quiet_at=None,
             )
         if data["state"] == "home":
-            data["reason"] = "returned" if data.get("return_at") is not None else "home"
+            data["reason"] = (
+                "returned"
+                if data.get("return_at") is not None
+                else "home"
+                if active
+                else "no_departure"
+            )
         elif active and data["quiet_at"] is not None:
             # Fresh activity after the home fell silent invalidates this exit.
             _home(data)
@@ -152,11 +170,27 @@ def evaluate(
             _home(data)
         return
 
+    # When a detector leads the door, this opening is still the entrance.
+    # Measure visit duration from that door, independent of delivery order.
+    leading = (
+        data.get("visit_at") if data["state"] == "visit" else data.get("recent_at")
+    )
+    if (
+        opened
+        and not data.get("visit_door")
+        and leading is not None
+        and 0 <= now - leading <= _PAIR_S
+    ):
+        data.update(
+            state="visit", visit_door=True, visit_at=now, entry_at=None, recent_at=None
+        )
+    if leading is not None and now - leading > _PAIR_S:
+        data["recent_at"] = None
     if data["state"] != "visit":
         if opened:
             data["entry_at"] = now
         entry = data.get("entry_at")
-        if entry is not None and now - entry > visit_s:
+        if entry is not None and now - entry > _PAIR_S:
             data["entry_at"] = entry = None
         if not active:
             # An open door alone cannot establish a return or new vacation.
@@ -176,15 +210,16 @@ def evaluate(
     if not data["visit_door"] and not active:
         # Without a witnessed entrance, a detector pulse cannot prove a
         # stay. Only uninterrupted evidence can establish a long return.
+        data["recent_at"] = start if 0 <= now - start <= _PAIR_S else None
         _absent(data, now, vacation_s)
         return
     # The initial entrance may itself close while presence is already on.
     # Only a *second* opening followed by closing can end the visit.
-    if closed and opening > start and now - start <= visit_s:
+    if closed and data["visit_door"] and opening > start and now - start <= visit_s:
         data.update(exit_at=now, quiet_at=None)
     if data.get("exit_at") is not None:
         if opened or (active and data["quiet_at"] is not None):
-            data["exit_at"] = None
+            data.update(exit_at=None, quiet_at=None)
         elif _empty_after_exit(data, now, empty_s):
             _absent(data, now, vacation_s)
             return
@@ -194,11 +229,57 @@ def evaluate(
             data["reason"] = "visit_exit"
             return
         else:
-            data["exit_at"] = None
+            data.update(exit_at=None, quiet_at=None)
     if now - start > visit_s:
         _home(data, start)
     else:
         data["reason"] = "visit"
+
+
+def next_decision(
+    model: dict[str, Any], config: dict[str, Any]
+) -> tuple[str | None, float | None]:
+    """Absolute deadlines remain stable between event ticks."""
+    state = model.get("state")
+    quiet = model.get("quiet_at")
+    if state in ("departing", "visit") and quiet is not None:
+        return "empty", quiet + 60 * config.get("presence_empty_minutes", 15)
+    if state == "away" and model.get("door") == "off":
+        return "vacation", model["since"] + 3600 * config.get(
+            "presence_vacation_hours", 12
+        )
+    if state == "visit":
+        if model.get("exit_at") is not None:
+            return "tail", model["exit_at"] + 60 * config.get(
+                "presence_empty_minutes", 15
+            )
+        return "return", model["visit_at"] + 60 * config.get(
+            "presence_visit_minutes", 30
+        )
+    return None, None
+
+
+def sensor_evidence(
+    model: dict[str, Any], level: str, key: str, state: str, now: float
+) -> tuple[str, int | None]:
+    """Explain a contribution using the same thresholds as the decision."""
+    if state not in ("on", "off"):
+        return "missing", None
+    if level == "door":
+        return "door", None
+    if level == "support":
+        return "support", None
+    if state == "off":
+        return "quiet", None
+    elapsed = now - model.get("on_since", {}).get(key, now)
+    if key in model.get("active", ()):
+        if (level == "normal" and elapsed <= _NORMAL_S) or (
+            level == "low" and elapsed < _LOW_S
+        ):
+            return "corroborated", None
+        return "active", None
+    limit = _NORMAL_S if level == "normal" else _LOW_S
+    return "waiting", max(0, int(limit - elapsed + 0.999))
 
 
 def valid_presence(data: Any) -> bool:
@@ -245,5 +326,9 @@ def valid_presence(data: Any) -> bool:
         return False
     return all(
         value is None or stamp(value)
-        for value in (model.get("since"), model.get("return_at"))
+        for value in (
+            model.get("since"),
+            model.get("return_at"),
+            model.get("recent_at"),
+        )
     )

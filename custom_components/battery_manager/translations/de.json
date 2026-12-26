@@ -242,8 +242,8 @@
               "support_dc48_power_w": "Leistungsannahme der bisherigen Steuerung. Bei direkter Invertersteuerung werden stattdessen Ausgangsspannung, Maximalstrom und Busspannung berücksichtigt.",
               "support_dc24_switch_entity": "Optional: Schalter des 24-V-Netzteils, das im Notfall die DC-Verbraucher aus dem Netz versorgt (statt über den DC/DC-Wandler aus der Batterie). Wird direkt geschaltet.",
               "dcdc_switch_entity": "Optional: Schalter des 48-V→24-V-DC/DC-Wandlers. Ermöglicht die unterbrechungsfreie Umschaltung: erst neue Quelle ein, dann alte aus — die 24-V-Schiene ist nie ohne Versorgung.",
-              "support_dc24_feedback": "Eigenständiger binary_sensor, KNX-Statusgruppe@Absender oder derselbe Schalter mit belegter Ist-Rückmeldung.",
-              "support_dcdc_feedback": "Eigenständiger binary_sensor, KNX-Statusgruppe@Absender oder derselbe Schalter mit belegter Ist-Rückmeldung.",
+              "support_dc24_feedback": "Separaten Binärsensor oder KNX-Statusgruppe@Absender verwenden. Als Schalter ist nur der Aktor selbst mit Ist-Rückmeldung zulässig, kein KNX- oder Template-Schalter. Bei unbekannter oder unbestätigter Rückmeldung bleibt die bisherige Quelle eingeschaltet.",
+              "support_dcdc_feedback": "Separaten Binärsensor oder KNX-Statusgruppe@Absender verwenden. Als Schalter ist nur der Aktor selbst mit Ist-Rückmeldung zulässig, kein KNX- oder Template-Schalter. Bei unbekannter oder unbestätigter Rückmeldung bleibt die bisherige Quelle eingeschaltet.",
               "support_switch_delay_s": "Wartezeit zwischen dem Einschalten der neuen und dem Abschalten der alten 24-V-Quelle beim Umschalten.",
               "support_dc24_power_entity": "Misst die AC-Aufnahme des 24-V-Netzteils. Eine getrennte DC-Ausgangsmessung verbessert die Verlustzuordnung. Ohne Ausgangssensor bleibt die bisherige Näherung erhalten. Fehlende Betriebsstundenwerte werden ausgeschlossen.",
               "support_dc24_activate_soc": "Batterie-SOC, bei dem (oder darunter) das 24-V-Netzteil die DC-Schiene vom DC/DC-Wandler übernimmt (Notfall-Schutzschwelle, unabhängig vom Planungspuffer). Standard 10 %.",
@@ -325,7 +325,9 @@
       "reserve_requires_coordinated_support": "Reserve benötigt das numerische Inverter-Entladelimit.",
       "reserve_requires_grid_signal": "Aktive Reserve benötigt ein Signal für Netzverfügbarkeit.",
       "reserve_requires_verified_transfer": "Vor Aktivierung den autonomen 24-V-Rückfall prüfen und bestätigen.",
-      "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet."
+      "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet.",
+      "invalid_soc_unit": "Der Ladezustand muss in Prozent gemeldet werden.",
+      "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden."
     },
     "abort": {
       "already_configured": "Dieses System ist bereits konfiguriert.",
@@ -645,7 +647,9 @@
       "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet.",
       "presence_invalid_delay": "Gib für jede Anwesenheitsfrist eine positive ganze Zahl ein.",
       "presence_sources_required": "Wähle einen Türkontakt und mindestens einen Melder mit hoher oder normaler Verlässlichkeit.",
-      "presence_sources_not_distinct": "Weise jeden Binärsensor nur einmal zu, einschließlich des Türkontakts."
+      "presence_sources_not_distinct": "Weise jeden Binärsensor nur einmal zu, einschließlich des Türkontakts.",
+      "invalid_soc_unit": "Der Ladezustand muss in Prozent gemeldet werden.",
+      "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden."
     },
     "step": {
       "init": {
@@ -868,8 +872,8 @@
               "support_dc48_power_w": "Leistungsannahme der bisherigen Steuerung. Bei direkter Invertersteuerung werden stattdessen Ausgangsspannung, Maximalstrom und Busspannung berücksichtigt.",
               "support_dc24_switch_entity": "Optional: Schalter des 24-V-Netzteils, das im Notfall die DC-Verbraucher aus dem Netz versorgt (statt über den DC/DC-Wandler aus der Batterie). Feld leeren = Funktion deaktivieren.",
               "dcdc_switch_entity": "Optional: Schalter des 48-V→24-V-DC/DC-Wandlers. Ermöglicht die unterbrechungsfreie Umschaltung: erst neue Quelle ein, dann alte aus — die 24-V-Schiene ist nie ohne Versorgung.",
-              "support_dc24_feedback": "Eigenständiger binary_sensor, KNX-Statusgruppe@Absender oder derselbe Schalter mit belegter Ist-Rückmeldung.",
-              "support_dcdc_feedback": "Eigenständiger binary_sensor, KNX-Statusgruppe@Absender oder derselbe Schalter mit belegter Ist-Rückmeldung.",
+              "support_dc24_feedback": "Separaten Binärsensor oder KNX-Statusgruppe@Absender verwenden. Als Schalter ist nur der Aktor selbst mit Ist-Rückmeldung zulässig, kein KNX- oder Template-Schalter. Bei unbekannter oder unbestätigter Rückmeldung bleibt die bisherige Quelle eingeschaltet.",
+              "support_dcdc_feedback": "Separaten Binärsensor oder KNX-Statusgruppe@Absender verwenden. Als Schalter ist nur der Aktor selbst mit Ist-Rückmeldung zulässig, kein KNX- oder Template-Schalter. Bei unbekannter oder unbestätigter Rückmeldung bleibt die bisherige Quelle eingeschaltet.",
               "support_switch_delay_s": "Wartezeit zwischen dem Einschalten der neuen und dem Abschalten der alten 24-V-Quelle beim Umschalten.",
               "support_dc24_power_entity": "Misst die AC-Aufnahme des 24-V-Netzteils. Eine getrennte DC-Ausgangsmessung verbessert die Verlustzuordnung. Ohne Ausgangssensor bleibt die bisherige Näherung erhalten. Fehlende Betriebsstundenwerte werden ausgeschlossen.",
               "support_dc24_activate_soc": "Batterie-SOC, bei dem (oder darunter) das 24-V-Netzteil die DC-Schiene vom DC/DC-Wandler übernimmt (Notfall-Schutzschwelle, unabhängig vom Planungspuffer). Standard 10 %.",
@@ -940,7 +944,7 @@
             },
             "data_description": {
               "feedin_enabled": "Vorzeitige Einspeisung planen und anfahren. Braucht beide Entitäten unten; der Schalter „Vorzeitige Netzeinspeisung“ kann sie im Tagesbetrieb pausieren.",
-              "feedin_setpoint_entity": "input_number, den der externe Regler als AC-Sollwert liest. NEGATIVER Wert = Export: geplante 500 W Einspeisung werden als -500 geschrieben.",
+              "feedin_setpoint_entity": "input_number, den der externe Regler als AC-Sollwert liest. Für 500 W Einspeisung schreibt der Battery Manager −500 bei W oder ohne Einheit und −0,5 bei kW.",
               "feedin_battery_power_entity": "Batterieleistungs-Sensor (W), Victron-Konvention: positiv = ladend, negativ = entladend. Dient der Einspeise-Nachregelung und dem adaptiven Lernen des 48-V-Gates. Das Gate nutzt diesen Sensor auch bei deaktivierter Einspeisung.",
               "feedin_max_w": "Obergrenze des Einspeise-Sollwerts (höchstens 2000 W).",
               "feedin_min_soc_percent": "Einspeisung läuft nur oberhalb dieses SOC (muss über dem minimalen Batterie-SOC liegen).",
@@ -984,7 +988,7 @@
               "presence_visit_minutes": "Höchstdauer eines Kurzbesuchs"
             },
             "data_description": {
-              "presence_mode": "Beobachten protokolliert die Übergänge. Automatisch steuert außerdem den Urlaubsmodus und ordnet den Verbrauchsverlauf zu.",
+              "presence_mode": "Beobachten bleibt bis zur Umstellung aktiv und schaltet den Urlaub nicht. Automatisch entscheidet erst nach einem neuen Türzyklus. Beim Verlassen der Automatik bleibt ein aktiver Urlaub manuell eingeschaltet. Jeden Melder nur einmal zuordnen.",
               "presence_door": "Binärsensor für das Betreten und Verlassen. Ein bedeutet offen.",
               "presence_high": "Aktivität zählt sofort.",
               "presence_normal": "Aktivität zählt nach mehr als drei Minuten oder wenn ein zweiter regulärer Melder sie bestätigt.",
@@ -1340,6 +1344,10 @@
     "actor_conflict": {
       "title": "Mehrfach verwendete Aktoren",
       "description": "Die Aktoren {actors} haben mehrere Besitzer. Betroffene Zusatzlasten bleiben gesperrt; Versorgungsschalter gehören ausschließlich zur Quellensteuerung. Entferne die doppelte Zuordnung in den Integrationsoptionen oder Last-/Kaskadeneinstellungen."
+    },
+    "duplicate_entry": {
+      "title": "Doppelter Battery Manager",
+      "description": "Dieser zusätzliche Eintrag bleibt gesperrt. Prüfe die Zuordnungen und behalte nur einen aktiven Eintrag für die Anlage."
     }
   },
   "services": {
@@ -1357,7 +1365,7 @@
         },
         "download": {
           "name": "Download",
-          "description": "Die Datei über /local/ als Browser-Download bereitstellen, statt sie in das Konfigurationsverzeichnis zu schreiben. Download-Links brauchen keine Anmeldung, deshalb wird die Datei nach einer Stunde automatisch gelöscht."
+          "description": "Eine Stunde lang nur mit dem anfordernden Benutzerkonto abrufbar. Ohne Benutzerkonto wird der Export ausschließlich privat gespeichert."
         },
         "as_table": {
           "name": "Als Tabelle",
@@ -1379,7 +1387,7 @@
         },
         "download": {
           "name": "Download",
-          "description": "Die Datei über /local/ als Browser-Download bereitstellen, statt sie in das Konfigurationsverzeichnis zu schreiben. Download-Links brauchen keine Anmeldung, deshalb wird die Datei nach einer Stunde automatisch gelöscht."
+          "description": "Eine Stunde lang nur mit dem anfordernden Benutzerkonto abrufbar. Ohne Benutzerkonto wird der Export ausschließlich privat gespeichert."
         },
         "as_table": {
           "name": "Als Tabelle",
@@ -1434,6 +1442,28 @@
         "end": {
           "name": "Ende der Abwesenheit",
           "description": "Datum und Uhrzeit, zu der die Abwesenheit endete. Der Zeitraum muss in der Vergangenheit liegen."
+        },
+        "preview": {
+          "name": "Vorschau",
+          "description": "Betroffene Tage und Stunden vor dem Speichern anzeigen."
+        }
+      }
+    },
+    "revert_absence": {
+      "name": "Urlaubskorrektur rückgängig machen",
+      "description": "Einen einzelnen Urlaubsnachtrag anhand seiner Kennung entfernen.",
+      "fields": {
+        "entry_id": {
+          "name": "Integration",
+          "description": "Zu korrigierender Battery-Manager-Eintrag."
+        },
+        "correction_id": {
+          "name": "Korrektur-ID",
+          "description": "Kennung aus der Antwort beim Speichern des Nachtrags."
+        },
+        "preview": {
+          "name": "Vorschau",
+          "description": "Betroffene Tage und Stunden vor dem Speichern anzeigen."
         }
       }
     }

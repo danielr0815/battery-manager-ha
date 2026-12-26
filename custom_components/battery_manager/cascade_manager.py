@@ -179,6 +179,11 @@ _CONTROL_GENERATIONS: ContextVar[dict[str, int] | None] = ContextVar(
 )
 
 
+_TERMINAL_TEST_SNAPSHOT: ContextVar[dict[str, Any] | None] = ContextVar(
+    "cascade_terminal_test_snapshot", default=None
+)
+
+
 _COORDINATE_SNAPSHOT: ContextVar[tuple[SocCoordinateSnapshot | None] | None] = (
     ContextVar("cascade_soc_coordinate", default=None)
 )
@@ -267,8 +272,16 @@ class CascadeManager:
         self._restart_actor_unknown_since: dict[str, datetime] = {}
         self._wake_deadline_cancel: dict[str, Callable[[], None]] = {}
         self._terminal_test_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._unstarted_terminal_tests: dict[str, dict[str, Any]] = {}
+        self._terminal_test_cleanup_writes: set[str] = set()
 
     def _check_control_generation(self, cascade_id: str) -> None:
+        snapshot = _TERMINAL_TEST_SNAPSHOT.get()
+        if snapshot is not None:
+            if snapshot.get("revoked"):
+                raise asyncio.CancelledError
+            if changed := snapshot.get("foreign_actor"):
+                raise _ForeignActorOn(changed)
         expected = (_CONTROL_GENERATIONS.get() or {}).get(cascade_id)
         if (
             expected is not None
@@ -964,6 +977,8 @@ class CascadeManager:
 
     @_control_sequence
     async def async_set_enabled(self, cascade_id: str, enabled: bool) -> bool:
+        if not enabled:
+            self._revoke_terminal_test(cascade_id)
         lock = self._locks.setdefault(cascade_id, asyncio.Lock())
         async with lock:
             self._check_control_generation(cascade_id)
@@ -974,7 +989,11 @@ class CascadeManager:
         state = self._state(cascade_id)
         if not enabled:
             state["enabled"] = False
-            await self.async_safe_off(cascade_id, "automation disabled")
+            if state.get("terminal_test_safety_pending"):
+                if not await self.async_safety_off(cascade_id, "automation disabled"):
+                    return False
+            else:
+                await self.async_safe_off(cascade_id, "automation disabled")
             state["activation_blocked_reason"] = None
             state["activation_blocked_actors"] = []
             self.coordinator._save_persistent_state()
@@ -1031,6 +1050,7 @@ class CascadeManager:
         # never steer the new one (live incident 2026-09-01).
         self._clear_transient_state(cascade_id, fresh_retry=True)
         state["hands_off"] = False
+        state.pop("terminal_handover_save_pending", None)
         state["activation_blocked_reason"] = None
         state["activation_blocked_actors"] = []
         state["enabled"] = True
@@ -1058,6 +1078,7 @@ class CascadeManager:
         state["fault_safe_off_complete"] = False
         state.pop("last_actor_error", None)
         state["hands_off"] = False
+        state.pop("terminal_handover_save_pending", None)
         state["activation_blocked_reason"] = None
         state["activation_blocked_actors"] = []
         state["retry_used"] = False
@@ -1096,19 +1117,33 @@ class CascadeManager:
 
     def terminal_test_available(self, cascade_id: str) -> bool:
         """Return whether a terminal test can start or be aborted."""
-        if self.member_control_released(cascade_id):
-            return False
         task = self._terminal_test_tasks.get(cascade_id)
         if task is not None and not task.done():
-            return True
+            return not self.member_control_released(cascade_id)
+        return self._terminal_test_can_start(cascade_id)
+
+    def _terminal_test_can_start(self, cascade_id: str) -> bool:
         state = self._state(cascade_id)
         return (
-            self._topology(cascade_id) is not None
+            not self.member_control_released(cascade_id)
+            and self._topology(cascade_id) is not None
             and not state.get("fault")
             and not state.get("hands_off")
             and state.get("phase") not in _TRANSIENT_PHASES
+            and not state.get("terminal_test_restore")
+            and not state.get("terminal_test_safety_pending")
+            and not state.get("terminal_test_cleanup_pending")
+            and cascade_id not in self._terminal_test_cleanup_writes
             and state.get("phase") != "testing_terminal"
         )
+
+    def _require_terminal_test_start(self, cascade_id: str) -> None:
+        if not self._terminal_test_can_start(cascade_id):
+            raise HomeAssistantError(
+                "Terminal test needs a valid, non-faulted cascade outside a transition",
+                translation_domain=DOMAIN,
+                translation_key="terminal_test_unavailable",
+            )
 
     @staticmethod
     def _terminal_test_actors(topology: dict[str, Any]) -> list[str]:
@@ -1278,51 +1313,176 @@ class CascadeManager:
             },
         )
 
+    def _restore_session(self) -> str | None:
+        """A reload retains HA's state machine. A restart loses edge history."""
+        data = getattr(self.coordinator.hass, "data", None)
+        if data is None:
+            return None
+        return data.setdefault(f"{DOMAIN}.restore_session", Context().id)
+
+    def _actor_edge(self, actor: str) -> str | None:
+        current = self.coordinator.hass.states.get(actor)
+        edge = getattr(current, "last_changed", None)
+        return dt_util.as_utc(edge).isoformat() if isinstance(edge, datetime) else None
+
+    def _prepare_restore_vector(self, snapshot: dict[str, Any]) -> None:
+        """Capture a consistent vector before yielding to a delayed store write."""
+        actors = snapshot["actors"]
+        snapshot["prepared_states"] = {
+            actor: self.coordinator._entity_tristate(actor) for actor in actors
+        }
+        snapshot["prepared_edges"] = {
+            actor: self._actor_edge(actor) for actor in actors
+        }
+        snapshot["prepared_session"] = self._restore_session()
+
+    def _shared_override(
+        self, topology: dict[str, Any], snapshot: dict[str, Any]
+    ) -> str | None:
+        """Shared ownership always takes precedence over exclusive fault handling."""
+        prepared = snapshot.get("prepared_states")
+        if not isinstance(prepared, dict):
+            return None
+        session = self._restore_session()
+        for actor in snapshot["actors"]:
+            if self._actor_mode(topology, actor) != ACTOR_MODE_SHARED:
+                continue
+            observed = self._actor_edge(actor)
+            if (
+                session is None
+                or snapshot.get("prepared_session") != session
+                or observed is None
+                or snapshot.get("prepared_edges", {}).get(actor) != observed
+                or prepared.get(actor) != self.coordinator._entity_tristate(actor)
+            ):
+                return actor
+        return None
+
+    def _check_prepared_actors(
+        self, cascade_id: str, topology: dict[str, Any], snapshot: dict[str, Any]
+    ) -> bool:
+        """Do not infer continuity of a shared output from its final value."""
+        state = self._state(cascade_id)
+        if shared := self._shared_override(topology, snapshot):
+            raise _ForeignActorOn(shared)
+        for actor, target in snapshot["actors"].items():
+            actual = self.coordinator._entity_tristate(actor)
+            observed = self._actor_edge(actor)
+            if actual is None:
+                return False
+            if snapshot["prepared_states"].get(actor) != actual:
+                raise _ForeignActorOn(actor)
+            if not actual and target and observed:
+                # A crash can discard a queued write for an exclusive OFF edge.
+                off_times = state.setdefault("actor_off_since", {})
+                prior = dt_util.parse_datetime(off_times.get(actor, ""))
+                edge = dt_util.parse_datetime(observed)
+                if edge is not None and (prior is None or edge > dt_util.as_utc(prior)):
+                    off_times[actor] = observed
+        return True
+
+    async def _abort_foreign_restore(
+        self, cascade_id: str, topology: dict[str, Any], actor: str
+    ) -> None:
+        """Handle the override outside the revoked command's context."""
+        state = self._state(cascade_id)
+        snapshot = state.pop("terminal_test_restore", {})
+        actor = self._shared_override(topology, snapshot) or actor
+        mode = self._actor_mode(topology, actor)
+        if mode == ACTOR_MODE_SHARED:
+            # A concurrent override can also invalidate the store comparison.
+            # That failed receipt must not grant a later stop of a shared actor.
+            state.pop("terminal_test_safety_pending", None)
+        state["terminal_test"] = {
+            "state": "aborted",
+            "error": "Actor state changed during terminal restore",
+        }
+        await self._handle_foreign_override(cascade_id, mode)
+
     @_control_sequence
     async def _restore_terminal_test_snapshot(
         self,
         cascade_id: str,
         topology: dict[str, Any],
         snapshot: dict[str, Any],
-    ) -> bool:
-        """Restore an arbitrary confirmed pre-test vector in safe order."""
+    ) -> bool | None:
+        """Restore the pre-test vector or persist the remaining minimum pause."""
+        state = self._state(cascade_id)
         if (
             snapshot.get("revoked")
             or snapshot.get("control_generation", 0)
-            != self._state(cascade_id).get("control_generation", 0)
+            != state.get("control_generation", 0)
             or self.member_control_released(cascade_id)
         ):
             raise asyncio.CancelledError
         targets = snapshot["actors"]
+        if set(targets) != set(self._terminal_test_actors(topology)):
+            return False
         terminal_actor = topology["terminal"].get(CONF_LOAD_CONTROL_SWITCH)
-        ok = True
-        # Break the temporary consumer before reshaping its supply path.
-        ok &= await self._actor(cascade_id, terminal_actor, False)
-        for _load_id, data in reversed(topology["members"]):
-            entity_id = data.get(CONF_LOAD_OUTPUT_SWITCH)
-            if entity_id and not targets.get(entity_id, False):
-                ok &= await self._actor(cascade_id, entity_id, False)
-        for _load_id, data in topology["members"]:
-            entity_id = data.get(CONF_LOAD_CHARGE_ENABLE)
-            if entity_id:
-                ok &= await self._actor(
-                    cascade_id, entity_id, targets.get(entity_id, False)
-                )
-        # Outputs that were ON normally remained supplied throughout. The
-        # explicit writes also heal a defensive external change during test.
-        for _load_id, data in topology["members"]:
-            entity_id = data.get(CONF_LOAD_OUTPUT_SWITCH)
-            if entity_id and targets.get(entity_id, False):
-                ok &= await self._actor(cascade_id, entity_id, True)
-        if terminal_actor and targets.get(terminal_actor, False):
-            ok &= await self._actor(cascade_id, terminal_actor, True)
-        # Root stays available until every previously-active consumer path has
-        # been rebuilt; an Aux snapshot then drops it as the final make-before-
-        # break step.
         root = topology["members"][0][1].get(CONF_LOAD_CONTROL_SWITCH)
-        if root:
-            ok &= await self._actor(cascade_id, root, targets.get(root, False))
-        state = self._state(cascade_id)
+        prepared = snapshot.get("prepared_states")
+        if isinstance(prepared, dict):
+            if not self._check_prepared_actors(cascade_id, topology, snapshot):
+                return False
+        else:
+            # Break the temporary consumer before reshaping its supply path.
+            if not await self._actor(cascade_id, terminal_actor, False):
+                return False
+            for actor in self._off_order(topology):
+                if actor in (root, terminal_actor) or targets.get(actor):
+                    continue
+                if not await self._actor(cascade_id, actor, False):
+                    return False
+        now = dt_util.utcnow()
+        stored_deadline = snapshot.get("not_before")
+        previous_deadline = (
+            dt_util.parse_datetime(stored_deadline)
+            if isinstance(stored_deadline, str)
+            else None
+        )
+        deadlines = [
+            deadline
+            for actor, deadline in self._actor_release_times(cascade_id).items()
+            if targets.get(actor) and now < deadline
+        ]
+        if previous_deadline is not None and now < previous_deadline:
+            deadlines.append(previous_deadline)
+        if deadlines:
+            if (
+                root
+                and not targets.get(root)
+                and not await self._actor(cascade_id, root, False)
+            ):
+                return False
+            self._prepare_restore_vector(snapshot)
+            deadline = max(deadlines)
+            snapshot["not_before"] = deadline.isoformat()
+            state["phase"] = "waiting_terminal_restore"
+            state["terminal_test"] = {
+                "state": "waiting_for_minimum_off",
+                "deadline": snapshot["not_before"],
+                "error": None,
+            }
+            self._schedule_proof_refresh(cascade_id, (deadline - now).total_seconds())
+            return None
+        if root and targets.get(root) and not await self._actor(cascade_id, root, True):
+            return False
+        ok = True
+        for _load_id, data in topology["members"]:
+            for key in (CONF_LOAD_CHARGE_ENABLE, CONF_LOAD_OUTPUT_SWITCH):
+                entity_id = data.get(key)
+                if (
+                    entity_id
+                    and targets.get(entity_id)
+                    and not await self._actor(cascade_id, entity_id, True)
+                ):
+                    return False
+        if terminal_actor and targets.get(terminal_actor):
+            ok = await self._actor(cascade_id, terminal_actor, True)
+        if ok and root and not targets.get(root):
+            ok = await self._actor(cascade_id, root, False)
+        if ok and isinstance(prepared, dict):
+            ok = self._check_prepared_actors(cascade_id, topology, snapshot)
         if ok:
             state["phase"] = snapshot.get("phase", "idle")
             state["source"] = snapshot.get("source")
@@ -1344,12 +1504,7 @@ class CascadeManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await running
             return
-        if not self.terminal_test_available(cascade_id):
-            raise HomeAssistantError(
-                "Terminal test needs a valid, non-faulted cascade outside a transition",
-                translation_domain=DOMAIN,
-                translation_key="terminal_test_unavailable",
-            )
+        self._require_terminal_test_start(cascade_id)
         current = asyncio.current_task()
         if current is None:
             raise HomeAssistantError(
@@ -1361,6 +1516,8 @@ class CascadeManager:
         lock = self._locks.setdefault(cascade_id, asyncio.Lock())
         try:
             async with lock:
+                self._check_control_generation(cascade_id)
+                self._require_terminal_test_start(cascade_id)
                 await self._run_terminal_test_locked(cascade_id)
         finally:
             if self._terminal_test_tasks.get(cascade_id) is current:
@@ -1385,18 +1542,44 @@ class CascadeManager:
             )
         state = self._state(cascade_id)
         snapshot = self._terminal_test_snapshot(topology)
+        temporary_targets = {
+            actor: True
+            for actor in self._terminal_test_actors(topology)
+            if all(
+                actor != data.get(CONF_LOAD_CHARGE_ENABLE)
+                for _, data in topology["members"]
+            )
+        }
+        if self._minimum_off_blockers(
+            cascade_id, {**snapshot["actors"], **temporary_targets}
+        ):
+            raise HomeAssistantError(
+                "Terminal test path is still in its minimum off interval",
+                translation_domain=DOMAIN,
+                translation_key="terminal_test_unavailable",
+            )
         generation = state.get("control_generation", 0)
         snapshot["control_generation"] = generation
         state["terminal_test_restore"] = snapshot
+        self._unstarted_terminal_tests[cascade_id] = snapshot
         state["terminal_test"] = {"state": "starting", "error": None}
         state["phase"] = "testing_terminal"
-        # Persist the recovery vector before the first temporary actor write.
-        await self.coordinator.async_flush_persistent_state()
-        self._check_control_generation(cascade_id)
-        self._begin_actor_sequence(cascade_id)
         error: Exception | None = None
         cancelled = False
+        prepared = False
+        token = _TERMINAL_TEST_SNAPSHOT.set(snapshot)
         try:
+            # Persist the recovery vector before the first temporary actor write.
+            if not await self.coordinator.async_book_terminal_test(
+                cascade_id, snapshot
+            ):
+                raise HomeAssistantError(
+                    "Terminal test could not persist its actor snapshot"
+                )
+            self._check_control_generation(cascade_id)
+            self._unstarted_terminal_tests.pop(cascade_id)
+            self._begin_actor_sequence(cascade_id)
+            prepared = True
             for _load_id, data in topology["members"]:
                 if not await self._actor(
                     cascade_id, data.get(CONF_LOAD_CHARGE_ENABLE), False
@@ -1462,66 +1645,106 @@ class CascadeManager:
             self._check_control_generation(cascade_id)
         except asyncio.CancelledError:
             cancelled = True
-            raise
         except Exception as err:
             error = err
         finally:
-            if state.get("control_generation", 0) != generation or snapshot.get(
-                "revoked"
-            ):
-                state.pop("terminal_test_restore", None)
-                state["terminal_test"] = {"state": "aborted", "error": None}
-                await self.coordinator.async_flush_persistent_state()
-            else:
-                try:
-                    restored = await asyncio.shield(
+            foreign_actor = None
+            try:
+                if not prepared:
+                    self._unstarted_terminal_tests.pop(cascade_id, None)
+                    if state.get("terminal_test_restore") is snapshot:
+                        state.pop("terminal_test_restore", None)
+                        if state.get("control_generation", 0) == generation:
+                            state["phase"] = snapshot["phase"]
+                            state["source"] = snapshot["source"]
+                            state["terminal_test"] = {
+                                "state": "aborted" if cancelled else "failed",
+                                "error": str(error) if error else None,
+                            }
+                elif not self._stopping() and not snapshot.get("revoked"):
+                    restore = asyncio.create_task(
                         self._restore_terminal_test_snapshot(
                             cascade_id, topology, snapshot
+                        ),
+                        name=f"battery_manager_terminal_restore_{cascade_id}",
+                    )
+                    while not restore.done():
+                        try:
+                            await asyncio.shield(restore)
+                        except asyncio.CancelledError:
+                            cancelled = True
+                            if snapshot.get("revoked") or self._stopping():
+                                restore.cancel()
+                    restored = restore.result()
+                    if restored is not None:
+                        state.pop("terminal_test_restore", None)
+                    if restored is None and error is None:
+                        error = HomeAssistantError(
+                            "Previous actor state is waiting for its minimum off interval"
                         )
-                    )
-                except asyncio.CancelledError:
-                    if state.get(
-                        "control_generation", 0
-                    ) == generation and not snapshot.get("revoked"):
-                        raise
-                    state["terminal_test"] = {"state": "aborted", "error": None}
-                    await self.coordinator.async_flush_persistent_state()
-                    raise
-                state.pop("terminal_test_restore", None)
-                if not restored:
-                    state["terminal_test"] = {
-                        "state": "failed",
-                        "error": "Previous actor state could not be restored",
-                    }
-                    await self._fault(cascade_id, "terminal_test_restore_failed")
-                    await self.async_safe_off(
-                        cascade_id, "terminal test restore failure"
-                    )
-                else:
-                    terminal_result = {
-                        "state": (
-                            "aborted"
+                    elif restored is False:
+                        error = HomeAssistantError(
+                            "Previous actor state could not be restored",
+                            translation_domain=DOMAIN,
+                            translation_key="terminal_test_failed",
+                            translation_placeholders={
+                                "error": "Previous actor state could not be restored"
+                            },
+                        )
+                        state["terminal_test"] = {
+                            "state": "failed",
+                            "error": str(error),
+                        }
+                        await self._fault(cascade_id, "terminal_test_restore_failed")
+                        await self.async_safe_off(
+                            cascade_id, "terminal test restore failure"
+                        )
+                    elif restored:
+                        progress = state.get("terminal_test", {})
+                        state["terminal_test"] = {
+                            **{
+                                key: deepcopy(progress[key])
+                                for key in (
+                                    "member_index",
+                                    "output_entity",
+                                    "attempts",
+                                    "deadline",
+                                    "last_actor_error",
+                                )
+                                if error and key in progress
+                            },
+                            "state": "aborted"
                             if cancelled
                             else "failed"
                             if error
-                            else "successful"
-                        ),
-                        "error": str(error) if error else None,
-                        "completed_at": dt_util.now().isoformat(),
-                    }
-                    if error:
-                        progress = state.get("terminal_test", {})
-                        for key in (
-                            "member_index",
-                            "output_entity",
-                            "attempts",
-                            "deadline",
-                            "last_actor_error",
-                        ):
-                            if key in progress:
-                                terminal_result[key] = deepcopy(progress[key])
-                    state["terminal_test"] = terminal_result
-                await self.coordinator.async_flush_persistent_state()
+                            else "successful",
+                            "error": str(error) if error else None,
+                            "completed_at": dt_util.now().isoformat(),
+                        }
+            except asyncio.CancelledError:
+                cancelled = True
+            except _ForeignActorOn as override:
+                foreign_actor = override.entity_id
+                error = HomeAssistantError(
+                    "Actor state changed during terminal restore"
+                )
+            finally:
+                _TERMINAL_TEST_SNAPSHOT.reset(token)
+                if foreign_actor is not None:
+                    await self._abort_foreign_restore(
+                        cascade_id, topology, foreign_actor
+                    )
+                if prepared and snapshot.get("revoked"):
+                    state.pop("terminal_test_restore", None)
+                    state["terminal_test"] = {"state": "aborted", "error": None}
+                if (
+                    prepared or state.get("terminal_test_restore") is None
+                ) and not await self._checkpoint_terminal_test(
+                    cascade_id, cleanup_only=not prepared
+                ):
+                    error = HomeAssistantError("Could not save terminal test result")
+        if cancelled or snapshot.get("revoked"):
+            raise asyncio.CancelledError
         if error is not None:
             if isinstance(error, HomeAssistantError):
                 raise error
@@ -1532,49 +1755,205 @@ class CascadeManager:
                 translation_placeholders={"error": str(error)},
             ) from error
 
-    async def async_cancel_terminal_tests(self) -> None:
-        """Cancel tests and await their shielded state restoration."""
-        tasks = [task for task in self._terminal_test_tasks.values() if not task.done()]
-        for task in tasks:
+    async def _checkpoint_terminal_test(
+        self, cascade_id: str, *, cleanup_only: bool = False
+    ) -> bool:
+        """A missing write receipt revokes permission for any further restore."""
+        state = self._state(cascade_id)
+        snapshot = state.get("terminal_test_restore")
+        try:
+            if await self.coordinator.async_book_terminal_test(cascade_id, snapshot):
+                return True
+        except asyncio.CancelledError:
+            if cleanup_only:
+                state["terminal_test_cleanup_pending"] = True
+                self.coordinator._save_persistent_state()
+            raise
+        except Exception:
+            _LOGGER.exception("Terminal test storage failed for %s", cascade_id)
+        if isinstance(snapshot, dict):
+            snapshot["revoked"] = True
+        if cleanup_only:
+            state["terminal_test_cleanup_pending"] = True
+        elif state.get("hands_off") and snapshot is None:
+            # Failing to persist the handover grants no physical stop rights.
+            state["terminal_handover_save_pending"] = True
+        else:
+            state["terminal_test_safety_pending"] = True
+        state["terminal_test"] = {
+            "state": "failed",
+            "error": "Could not verify terminal test storage",
+        }
+        self.coordinator._save_persistent_state()
+        _LOGGER.error("Terminal test recovery blocked for %s", cascade_id)
+        return False
+
+    async def _retry_terminal_test_cleanup(self, cascade_id: str) -> None:
+        """Retry bookkeeping outside the actor lock without reopening diagnosis."""
+        state = self._state(cascade_id)
+        if (
+            self._stopping()
+            or cascade_id in self._terminal_test_cleanup_writes
+            or state.get("terminal_test_restore")
+            or state.get("terminal_test_safety_pending")
+            or state.get("terminal_handover_save_pending")
+            or not state.pop("terminal_test_cleanup_pending", False)
+        ):
+            return
+        self._terminal_test_cleanup_writes.add(cascade_id)
+        try:
+            await self._checkpoint_terminal_test(cascade_id, cleanup_only=True)
+        finally:
+            self._terminal_test_cleanup_writes.discard(cascade_id)
+
+    def _revoke_terminal_test(self, cascade_id: str) -> None:
+        state = self._state(cascade_id)
+        snapshot = state.get("terminal_test_restore")
+        task = self._terminal_test_tasks.get(cascade_id)
+        if not isinstance(snapshot, dict) and (task is None or task.done()):
+            return
+        if isinstance(snapshot, dict):
+            snapshot["revoked"] = True
+            # Only a test past its first checked booking can have changed actors.
+            if self._unstarted_terminal_tests.get(cascade_id) is not snapshot:
+                state["terminal_test_safety_pending"] = True
+        if task is not None and not task.done():
             task.cancel()
+        else:
+            state.pop("terminal_test_restore", None)
+            state["terminal_test"] = {"state": "aborted", "error": None}
+            self.coordinator._save_persistent_state()
+
+    async def async_cancel_terminal_tests(self, *, safety: bool = False) -> None:
+        """Cancel tests and wait until their restoration tasks have stopped."""
+        if safety:
+            for cascade_id in set(self.coordinator._cascade_state) | set(
+                self._terminal_test_tasks
+            ):
+                self._revoke_terminal_test(cascade_id)
+        tasks = [task for task in self._terminal_test_tasks.values() if not task.done()]
+        if not safety:
+            for task in tasks:
+                task.cancel()
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+                await asyncio.shield(task)
+
+    async def _recover_terminal_test_locked(
+        self, cascade_id: str, topology: dict[str, Any] | None
+    ) -> None:
+        state = self._state(cascade_id)
+        save_handover = state.pop("terminal_handover_save_pending", False)
+        if state.get("terminal_test_safety_pending"):
+            await self.async_safety_off(cascade_id, "terminal test protection")
+            return
+        snapshot = state.get("terminal_test_restore")
+        if not isinstance(snapshot, dict):
+            if save_handover and state.get("hands_off"):
+                await self._checkpoint_terminal_test(cascade_id)
+            return
+        if (
+            snapshot.get("revoked")
+            or snapshot.get("control_generation", 0)
+            != state.get("control_generation", 0)
+            or self.member_control_released(cascade_id)
+        ):
+            state.pop("terminal_test_restore", None)
+            state["terminal_test"] = {"state": "aborted", "error": None}
+            await self._checkpoint_terminal_test(cascade_id)
+            return
+        restored: bool | None = False
+        if topology is not None:
+            if "prepared_states" not in snapshot:
+                targets = snapshot["actors"]
+                if (
+                    not state.get("enabled")
+                    and not state.get("fault")
+                    and not snapshot.get("foreign_actor")
+                    and "not_before" not in snapshot
+                    and set(targets) == set(self._terminal_test_actors(topology))
+                    and all(
+                        self.coordinator._entity_tristate(actor) is target
+                        for actor, target in targets.items()
+                    )
+                ):
+                    # The exact manual vector is already present. Bridging it
+                    # through OFF would disrupt a load and claim manual actors.
+                    state.pop("terminal_test_restore", None)
+                    state["terminal_test"] = {
+                        "state": "recovered",
+                        "error": None,
+                        "completed_at": dt_util.now().isoformat(),
+                    }
+                    await self._checkpoint_terminal_test(cascade_id, cleanup_only=True)
+                    return
+                # A crash can land between the physical OFF and the first
+                # receipt for it. In that window the start of the pause is
+                # unknowable. Charge the full interval from our observation.
+                for actor, target in targets.items():
+                    if not target:
+                        continue
+                    actual = self.coordinator._entity_tristate(actor)
+                    if actual is None:
+                        # Await telemetry before granting any restore rights.
+                        return
+                    if not actual:
+                        state.setdefault("actor_off_since", {})[actor] = (
+                            dt_util.utcnow().isoformat()
+                        )
+            booked = await self._checkpoint_terminal_test(cascade_id)
+            if changed := self._shared_override(topology, snapshot) or snapshot.get(
+                "foreign_actor"
+            ):
+                await self._abort_foreign_restore(cascade_id, topology, changed)
+                await self._checkpoint_terminal_test(cascade_id)
+                return
+            if not booked:
+                await self.async_safe_off(cascade_id, "unverified terminal test")
+                return
+            token = _TERMINAL_TEST_SNAPSHOT.set(snapshot)
+            foreign: _ForeignActorOn | None = None
+            try:
+                restored = await self._restore_terminal_test_snapshot(
+                    cascade_id, topology, snapshot
+                )
+            except _ForeignActorOn as err:
+                foreign = err
+            finally:
+                _TERMINAL_TEST_SNAPSHOT.reset(token)
+            if foreign is not None:
+                await self._abort_foreign_restore(
+                    cascade_id, topology, foreign.entity_id
+                )
+                await self._checkpoint_terminal_test(cascade_id)
+                return
+        if restored is not None:
+            state.pop("terminal_test_restore", None)
+            state["terminal_test"] = {
+                "state": "recovered" if restored else "failed",
+                "error": None if restored else "Restart recovery failed",
+                "completed_at": dt_util.now().isoformat(),
+            }
+            if not restored:
+                await self._fault(cascade_id, "terminal_test_recovery_failed")
+                await self.async_safe_off(cascade_id, "terminal test recovery")
+        await self._checkpoint_terminal_test(cascade_id)
 
     @_control_sequences
     async def async_recover_terminal_tests(self) -> None:
         """Restore a pre-test vector persisted across an integration reload."""
         for cascade_id in tuple(self.coordinator._cascade_state):
-            state = self._state(cascade_id)
-            snapshot = state.get("terminal_test_restore")
-            topology = self._topology(cascade_id)
-            if not isinstance(snapshot, dict) or topology is None:
-                continue
-            if (
-                snapshot.get("revoked")
-                or snapshot.get("control_generation", 0)
-                != state.get("control_generation", 0)
-                or self.member_control_released(cascade_id)
-            ):
-                state.pop("terminal_test_restore", None)
-                state["terminal_test"] = {"state": "aborted", "error": None}
-                self.coordinator._save_persistent_state()
-                continue
             lock = self._locks.setdefault(cascade_id, asyncio.Lock())
             async with lock:
-                restored = await self._restore_terminal_test_snapshot(
-                    cascade_id, topology, snapshot
+                self._check_control_generation(cascade_id)
+                cleanup_pending = self._state(cascade_id).get(
+                    "terminal_test_cleanup_pending"
                 )
-                state.pop("terminal_test_restore", None)
-                state["terminal_test"] = {
-                    "state": "recovered" if restored else "failed",
-                    "error": None if restored else "Restart recovery failed",
-                    "completed_at": dt_util.now().isoformat(),
-                }
-                if not restored:
-                    await self._fault(cascade_id, "terminal_test_recovery_failed")
-                    await self.async_safe_off(cascade_id, "terminal test recovery")
-                await self.coordinator.async_flush_persistent_state()
+                await self._recover_terminal_test_locked(
+                    cascade_id, self._topology(cascade_id)
+                )
+            if cleanup_pending:
+                await self._retry_terminal_test_cleanup(cascade_id)
 
     def _fresh_member_socs(self, topology: dict[str, Any]) -> bool:
         for _load_id, data in topology["members"]:
@@ -2096,12 +2475,18 @@ class CascadeManager:
             turn_on and entity_id and self.coordinator._entity_is_on(entity_id)
         )
         key = (cascade_id, entity_id) if entity_id else None
+        snapshot = _TERMINAL_TEST_SNAPSHOT.get()
+        if snapshot is not None and "prepared_states" in snapshot:
+            topology = self._topology(cascade_id)
+            if topology and (changed := self._shared_override(topology, snapshot)):
+                raise _ForeignActorOn(changed)
         confirmed = False
         self._actor_tasks.add(task)
         try:
             if entity_id and turn_on:
                 self._check_minimum_off(cascade_id, {entity_id: True})
             confirmed = await self._confirm_actor(cascade_id, entity_id, turn_on)
+            self._check_control_generation(cascade_id)
             self._check_coordinate_permission(
                 cascade_id,
                 entity_id,
@@ -2111,15 +2496,17 @@ class CascadeManager:
             )
             if state.get("control_generation", 0) != generation:
                 raise asyncio.CancelledError
-            if confirmed:
-                return True
-            recovered = await self._recover_actor(cascade_id, entity_id, turn_on)
-            self._check_coordinate_permission(
-                cascade_id, entity_id, turn_on, retain_confirmed=False
-            )
-            if state.get("control_generation", 0) != generation:
-                raise asyncio.CancelledError
-            return recovered
+            if not confirmed:
+                confirmed = await self._recover_actor(cascade_id, entity_id, turn_on)
+                self._check_control_generation(cascade_id)
+                self._check_coordinate_permission(
+                    cascade_id, entity_id, turn_on, retain_confirmed=False
+                )
+            snapshot = _TERMINAL_TEST_SNAPSHOT.get()
+            if confirmed and entity_id and snapshot and "prepared_states" in snapshot:
+                snapshot["prepared_states"][entity_id] = turn_on
+                snapshot["prepared_edges"][entity_id] = self._actor_edge(entity_id)
+            return confirmed
         except _CoordinatePermissionPending:
             if (
                 turn_on
@@ -2164,7 +2551,36 @@ class CascadeManager:
     def observe_actor_feedback(self, event: Event[EventStateChangedData]) -> None:
         """Keep the context of the state edge through attribute republishing."""
         old, new = event.data["old_state"], event.data["new_state"]
-        if new is None or new.state != "on" or old is not None and old.state == "on":
+        if old is not None and new is not None and old.state == new.state:
+            return
+        edge = new or old
+        if edge is None:
+            return
+        actor = edge.entity_id
+        for cid, state in self.coordinator._cascade_state.items():
+            snapshot = state.get("terminal_test_restore") or {}
+            if actor not in snapshot.get("prepared_states", {}):
+                continue
+            # Only the single commanded rising edge may change a prepared
+            # vector. Losing telemetry and a rebound both break continuity.
+            intent = self._actor_starts.get((cid, actor))
+            if (
+                intent is not None
+                and intent.edge is None
+                and new is not None
+                and new.state == "on"
+                and new.last_changed >= intent.sent_at
+                and not intent.foreign_on(new)
+            ):
+                continue
+            topology = self._topology(cid)
+            if "foreign_actor" not in snapshot or (
+                topology is not None
+                and self._actor_mode(topology, actor) == ACTOR_MODE_SHARED
+            ):
+                snapshot["foreign_actor"] = actor
+                self.coordinator._save_persistent_state()
+        if new is None or new.state != "on":
             return
         for (_, actor), intent in self._actor_starts.items():
             if actor == new.entity_id and new.last_changed >= intent.sent_at:
@@ -2332,9 +2748,11 @@ class CascadeManager:
             self._actor_event(cascade_id, "actor_recovery_failed", entity_id, target)
             return False
         self._check_control_generation(cascade_id)
-        recovery["status"] = "succeeded"
         # Adoption records the confirmed OFF timestamp without another command.
-        await self._confirm_actor(cascade_id, entity_id, turn_on)
+        if not await self._confirm_actor(cascade_id, entity_id, turn_on):
+            recovery["status"] = "failed"
+            return False
+        recovery["status"] = "succeeded"
         state.pop("last_actor_error", None)
         self._actor_event(cascade_id, "actor_recovery_succeeded", entity_id, target)
         return True
@@ -2494,7 +2912,7 @@ class CascadeManager:
                     if (
                         _COORDINATE_SNAPSHOT.get() is not None
                         and getattr(self.coordinator, "voltage_gate", None) is not None
-                    ):
+                    ) or "prepared_states" in (_TERMINAL_TEST_SNAPSHOT.get() or {}):
                         topology = self._topology(cascade_id)
                         intent = self._actor_starts[key] = _ActorStart(
                             generation,
@@ -2535,6 +2953,7 @@ class CascadeManager:
                         "kind": "service_failed",
                     }
                     return False
+                self._check_control_generation(cascade_id)
                 self._actor_event(
                     cascade_id, "service_returned", entity_id, target_state
                 )
@@ -2575,7 +2994,13 @@ class CascadeManager:
             state.setdefault("actor_off_since", {})[entity_id] = (
                 dt_util.utcnow().isoformat()
             )
-            self.coordinator._save_persistent_state()
+            snapshot = _TERMINAL_TEST_SNAPSHOT.get()
+            if snapshot is not None and snapshot["actors"].get(entity_id):
+                if not await self._checkpoint_terminal_test(cascade_id):
+                    return False
+                self._check_control_generation(cascade_id)
+            else:
+                self.coordinator._save_persistent_state()
         # Only a confirmed (or explicitly assumed-state) transition becomes a
         # claim.  Otherwise the next plan could mistake delayed feedback for
         # an exclusive external override during cascade startup.
@@ -2822,9 +3247,14 @@ class CascadeManager:
         even though the executor correctly refuses to wake it again.
         """
         state = self._state(cascade_id)
-        if state.get("fault") and state.get("fault_safe_off_complete"):
+        test_protection = bool(state.get("terminal_test_safety_pending"))
+        if (
+            not test_protection
+            and state.get("fault")
+            and state.get("fault_safe_off_complete")
+        ):
             return True
-        if not state.get("enabled") and not state.get("fault"):
+        if not test_protection and not state.get("enabled") and not state.get("fault"):
             return True
         phase = state.get("phase")
         aux_active = phase in (
@@ -2833,7 +3263,16 @@ class CascadeManager:
             "proving",
             "running",
         ) or (phase == "waking_members" and state.get("wake_mode") == "aux")
+        if test_protection:
+            # Protect the restart even if an OFF command fails or stalls.
+            # A missing receipt must never prevent the physical stop.
+            await self._checkpoint_terminal_test(cascade_id)
         ok = await self.async_safe_off(cascade_id, reason)
+        if ok and test_protection:
+            state.pop("terminal_test_safety_pending", None)
+            state.pop("terminal_test_restore", None)
+            if not await self._checkpoint_terminal_test(cascade_id):
+                return False
         if ok and aux_active and not state.get("fault"):
             if not state.get("episode_day") and now is not None:
                 state["episode_day"] = now.date().isoformat()
@@ -2844,13 +3283,17 @@ class CascadeManager:
     @_control_sequences
     async def async_safety_off_active(self, reason: str, now: datetime) -> None:
         """Apply the global fail-safe to every configured active cascade."""
-        await self.async_cancel_terminal_tests()
+        await self.async_cancel_terminal_tests(safety=True)
         tasks = []
         for cascade_id, subentry in self.coordinator.entry.subentries.items():
             if subentry.subentry_type != SUBENTRY_TYPE_CASCADE:
                 continue
             state = self._state(cascade_id)
-            if not state.get("enabled") and not state.get("fault"):
+            if (
+                not state.get("enabled")
+                and not state.get("fault")
+                and not state.get("terminal_test_safety_pending")
+            ):
                 continue
             lock = self._locks.setdefault(cascade_id, asyncio.Lock())
 
@@ -3703,6 +4146,15 @@ class CascadeManager:
             if not state.get("fault_safe_off_complete"):
                 await self.async_safe_off(cascade_id, "cascade fault")
             return
+        if (
+            state.get("terminal_test_restore")
+            or state.get("terminal_test_safety_pending")
+            or state.get("terminal_handover_save_pending")
+        ):
+            await self._recover_terminal_test_locked(
+                cascade_id, self._topology(cascade_id)
+            )
+            return
         if not state["enabled"] or state.get("hands_off"):
             return
         if safety_reason is not None:
@@ -4047,9 +4499,10 @@ class CascadeManager:
             )
             for cascade in config.cascades
         }
-        await self.async_reconcile_topologies()
         if safety_reason is not None:
-            await self.async_cancel_terminal_tests()
+            await self.async_safety_off_active(safety_reason, now)
+            return
+        await self.async_reconcile_topologies()
         plans = {plan.cascade_id: plan for plan in result.cascade_plans}
         tasks = []
         for cascade in config.cascades:
@@ -4069,9 +4522,14 @@ class CascadeManager:
                 try:
                     async with owned:
                         self._check_control_generation(cid)
+                        cleanup_pending = self._state(cid).get(
+                            "terminal_test_cleanup_pending"
+                        )
                         await self._apply_one(
                             cid, item, load_states, now, safety_reason=safety_reason
                         )
+                    if cleanup_pending:
+                        await self._retry_terminal_test_cleanup(cid)
                 finally:
                     _CONTROL_GENERATIONS.reset(token)
 

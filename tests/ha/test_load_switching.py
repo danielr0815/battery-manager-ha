@@ -1102,34 +1102,25 @@ async def test_v6_tank_auto_reset_and_learning(hass):
     assert coordinator._tank_learned_full_min(sub_id, _data) == 90.0
 
 
-async def test_v6_tank_prediction_never_caps_planner_state(hass):
-    """V6 (operator rule 2026-07-24): the tank prediction is notification/
-    diagnostics ONLY — the planner state carries no tank budget, so a load is
-    never preemptively curtailed because the tank MIGHT be full (the device
-    stops itself; F5 handles the real full-tank via the power collapse).
-    Feature off (0 = default) additionally exposes no diagnostics."""
+@pytest.mark.parametrize("tank_minutes", [0, 120])
+async def test_v6_tank_prediction_never_caps_planner_state(hass, tank_minutes):
+    """V6. Prediction is diagnostic only. The physical collapse drives F5."""
     from homeassistant.util import dt as dt_util
 
-    calls: list[tuple[str, str]] = []
-    # Feature ON: configured 120 min, 90 min already run -> prediction 30 min,
-    # visible in diagnostics but ABSENT from the planner state.
     coordinator, sub_id, data = await _setup(
-        hass, calls, power_w=400.0, energy_limited=False, tank_full_runtime_min=120
+        hass,
+        [],
+        power_w=400.0,
+        energy_limited=False,
+        tank_full_runtime_min=tank_minutes,
     )
     coordinator._load_runtime_seconds[sub_id] = 90 * 60
     state = coordinator._get_load_states(dt_util.utcnow())[0]
     assert not hasattr(state, "tank_remaining_min")
-    assert coordinator._tank_remaining_min(sub_id, data) == 30.0
-
-    # Feature OFF (0 = default): no diagnostics either (regression anchor).
-    calls2: list[tuple[str, str]] = []
-    coord2, sub2, data2 = await _setup(
-        hass, calls2, power_w=400.0, energy_limited=False, tank_full_runtime_min=0
-    )
-    coord2._load_runtime_seconds[sub2] = 90 * 60
-    state2 = coord2._get_load_states(dt_util.utcnow())[0]
-    assert not hasattr(state2, "tank_remaining_min")
-    assert coord2.tank_diagnostics(sub2) is None
+    if tank_minutes:
+        assert coordinator._tank_remaining_min(sub_id, data) == 30.0
+    else:
+        assert coordinator.tank_diagnostics(sub_id) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1227,48 +1218,24 @@ async def test_f10_hold_keeps_load_on_while_gates_hold(hass):
     coordinator._cancel_off_timer(sub_id)
 
 
-async def test_f10_hold_gated_off_when_conditions_unmet(hass):
-    """(c) The hold does NOT start under a floor guard, an inverter
-    recommendation off, or when the shadow plan does not activate the load (the
-    normal planner would not run it now either)."""
+@pytest.mark.parametrize("blocker", ["floor", "inverter", "inactive_shadow_plan"])
+async def test_f10_hold_gated_off_when_conditions_unmet(hass, blocker):
+    """F10. Each veto prevents a hold even with ample PV."""
     from homeassistant.util import dt as dt_util
 
-    async def _fresh():
-        calls: list[tuple[str, str]] = []
-        coordinator, sub_id, _data = await _setup(
-            hass, calls, power_w=400.0, energy_limited=False
-        )
-        _latched(coordinator, sub_id)
-        calls.clear()
-        return coordinator, sub_id, calls
-
-    now = dt_util.utcnow()
-
-    # Floor guard active: no hold (and no grid-fed start), even though the
-    # shadow plan would run the load.
-    coordinator, sub_id, calls = await _fresh()
-    coordinator._floor_guard_active = True
-    await coordinator._apply_load_switching(
-        _inactive_result(sub_id), now, (1.0,), 1500.0, {sub_id: True}
+    calls: list[tuple[str, str]] = []
+    coordinator, sub_id, _data = await _setup(
+        hass, calls, power_w=400.0, energy_limited=False
     )
-    await hass.async_block_till_done()
-    assert ("turn_on", PLUG) not in calls
-
-    # Inverter recommendation off: no hold.
-    coordinator, sub_id, calls = await _fresh()
-    coordinator._inverter_recommendation = False
+    _latched(coordinator, sub_id)
+    calls.clear()
+    if blocker == "floor":
+        coordinator._floor_guard_active = True
+    if blocker == "inverter":
+        coordinator._inverter_recommendation = False
+    shadow = {} if blocker == "inactive_shadow_plan" else {sub_id: True}
     await coordinator._apply_load_switching(
-        _inactive_result(sub_id), now, (1.0,), 1500.0, {sub_id: True}
-    )
-    await hass.async_block_till_done()
-    assert ("turn_on", PLUG) not in calls
-
-    # Shadow plan inactive (the normal planner would NOT run the load now — e.g.
-    # no surplus and no lost-export coverage): no hold, even with ample PV. This
-    # is the F11 replacement for the old "PV below the load power" gate.
-    coordinator, sub_id, calls = await _fresh()
-    await coordinator._apply_load_switching(
-        _inactive_result(sub_id), now, (1.0,), 1500.0, {}
+        _inactive_result(sub_id), dt_util.utcnow(), (1.0,), 1500.0, shadow
     )
     await hass.async_block_till_done()
     assert ("turn_on", PLUG) not in calls
@@ -3507,7 +3474,13 @@ async def test_interrupted_power_calibration_is_stopped_before_planning(hass):
     hass.states.async_set(PLUG, "on")
     hass.states.async_set(ENABLE, "on")
     coordinator._load_plug_owned[sub_id] = True
+    coordinator._load_plug_owned_entities[sub_id] = PLUG
     coordinator._load_charging_active[sub_id] = True
+    from custom_components.battery_manager.load_actuation import CalibrationBinding
+
+    coordinator._load_power_calibration_binding = CalibrationBinding(
+        sub_id, coordinator._load_control_generation.get(sub_id, 0), PLUG, ENABLE, True
+    )
     coordinator._load_power_calibration_restored = sub_id
     calls.clear()
 
@@ -3525,15 +3498,22 @@ async def test_planning_power_sensor_and_calibration_button_entities(hass):
 
     calls: list[tuple[str, str]] = []
     coordinator, sub_id, _data = await _setup(hass, calls)
-    coordinator._load_learned_power_w[sub_id] = 505.4
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
-
     reg = er.async_get(hass)
     entry_id = coordinator.entry.entry_id
     sensor_eid = reg.async_get_entity_id(
         "sensor", DOMAIN, f"{entry_id}_load_planning_power_{sub_id}"
     )
+    assert sensor_eid is not None
+    assert float(hass.states.get(sensor_eid).state) == 300
+    coordinator._load_learned_power_w[sub_id] = 505.4
+    await coordinator.async_flush_persistent_state()
+    assert await hass.config_entries.async_reload(entry_id)
+    await hass.async_block_till_done()
+    reloaded = hass.data[DOMAIN][entry_id]
+    assert reloaded is not coordinator
+    assert reloaded._get_load_states()[0].learned_power_w == 505.4
+    await reloaded.async_refresh()
+    await hass.async_block_till_done()
     button_eid = reg.async_get_entity_id(
         "button", DOMAIN, f"{entry_id}_load_power_calibrate_{sub_id}"
     )
@@ -4003,36 +3983,24 @@ async def test_stale_soc_taper_and_idle_reset_evidence(hass):
     assert sub_id not in coordinator._load_soc_frozen
 
 
-async def test_stale_soc_needs_both_signals(hass):
-    """R7/R9d: without a power-feedback entity (or without a SOC reading) the
-    guard has no evidence and never latches."""
+@pytest.mark.parametrize("missing", ["power", "soc"])
+async def test_stale_soc_needs_both_signals(hass, missing):
+    """R7/R9d. Without joint evidence the stale guard cannot latch."""
     from homeassistant.util import dt as dt_util
 
-    calls: list[tuple[str, str]] = []
-    coordinator, sub_id, _data = await _setup(hass, calls, power_entity=None)
+    coordinator, sub_id, _data = await _setup(
+        hass, [], power_entity=None if missing == "power" else POWER_FEEDBACK
+    )
     coordinator._load_charging_active[sub_id] = True
-    hass.states.async_set(FOSSI_SOC, "40")
+    if missing == "soc":
+        hass.states.async_set(POWER_FEEDBACK, "505")
+    hass.states.async_set(FOSSI_SOC, "unavailable" if missing == "soc" else "40")
     coordinator._load_soc_frozen[sub_id] = (
         40.0,
         dt_util.utcnow() - timedelta(minutes=13),
     )
-    states = coordinator._get_load_states()
-    assert states[0].available is True  # no power signal -> no latch
+    assert coordinator._get_load_states()[0].available is True
     assert sub_id not in coordinator._load_soc_frozen
-
-    # SOC reading absent (device dropout): equally no evidence, no latch.
-    calls2: list[tuple[str, str]] = []
-    coordinator2, sub_id2, _ = await _setup(hass, calls2)
-    coordinator2._load_charging_active[sub_id2] = True
-    hass.states.async_set(POWER_FEEDBACK, "505")
-    hass.states.async_set(FOSSI_SOC, "unavailable")
-    coordinator2._load_soc_frozen[sub_id2] = (
-        40.0,
-        dt_util.utcnow() - timedelta(minutes=13),
-    )
-    states = coordinator2._get_load_states()
-    assert states[0].available is True
-    assert sub_id2 not in coordinator2._load_soc_frozen
 
 
 # ---------------------------------------------------------------------------
@@ -6037,3 +6005,197 @@ async def test_expired_storage_deadline_requires_current_soc(hass, freezer, qual
     hass.states.async_set(FOSSI_SOC, "42", attributes)
     freezer.move_to(now)
     assert not coordinator._seamless_extension_ok(load_id, data)
+
+
+@pytest.mark.parametrize("offset_s", [-0.01, 0.0, 0.01])
+async def test_calibration_confirm_deadline_starts_after_slow_service(
+    hass, monkeypatch, offset_s
+):
+    """A slow input service does not consume its physical feedback window."""
+    from custom_components.battery_manager import load_actuation
+    from custom_components.battery_manager.const import (
+        POWER_CALIBRATION_ACTOR_CONFIRM_TIMEOUT_S,
+    )
+
+    calls = []
+    c, lid, _ = await _setup(hass, calls)
+    c._listeners_setup = False
+    c._floor_guard_active = True
+    for actor in (ENABLE, PLUG):
+        hass.states.async_set(actor, "off")
+    hass.states.async_set(POWER_FEEDBACK, "0")
+
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    now = [real_time()]
+    service_duration_s = 15.0
+    subscribed = {actor: asyncio.Event() for actor in (ENABLE, PLUG)}
+    activation_result = asyncio.Event()
+    real_track = load_actuation.async_track_state_change_event
+    real_diag = c._set_power_calibration_diag
+    on_contexts = {}
+
+    def track(hass, entities, callback):
+        unsubscribe = real_track(hass, entities, callback)
+        for actor in entities:
+            if actor in subscribed:
+                subscribed[actor].set()
+        return unsubscribe
+
+    async def turn_on(call):
+        actor = call.data["entity_id"]
+        calls.append(("turn_on", actor))
+        on_contexts[actor] = call.context
+        if actor == PLUG:
+            now[0] += service_duration_s
+
+    def diag(load_id, **values):
+        real_diag(load_id, **values)
+        if values.get("state") in {"waiting_for_power", "failed"}:
+            activation_result.set()
+
+    monkeypatch.setattr(load_actuation, "async_track_state_change_event", track)
+    monkeypatch.setattr(c, "_set_power_calibration_diag", diag)
+    hass.services.async_register("homeassistant", "turn_on", turn_on)
+    calls.clear()
+    with monkeypatch.context() as virtual:
+        virtual.setattr(loop, "time", lambda: now[0])
+        await c.async_toggle_load_power_calibration(lid)
+        task = c._load_power_calibration_task
+        assert task is not None
+        await subscribed[ENABLE].wait()
+        now[0] += 20.0
+        hass.states.async_set(ENABLE, "on", context=on_contexts[ENABLE])
+        await subscribed[PLUG].wait()
+        deadline = now[0] + POWER_CALIBRATION_ACTOR_CONFIRM_TIMEOUT_S
+        now[0] = deadline + offset_s
+        if offset_s > 0:
+            # Keep elapsed time moving while the failure path runs feedback
+            # cleanup and its independent scheduler callbacks.
+            shift = now[0] - real_time()
+            virtual.setattr(loop, "time", lambda: real_time() + shift)
+        hass.states.async_set(PLUG, "on", context=on_contexts[PLUG])
+        if offset_s > 0:
+            await asyncio.wait_for(activation_result.wait(), 2.0)
+            await asyncio.wait_for(task, 2.0)
+        else:
+            await activation_result.wait()
+    if offset_s <= 0:
+        assert c.load_power_calibration_diagnostics(lid)["state"] == "waiting_for_power"
+        await c.async_toggle_load_power_calibration(lid)
+    else:
+        assert c.load_power_calibration_diagnostics(lid)["state"] == "failed"
+    assert c._load_power_calibration_task is None
+    assert c._load_power_calibration_restored is None
+    assert hass.states.is_state(PLUG, "off")
+    assert hass.states.is_state(ENABLE, "off")
+    assert [actor for service, actor in calls if service == "turn_on"] == [ENABLE, PLUG]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("reassigned", ["replacement", "output", "same_input"])
+async def test_calibration_recovery_targets_the_persisted_binding_after_rebind(
+    hass, monkeypatch, restart, reassigned
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.battery_manager import coordinator as coordinator_module
+
+    calls = []
+    c, lid, data = await _setup(hass, calls)
+    c._listeners_setup = False
+    c._floor_guard_active = True
+    monkeypatch.setattr(coordinator_module, "POWER_CALIBRATION_POLL_S", 0.001)
+    for actor in (PLUG, ENABLE):
+        hass.states.async_set(actor, "off")
+    hass.states.async_set(POWER_FEEDBACK, "0")
+
+    async def turn_on(call):
+        actor = call.data["entity_id"]
+        calls.append(("turn_on", actor))
+        hass.states.async_set(actor, "on", context=call.context)
+
+    async def turn_off(call):
+        actor = call.data["entity_id"]
+        calls.append(("turn_off", actor))
+        if actor == ENABLE and reassigned != "same_input":
+            raise HomeAssistantError("old gate did not accept OFF")
+        hass.states.async_set(actor, "off")
+
+    hass.services.async_register("homeassistant", "turn_on", turn_on)
+    hass.services.async_register("homeassistant", "turn_off", turn_off)
+    await c.async_toggle_load_power_calibration(lid)
+    task = c._load_power_calibration_task
+    await _wait_for_calibration_state(c, lid, "waiting_for_power")
+    old_binding = c._load_power_calibration_binding
+    assert old_binding is not None and old_binding.stop_plug
+
+    new_input = PLUG if reassigned == "same_input" else "switch.replacement_input"
+    new_gate = "input_boolean.replacement_gate"
+    reload_ready, resume_reload = asyncio.Event(), asyncio.Event()
+    real_reload = hass.config_entries.async_reload
+
+    async def delayed_reload(entry_id):
+        reload_ready.set()
+        await resume_reload.wait()
+        return await real_reload(entry_id) if restart else True
+
+    monkeypatch.setattr(hass.config_entries, "async_reload", delayed_reload)
+    hass.config_entries.async_update_subentry(
+        c.entry,
+        c.entry.subentries[lid],
+        data={
+            **data,
+            CONF_LOAD_CONTROL_SWITCH: new_input,
+            CONF_LOAD_CHARGE_ENABLE: new_gate,
+            **({CONF_LOAD_OUTPUT_SWITCH: ENABLE} if reassigned == "output" else {}),
+        },
+    )
+    for actor in (new_input, new_gate):
+        if actor != PLUG:
+            hass.states.async_set(actor, "on")
+    calls.clear()
+    await reload_ready.wait()
+    try:
+        await task
+        assert c._load_power_calibration_binding == old_binding
+        assert calls == ([] if reassigned == "output" else [("turn_off", ENABLE)])
+        assert hass.states.is_state(PLUG, "on")
+        calls.clear()
+    finally:
+        resume_reload.set()
+
+    await hass.async_block_till_done()
+    if restart:
+        reloaded = hass.data[DOMAIN][c.entry.entry_id]
+        assert reloaded._load_power_calibration_binding == old_binding
+        if reassigned in ("output", "same_input"):
+            assert calls == []
+        else:
+            assert calls and all(call == ("turn_off", ENABLE) for call in calls)
+    assert hass.states.is_state(new_input, "on")
+    assert hass.states.is_state(new_gate, "on")
+    assert hass.states.is_state(PLUG, "on")
+
+
+async def test_calibration_button_keeps_registry_identity_after_manual_reload(hass):
+    from homeassistant.helpers import entity_registry as er
+
+    c, lid, _ = await _setup(hass, [])
+    registry = er.async_get(hass)
+    entry_id = c.entry.entry_id
+    unique_id = f"{entry_id}_load_power_calibrate_{lid}"
+    entity_id = registry.async_get_entity_id("button", DOMAIN, unique_id)
+    assert entity_id is not None
+    c.set_load_enabled(lid, False)
+
+    assert await hass.config_entries.async_reload(entry_id)
+    await hass.async_block_till_done()
+    reloaded = hass.data[DOMAIN][entry_id]
+    assert registry.async_get_entity_id("button", DOMAIN, unique_id) == entity_id
+    assert hass.states.is_state(entity_id, "unavailable")
+
+    reloaded.set_load_enabled(lid, True)
+    reloaded.async_update_listeners()
+    assert registry.async_get_entity_id("button", DOMAIN, unique_id) == entity_id
+    assert not hass.states.is_state(entity_id, "unavailable")

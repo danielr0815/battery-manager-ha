@@ -174,8 +174,9 @@ from .coordinator import ordered_load_subentries
 from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
-from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
+from .rail_feedback import RAIL_FEEDBACK_KEYS, eligible_feedback, valid_binding
 from .schema_compat import vol
+from .source_health import soc_unit_valid
 from .support_meter import compatible_meter
 
 # Collapsible section groups for the options flow (visual grouping only;
@@ -270,7 +271,8 @@ def _support_sensor(key: str):
     )
 
 
-def _validate_support_meters(hass: HomeAssistant, data: dict[str, Any]) -> str | None:
+def _support_meter_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
+    errors: dict[str, str] = {}
     for key in SUPPORT_POWER_ENTITY_KEYS:
         if not (entity := data.get(key)):
             continue
@@ -279,8 +281,12 @@ def _validate_support_meters(hass: HomeAssistant, data: dict[str, Any]) -> str |
         if state is not None and not compatible_meter(
             state.attributes, energy=key.endswith("_energy_entity")
         ):
-            return "invalid_support_meter"
-    return None
+            errors[key] = "invalid_support_meter"
+    return errors
+
+
+def _validate_support_meters(hass: HomeAssistant, data: dict[str, Any]) -> str | None:
+    return next(iter(_support_meter_errors(hass, data).values()), None)
 
 
 def _notify_services(hass) -> list[str]:
@@ -384,21 +390,28 @@ def _presence_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
     return fields
 
 
-def _validate_presence(data: dict[str, Any]) -> str | None:
-    """Validate presence timing and require independent sources in active modes."""
+def _presence_errors(data: dict[str, Any]) -> dict[str, str]:
+    """Mark both ends of a conflict so users can move a sensor in one edit."""
+    errors: dict[str, str] = {}
     for key in _PRESENCE_DELAYS:
         value = data[key]
         if value <= 0 or not float(value).is_integer():
-            return "presence_invalid_delay"
+            errors[key] = "presence_invalid_delay"
     door = data.get("presence_door")
-    if data["presence_mode"] != "off" and (
-        not door or not (data.get("presence_high") or data.get("presence_normal"))
-    ):
-        return "presence_sources_required"
-    sources = [door, *(entity for key in _PRESENCE_SENSOR_KEYS for entity in data[key])]
-    if len(set(sources)) != len(sources):
-        return "presence_sources_not_distinct"
-    return None
+    if data["presence_mode"] != "off":
+        if not door:
+            errors["presence_door"] = "presence_sources_required"
+        if not (data.get("presence_high") or data.get("presence_normal")):
+            errors["presence_high"] = errors["presence_normal"] = (
+                "presence_sources_required"
+            )
+    sources = {door: "presence_door"} if door else {}
+    for key in _PRESENCE_SENSOR_KEYS:
+        for entity in data[key]:
+            if entity in sources:
+                errors[sources[entity]] = errors[key] = "presence_sources_not_distinct"
+            sources[entity] = key
+    return errors
 
 
 # The eight static profile values stay the fallback profile (D-C6) and are
@@ -909,7 +922,48 @@ def _rail_feedback_fields(current: dict[str, Any]) -> dict[Any, Any]:
     }
 
 
-def _validate_support_entities(data: dict[str, Any]) -> str | None:
+def _feedback_errors(
+    data: dict[str, Any], hass: HomeAssistant | None
+) -> dict[str, str]:
+    values = [data[key] for key in RAIL_FEEDBACK_KEYS.values() if data.get(key)]
+    return {
+        key: "invalid_rail_feedback"
+        for actor, key in RAIL_FEEDBACK_KEYS.items()
+        if (value := data.get(key))
+        and (
+            not valid_binding(value)
+            or values.count(value) > 1
+            or (
+                hass is not None and not eligible_feedback(hass, data.get(actor), value)
+            )
+        )
+    }
+
+
+def _source_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
+    """Report each affected channel, even if a different section failed first."""
+    errors = _feedback_errors(data, hass)
+    errors.update(_support_meter_errors(hass, data))
+    conflicts = conflicting_meters(data)
+    for key in (*SUPPORT_POWER_ENTITY_KEYS, *_LEARNING_SINGLE_KEYS):
+        if data.get(key) in conflicts:
+            errors.setdefault(key, "support_meter_conflict")
+    for key in _LEARNING_MULTI_KEYS:
+        if conflicts.intersection(data.get(key) or []):
+            errors[key] = "support_meter_conflict"
+    for incoming, outgoing in (
+        (CONF_AC_BALANCE_IN, CONF_AC_BALANCE_OUT),
+        (CONF_DC_BALANCE_IN, CONF_DC_BALANCE_OUT),
+    ):
+        if data.get(outgoing) and not data.get(incoming):
+            errors.setdefault(incoming, "balance_out_without_in")
+            errors.setdefault(outgoing, "balance_out_without_in")
+    return errors
+
+
+def _validate_support_entities(
+    data: dict[str, Any], hass: HomeAssistant | None = None
+) -> str | None:
     """The three support switches must point to distinct entities.
 
     A shared entity would make the make-before-break sequence switch the
@@ -917,10 +971,7 @@ def _validate_support_entities(data: dict[str, Any]) -> str | None:
     """
     if conflicting_meters(data):
         return "support_meter_conflict"
-    feedback = [data[key] for key in RAIL_FEEDBACK_KEYS.values() if data.get(key)]
-    if any(not valid_binding(value) for value in feedback) or len(feedback) != len(
-        set(feedback)
-    ):
+    if _feedback_errors(data, hass):
         return "invalid_rail_feedback"
     chosen = [data.get(key) for key in SUPPLY_ACTOR_KEYS if data.get(key)]
     if len(chosen) != len(set(chosen)):
@@ -945,6 +996,71 @@ def _validate_support_entities(data: dict[str, Any]) -> str | None:
         ):
             return "coordinated_invalid_reserve_order"
     return None
+
+
+_INVALID_FIELDS = {
+    "min_soc_above_max": ("battery_min_soc_percent", "battery_max_soc_percent"),
+    "stale_edge_low_not_below_high": (
+        CONF_HOUSE_SOC_STALE_EDGE_LOW_SOC,
+        CONF_HOUSE_SOC_STALE_EDGE_HIGH_SOC,
+    ),
+    "pv_windows_out_of_order": (
+        "pv_morning_start_hour",
+        "pv_morning_end_hour",
+        "pv_afternoon_end_hour",
+    ),
+    "buffer_min_above_max": (CONF_BUFFER_MIN_PERCENT, CONF_BUFFER_MAX_PERCENT),
+    "controller_off_below_on": (CONF_PSU48_ON_VOLTAGE_V, CONF_PSU48_OFF_VOLTAGE_V),
+    "support_dc24_recovery_not_above_activate": (
+        CONF_SUPPORT_DC24_ACTIVATE_SOC,
+        CONF_SUPPORT_DC24_RECOVERY_SOC,
+    ),
+    "support_dc48_recovery_not_above_activate": (
+        CONF_SUPPORT_DC48_ACTIVATE_SOC,
+        CONF_SUPPORT_DC48_RECOVERY_SOC,
+    ),
+    "support_dc48_activate_above_dc24": (
+        CONF_SUPPORT_DC48_ACTIVATE_SOC,
+        CONF_SUPPORT_DC24_ACTIVATE_SOC,
+    ),
+    "support_dc48_recovery_above_dc24": (
+        CONF_SUPPORT_DC48_RECOVERY_SOC,
+        CONF_SUPPORT_DC24_RECOVERY_SOC,
+    ),
+    "feedin_max_w_out_of_range": (CONF_FEEDIN_MAX_W,),
+    "feedin_entities_required": (
+        CONF_FEEDIN_SETPOINT_ENTITY,
+        CONF_FEEDIN_BATTERY_POWER_ENTITY,
+    ),
+    "feedin_min_soc_not_above_battery_min": (
+        CONF_FEEDIN_MIN_SOC,
+        "battery_min_soc_percent",
+    ),
+    "invalid_export_unit": (CONF_FEEDIN_SETPOINT_ENTITY,),
+    "reserve_requires_coordinated_support": (
+        CONF_INVERTER_LIMIT_ENTITY,
+        CONF_RESERVE_MODE,
+    ),
+    "coordinated_requires_dc24_transfer": (CONF_DCDC_SWITCH,),
+    "coordinated_requires_psu48_current": (CONF_PSU48_MAX_CURRENT_A,),
+    "coordinated_invalid_reserve_order": (
+        CONF_SUPPORT_DC24_ACTIVATE_SOC,
+        CONF_SUPPORT_DC48_ACTIVATE_SOC,
+        "battery_min_soc_percent",
+        "inverter_min_soc_percent",
+    ),
+}
+
+
+def _field_errors(*problems: str | None) -> dict[str, str]:
+    """Preserve the first summary while collecting errors across sections."""
+    errors: dict[str, str] = {}
+    for problem in problems:
+        if problem:
+            errors.setdefault("base", problem)
+            for key in _INVALID_FIELDS.get(problem, ()):
+                errors.setdefault(key, problem)
+    return errors
 
 
 class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -983,19 +1099,27 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         # fight over the same switches.
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
-        if user_input is not None:
+        errors = self._base_errors(user_input)
+        if user_input is not None and not errors:
             self._data.update(user_input)
             return await self.async_step_battery()
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_SOC_ENTITY): _entity("sensor"),
-                    vol.Required(CONF_PV_FORECAST_TODAY): _entity("sensor"),
-                    vol.Required(CONF_PV_FORECAST_TOMORROW): _entity("sensor"),
-                    vol.Required(CONF_PV_FORECAST_DAY_AFTER): _entity("sensor"),
-                }
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(key): _entity("sensor")
+                        for key in (
+                            CONF_SOC_ENTITY,
+                            CONF_PV_FORECAST_TODAY,
+                            CONF_PV_FORECAST_TOMORROW,
+                            CONF_PV_FORECAST_DAY_AFTER,
+                        )
+                    }
+                ),
+                user_input,
             ),
         )
 
@@ -1010,13 +1134,15 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         power and runtime counters. Fields are pre-filled with the current pick
         via `suggested_value` (not `default`, so the field stays clearable)."""
         entry = self._get_reconfigure_entry()
-        if user_input is not None:
+        errors = self._base_errors(user_input)
+        if user_input is not None and not errors:
             return self.async_update_reload_and_abort(
                 entry, data={**entry.data, **user_input}
             )
-        current = entry.data
+        current = user_input or entry.data
         return self.async_show_form(
             step_id="reconfigure",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     vol.Required(
@@ -1033,6 +1159,11 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
+    def _base_errors(self, data: dict[str, Any] | None) -> dict[str, str]:
+        if data and not soc_unit_valid(self.hass.states.get(data[CONF_SOC_ENTITY])):
+            return {CONF_SOC_ENTITY: "invalid_soc_unit"}
+        return {}
+
     async def async_step_battery(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -1041,8 +1172,8 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             if error is not None:
                 return self.async_show_form(
                     step_id="battery",
-                    data_schema=self._battery_schema(),
-                    errors={"base": error},
+                    data_schema=self._battery_schema(user_input),
+                    errors=_field_errors(error),
                 )
             self._data.update(user_input)
             return await self.async_step_pv()
@@ -1050,8 +1181,8 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="battery", data_schema=self._battery_schema()
         )
 
-    def _battery_schema(self) -> vol.Schema:
-        d = self._data
+    def _battery_schema(self, submitted: dict[str, Any] | None = None) -> vol.Schema:
+        d = {**self._data, **(submitted or {})}
         return vol.Schema(
             {
                 vol.Required(
@@ -1082,15 +1213,15 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             if error is not None:
                 return self.async_show_form(
                     step_id="pv",
-                    data_schema=self._pv_schema(),
-                    errors={"base": error},
+                    data_schema=self._pv_schema(user_input),
+                    errors=_field_errors(error),
                 )
             self._data.update(user_input)
             return await self.async_step_consumers()
         return self.async_show_form(step_id="pv", data_schema=self._pv_schema())
 
-    def _pv_schema(self) -> vol.Schema:
-        return vol.Schema(_pv_schema_fields(self._data))
+    def _pv_schema(self, submitted: dict[str, Any] | None = None) -> vol.Schema:
+        return vol.Schema(_pv_schema_fields({**self._data, **(submitted or {})}))
 
     async def async_step_consumers(
         self, user_input: dict[str, Any] | None = None
@@ -1102,7 +1233,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             if error is None:
                 self._data.update(data)
                 return await self.async_step_power()
-            errors["base"] = error
+            errors = {"base": error, **_source_errors(self.hass, data)}
         # On a validation error, re-render with the just-entered values.
         d = {**self._data, **(_flatten_sections(user_input) if user_input else {})}
         return self.async_show_form(
@@ -1114,7 +1245,8 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                         vol.Schema(_profile_schema_fields(d)), {"collapsed": False}
                     ),
                     vol.Required(SECTION_LEARNING): section(
-                        vol.Schema(_learning_schema_fields(d)), {"collapsed": True}
+                        vol.Schema(_learning_schema_fields(d)),
+                        {"collapsed": not errors},
                     ),
                 }
             ),
@@ -1138,7 +1270,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             data = _flatten_sections(user_input)
             error = (
-                _validate_support_entities({**self._data, **data})
+                _validate_support_entities({**self._data, **data}, self.hass)
                 or _validate_support_meters(self.hass, data)
                 or _validate_controller_voltages(data)
                 or _validate_support_hysteresis(data)
@@ -1146,7 +1278,15 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             if error is None:
                 self._data.update(data)
                 return self.async_create_entry(title="Battery Manager", data=self._data)
-            errors["base"] = error
+            errors = _field_errors(error)
+            issues = _source_errors(self.hass, {**self._data, **data})
+            errors.update(
+                {
+                    key: value
+                    for key, value in issues.items()
+                    if key not in _LEARNING_SINGLE_KEYS + _LEARNING_MULTI_KEYS
+                }
+            )
         d = {**self._data, **(_flatten_sections(user_input) if user_input else {})}
         tuning = {
             vol.Required(
@@ -1209,7 +1349,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                         vol.Schema(tuning), {"collapsed": False}
                     ),
                     vol.Required(SECTION_SUPPORT): section(
-                        vol.Schema(support), {"collapsed": True}
+                        vol.Schema(support), {"collapsed": not errors}
                     ),
                     vol.Required(SECTION_DEVICES): section(
                         vol.Schema(_device_param_fields(d)), {"collapsed": True}
@@ -1248,74 +1388,81 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                     feedback_key
                 ) == current.get(feedback_key):
                     data.pop(feedback_key, None)
-            error = (
-                _validate_soc_bounds(data)
-                or _validate_pv_windows(data)
-                or _validate_support_entities(data)
-                or _validate_support_meters(self.hass, data)
-                or _validate_learning_sources(data)
-                or _validate_buffer_clamps(data)
-                or _validate_controller_voltages(data)
-                or _validate_support_hysteresis(data)
-                or _validate_feedin(data)
-                or (_validate_presence(data) if has_presence_input else None)
+            errors = _field_errors(
+                _validate_soc_bounds(data),
+                _validate_pv_windows(data),
+                _validate_support_entities(data, self.hass),
+                _validate_support_meters(self.hass, data),
+                _validate_learning_sources(data),
+                _validate_buffer_clamps(data),
+                _validate_controller_voltages(data),
+                _validate_support_hysteresis(data),
+                _validate_feedin(data),
             )
+            errors.update(_source_errors(self.hass, data))
+            if has_presence_input and (issues := _presence_errors(data)):
+                errors.setdefault("base", next(iter(issues.values())))
+                errors.update(issues)
+            if helper := data.get(CONF_FEEDIN_SETPOINT_ENTITY):
+                state = self.hass.states.get(helper)
+                if state and state.attributes.get("unit_of_measurement") not in (
+                    None,
+                    "",
+                    "W",
+                    "kW",
+                ):
+                    errors.setdefault("base", "invalid_export_unit")
+                    errors[CONF_FEEDIN_SETPOINT_ENTITY] = "invalid_export_unit"
             proposed = {**self.config_entry.data, **self.config_entry.options, **data}
             for key in (*SUPPLY_ACTOR_KEYS, CONF_FEEDIN_SETPOINT_ENTITY):
                 proposed[key] = data.get(key)
             conflicts = actor_conflicts(
                 actor_claims(proposed, self.config_entry.subentries)
             )
-            if error is None and any(
-                entity in conflicts
-                for entity in (
-                    *(proposed.get(key) for key in SUPPLY_ACTOR_KEYS),
-                    proposed.get(CONF_FEEDIN_SETPOINT_ENTITY),
-                )
+            for key in (*SUPPLY_ACTOR_KEYS, CONF_FEEDIN_SETPOINT_ENTITY):
+                if proposed.get(key) in conflicts:
+                    errors.setdefault("base", "actor_in_use")
+                    errors.setdefault(key, "actor_in_use")
+            # Cleared selector fields are absent from the input. Store an
+            # explicit None/[] so the options override the value still
+            # present in entry.data (raw_config merges data + options).
+            for key in (
+                *_SUPPORT_SWITCH_KEYS,
+                *RAIL_FEEDBACK_KEYS.values(),
+                *SUPPORT_POWER_ENTITY_KEYS,
+                CONF_BATTERY_VOLTAGE_ENTITY,
+                # F-FEEDIN: cleared = feature unwired (the executor writes
+                # the setpoint 0 once before going idle).
+                CONF_FEEDIN_SETPOINT_ENTITY,
+                CONF_FEEDIN_BATTERY_POWER_ENTITY,
+                # F-REALIZED-SURPLUS: cleared = forecast-only again (the
+                # realized sensors are dropped from the registry).
+                CONF_EXPORT_METER_ENTITY,
+                CONF_RESERVE_GRID_ENTITY,
+                *DC24_STABILITY_POWER_KEYS,
+                RAIL_UPPER_W,
+                ESS_OVERRIDE,
+                PSU48_FEEDBACK,
+                CONF_MARKET_ENTITY,
+                # Cleared = unset the site override so the window end derives
+                # from the forecast again (F-PREDRAIN F4).
+                CONF_PV_WINDOW_END_HOUR,
+                *_LEARNING_SINGLE_KEYS,
+                *_OPERATION_POWER_KEYS,
+                *LIVE_AC_POWER_KEYS,
+                CONF_SOC_EXPECTATION_GRID_POWER_ENTITY,
+                CONF_SOC_EXPECTATION_GRID_SETPOINT_ENTITY,
+                CONF_WORKDAY_ENTITY,
             ):
-                error = "actor_in_use"
-            if error is None:
+                data.setdefault(key, None)
+            data.setdefault(ESS_MODE, False)
+            for key in (*_LEARNING_MULTI_KEYS, CONF_WARNING_NOTIFY_TARGETS):
+                data.setdefault(key, [])
+            if not errors:
                 if has_presence_input:
                     for key in _PRESENCE_DELAYS:
                         data[key] = int(data[key])
-                # Cleared selector fields are absent from the input. Store an
-                # explicit None/[] so the options override the value still
-                # present in entry.data (raw_config merges data + options).
-                for key in (
-                    *_SUPPORT_SWITCH_KEYS,
-                    *RAIL_FEEDBACK_KEYS.values(),
-                    *SUPPORT_POWER_ENTITY_KEYS,
-                    CONF_BATTERY_VOLTAGE_ENTITY,
-                    # F-FEEDIN: cleared = feature unwired (the executor writes
-                    # the setpoint 0 once before going idle).
-                    CONF_FEEDIN_SETPOINT_ENTITY,
-                    CONF_FEEDIN_BATTERY_POWER_ENTITY,
-                    # F-REALIZED-SURPLUS: cleared = forecast-only again (the
-                    # realized sensors are dropped from the registry).
-                    CONF_EXPORT_METER_ENTITY,
-                    CONF_RESERVE_GRID_ENTITY,
-                    *DC24_STABILITY_POWER_KEYS,
-                    RAIL_UPPER_W,
-                    ESS_OVERRIDE,
-                    PSU48_FEEDBACK,
-                    CONF_MARKET_ENTITY,
-                    # Cleared = unset the site override so the window end derives
-                    # from the forecast again (F-PREDRAIN F4).
-                    CONF_PV_WINDOW_END_HOUR,
-                    *_LEARNING_SINGLE_KEYS,
-                    *_OPERATION_POWER_KEYS,
-                    *LIVE_AC_POWER_KEYS,
-                    CONF_SOC_EXPECTATION_GRID_POWER_ENTITY,
-                    CONF_SOC_EXPECTATION_GRID_SETPOINT_ENTITY,
-                    CONF_WORKDAY_ENTITY,
-                ):
-                    data.setdefault(key, None)
-                data.setdefault(ESS_MODE, False)
-                for key in (*_LEARNING_MULTI_KEYS, CONF_WARNING_NOTIFY_TARGETS):
-                    data.setdefault(key, [])
                 return self.async_create_entry(title="", data=data)
-            errors["base"] = error
-
         # On a validation error, re-render with the just-entered values.
         current = {
             **self.config_entry.data,
@@ -1464,6 +1611,9 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 vol.Schema(notify), {"collapsed": True}
             ),
         }
+        for group in schema.values():
+            if any(str(key) in errors for key in group.schema.schema):
+                group.options["collapsed"] = False
         return self.async_show_form(
             step_id="init", data_schema=vol.Schema(schema), errors=errors
         )

@@ -43,9 +43,13 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
-      - run: npm run lint && npm run format:check && npm run check:bundle && npm test
+      - run: npm run lint && npm run format:check && npm run check:bundle
+      - run: node --test --test-reporter=junit --test-reporter-destination=frontend.xml tests/frontend/*.test.mjs
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
+      - run: npm run test:browser -- --reporter=junit
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: browser.xml
+      - run: python3 -m scripts.check_test_execution --node frontend.xml --browser browser.xml
 
   validate-hacs:
     runs-on: "ubuntu-latest"
@@ -119,6 +123,9 @@ jobs:
       - name: Type check (mypy)
         run: uv run mypy
 
+      - name: Check Python, Node and browser evidence links
+        run: uv run python scripts/update_test_references.py --check
+
       - name: Version consistency (manifest == pyproject)
         run: |
           uv run python - <<'PY'
@@ -167,7 +174,10 @@ jobs:
       # parallel (measured 2026-08-30 with the HA fast-debounce fixture:
       # ~4:57 serial -> ~0:28 parallel locally).
       - name: Run test suite
-        run: uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=term --cov-report=xml --cov-report=json
+        run: uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=term --cov-report=xml --cov-report=json --junitxml=all.xml
+
+      - name: Check that the mapped Python tests passed
+        run: uv run python -m scripts.check_test_execution --pytest all.xml
 
       - name: Per-module coverage gate
         run: uv run python scripts/check_module_coverage.py

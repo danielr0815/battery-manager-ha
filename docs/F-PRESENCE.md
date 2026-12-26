@@ -11,9 +11,15 @@ Erklärung. Fehlende entscheidende Quellen sind kein Leerstand.
 
 Nach Öffnen und Schließen und 15 Minuten belegter Ruhe beginnt eine Abwesenheit
 mit Zeitbezug zur Abreise. Nach 12 h wird der Urlaub automatisch eingeschaltet.
-Eine Rückkehr mit erneutem Ausgang binnen einschließlich 30 Minuten und
-anschließendem Leerstand unterbricht den Urlaub nicht. Alle drei Fristen
-sind einstellbar. Erst bestätigte längere Rückkehr beendet automatischen Urlaub.
+Für den Eintritt gilt die erste Türöffnung. Eine zuverlässige Meldung innerhalb
+von fünf Sekunden davor oder danach zählt zu diesem Eintritt. Die Schließung
+dieser Tür beendet noch keinen Besuch. Ein verspäteter Einzelimpuls belegt
+keine Heimkehr. Ein erneuter Ausgang binnen einschließlich 30 Minuten und
+danach bestätigter Leerstand unterbrechen den Urlaub nicht. Alle drei Fristen
+sind einstellbar. Bis zur vollen Leerstandsfrist werden aufeinanderfolgende
+Besuche gemeinsam ab dem ersten Eintritt gezählt. Ein rechtzeitiger Ausgang
+bleibt gültig, wenn der Melder nachläuft und die Ruhefrist erst später endet.
+Erst bestätigte längere Rückkehr beendet automatischen Urlaub.
 Manuelle Vorgaben haben Vorrang. Beobachtung darf weder schalten noch das
 Training ändern. Neustart und Ausfälle dürfen keine Abreise erfinden.
 
@@ -41,6 +47,11 @@ presence_empty_minutes, presence_vacation_hours, presence_visit_minutes
 werden je Integrationseintrag gespeichert. Vier Mehrfachfelder vermeiden ein
 Gerät pro Melder. Der Verbrauchskarte dient consumption_profile.presence
 mit state, reason, source (manual, automatic, off), mode, active, ignored.
+Die unabhängige Zustandsentität liefert zusätzlich die wirksame Profilwahl,
+die manuelle Sperre für die laufende Reise, die nächste Frist und für jeden
+Melder den Namen, seine Einstufung, die Wertung und ggf. die Restzeit.
+Ein Melderwechsel aktualisiert nur betroffene Diagnosen. Der Lernstand
+wird für eine Folge von Änderungen erst beim gebündelten Speichern kopiert.
 
 Bestätigte Intervalle werden mit der Recorder-Belegung zeitlich vereinigt.
 Tags werden vor der Aggregation aktualisiert, Messstunden behalten ihre

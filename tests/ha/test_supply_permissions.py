@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from homeassistant.util import dt as dt_util
-from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU48, execute
+from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU24, PSU48, execute
 from test_coordinated_actuation import rig as rig
 from test_reserve_policy import configure
 
@@ -184,9 +184,18 @@ async def test_voltage_cannot_authorize_or_preserve_soc_permission(permission, h
     c, calls = permission
     hass.states.async_set("sensor.test_soc", "52", {"unit_of_measurement": "V"})
     await execute(c, inverter=True)
-    assert calls == []
+    expected = (
+        [(PSU24, True), (DCDC, False), (PSU48, True)]
+        if c.raw_config[CONF_RESERVE_MODE] == "active"
+        else []
+    )
+    assert calls == expected
+    assert hass.states.is_state(LIMIT, "0")
     assert not c.data["inverter_recommendation"]
 
+
+async def test_soc_unit_change_at_service_reply_revokes_permission(permission, hass):
+    c, calls = permission
     hass.states.async_set("sensor.test_soc", "52", {"unit_of_measurement": "%"})
     write = c._set_number_value
 
@@ -198,6 +207,11 @@ async def test_voltage_cannot_authorize_or_preserve_soc_permission(permission, h
 
     c._set_number_value = unit_changed
     await execute(c, inverter=True)
-    assert calls == [(LIMIT, 2300), (LIMIT, 0)]
+    fallback = (
+        [(PSU24, True), (DCDC, False), (PSU48, True)]
+        if c.raw_config[CONF_RESERVE_MODE] == "active"
+        else []
+    )
+    assert calls == [(LIMIT, 2300), (LIMIT, 0), *fallback]
     assert c._inverter_limit_confirmed(True)
     assert not c.data["inverter_recommendation"]

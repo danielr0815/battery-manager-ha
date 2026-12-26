@@ -1,9 +1,10 @@
 /**
- * Battery Manager Forecast, Consumption, Cascade + Loads Cards
+ * Battery Manager dashboard cards
  *
  * Bundled with the battery_manager integration and registered as a Lovelace
  * resource automatically — no HACS frontend download needed. This module
- * registers four card types, all reading `sensor.…_soc_forecast`:
+ * registers five card types. Four read `sensor.…_soc_forecast` and the
+ * consumption card also follows its linked live presence sensor:
  *
  *   battery-manager-forecast-card
  *                                 the planned SOC trajectory with the full
@@ -17,6 +18,10 @@
  *   battery-manager-loads-card    forecasts for loads outside cascades
  *   battery-manager-cascade-card  the internal Root/charge/discharge/output/
  *                                 terminal timeline of every storage cascade
+ *
+ *   battery-manager-appliances-card reads detailed observations through
+ *       battery_manager/appliances over HA WebSocket. The selected entry’s
+ *       compact status sensors signal fresh revisions.
  *
  * The forecast card renders from these sensor attributes:
  *
@@ -39,7 +44,7 @@
  *                                 their Root-boundary energy; the dedicated
  *                                 cascade card renders internal activity
  *
- * Vanilla web component (no build step, no external dependencies); theming
+ * Vanilla web component (bundled with esbuild, no runtime dependencies); theming
  * via Home Assistant CSS variables inside an <ha-card>.
  *
  * The entity is user-configurable, so every attribute read is validated:

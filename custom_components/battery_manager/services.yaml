@@ -113,3 +113,26 @@ correct_absence:
       required: true
       selector:
         datetime:
+    preview:
+      default: false
+      selector:
+        boolean:
+
+revert_absence:
+  name: Revert vacation correction
+  description: Remove one previously recorded vacation correction by its ID.
+  fields:
+    entry_id:
+      required: true
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    correction_id:
+      required: true
+      selector:
+        text:
+    preview:
+      default: false
+      selector:
+        boolean:

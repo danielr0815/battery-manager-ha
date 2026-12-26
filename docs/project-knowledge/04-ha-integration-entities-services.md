@@ -500,20 +500,13 @@ v0.17.0 `name`/`description` für die Service-UI.
 | `battery_manager.export_hourly_details` | Schreibt die `hourly_details` des letzten Plans als Tabelle (oder JSON-Lines) in eine Datei. Je Slot: `hour`, `datetime`, `duration_minutes`, Start-/End-SOC, `pv_production_wh`, `ac_consumption_wh` (**inklusive** `extra_ac_wh`), `dc_consumption_wh`, `surplus_load_wh`, `grid_import_wh`, `grid_export_wh`, `battery_charge_wh`, `battery_discharge_wh`, `inverter_enabled`, `support_dc24/48`, die F-N3-Zwei-Bus-Werte (`psu48_delivered_wh`, `psu24_delivered_wh`, `dcdc_input_wh`, `dcdc_loss_wh`, `unserved_dc_wh`, `gate_open`) und `profile_sources` (`"learned/static"` o. ä. je Pfad) |
 | `battery_manager.export_learned_profiles` | Schreibt `learner.export_snapshot()`: `computed_at`, `window_days`, `profiles`, `samples`, `diagnostics`, `validation`, `day_log` |
 
-**Export-Pfade (v0.17.0, Breaking Change):** ohne `download` landet die Datei
-unter `<config>/battery_manager/`, mit `download: true` unter
-`<config>/www/battery_manager/` und eine persistente Benachrichtigung liefert
-den `/local/`-Link samt Warnhinweis. Downloads laufen nach **1 h ab** (TTL
-`_DOWNLOAD_TTL_S = 3600`, per Datei-Timer plus Sweep beim Start), weil
-`/local/` unauthentifiziert ausgeliefert wird und der Export gelerntes
-Haushaltsverhalten enthält. Erlaubt sind nur `.txt`/`.json` innerhalb des
-Export-Verzeichnisses; `.storage` und Traversal sind gesperrt
-(`_validate_file_path`, `Path.is_relative_to`, keine Punktdateien, keine
-Nullbytes). Fehler (inkl. ungültigem Pfad) werden als **Service-Fehler**
-gemeldet (`ServiceValidationError`/`HomeAssistantError`), nicht nur geloggt.
-Alte Automatisierungen mit eigenem absolutem `file_path` außerhalb des
-Export-Verzeichnisses schlagen damit fehl und müssen auf das neue
-Verzeichnis zeigen.
+**Export ab 0.79.0.** Ohne Benutzerkontext oder mit `download: false`
+bleibt der Export unter `<config>/battery_manager/`. Beim Browserabruf
+prüft `downloads.py` das aktive HA-Konto, die individuelle Kennung und
+den absoluten Ablauf nach einer Stunde. Die registrierten Objekte werden
+beim Start erneut eingeplant. Eine Warnung zu öffentlichen Altdateien
+veranlasst die manuelle Bestandsprüfung. Fremde Dateien bleiben unberührt.
+Die privaten Pfade erlauben nur .txt und .json innerhalb des Verzeichnisses.
 
 ### 7.3 Push-Benachrichtigungen
 

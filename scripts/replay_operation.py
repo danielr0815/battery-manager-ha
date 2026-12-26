@@ -29,8 +29,13 @@ spec.loader.exec_module(module)
 
 def read(path):
     data = json.loads(path.read_text(encoding="utf-8"))
-    data = data.get("data", data)
-    return data.get("operation_history", data)
+    for key in ("data", "operation_history"):
+        if not isinstance(data, dict):
+            raise ValueError("Expected an archive object")
+        data = data.get(key, data)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid history payload")
+    return data
 
 
 def compare(left, right):
@@ -40,7 +45,7 @@ def compare(left, right):
         def segments(archive):
             parts = archive.get("segments", [archive])
             return {
-                (part.get("segment_id", "legacy"), part["timezone"]): part
+                (module.segment_identity(part), part["timezone"]): part
                 for part in parts
             }
 
@@ -48,9 +53,10 @@ def compare(left, right):
         return {
             identity: {
                 "timezone": zone,
-                "daily": compare(a[identity, zone], b[identity, zone]),
+                "daily": days,
             }
             for identity, zone in sorted(a.keys() & b.keys())
+            if (days := compare(a[identity, zone], b[identity, zone]))
         }
     if left["timezone"] != right["timezone"]:
         return {}
@@ -89,6 +95,16 @@ def compare(left, right):
     return differences
 
 
+def replay_ok(report):
+    """Truncation can explain only the affected segment's daily deviation."""
+    return all(
+        part["counter_consistent"]
+        and all(part["exact_plans"].values())
+        and (part["daily_matches"] or not part["complete_event_history"])
+        for part in report.get("segments", [report])
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -109,20 +125,13 @@ def main():
                 other, check_plans=not args.observations_only
             )
             report["comparison"] = compare(data, other)
+            report["comparable"] = bool(report["comparison"])
             report["comparison_replay"] = comparison
             checked.append(comparison)
     except (ValueError, KeyError, TypeError, OSError) as err:
         parser.exit(2, f"Invalid operating archive: {err}\n")
     print(json.dumps(report, indent=2, allow_nan=False))
-    return (
-        0
-        if all(
-            all(item["exact_plans"].values())
-            and (item["daily_matches"] or not item["complete_event_history"])
-            for item in checked
-        )
-        else 1
-    )
+    return 0 if all(map(replay_ok, checked)) else 1
 
 
 if __name__ == "__main__":

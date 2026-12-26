@@ -383,6 +383,7 @@ test("consumption hover selects the containing interval and exposes gaps", async
   point = await pointAt(page, "2026-09-26T10:45:00+02:00");
   await page.mouse.move(point.x, point.y);
   await expect(page.locator("#readout")).toContainText("No forecast value");
+  await expect(page.locator("#readout")).not.toContainText(/100 W|200 W/);
 });
 
 test.describe("touch selection", () => {
@@ -421,6 +422,7 @@ test("loads: a focused period follows its load identity through refresh and reor
     ...attributes,
     loads: [load("b1"), load("b2")],
   });
+  await page.locator(".measurements > summary").first().click();
   const button = page
     .locator('button[data-action="period"][data-period="all"]')
     .first();

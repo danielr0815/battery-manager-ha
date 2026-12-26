@@ -12,10 +12,9 @@ from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
 
 from .dc_service import preserves_dc_service
 from .joint_dispatch import ValidationBudget, uncertainty_failure
@@ -33,6 +32,7 @@ from .model import (
 )
 from .planning_control import check_cancelled
 from .reserve_energy import ENERGY_EPSILON_WH, BatteryStep, dc_loads
+from .reserve_energy import rail_available as can_supply_rail
 from .reserve_schedule import (
     PreparationEnvelope,
     effective_market_weights,
@@ -52,7 +52,14 @@ from .reserve_sources import (
     valid_shift,
 )
 from .simulate import step_hour
-from .simulation_steps import SUPPORT_STEP_HOURS, split_slot, switching_schedule
+from .simulation_steps import (
+    SUPPORT_STEP_HOURS,
+    aggregate_flows,
+    split_slot,
+    step_extra,
+    step_feedin,
+    with_served_feedin,
+)
 from .source_stability import smooth_sources
 from .support import support_state
 from .uncertainty import effective_uncertainty, reserve_preparation_scales
@@ -64,6 +71,9 @@ MAX_CACHED_BATTERY_STEPS = 8192
 # Larger caches barely improved the measured hit rate. Retain only a few
 # repeated physical passes, including the immutable config/slot identities.
 MAX_CACHED_RESERVE_FLOWS = 4096
+# Hourly allocation revisits roughly two horizons of steps. On the 64-slot
+# benchmark, doubling this bound only saved another 27 of 3784 requests.
+MAX_CACHED_HOURLY_FLOWS = 128
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,7 @@ class _PreparedReserve:
     nominal: tuple[BatteryStep, ...]
     priorities: tuple[float, ...]
     raw_weights: tuple[float | None, ...]
+    full_coverage: tuple[bool, ...]
     weights: tuple[float, ...]
     envelope: PreparationEnvelope | None
 
@@ -91,6 +102,7 @@ class _RechargeState:
 
 @dataclass
 class _ReserveCache:
+    flow_limit: int
     references: dict[int, object] = field(default_factory=dict)
     budgets: dict[
         tuple[int, int, float, float, float], tuple[HourSlot, BatteryStep]
@@ -100,9 +112,9 @@ class _ReserveCache:
     expanded: dict[int, tuple[tuple[int, HourSlot, float], ...]] = field(
         default_factory=dict
     )
-    market_weights: dict[tuple[int, int], tuple[float | None, ...]] = field(
-        default_factory=dict
-    )
+    market_weights: dict[
+        tuple[int, int], tuple[tuple[float | None, ...], tuple[bool, ...]]
+    ] = field(default_factory=dict)
     preparations: dict[tuple[object, ...], _PreparedReserve] = field(
         default_factory=dict
     )
@@ -144,7 +156,12 @@ def reserve_planning_scope(
     if _reserve_cache.get() is not None:
         yield
         return
-    token = _reserve_cache.set(_ReserveCache(recharge_inputs=inputs))
+    flow_limit = (
+        MAX_CACHED_HOURLY_FLOWS
+        if config is not None and not config.reserve.enabled
+        else MAX_CACHED_RESERVE_FLOWS
+    )
+    token = _reserve_cache.set(_ReserveCache(flow_limit, recharge_inputs=inputs))
     try:
         yield
     finally:
@@ -214,7 +231,7 @@ def _step_hour(
         inverter_limit_w=inverter_limit_w,
     )
     if cache is not None:
-        if len(cache.flows) >= MAX_CACHED_RESERVE_FLOWS:
+        if len(cache.flows) >= cache.flow_limit:
             cache.flows.popitem(last=False)
         # The bounded entry owns the identities, preventing id reuse after
         # another candidate releases a temporary configuration or slot.
@@ -244,21 +261,24 @@ def _steps(
     extra: tuple[float, ...] | None,
     pv_scale: float | Sequence[float] = 1.0,
 ):
+    expanded = _expanded_slots(inputs.slots)
+    nominal = isinstance(pv_scale, (int, float)) and pv_scale == 1.0
+    by_step = nominal and any(slot.pv_segments for slot in inputs.slots)
     preparation_scale = (
-        reserve_preparation_scales(config, inputs)
-        if isinstance(pv_scale, (int, float)) and pv_scale == 1.0
+        reserve_preparation_scales(config, inputs, expanded if by_step else None)
+        if nominal
         else pv_scale
     )
     return [
         (
             i,
             small,
-            (extra[i] if extra else 0.0) * ratio,
+            step_extra(inputs.slots[i], small, extra[i] if extra else 0.0, ratio),
             preparation_scale
             if isinstance(preparation_scale, (int, float))
-            else preparation_scale[i],
+            else preparation_scale[j if by_step else i],
         )
-        for i, small, ratio in _expanded_slots(inputs.slots)
+        for j, (i, small, ratio) in enumerate(expanded)
     ]
 
 
@@ -282,23 +302,32 @@ def _expanded_slots(
 
 
 def _market_weights(
-    inputs: PlanInputs, steps: list[tuple[int, HourSlot, float, float]]
+    inputs: PlanInputs,
+    steps: list[tuple[int, HourSlot, float, float]],
+    full_coverage: list[bool] | None = None,
 ) -> list[float | None]:
     """Load proposals change extra energy, never these slot/price boundaries."""
     cache = _reserve_cache.get()
     key = id(inputs.slots), id(inputs.market_prices)
     if cache is None:
-        return slot_weights(tuple(step[1] for step in steps), inputs.market_prices)
+        return slot_weights(
+            tuple(step[1] for step in steps), inputs.market_prices, full_coverage
+        )
     if key not in cache.market_weights:
         cache.references[id(inputs.slots)] = inputs.slots
         cache.references[id(inputs.market_prices)] = inputs.market_prices
         if len(cache.market_weights) >= MAX_CACHED_RESERVE_PROBES:
             del cache.market_weights[next(iter(cache.market_weights))]
-        cache.market_weights[key] = tuple(
-            slot_weights(tuple(step[1] for step in steps), inputs.market_prices)
+        coverage: list[bool] = []
+        weights = slot_weights(
+            tuple(step[1] for step in steps), inputs.market_prices, coverage
         )
+        cache.market_weights[key] = tuple(weights), tuple(coverage)
     # Priority fallbacks belong to the candidate, so expose no mutable cache.
-    return list(cache.market_weights[key])
+    cached, covered = cache.market_weights[key]
+    if full_coverage is not None:
+        full_coverage.extend(covered)
+    return list(cached)
 
 
 def _slot_end(slot: HourSlot) -> datetime:
@@ -464,7 +493,16 @@ def _same_recharge_inputs(left: PlanInputs, right: PlanInputs) -> bool:
 
     return (
         left.start_soc_percent == right.start_soc_percent
-        and left.slots == right.slots
+        and len(left.slots) == len(right.slots)
+        and all(
+            (
+                replace(a, load_prefixes=(), feedin_segments=())
+                if a.load_prefixes or a.feedin_segments
+                else a
+            )
+            == b
+            for a, b in zip(left.slots, right.slots, strict=True)
+        )
         and tuple(slot.start.timestamp() for slot in left.slots)
         == tuple(slot.start.timestamp() for slot in right.slots)
         and left.recharge_required_ac_wh == right.recharge_required_ac_wh
@@ -676,7 +714,17 @@ def _simulate_recharge(
         cache.references[id(config)] = config
         cache.recharge[key] = state
     booked, booked_steps = state.accepted, state.accepted_steps
-    if feedin is not None or (extra_ac is not None and extra_ac != required):
+    if (
+        feedin is not None
+        or (extra_ac is not None and extra_ac != required)
+        or any(slot.load_prefixes for slot in inputs.slots)
+    ):
+        # A certificate indexes the original physical steps. A new endpoint
+        # inside a five-minute step cannot spend that frozen entitlement.
+        if len(_expanded_slots(inputs.slots)) != len(state.accepted_steps):
+            return simulate_fixed_dispatch(
+                config, inputs, extra_ac, state.accepted, feedin
+            )
         if not _smooth_source_schedule.get():
             return simulate_fixed_dispatch(
                 config, inputs, extra_ac, state.accepted, feedin
@@ -908,11 +956,17 @@ def recharge_preserved(
     unchanged_house = replace(
         actual_inputs,
         slots=tuple(
-            replace(slot, ac_wh=original.ac_wh)
+            replace(
+                slot,
+                ac_wh=original.ac_wh,
+                appliance_prefixes=original.appliance_prefixes,
+            )
             for original, slot in zip(owner.slots, actual_inputs.slots, strict=True)
         ),
     )
-    if not _same_recharge_inputs(unchanged_house, owner):
+    if not _same_recharge_inputs(unchanged_house, owner) or len(
+        _expanded_slots(actual_inputs.slots)
+    ) != len(state.accepted_steps):
         return False
     sources: list[SourceState] = []
     limits: list[float] = []
@@ -941,6 +995,7 @@ def recharge_preserved(
     traces: dict[int, tuple[SourceStep, ...]] = {}
     extra = tuple(flow.extra_ac_wh for flow in trial.flows)
     feedin = tuple(flow.feedin_wh for flow in trial.flows)
+    actual_inputs = with_served_feedin(actual_inputs, trial, feedin)
     # Rebuild trace using the booked sources; no source economics or search.
     from .joint_dispatch import MAX_JOINT_VALIDATIONS
 
@@ -1019,6 +1074,22 @@ def simulate_fixed_dispatch(
     The usual protection pass can still switch a source on. An appliance cannot
     finance its own permission by silently redistributing the published energy.
     """
+    inputs = with_served_feedin(inputs, reference, feedin)
+    if extra_ac and any(flow.load_prefixes for flow in reference.flows):
+        # Offline callers may supply a published trajectory plus its original
+        # input grid. Never move a booked prefix back to an hourly average.
+        inputs = replace(
+            inputs,
+            slots=tuple(
+                replace(slot, load_prefixes=flow.load_prefixes)
+                if flow.load_prefixes
+                and abs(extra_ac[i] - flow.extra_ac_wh) < ENERGY_EPSILON_WH
+                else slot
+                for i, (slot, flow) in enumerate(
+                    zip(inputs.slots, reference.flows, strict=True)
+                )
+            ),
+        )
     sources: list[SourceState] = []
     limits: list[float] = []
     for slot, flow in zip(inputs.slots, reference.flows, strict=True):
@@ -1326,7 +1397,7 @@ def _prepare_reserve(
             slot,
             extra,
             scale,
-            (feedin[i] if feedin else 0.0) * slot.duration / inputs.slots[i].duration,
+            step_feedin(inputs.slots[i], slot, feedin[i]) if feedin else 0.0,
         )
         for i, slot, extra, scale in steps
     ]
@@ -1336,7 +1407,7 @@ def _prepare_reserve(
             slot,
             extra,
             pv_scale if isinstance(pv_scale, (int, float)) else pv_scale[i],
-            (feedin[i] if feedin else 0.0) * slot.duration / inputs.slots[i].duration,
+            step_feedin(inputs.slots[i], slot, feedin[i]) if feedin else 0.0,
         )
         for i, slot, extra, _ in steps
     ]
@@ -1358,7 +1429,8 @@ def _prepare_reserve(
             config.control.support_dc48_activate_soc if support.dc48_available else 0,
         )
     )
-    raw_weights = _market_weights(inputs, steps)
+    full_coverage: list[bool] = []
+    raw_weights = _market_weights(inputs, steps, full_coverage)
     weights = effective_market_weights(raw_weights)
     envelope = (
         preparation_envelope(
@@ -1384,6 +1456,7 @@ def _prepare_reserve(
         tuple(nominal_budgets),
         tuple(priorities),
         tuple(raw_weights),
+        tuple(full_coverage),
         tuple(weights),
         envelope,
     )
@@ -1501,7 +1574,8 @@ def _simulate_reserve_policy(
     )
     raw_weights, weights = prepared.raw_weights, prepared.weights
     partial_prices = any(
-        p > 0 and w is None for p, w in zip(priorities, raw_weights, strict=True)
+        p > 0 and not complete
+        for p, complete in zip(priorities, prepared.full_coverage, strict=True)
     )
     coordinate_hold = (
         inputs.soc_coordinate is not None
@@ -1540,10 +1614,7 @@ def _simulate_reserve_policy(
         following_minimum = envelope.dc_minimum[j]
         scale = pv_scale if isinstance(pv_scale, (int, float)) else pv_scale[i]
         _, rail = dc_loads(config, slot)
-        rail_available = support.dc24_available and not (
-            support.psu24_max_power_w is not None
-            and rail > support.psu24_max_power_w * slot.duration
-        )
+        rail_available = can_supply_rail(config, slot, rail)
         active48 = (
             previous_sources[1]
             if support.adaptive_voltage_gate
@@ -1564,9 +1635,7 @@ def _simulate_reserve_policy(
             )
         effective = variants[key]
         source = effective.support
-        export = (
-            (feedin[i] if feedin else 0.0) * slot.duration / inputs.slots[i].duration
-        )
+        export = step_feedin(inputs.slots[i], slot, feedin[i]) if feedin else 0.0
         natural = _step_hour(
             effective, soc, slot, 100, extra, pv_scale=scale, feedin_wh=export
         )
@@ -1924,11 +1993,7 @@ def _simulate_reserve_policy(
         )
     flows: list[HourFlows] = []
     dispatch: list[tuple[tuple[HourSlot, HourFlows, float], ...]] = []
-    energy_fields = [
-        field.name for field in fields(HourFlows) if field.name.endswith("_wh")
-    ]
     for slot, parts in zip(inputs.slots, buckets, strict=True):
-        first = parts[0]
         if (
             inputs.psu48_supply is not None or inputs.supply_estimate is not None
         ) and pv_scale == 1.0:
@@ -1938,14 +2003,9 @@ def _simulate_reserve_policy(
                     for (small, _), part in zip(split_slot(slot), parts, strict=True)
                 )
             )
-        energies: dict[str, Any] = {
-            name: sum(float(getattr(part, name) or 0.0) for part in parts)
-            for name in energy_fields
-        }
         flows.append(
             replace(
-                first,
-                **energies,
+                aggregate_flows(slot, parts),
                 reserve_preparation_start=next(
                     (
                         part.reserve_preparation_start
@@ -1954,19 +2014,6 @@ def _simulate_reserve_policy(
                     ),
                     None,
                 ),
-                soc_end_percent=parts[-1].soc_end_percent,
-                switching_schedule=switching_schedule(
-                    (small for small, _ in split_slot(slot)), parts
-                ),
-                dc_deficit_intervals=tuple(
-                    interval
-                    for part in parts
-                    for interval in part.dc_deficit_intervals or ()
-                ),
-                inverter_on=all(part.inverter_on for part in parts),
-                support_dc24=any(part.support_dc24 for part in parts),
-                support_dc48=any(part.support_dc48 for part in parts),
-                gate_open=any(part.gate_open for part in parts),
             )
         )
     if not allow_ac and decision is not None:

@@ -4,42 +4,44 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from pathlib import Path
-from urllib.parse import quote
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.lovelace.resources import ResourceStorageCollection
-from homeassistant.components.persistent_notification import (
-    async_create as persistent_notification_create,
-)
 from homeassistant.const import (
     EVENT_HOMEASSISTANT_STARTED,
     EVENT_HOMEASSISTANT_STOP,
     Platform,
 )
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_AC_BALANCE_IN,
+    CONF_AC_BALANCE_OUT,
     CONF_AS_TABLE,
+    CONF_DC_BALANCE_IN,
+    CONF_DC_BALANCE_OUT,
     CONF_GATE_SOC_PERCENT,
     CONF_LEARNING_WINDOW_DAYS,
     CONF_SUPPORT_DC24_ACTIVATE_SOC,
     CONF_SUPPORT_DC24_RECOVERY_SOC,
     CONF_SUPPORT_DC48_ACTIVATE_SOC,
     CONF_SUPPORT_DC48_RECOVERY_SOC,
+    CONF_WARNING_NOTIFY_ON_RESOLVE,
+    CONF_WARNING_NOTIFY_TARGETS,
     DEFAULT_CONFIG,
     DOMAIN,
+    FEEDIN_BOOKING_STORE_KEY,
     LEARNED_STORE_KEY,
     LEARNED_STORE_MAJOR,
     SERVICE_EXPORT_HOURLY_DETAILS,
@@ -50,10 +52,13 @@ from .const import (
     SUBENTRY_TYPE_CASCADE,
     SUPPORT_HANDOVER_STORE_KEY,
 )
-from .coordinator import BatteryManagerCoordinator
+from .coordinator import BatteryManagerCoordinator, effective_config
+from .dc24_stability import ESS_MODE
 from .debug_utils import format_hourly_details_table, format_learned_profiles_table
+from .downloads import KEY as DOWNLOADS_KEY
+from .downloads import setup_downloads
 from .entity import ensure_devices
-from .localization import message
+from .market import CONF_MARKET_ENABLED
 from .runtime import BatteryManagerConfigEntry
 from .schema_compat import vol
 
@@ -67,20 +72,14 @@ PLATFORMS: list[Platform] = [
 ]
 
 # Config-entry-only integration; async_setup exists for the card and the
-# download-export sweep.
+# authenticated download endpoint.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 CARD_FILENAME = "battery-manager-forecast-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILENAME}"
 
-# Export-service hardening (security review 2026-07-30): exports are confined
-# to a per-integration subdirectory — plain exports under
-# <config>/battery_manager/, downloads under <config>/www/battery_manager/.
-# The www tree is served WITHOUT authentication under /local/, so every
-# download file expires after one hour (per-file timer below; the startup
-# sweep in async_setup removes files whose timer died with the last run).
+_OWNER = f"{DOMAIN}.control_owner"
 _EXPORT_SUBDIR = "battery_manager"
-_DOWNLOAD_TTL_S = 3600
 _ALLOWED_EXPORT_SUFFIXES = frozenset({".txt", ".json"})
 
 # Config keys removed in v2 (see docs/REQUIREMENTS.md, breaking change accepted)
@@ -104,6 +103,8 @@ def _validate_file_path(file_path: str, base_dir: Path) -> Path:
     try:
         if "\0" in file_path:
             raise ValueError("Path contains null bytes")
+        if base_dir.is_symlink():
+            raise ValueError("The export directory cannot be a symbolic link")
         resolved_path = Path(file_path).resolve()
         resolved_base = base_dir.resolve()
         # Proper path containment: a string startswith() would also accept a
@@ -146,45 +147,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     except Exception:
         _LOGGER.warning("Could not register the bundled dashboard card", exc_info=True)
     try:
-        await _async_sweep_download_dir(hass)
+        version = (await async_get_integration(hass, DOMAIN)).version
+        await setup_downloads(hass, f"{CARD_URL}?v={version}")
     except Exception:
-        _LOGGER.warning("Could not sweep stale download exports", exc_info=True)
+        _LOGGER.warning("Could not register private downloads", exc_info=True)
     return True
-
-
-async def _async_sweep_download_dir(hass: HomeAssistant) -> None:
-    """Delete leftover download exports older than the TTL.
-
-    The per-file async_call_later timer dies with the HA process, so a file
-    written shortly before a restart would otherwise linger in the
-    unauthenticated /local/ tree indefinitely. Runs on the executor (pure
-    filesystem work) and, like the card, must never break the setup.
-    """
-    download_dir = Path(hass.config.config_dir) / "www" / _EXPORT_SUBDIR
-    cutoff = time.time() - _DOWNLOAD_TTL_S
-
-    def _sweep() -> list[tuple[Path, float]]:
-        remaining: list[tuple[Path, float]] = []
-        try:
-            children = list(download_dir.rglob("*"))
-        except OSError:  # nothing exported yet (or directory unreadable)
-            return remaining
-        for child in children:
-            try:
-                if not child.is_file() or child.is_symlink():
-                    continue
-                expires_in = child.stat().st_mtime - cutoff
-                if expires_in <= 0:
-                    child.unlink()
-                    _LOGGER.info("Removed stale download export %s", child)
-                else:
-                    remaining.append((child, min(expires_in, _DOWNLOAD_TTL_S)))
-            except OSError as err:
-                _LOGGER.warning("Could not remove stale export %s: %s", child, err)
-        return remaining
-
-    for target, delay in await hass.async_add_executor_job(_sweep):
-        _schedule_download_cleanup(hass, target, delay)
 
 
 async def _async_setup_card(hass: HomeAssistant) -> None:
@@ -280,15 +247,25 @@ def _register_services(hass: HomeAssistant) -> None:
         )
     if not hass.services.has_service(DOMAIN, "correct_absence"):
 
-        async def correct_absence(call: ServiceCall) -> None:
+        async def correct_absence(call: ServiceCall) -> dict | None:
             _, target = _service_coordinator(hass, call)
+            preview = call.data["preview"]
+            options = {"preview": True} if preview else {}
             try:
-                await target.learner.async_correct_absence(
-                    dt_util.as_utc(call.data["start"]), dt_util.as_utc(call.data["end"])
+                response = await target.learner.async_correct_absence(
+                    dt_util.as_utc(call.data["start"]),
+                    dt_util.as_utc(call.data["end"]),
+                    **options,
                 )
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
-            await target.async_request_refresh()
+            except OSError as err:
+                raise HomeAssistantError(
+                    "Could not save the absence correction"
+                ) from err
+            if not preview:
+                await target.async_request_refresh()
+            return response if call.return_response else None
 
         hass.services.async_register(
             DOMAIN,
@@ -299,8 +276,42 @@ def _register_services(hass: HomeAssistant) -> None:
                     vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
                     vol.Required("start"): cv.datetime,
                     vol.Required("end"): cv.datetime,
+                    vol.Optional("preview", default=False): cv.boolean,
                 }
             ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    if not hass.services.has_service(DOMAIN, "revert_absence"):
+
+        async def revert_absence(call: ServiceCall) -> dict | None:
+            _, target = _service_coordinator(hass, call)
+            preview = call.data["preview"]
+            try:
+                response = await target.learner.async_revert_absence(
+                    call.data["correction_id"], preview=preview
+                )
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+            except OSError as err:
+                raise HomeAssistantError(
+                    "Could not save the absence correction"
+                ) from err
+            if not preview:
+                await target.async_request_refresh()
+            return response if call.return_response else None
+
+        hass.services.async_register(
+            DOMAIN,
+            "revert_absence",
+            revert_absence,
+            schema=vol.Schema(
+                {
+                    vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
+                    vol.Required("correction_id"): vol.All(str, vol.Length(min=1)),
+                    vol.Optional("preview", default=False): cv.boolean,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
         )
     if not hass.services.has_service(DOMAIN, SERVICE_REPAIR_CONSUMPTION_HISTORY):
 
@@ -310,6 +321,8 @@ def _register_services(hass: HomeAssistant) -> None:
                 await target.learner.async_repair_history(call.data["since"])
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
+            except OSError as err:
+                raise HomeAssistantError("Could not save consumption history") from err
             await target.async_request_refresh()
 
         hass.services.async_register(
@@ -347,16 +360,66 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> bool:
     """Set up Battery Manager from a config entry."""
-    coordinator = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    # HA's single-entry guard covers new flows. Persisted duplicates must
+    # never start a second owner, even during concurrent startup.
+    entries = hass.config_entries.async_entries(
+        DOMAIN, include_ignore=False, include_disabled=False
+    )
+    issue = f"duplicate_entry_{entry.entry_id}"
+    if (
+        _OWNER in hass.data
+        or (entries and entries[0].entry_id != entry.entry_id)
+        or any(key != entry.entry_id for key in hass.data.get(DOMAIN, {}))
+    ):
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="duplicate_entry",
+        )
+        return False
+    ir.async_delete_issue(hass, DOMAIN, issue)
+    # disabled_by can change before async_unload_platforms completes.
+    # Keep the actuator reservation separate from the public service index.
+    hass.data[_OWNER] = entry.entry_id
+    ready = False
     try:
-        return await _async_setup_coordinator(hass, entry, coordinator)
-    except BaseException:
+        coordinator = BatteryManagerCoordinator(hass, entry, defer_startup=True)
         try:
-            await coordinator.async_cancel_actuation_tasks()
-        finally:
-            coordinator.cleanup()
-        await coordinator.async_flush_persistent_state()
-        raise
+            ready = await _async_setup_coordinator(hass, entry, coordinator)
+            return ready
+        except BaseException:
+            try:
+                await coordinator.async_cancel_actuation_tasks()
+            finally:
+                coordinator.cleanup()
+            await coordinator.async_flush_persistent_state()
+            raise
+    finally:
+        if not ready:
+            hass.data.pop(_OWNER, None)
+
+
+# The options form materializes these implicit defaults on the first submit.
+# Only compare known equivalents. In particular 0 W is not an absent limit.
+_FORM_DEFAULTS = {
+    CONF_MARKET_ENABLED: True,
+    CONF_AC_BALANCE_IN: [],
+    CONF_AC_BALANCE_OUT: [],
+    CONF_DC_BALANCE_IN: [],
+    CONF_DC_BALANCE_OUT: [],
+    ESS_MODE: False,
+    "presence_mode": "off",
+    "presence_high": [],
+    "presence_normal": [],
+    "presence_low": [],
+    "presence_support": [],
+    "presence_empty_minutes": 15,
+    "presence_vacation_hours": 12,
+    "presence_visit_minutes": 30,
+}
 
 
 async def _async_setup_coordinator(
@@ -370,8 +433,6 @@ async def _async_setup_coordinator(
     # Integration.version is an AwesomeVersion — DeviceInfo needs a plain str.
     _mf_version = (await async_get_integration(hass, DOMAIN)).version
     coordinator.integration_version = str(_mf_version) if _mf_version else None
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = coordinator
     entry.runtime_data = coordinator
 
     async def _on_stop(_event: Event) -> None:
@@ -410,10 +471,51 @@ async def _async_setup_coordinator(
     # After the platforms: the learner looks up the vacation switch entity.
     coordinator.presence.start()
     coordinator.async_setup_learning()
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    # Compare immutable loaded bindings, not the live entry which HA replaces
+    # before notifying us. Never short-circuit a simultaneous topology edit.
+    loaded_title = entry.title
+    loaded_data = entry.data
+
+    def bindings():
+        # HA mutates ConfigSubentry in place. Keep the original data mappings
+        # and scalar metadata, not references to the mutable wrappers.
+        return {
+            key: (sub.title, sub.unique_id, sub.subentry_type, sub.data)
+            for key, sub in entry.subentries.items()
+        }
+
+    loaded_subentries = bindings()
+    notify_keys = {CONF_WARNING_NOTIFY_TARGETS, CONF_WARNING_NOTIFY_ON_RESOLVE}
+
+    async def updated(
+        hass: HomeAssistant, updated_entry: BatteryManagerConfigEntry
+    ) -> None:
+        effective = effective_config(updated_entry)
+        changed = {
+            key
+            for key in effective.keys() | coordinator.raw_config.keys()
+            if effective.get(key, _FORM_DEFAULTS.get(key))
+            != coordinator.raw_config.get(key, _FORM_DEFAULTS.get(key))
+        }
+        if (
+            changed <= notify_keys
+            and updated_entry.title == loaded_title
+            and loaded_data == updated_entry.data
+            and loaded_subentries == bindings()
+            and hass.data.get(DOMAIN, {}).get(updated_entry.entry_id) is coordinator
+            and not coordinator.actuation_stopped()
+        ):
+            coordinator.raw_config.update({key: effective[key] for key in changed})
+            return
+        await hass.config_entries.async_reload(updated_entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(updated))
     coordinator._initial_refresh_task = entry.async_create_background_task(
         hass, coordinator.async_initial_refresh(), name="battery_manager_initial_plan"
     )
+    # Platforms use entry.runtime_data. Only publish the ready service
+    # target once every recovery step has succeeded.
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     return True
 
 
@@ -421,11 +523,16 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
+    coordinator: BatteryManagerCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+    unload_ok = False
+    try:
+        unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    finally:
+        if not unload_ok:
+            hass.data[DOMAIN][entry.entry_id] = coordinator
     if unload_ok:
-        coordinator: BatteryManagerCoordinator = hass.data[DOMAIN][entry.entry_id]
         coordinator.presence.stop()
+        coordinator.learner.async_unschedule()
         # Cancel in-flight actuation tasks BEFORE the flush so none can mutate
         # the persisted state after the flush captures the payload (review #7).
         await coordinator.async_cancel_actuation_tasks()
@@ -434,38 +541,45 @@ async def async_unload_entry(
         # support-mode / caused-off record would otherwise be lost if the
         # reload beats the 10 s delayed write (review round 3).
         await coordinator.async_flush_persistent_state()
-        await coordinator.learner.async_flush_presence()
+        try:
+            await coordinator.learner.async_flush_presence()
+        except OSError:
+            _LOGGER.exception(
+                "Could not save final consumption history for %s", entry.entry_id
+            )
+        coordinator.learner.close()
         coordinator.cleanup()
-        hass.data[DOMAIN].pop(entry.entry_id)
+        hass.data.pop(_OWNER, None)
         if not hass.data[DOMAIN]:
             hass.data.pop(DOMAIN)
 
     return unload_ok
 
 
-async def async_reload_entry(
-    hass: HomeAssistant, entry: BatteryManagerConfigEntry
-) -> None:
-    """Reload the entry when config or subentries change."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_remove_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> None:
     """Clean up the per-entry storage (SOC cache, learned profiles)."""
+    ir.async_delete_issue(hass, DOMAIN, f"duplicate_entry_{entry.entry_id}")
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    await Store(
+        hass, STORAGE_VERSION, f"{DOMAIN}.{FEEDIN_BOOKING_STORE_KEY}.{entry.entry_id}"
+    ).async_remove()
     await Store(
         hass, 1, f"{DOMAIN}.{SUPPORT_HANDOVER_STORE_KEY}.{entry.entry_id}"
     ).async_remove()
     from .archive_storage import ArchiveStorage
 
     await ArchiveStorage(hass, entry.entry_id).async_remove()
-    await Store(
-        hass,
-        LEARNED_STORE_MAJOR,
-        f"{DOMAIN}.{LEARNED_STORE_KEY}.{entry.entry_id}",
-    ).async_remove()
+    if coordinator := getattr(entry, "runtime_data", None):
+        coordinator.learner.close()
+        await coordinator.learner.async_remove()
+    else:
+        await Store(
+            hass,
+            LEARNED_STORE_MAJOR,
+            f"{DOMAIN}.{LEARNED_STORE_KEY}.{entry.entry_id}",
+        ).async_remove()
 
 
 async def async_migrate_entry(
@@ -702,51 +816,22 @@ def _cascade_service_target(
     return coordinator, cascade_id
 
 
-def _schedule_download_cleanup(
-    hass: HomeAssistant, target: Path, delay: float = _DOWNLOAD_TTL_S
-) -> None:
-    """Delete a download export once its TTL expires.
-
-    The /local/ tree is served without login, so the export (learned
-    household behaviour) must not stay reachable longer than the download
-    takes. FileNotFoundError is tolerated: the operator or the startup sweep
-    may have removed the file first.
-    """
-
-    def _delete() -> None:
-        try:
-            target.unlink()
-            _LOGGER.info("Deleted expired download export %s", target)
-        except FileNotFoundError:
-            pass
-        except OSError as err:
-            _LOGGER.warning("Could not delete expired download export: %s", err)
-
-    async def _on_ttl_expired(_now) -> None:
-        await hass.async_add_executor_job(_delete)
-
-    async_call_later(hass, delay, _on_ttl_expired)
-
-
 async def _async_write_export(
     hass: HomeAssistant, call: ServiceCall, content: str, default_name: str
 ) -> None:
-    """Validate the target path, write the export, notify on download.
-
-    Plain exports stay under <config>/battery_manager/; downloads go to
-    <config>/www/battery_manager/ — the only subtree the unauthenticated
-    /local/ handler may ever serve for this integration, and every file in
-    it expires after _DOWNLOAD_TTL_S.
-    """
+    """Keep anonymous actions local and authenticated downloads private."""
     config_dir = Path(hass.config.config_dir)
-    download = call.data.get("download", False)
-    base_dir = (
-        config_dir / "www" / _EXPORT_SUBDIR if download else config_dir / _EXPORT_SUBDIR
-    )
+    user_id = call.context.user_id if call.data.get("download") else None
+    base_dir = config_dir / _EXPORT_SUBDIR
     file_path = call.data.get("file_path") or str(base_dir / default_name)
-
+    # Accept legacy download names without ever writing to the public tree.
+    legacy = config_dir / "www" / _EXPORT_SUBDIR
+    if call.data.get("download") and Path(file_path).is_relative_to(legacy):
+        file_path = str(base_dir / Path(file_path).relative_to(legacy))
     try:
-        target = _validate_file_path(file_path, base_dir)
+        target = await hass.async_add_executor_job(
+            _validate_file_path, file_path, base_dir
+        )
     except ValueError as err:
         raise ServiceValidationError(
             f"Refusing to export: {err}",
@@ -760,6 +845,12 @@ async def _async_write_export(
         target.write_text(content, encoding="utf-8")
 
     try:
+        if user_id:
+            downloads = hass.data.get(DOWNLOADS_KEY)
+            if downloads is None:
+                raise OSError("Private downloads unavailable")
+            await downloads.create(user_id, target.name, content)
+            return
         await hass.async_add_executor_job(_write)
     except OSError as err:  # pragma: no cover
         raise HomeAssistantError(
@@ -770,18 +861,6 @@ async def _async_write_export(
         ) from err
 
     _LOGGER.info("Export written to %s", target)
-    if download:
-        _schedule_download_cleanup(hass, target)
-        persistent_notification_create(
-            hass,
-            message(
-                hass,
-                "download",
-                name=target.name,
-                url=f"/local/{_EXPORT_SUBDIR}/{quote(target.relative_to(base_dir.resolve()).as_posix())}",
-            ),
-            title=message(hass, "export_title"),
-        )
 
 
 async def _async_export_hourly_details(hass: HomeAssistant, call: ServiceCall) -> None:

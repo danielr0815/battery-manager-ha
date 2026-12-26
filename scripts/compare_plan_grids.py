@@ -23,6 +23,8 @@ sys.path.insert(
 from core.model import PlanInputs, SystemConfig  # noqa: E402
 from core.optimize import plan  # noqa: E402
 from core.replay import SCHEMA_VERSION, decode, encode  # noqa: E402
+from core.simulation_steps import split_slot  # noqa: E402
+from core.uncertainty import quantile_band_slots  # noqa: E402
 
 MAX_SLOTS = 512
 MAX_LOADS = 12
@@ -35,7 +37,16 @@ def refine(inputs, minutes):
         raise ValueError("Comparison supports only 15/30 minute boundaries")
     slots = []
     previous_end = None
-    for slot in inputs.slots:
+    # First retain physical PV and runtime boundaries. Each resulting
+    # interval has constant power and can safely be divided proportionally.
+    prepared = (
+        (small, source_band)
+        for original, source_band in zip(
+            inputs.slots, quantile_band_slots(inputs.slots), strict=True
+        )
+        for small, _ in split_slot(original, coordinated=False)
+    )
+    for slot, source_band in prepared:
         if not math.isfinite(slot.duration) or not 0 < slot.duration <= 1:
             raise ValueError("Slot duration must be finite and in (0, 1]")
         if previous_end is not None and slot.start != previous_end:
@@ -60,6 +71,7 @@ def refine(inputs, minutes):
                 replace(
                     slot,
                     index=len(slots),
+                    source_band=source_band,
                     start=cursor,
                     duration=duration,
                     hour_of_day=cursor.hour,

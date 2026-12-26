@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime
 from uuid import uuid4
@@ -22,6 +21,7 @@ class OperationArchive(OperationHistory):
 
     def __init__(self, timezone: str = "UTC") -> None:
         super().__init__(timezone)
+        self.retired_events = 0
         self._past: list[tuple[str, OperationHistory]] = []
         self.segment_id = uuid4().hex
 
@@ -31,12 +31,20 @@ class OperationArchive(OperationHistory):
             for identity, history in self._past
         ]
         segments.append({**super().export(), "segment_id": self.segment_id})
-        return {"schema_version": ARCHIVE_SCHEMA, "segments": segments}
+        return {
+            "schema_version": ARCHIVE_SCHEMA,
+            "segments": segments,
+            **self._retention_metadata(),
+        }
+
+    def _retention_metadata(self) -> dict[str, int]:
+        return {"retired_events": self.retired_events} if self.retired_events else {}
 
     def snapshot(self) -> dict:
         """Stable rows for a worker without copying each full plan or event."""
         return {
             "schema_version": ARCHIVE_SCHEMA,
+            **self._retention_metadata(),
             "segments": [
                 {**history.snapshot(), "segment_id": identity}
                 for identity, history in self._past
@@ -68,17 +76,15 @@ class OperationArchive(OperationHistory):
         )
         if not isinstance(segments, list) or not segments:
             raise ValueError("Archive must contain ordered segments")
+        retired = data.get("retired_events", 0)
+        if type(retired) is not int or retired < 0:
+            raise ValueError("Invalid retired event count")
         restored = []
         identities: set[str] = set()
         for segment in segments:
             history = OperationHistory(segment["timezone"])
             history.restore(segment)
-            identity = (
-                segment.get("segment_id")
-                or hashlib.sha256(
-                    json.dumps(segment, sort_keys=True).encode()
-                ).hexdigest()[:32]
-            )
+            identity = journal.segment_identity(segment)
             if not isinstance(identity, str) or identity in identities:
                 raise ValueError("Invalid archive segment identity")
             identities.add(identity)
@@ -105,6 +111,7 @@ class OperationArchive(OperationHistory):
             super().restore(OperationHistory(self.timezone).export())
             self.segment_id = uuid4().hex
         self._past = restored
+        self.retired_events = retired
 
     def _trim(self, now: datetime) -> None:
         super()._trim(now)
@@ -125,6 +132,11 @@ class OperationArchive(OperationHistory):
             oldest.dropped += 1
             oldest._plan_refs[row["plan_id"]] -= 1
             oldest._release_plan(row["plan_id"])
+        self.retired_events += sum(
+            history.sequence
+            for _, history in self._past
+            if not history.events and not history.daily
+        )
         self._past = [
             (identity, history)
             for identity, history in self._past
@@ -138,7 +150,7 @@ class OperationArchive(OperationHistory):
             > journal.REPORT_DAYS
         ):
             _, retired = self._past.pop(0)
-            self.dropped += retired.dropped + len(retired.events)
+            self.retired_events += retired.sequence
 
     def reports(self) -> list[dict]:
         result: list[dict] = []
@@ -151,4 +163,8 @@ class OperationArchive(OperationHistory):
 
     @property
     def dropped_events(self) -> int:
-        return self.dropped + sum(history.dropped for _, history in self._past)
+        return (
+            self.retired_events
+            + self.dropped
+            + sum(history.dropped for _, history in self._past)
+        )

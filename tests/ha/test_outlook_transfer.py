@@ -1,6 +1,6 @@
 """Replan from virtual meter reports, without injecting a supply estimate."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import pytest
@@ -58,6 +58,78 @@ def plant(now, active24, active48, volts):
     )
 
 
+@dataclass(frozen=True)
+class _MeterReading:
+    energy: float
+    watts: float
+    soc: int
+    volts: float
+    meter: float
+    pv: float
+    pcc: float
+
+
+def _plant_tick(profile, case, offset, energy, on24, on48):
+    """Advance the independent plant by 30 seconds from actual rail states."""
+    ix = max(0, (offset - 1) // 3600)
+    pv, ac, dc = profile[ix]
+    if case == "large" and 3600 < offset <= 7200:
+        # A higher measured yield than forecast crosses two rounded
+        # SOC boundaries and drains past the original three hours.
+        pv += 65
+    load = ac + ((dc - 35) / 0.89 if on24 else 0)
+    demand = 35 + (0 if on24 else (dc - 35) / 0.93)
+    generated = max(0, pv - load - 10) * 0.92
+    high = energy > 950.00001 or generated > demand
+    supply = on48 and not high and not (case == "failed" and offset >= 7200)
+    watts = generated - demand + (max(0, demand - generated) if supply else 0)
+    if case == "second" and offset == 8100:
+        watts = 10
+    energy += watts / 120 * (0.97 if watts > 0 else 1 / 0.97)
+    soc = round(energy / 50)
+    volts = 49.65 if high or case == "late_veto" and 7200 < offset <= 10800 else 49.49
+    meter = (61 if supply else 1) if on48 else 0
+    pcc = load + meter - pv + (generated / 0.92 + 10 if generated else 0)
+    return _MeterReading(energy, watts, soc, volts, meter, pv, pcc)
+
+
+def _plan_with_outlook(runtime, profile, offset, now, start, on24, on48, reading):
+    """Attach a fresh estimate and prove that the control plan did not change."""
+    volts, soc = reading.volts, reading.soc
+    slots = []
+    for j in range(offset // 3600, len(profile)):
+        time = max(now, start + timedelta(hours=j))
+        duration = (start + timedelta(hours=j + 1) - time).total_seconds() / 3600
+        solar, house, rail = profile[j]
+        slots.append(
+            HourSlot(
+                len(slots),
+                time,
+                duration,
+                time.hour,
+                solar * duration,
+                house * duration,
+                rail * duration,
+            )
+        )
+    config = plant(now, on24, on48, volts)
+    raw = PlanInputs(
+        now, soc, tuple(slots), soc_coordinate=runtime.coordinate_snapshot(now)
+    )
+    inputs = replace(
+        raw, supply_estimate=runtime.outlook.capture(raw, config.support, now)
+    )
+    result = plan(config, inputs)
+    assert replace(
+        result,
+        estimated_trajectory=None,
+        estimate_stop=None,
+        estimate_until=None,
+        estimate_end_soc=None,
+    ) == plan(config, raw)
+    return config, raw, inputs, result
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -72,6 +144,7 @@ def plant(now, active24, active48, volts):
         "gap",
         "large",
         "rail_loss",
+        "invalid_rail",
         "saturation",
         "second",
         "inverter",
@@ -106,39 +179,21 @@ async def test_replanning_through_pv_transfer(
     records = {}
     for step in range(661 if case == "large" else 541):
         offset = (step - 60) * 30
-        ix = max(0, (offset - 1) // 3600)
-        pv, ac, dc = profile[ix]
-        if case == "large" and 3600 < offset <= 7200:
-            # A higher measured yield than forecast crosses two rounded
-            # SOC boundaries and drains past the original three hours.
-            pv += 65
-        load = ac + ((dc - 35) / 0.89 if on24 else 0)
-        demand = 35 + (0 if on24 else (dc - 35) / 0.93)
-        generated = max(0, pv - load - 10) * 0.92
-        high = energy > 950.00001 or generated > demand
-        supply = on48 and not high and not (case == "failed" and offset >= 7200)
-        watts = generated - demand + (max(0, demand - generated) if supply else 0)
-        if case == "second" and offset == 8100:
-            watts = 10
-        energy += watts / 120 * (0.97 if watts > 0 else 1 / 0.97)
-        soc = round(energy / 50)
-        volts = (
-            49.65 if high or case == "late_veto" and 7200 < offset <= 10800 else 49.49
-        )
-        meter = (61 if supply else 1) if on48 else 0
+        reading = _plant_tick(profile, case, offset, energy, on24, on48)
+        energy = reading.energy
         await _report(
             hass,
             freezer,
             seconds=30 if step else 0,
-            watts=watts,
-            soc=soc,
-            voltage=volts,
+            watts=reading.watts,
+            soc=reading.soc,
+            voltage=reading.volts,
             skip=(_POWER,) if case == "gap" and offset == 4500 else (),
             **{
-                _PCC: load + meter - pv + (generated / 0.92 + 10 if generated else 0),
+                _PCC: reading.pcc,
                 _SETPOINT: 0,
-                _METER: meter,
-                _PV: pv,
+                _METER: reading.meter,
+                _PV: reading.pv,
             },
         )
         if case in ("switch", "late_veto"):
@@ -214,37 +269,16 @@ async def test_replanning_through_pv_transfer(
         if offset < 0 or offset % 900:
             continue
         now = dt_util.utcnow()
-        slots = []
-        for j in range(offset // 3600, len(profile)):
-            time = max(now, start + timedelta(hours=j))
-            duration = (start + timedelta(hours=j + 1) - time).total_seconds() / 3600
-            solar, house, rail = profile[j]
-            slots.append(
-                HourSlot(
-                    len(slots),
-                    time,
-                    duration,
-                    time.hour,
-                    solar * duration,
-                    house * duration,
-                    rail * duration,
-                )
-            )
-        config = plant(now, on24, on48, volts)
-        raw = PlanInputs(
-            now, soc, tuple(slots), soc_coordinate=runtime.coordinate_snapshot(now)
+        config, raw, inputs, result = _plan_with_outlook(
+            runtime, profile, offset, now, start, on24, on48, reading
         )
-        inputs = replace(
-            raw, supply_estimate=runtime.outlook.capture(raw, config.support, now)
-        )
-        result = plan(config, inputs)
-        assert replace(
-            result,
-            estimated_trajectory=None,
-            estimate_stop=None,
-            estimate_until=None,
-            estimate_end_soc=None,
-        ) == plan(config, raw)
+        if case == "invalid_rail" and offset == 5400:
+            assert runtime.outlook.transfer is not None
+            owner.raw_config["support_dcdc_feedback"] = 32
+            assert runtime.outlook.capture(raw, config.support, now) is None
+            assert runtime.outlook.transfer is None
+            assert owner.data["soc_outlook"]["status"] == "unavailable"
+            return
         if case == "late_veto" and offset == 10800:
             assert not on48
             current = runtime.outlook.capture(raw, config.support, now)
@@ -275,7 +309,7 @@ async def test_replanning_through_pv_transfer(
         if case == "large" and offset in (7200, 14400, 16200):
             bridge = inputs.supply_estimate.bridge
             if offset == 7200:
-                assert soc == 21
+                assert reading.soc == 21
                 assert bridge.stored_wh == pytest.approx(energy_at_peak(case), abs=0.7)
                 assert result.estimated_trajectory.flows[0].psu48_delivered_wh == 0
             else:

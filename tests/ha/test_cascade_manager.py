@@ -13,6 +13,7 @@ import pytest
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.battery_manager import cascade_manager as cascade_manager_module
@@ -32,6 +33,7 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_ENERGY_LIMITED,
     CONF_LOAD_GATE_ACTOR_MODE,
     CONF_LOAD_INPUT_ACTOR_MODE,
+    CONF_LOAD_MIN_OFF_MIN,
     CONF_LOAD_OUTPUT_ACTOR_MODE,
     CONF_LOAD_OUTPUT_POWER_ENTITY,
     CONF_LOAD_OUTPUT_SWITCH,
@@ -40,6 +42,7 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_SOC_ENTITY,
     CONF_LOAD_WAKE_TIMEOUT_S,
     DOMAIN,
+    SERVICE_TEST_CASCADE_TERMINAL,
     SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
 )
@@ -246,6 +249,10 @@ class _Coordinator:
 
     def _save_persistent_state(self):
         self.saved += 1
+
+    async def async_book_terminal_test(self, cascade_id, snapshot):
+        await self.async_flush_persistent_state()
+        return True
 
     async def async_flush_persistent_state(self):
         self.flushed += 1
@@ -1610,20 +1617,8 @@ async def test_live_two_fossibot_full_switch_pass_has_one_root_owner(hass) -> No
     coordinator.cleanup()
 
 
-@pytest.mark.parametrize("window_short", [False, True])
-async def test_live_two_fossibot_real_refreshes_keep_root_stable(
-    hass, monkeypatch, request, freezer, window_short
-) -> None:
-    """Drive the incident topology through complete coordinator refreshes.
-
-    Unlike the smaller regression above, this leaves the production state
-    listeners active and calls ``_async_update_data`` through ``async_refresh``.
-    The actor feedback therefore arms the same debounced follow-up refreshes as
-    the live entities did.  Time itself is virtual: the five observed rolling
-    updates are advanced in ten-second steps without sleeping for real.
-    """
-    from homeassistant.util import dt as dt_util
-
+def _two_storage_entry(hass):
+    """Build the two-storage installation with the initially idle washing machine."""
     from custom_components.battery_manager.const import (
         CONF_LOAD_CAPACITY_WH,
         CONF_LOAD_ENERGY_LIMITED,
@@ -1642,22 +1637,6 @@ async def test_live_two_fossibot_real_refreshes_keep_root_stable(
         INPUT_OFF_POLICY_AUTO,
     )
 
-    # Plan-boundary timers use the same virtual clock as this replay. Their
-    # callback behavior is covered separately in test_planning_time.py.
-    monkeypatch.setattr(
-        "custom_components.battery_manager.coordinator.async_track_point_in_time",
-        Mock(return_value=Mock()),
-    )
-    # Move the observed 22:29 state to the nearest deterministic feasibility
-    # edge: the initial horizon contains the conservative 16-minute startup
-    # budget plus the real 15-minute terminal dwell. Once that transition is
-    # accepted, rolling replans report it as ``proving`` and must not reserve
-    # the startup a second time or withdraw Aux while the actors wake.
-    started = datetime(2026, 9, 1, 23, 29, 0, tzinfo=UTC)
-    if window_short:
-        started += timedelta(seconds=1)
-    await hass.config.async_set_time_zone("UTC")
-    freezer.move_to(started)
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -1770,6 +1749,11 @@ async def test_live_two_fossibot_real_refreshes_keep_root_stable(
     ):
         hass.states.async_set(entity_id, value)
 
+    return entry
+
+
+def _observe_root_commands(hass, entry, request, started):
+    """Observe the real owner and service layers independently, including stale claims."""
     service_calls: list[tuple[str, str]] = []
 
     async def turn_on(call) -> None:
@@ -1816,6 +1800,41 @@ async def test_live_two_fossibot_real_refreshes_keep_root_stable(
     coordinator._load_plug_owned["b1"] = True
     coordinator._load_run_deadline["b1"] = started - timedelta(seconds=1)
 
+    return coordinator, service_calls, actor_calls, state
+
+
+@pytest.mark.parametrize("window_short", [False, True])
+async def test_live_two_fossibot_real_refreshes_keep_root_stable(
+    hass, monkeypatch, request, freezer, window_short
+) -> None:
+    """Drive the incident topology through complete coordinator refreshes.
+
+    Unlike the smaller regression above, this leaves the production state
+    listeners active and calls ``_async_update_data`` through ``async_refresh``.
+    The actor feedback therefore arms the same debounced follow-up refreshes as
+    the live entities did.  Time itself is virtual: the five observed rolling
+    updates are advanced in ten-second steps without sleeping for real.
+    """
+    # Plan-boundary timers use the same virtual clock as this replay. Their
+    # callback behavior is covered separately in test_planning_time.py.
+    monkeypatch.setattr(
+        "custom_components.battery_manager.coordinator.async_track_point_in_time",
+        Mock(return_value=Mock()),
+    )
+    # Move the observed 22:29 state to the nearest deterministic feasibility
+    # edge: the initial horizon contains the conservative 16-minute startup
+    # budget plus the real 15-minute terminal dwell. Once that transition is
+    # accepted, rolling replans report it as ``proving`` and must not reserve
+    # the startup a second time or withdraw Aux while the actors wake.
+    started = datetime(2026, 9, 1, 23, 29, 0, tzinfo=UTC)
+    if window_short:
+        started += timedelta(seconds=1)
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to(started)
+    entry = _two_storage_entry(hass)
+    coordinator, service_calls, actor_calls, state = _observe_root_commands(
+        hass, entry, request, started
+    )
     clock = {"now": started}
     monkeypatch.setattr(dt_util, "now", lambda: clock["now"])
     await coordinator.async_refresh()
@@ -2465,6 +2484,7 @@ async def test_enable_requires_all_off_and_fresh_soc() -> None:
     now = datetime(2026, 8, 23, 6)
     coordinator = _Coordinator(now)
     manager = CascadeManager(coordinator)
+    manager._state("chain").update(hands_off=True, terminal_handover_save_pending=True)
     coordinator.hass.states.values["sensor.soc"].state = "unavailable"
     assert not await manager.async_set_enabled("chain", True)
     coordinator.hass.states.values["sensor.soc"].state = "90"
@@ -2478,6 +2498,7 @@ async def test_enable_requires_all_off_and_fresh_soc() -> None:
     coordinator.hass.states.values["switch.output"].state = "off"
     assert await manager.async_set_enabled("chain", True)
     assert manager.enabled("chain")
+    assert "terminal_handover_save_pending" not in manager._state("chain")
     assert manager._state("chain")["activation_blocked_reason"] is None
 
     assert await manager.async_set_enabled("chain", False)
@@ -3903,11 +3924,16 @@ async def test_terminal_tool_action_reports_every_actor_boundary(
 
 
 async def test_terminal_tool_action_restore_failure_faults_and_safe_offs(
-    monkeypatch: pytest.MonkeyPatch,
+    hass, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from custom_components.battery_manager import _register_services
+
     now = datetime(2026, 9, 4, 12)
     coordinator = _Coordinator(now)
     manager = CascadeManager(coordinator)
+    coordinator.cascade_manager = manager
+    hass.data[DOMAIN] = {coordinator.entry.entry_id: coordinator}
+    _register_services(hass)
     monkeypatch.setattr(manager, "_actor", AsyncMock(return_value=True))
     monkeypatch.setattr(manager, "_wait_for_fresh_member", AsyncMock())
     monkeypatch.setattr(cascade_manager_module.asyncio, "sleep", AsyncMock())
@@ -3919,7 +3945,15 @@ async def test_terminal_tool_action_restore_failure_faults_and_safe_offs(
     monkeypatch.setattr(manager, "_fault", fault)
     monkeypatch.setattr(manager, "async_safe_off", safe_off)
 
-    await manager._run_terminal_test_locked("chain")
+    with pytest.raises(
+        HomeAssistantError, match="Previous actor state could not be restored"
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_TEST_CASCADE_TERMINAL,
+            {"cascade_id": "chain"},
+            blocking=True,
+        )
 
     fault.assert_awaited_once_with("chain", "terminal_test_restore_failed")
     safe_off.assert_awaited_once_with("chain", "terminal test restore failure")
@@ -5872,6 +5906,98 @@ def test_cascade_planning_and_execution_share_terminal_pause(monkeypatch):
     assert manager.load_not_before("leaf", now + timedelta(minutes=15)) is None
 
 
+def _assert_measured_day(
+    history,
+    *,
+    actual_leaf_wh,
+    grid_import_wh,
+    grid_export_wh,
+    command_count,
+    disturbed,
+    delayed_off,
+    clock,
+    minimum,
+):
+    """Compare the archived day to independent meter integrals and observed calls."""
+    day = history.daily["2026-09-08"]
+    assert actual_leaf_wh > 500
+    assert day["metrics"]["grid_import"]["actual_wh"] == pytest.approx(grid_import_wh)
+    assert day["metrics"]["grid_export"]["actual_wh"] == pytest.approx(grid_export_wh)
+    assert day["soc_min_percent"] < day["soc_max_percent"]
+    assert command_count > 0
+    assert day["switch_requests"] == command_count
+    assert day["loads"]["leaf"]["runtime_coverage_hours"] == pytest.approx(24)
+    metric = day["metrics"]["load:leaf"]
+    if not disturbed:
+        assert metric["actual_wh"] == pytest.approx(actual_leaf_wh)
+        assert metric["coverage_hours"] == pytest.approx(24)
+    else:
+        assert delayed_off and clock.elapsed >= 43
+        assert metric["coverage_hours"] == pytest.approx(23.5)
+        assert day["loads"]["leaf"]["power_error_wh"] < 0
+    assert minimum >= 900  # Discrete 5-minute plant must retain the configured reserve.
+
+
+def _sample_physical_day(c, now, step, disturbed, house_soc, energy):
+    """Provide unforecast cloud, household peaks and an optional meter outage."""
+    import math
+
+    sunlight = (
+        max(0, math.sin((now.hour + now.minute / 60 - 6) * math.pi / 12))
+        if now.hour < 19
+        else 0
+    )
+    pv = 1200 * sunlight * (0.45 if disturbed and step % 7 == 0 else 1)
+    house = 800 if disturbed and 144 <= step < 150 else 100
+    terminal_on = c._entity_is_on("switch.output") and c._entity_is_on("switch.leaf")
+    leaf_power = (2 if disturbed and 13 <= now.hour < 15 else 300) if terminal_on else 0
+    measurements = {
+        key: {"state": str(value), "unit": "W", "reported_at": now.isoformat()}
+        for key, value in {"pv": pv, "ac": house, "load:leaf": leaf_power}.items()
+    }
+    measurements["soc"] = {
+        "state": str(house_soc),
+        "reported_at": now.isoformat(),
+    }
+    measurements["soc:b1"] = {
+        "state": str(energy / 20),
+        "reported_at": now.isoformat(),
+    }
+    if disturbed and 120 <= step < 126:
+        measurements["load:leaf"]["state"] = "unavailable"
+    return pv, house, terminal_on, leaf_power, measurements
+
+
+def _rolling_day_forecast(now, house_soc, energy, manager):
+    """Use a six-hour forecast independent from the virtual meter."""
+    states = (
+        SurplusLoadState(
+            "b1", soc_percent=energy / 20, soc_source="live", soc_observed_at=now
+        ),
+        SurplusLoadState("leaf"),
+    )
+    # Recompute from current storage and actual runtime, plus a six-hour forecast.
+    inputs = PlanInputs(
+        now,
+        house_soc,
+        tuple(
+            HourSlot(
+                i,
+                now + timedelta(hours=i),
+                1,
+                (now.hour + i) % 24,
+                1000 if 8 <= (now.hour + i) % 24 < 17 else 0,
+                100,
+                0,
+            )
+            for i in range(6)
+        ),
+        states,
+        cascade_runtime_states=(manager.runtime_state("chain"),),
+    )
+    return states, inputs
+
+
 @pytest.mark.parametrize("disturbed", [False, True])
 async def test_closed_operation_day_with_feedback_restart_and_telemetry(
     monkeypatch, actor_confirmation_clock, disturbed
@@ -5882,7 +6008,6 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
     Clouds, a house peak and a saturated tank deliberately disagree with forecasts.
     A mid-day reload preserves evidence but cannot invent the unobserved interval.
     """
-    import math
     from copy import deepcopy
 
     from custom_components.battery_manager.operation_history import (
@@ -5952,33 +6077,10 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
     last_power = 0.0
     for step in range(289):
         now = datetime(2026, 9, 8, tzinfo=UTC) + timedelta(minutes=step * 5)
-        sunlight = (
-            max(0, math.sin((now.hour + now.minute / 60 - 6) * math.pi / 12))
-            if now.hour < 19
-            else 0
+        house_soc = 100 * house_energy / config.battery.capacity_wh
+        pv, house, terminal_on, leaf_power, measurements = _sample_physical_day(
+            c, now, step, disturbed, house_soc, energy
         )
-        pv = 1200 * sunlight * (0.45 if disturbed and step % 7 == 0 else 1)
-        house = 800 if disturbed and 144 <= step < 150 else 100
-        terminal_on = c._entity_is_on("switch.output") and c._entity_is_on(
-            "switch.leaf"
-        )
-        leaf_power = (
-            (2 if disturbed and 13 <= now.hour < 15 else 300) if terminal_on else 0
-        )
-        measurements = {
-            key: {"state": str(value), "unit": "W", "reported_at": now.isoformat()}
-            for key, value in {"pv": pv, "ac": house, "load:leaf": leaf_power}.items()
-        }
-        measurements["soc"] = {
-            "state": str(100 * house_energy / config.battery.capacity_wh),
-            "reported_at": now.isoformat(),
-        }
-        measurements["soc:b1"] = {
-            "state": str(energy / 20),
-            "reported_at": now.isoformat(),
-        }
-        if disturbed and 120 <= step < 126:
-            measurements["load:leaf"]["state"] = "unavailable"
         history.sample(now, measurements, {"load:leaf": terminal_on})
         if step:
             actual_leaf_wh += last_power / 12
@@ -6001,31 +6103,7 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
         c.hass.states.get("sensor.input_power").state = str(
             leaf_power if c._entity_is_on("switch.input") else 0
         )
-        states = (
-            SurplusLoadState(
-                "b1", soc_percent=energy / 20, soc_source="live", soc_observed_at=now
-            ),
-            SurplusLoadState("leaf"),
-        )
-        # Recompute from current storage and actual runtime, plus a six-hour forecast.
-        inputs = PlanInputs(
-            now,
-            100 * house_energy / config.battery.capacity_wh,
-            tuple(
-                HourSlot(
-                    i,
-                    now + timedelta(hours=i),
-                    1,
-                    (now.hour + i) % 24,
-                    1000 if 8 <= (now.hour + i) % 24 < 17 else 0,
-                    100,
-                    0,
-                )
-                for i in range(6)
-            ),
-            states,
-            cascade_runtime_states=(manager.runtime_state("chain"),),
-        )
+        states, inputs = _rolling_day_forecast(now, house_soc, energy, manager)
         result = plan(config, inputs)
         history.activate_plan(now, config, inputs, result, "day-test")
         await manager.async_apply(config, result, states, now)
@@ -6082,23 +6160,17 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
             energy = max(0, energy - (last_power + 20) / 12)
         minimum = min(minimum, energy)
         assert not manager._state("chain").get("fault"), manager._state("chain")
-    day = history.daily["2026-09-08"]
-    assert actual_leaf_wh > 500
-    assert day["metrics"]["grid_import"]["actual_wh"] == pytest.approx(grid_import_wh)
-    assert day["metrics"]["grid_export"]["actual_wh"] == pytest.approx(grid_export_wh)
-    assert day["soc_min_percent"] < day["soc_max_percent"]
-    assert command_count > 0
-    assert day["switch_requests"] == command_count
-    assert day["loads"]["leaf"]["runtime_coverage_hours"] == pytest.approx(24)
-    metric = day["metrics"]["load:leaf"]
-    if not disturbed:
-        assert metric["actual_wh"] == pytest.approx(actual_leaf_wh)
-        assert metric["coverage_hours"] == pytest.approx(24)
-    else:
-        assert delayed_off and clock.elapsed >= 43
-        assert metric["coverage_hours"] == pytest.approx(23.5)
-        assert day["loads"]["leaf"]["power_error_wh"] < 0
-    assert minimum >= 900  # Discrete 5-minute plant must retain the configured reserve.
+    _assert_measured_day(
+        history,
+        actual_leaf_wh=actual_leaf_wh,
+        grid_import_wh=grid_import_wh,
+        grid_export_wh=grid_export_wh,
+        command_count=command_count,
+        disturbed=disturbed,
+        delayed_off=delayed_off,
+        clock=clock,
+        minimum=minimum,
+    )
     exported = history.export()
     replayed = replay_history(exported)
     assert replayed["daily_matches"]
@@ -6268,11 +6340,12 @@ async def test_recovery_off_on_cannot_retry_helper_or_adopt_late_feedback(
     assert not state.get("fault")
 
 
+@pytest.mark.parametrize("reason", ["manual_release", "global_protection"])
 @pytest.mark.parametrize(
     "boundary", ["flush", "fresh_member", "proof", "retry", "restore"]
 )
 async def test_terminal_release_invalidates_whole_invocation_and_snapshot(
-    monkeypatch, boundary
+    monkeypatch, boundary, reason
 ):
     """OFF revokes waiting tests and shielded restores, even after immediate ON."""
     coordinator = _Coordinator(datetime(2026, 10, 30, 12))
@@ -6326,21 +6399,28 @@ async def test_terminal_release_invalidates_whole_invocation_and_snapshot(
     running = asyncio.create_task(manager.async_test_terminal("chain"))
     await entered.wait()
     snapshot = state.get("terminal_test_restore")
-    coordinator._load_bm_enabled = {"b1": False}
-    manager.release_member_control("b1")
-    coordinator._load_bm_enabled["b1"] = True
     coordinator.calls.clear()
+    if reason == "global_protection":
+        await asyncio.gather(
+            manager.async_safety_off_active("grid unavailable", dt_util.now()),
+            manager.async_safety_off_active("protection repeated", dt_util.now()),
+        )
+    else:
+        coordinator._load_bm_enabled = {"b1": False}
+        manager.release_member_control("b1")
+        coordinator._load_bm_enabled["b1"] = True
     resume.set()
     await asyncio.gather(running, return_exceptions=True)
     if boundary == "restore":
         await restored_done.wait()
     assert running.cancelled()
-    assert coordinator.calls == []
+    assert all(not desired for _, desired in coordinator.calls)
     assert snapshot["revoked"]
     assert "terminal_test_restore" not in state
     assert state["terminal_test"]["state"] == "aborted"
     assert not state.get("fault")
     # A stale snapshot cannot regain validity on a later integration restart.
+    coordinator.calls.clear()
     state["terminal_test_restore"] = snapshot
     await manager.async_recover_terminal_tests()
     assert "terminal_test_restore" not in state
@@ -7220,3 +7300,1175 @@ async def test_root_supply_for_downstream_charge_requires_both_member_witnesses(
     ]
     assert state["safe_off_reason"] == "load unavailable"
     assert state["enabled"] and not state["fault"]
+
+
+@pytest.mark.parametrize("paused_actor", ["switch.gate", "switch.leaf"])
+@pytest.mark.parametrize("offset_s", [-1, 0, 1])
+async def test_terminal_test_restart_respects_configured_minimum_off(
+    monkeypatch, freezer, paused_actor, offset_s
+):
+    """The diagnostic restore is recoverable on both sides of the production pause."""
+    from custom_components.battery_manager.const import DEFAULT_LOAD_CONFIG
+
+    now = dt_util.utcnow()
+    minimum_off = timedelta(minutes=DEFAULT_LOAD_CONFIG[CONF_LOAD_MIN_OFF_MIN])
+    coordinator = _Coordinator(now)
+    manager = CascadeManager(coordinator)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    load_id = "b1" if paused_actor == "switch.gate" else "leaf"
+    coordinator.entry.subentries[load_id].data[CONF_LOAD_MIN_OFF_MIN] = (
+        DEFAULT_LOAD_CONFIG[CONF_LOAD_MIN_OFF_MIN]
+    )
+    for actor in ("switch.input", "switch.output", paused_actor):
+        coordinator.hass.states.values[actor].state = "on"
+    monkeypatch.setattr(manager, "_wait_for_fresh_member", AsyncMock())
+    monkeypatch.setattr(manager, "_wait_for_terminal_proof", AsyncMock())
+
+    with pytest.raises(HomeAssistantError, match="waiting for its minimum off"):
+        await manager.async_test_terminal("chain")
+
+    assert coordinator.hass.states.values[paused_actor].state == "off"
+    assert state["terminal_test"]["state"] == "waiting_for_minimum_off"
+    deadline = now + minimum_off
+    assert (
+        dt_util.parse_datetime(state["terminal_test_restore"]["not_before"]) == deadline
+    )
+    assert manager._terminal_test_tasks == {}
+    coordinator._cascade_state = manager.persistent_state_snapshot()
+    restart = CascadeManager(coordinator)
+    freezer.move_to(deadline + timedelta(seconds=offset_s))
+    coordinator.calls.clear()
+    await restart.async_recover_terminal_tests()
+    restored = coordinator._cascade_state["chain"]
+    if offset_s < 0:
+        assert coordinator.calls == []
+        assert restored["terminal_test"]["state"] == "waiting_for_minimum_off"
+        assert (
+            dt_util.parse_datetime(restored["terminal_test_restore"]["not_before"])
+            == deadline
+        )
+        freezer.move_to(deadline)
+        await restart.async_recover_terminal_tests()
+    assert (paused_actor, True) in coordinator.calls
+    assert coordinator.hass.states.values[paused_actor].state == "on"
+    assert "terminal_test_restore" not in restored
+    assert restored["terminal_test"]["state"] == "recovered"
+    assert restored["phase"] == "root"
+
+
+@pytest.mark.parametrize("old_handover", [True, False])
+async def test_restart_consumes_confirmed_terminal_test_protection_marker(old_handover):
+    coordinator = _Coordinator(datetime(2026, 12, 26, 12))
+    manager = CascadeManager(coordinator)
+    state = manager._state("chain")
+    state["terminal_test_safety_pending"] = True
+    if old_handover:
+        state["terminal_handover_save_pending"] = True
+    coordinator.hass.states.values["switch.input"].state = "on"
+    await manager.async_recover_terminal_tests()
+    assert coordinator.calls == [("switch.input", False)]
+    assert "terminal_test_safety_pending" not in state
+    await manager.async_recover_terminal_tests()
+    assert coordinator.calls == [("switch.input", False)]
+
+
+async def test_deferred_terminal_restore_respects_external_shared_actor(
+    monkeypatch, freezer
+):
+    """External changes during the deferred restoration end its ownership."""
+    coordinator = _Coordinator(dt_util.utcnow(), shared=True)
+    manager = CascadeManager(coordinator)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    coordinator.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = 30
+    for actor in ("switch.input", "switch.gate", "switch.output"):
+        coordinator.hass.states.values[actor].state = "on"
+    monkeypatch.setattr(manager, "_wait_for_fresh_member", AsyncMock())
+    monkeypatch.setattr(manager, "_wait_for_terminal_proof", AsyncMock())
+    with pytest.raises(HomeAssistantError, match="waiting for its minimum off"):
+        await manager.async_test_terminal("chain")
+
+    coordinator.calls.clear()
+    coordinator.hass.states.values["switch.output"].state = "off"
+    freezer.tick(timedelta(minutes=30))
+    await manager.async_recover_terminal_tests()
+    assert coordinator.calls == []
+    assert state["hands_off"]
+    assert state["terminal_test"]["state"] == "aborted"
+    assert "terminal_test_restore" not in state
+
+
+@pytest.mark.parametrize("failed_write", [False, True])
+async def test_cut_after_gate_off_requires_new_durable_pause(
+    hass, hass_storage, freezer, monkeypatch, failed_write
+):
+    """Simulate power loss at the physical gate before its OFF was persisted."""
+    from homeassistant.util.file import WriteError
+
+    from custom_components.battery_manager.coordinator import _RuntimeStore
+
+    now = dt_util.utcnow()
+    owner = _Coordinator(now)
+    owner.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = 15
+    store_key = "battery_manager.pause"
+    owner._control_ready = True
+    owner._store = _RuntimeStore(hass, 1, store_key, atomic_writes=True)
+    owner.async_book_terminal_test = (
+        BatteryManagerCoordinator.async_book_terminal_test.__get__(owner)
+    )
+    owner._persistent_payload = lambda: {
+        "cascade_state": owner.cascade_manager.persistent_state_snapshot()
+    }
+    manager = owner.cascade_manager = CascadeManager(owner)
+    for actor in ("switch.input", "switch.gate"):
+        owner.hass.states.values[actor].state = "on"
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    switched = owner._switch_entity
+    interrupted = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lose_power(entity, desired, **kwargs):
+        result = await switched(entity, desired, **kwargs)
+        if entity == "switch.gate" and not desired:
+            interrupted.set()
+            await release.wait()
+        return result
+
+    owner._switch_entity = lose_power
+    running = asyncio.create_task(manager.async_test_terminal("chain"))
+    await interrupted.wait()
+    durable = await _RuntimeStore(hass, 1, store_key, atomic_writes=True).async_load()
+    assert durable["cascade_state"]["chain"]["terminal_test_restore"]["actors"][
+        "switch.gate"
+    ]
+    assert owner.hass.states.values["switch.gate"].state == "off"
+    owner._actuation_shutdown = True
+    running.cancel()
+    release.set()
+    await asyncio.gather(running, return_exceptions=True)
+    owner._actuation_shutdown = False
+    owner._cascade_state = durable["cascade_state"]
+    owner.calls.clear()
+    new = owner.cascade_manager = CascadeManager(owner)
+    owner._store = _RuntimeStore(hass, 1, store_key, atomic_writes=True)
+    if failed_write:
+
+        async def reject(_data):
+            raise WriteError("simulated disk full")
+
+        monkeypatch.setattr(owner._store, "_async_write_data", reject)
+    await new.async_recover_terminal_tests()
+    assert not any(desired for _, desired in owner.calls)
+    if failed_write:
+        assert new._state("chain")["terminal_test"]["state"] == "failed"
+        assert new._state("chain").get("terminal_test_safety_pending")
+        return
+    deadline = now + timedelta(minutes=15)
+    on_disk = await _RuntimeStore(hass, 1, store_key, atomic_writes=True).async_load()
+    saved = on_disk["cascade_state"]["chain"]
+    assert saved["terminal_test_restore"]["not_before"] == deadline.isoformat()
+    freezer.move_to(deadline)
+    await new.async_recover_terminal_tests()
+    assert owner.calls.count(("switch.gate", True)) == 1
+
+
+@pytest.mark.parametrize("fail_at", ["finish", "revoke", "stopped"])
+async def test_terminal_test_write_receipt_controls_recovery(fail_at, monkeypatch):
+    """Missing receipts must not silently complete a test or prevent Safe-OFF."""
+    owner = _Coordinator(dt_util.utcnow())
+    manager = owner.cascade_manager = CascadeManager(owner)
+    state = manager._state("chain")
+    receipts = []
+
+    async def record(_cid, snapshot):
+        marker = bool(state.get("terminal_test_safety_pending"))
+        receipts.append((marker, snapshot is not None))
+        if fail_at == "finish" and snapshot is None:
+            raise OSError("disk unavailable")
+        return (fail_at, marker) not in (("revoke", True), ("stopped", False))
+
+    owner.async_book_terminal_test = record
+    if fail_at == "finish":
+        monkeypatch.setattr(manager, "_wait_for_fresh_member", AsyncMock())
+        monkeypatch.setattr(manager, "_wait_for_terminal_proof", AsyncMock())
+        with pytest.raises(HomeAssistantError, match="Could not save terminal test"):
+            await manager.async_test_terminal("chain")
+        assert receipts == [(False, True), (False, False)]
+    else:
+        state["terminal_test_restore"] = manager._terminal_test_snapshot(
+            manager._topology("chain")
+        )
+        owner.hass.states.values["switch.input"].state = "on"
+        await manager.async_safety_off_active("guard", dt_util.utcnow())
+        assert ("switch.input", False) in owner.calls
+        assert receipts == [(True, False), (False, False)]
+        if fail_at == "revoke":
+            assert not state.get("terminal_test_safety_pending")
+            return
+    assert state["terminal_test_safety_pending"]
+    assert state["terminal_test"]["state"] == "failed"
+    assert not manager.terminal_test_available("chain")
+
+
+@pytest.mark.parametrize("shared", [False, True])
+async def test_external_pulse_during_terminal_pause_invalidates_restore(
+    shared, monkeypatch, freezer
+):
+    """The final vector alone cannot prove continuity of the OFF interval."""
+    monkeypatch.setattr(cascade_manager_module.ir, "async_create_issue", Mock())
+    from homeassistant.core import State
+
+    owner = _Coordinator(dt_util.utcnow(), shared=shared)
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    owner.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = 15
+    for actor in ("switch.input", "switch.gate", "switch.output"):
+        owner.hass.states.values[actor].state = "on"
+    monkeypatch.setattr(manager, "_wait_for_fresh_member", AsyncMock())
+    monkeypatch.setattr(manager, "_wait_for_terminal_proof", AsyncMock())
+    with pytest.raises(HomeAssistantError, match="waiting for its minimum off"):
+        await manager.async_test_terminal("chain")
+    owner.calls.clear()
+    actor = "switch.output" if shared else "switch.gate"
+    for delay, value in [
+        (897, "off" if shared else "on"),
+        (2, "on" if shared else "off"),
+    ]:
+        freezer.tick(timedelta(seconds=delay))
+        old = owner.hass.states.values[actor]
+        new = owner.hass.states.values[actor] = State(actor, value)
+        manager.observe_actor_feedback(
+            SimpleNamespace(data={"old_state": old, "new_state": new})
+        )
+    freezer.tick(timedelta(seconds=1))
+    await manager.async_recover_terminal_tests()
+    assert not any(desired for _, desired in owner.calls)
+    assert "terminal_test_restore" not in state
+    if shared:
+        assert state["hands_off"]
+        assert not owner.calls
+    else:
+        assert state["fault"]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "crash",
+        "during",
+        "own",
+        "shared_crash",
+        "recovered",
+        "rebound",
+        "attribute",
+        "cold",
+        "cold_unknown",
+        "cold_marker",
+        "cold_rejected",
+        "cold_raised",
+        "loss",
+        "removed",
+        "mixed",
+    ],
+)
+async def test_live_terminal_edges_compete_with_pending_restore(
+    hass, hass_storage, freezer, monkeypatch, event
+):
+    """Restart from disk or deliver an external pulse during the root service."""
+    from homeassistant.helpers.event import async_track_state_change_event
+
+    from custom_components.battery_manager.coordinator import _RuntimeStore
+
+    shared = event in (
+        "shared_crash",
+        "attribute",
+        "mixed",
+        "loss",
+        "removed",
+    ) or event.startswith("cold")
+    owner = _Coordinator(
+        dt_util.utcnow(), shared=shared, shared_input=event in ("recovered", "rebound")
+    )
+    owner.hass = hass
+    owner.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = 15
+    manager = owner.cascade_manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    topology = manager._topology("chain")
+    actors = manager._terminal_test_actors(topology)
+    for actor in actors:
+        hass.states.async_set(
+            actor, "on" if shared and actor == "switch.output" else "off"
+        )
+    await hass.async_block_till_done()
+    snapshot = manager._terminal_test_snapshot(topology)
+    manager._prepare_restore_vector(snapshot)
+    if event in ("recovered", "rebound"):
+        snapshot["actors"]["switch.output"] = True
+    snapshot["actors"].update({"switch.input": True, "switch.gate": True})
+    deadline = dt_util.utcnow() + timedelta(minutes=15)
+    snapshot["not_before"] = deadline.isoformat()
+    state["terminal_test_restore"] = snapshot
+    state["actor_off_since"] = dict.fromkeys(actors, dt_util.utcnow().isoformat())
+    owner._control_ready = True
+    key = "battery_manager.competing_edges"
+    owner._store = _RuntimeStore(hass, 1, key, atomic_writes=True)
+    owner._persistent_payload = lambda: {
+        "cascade_state": owner.cascade_manager.persistent_state_snapshot()
+    }
+    owner.async_book_terminal_test = (
+        BatteryManagerCoordinator.async_book_terminal_test.__get__(owner)
+    )
+    assert await owner.async_book_terminal_test("chain", snapshot)
+
+    async def pulse():
+        actor = "switch.output" if shared else "switch.gate"
+        hass.states.async_set(actor, "off" if shared else "on")
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=2))
+        hass.states.async_set(actor, "on" if shared else "off")
+        await hass.async_block_till_done()
+
+    async def send(entity, desired, **kwargs):
+        owner.calls.append((entity, desired))
+        hass.states.async_set(
+            entity, "on" if desired else "off", context=kwargs.get("context")
+        )
+        await hass.async_block_till_done()
+        if event in ("removed", "loss") and entity == "switch.input" and desired:
+            if event == "removed":
+                hass.states.async_remove("switch.output")
+            else:
+                hass.states.async_set("switch.output", "unavailable")
+            await hass.async_block_till_done()
+        if event == "during" and entity == "switch.input" and desired:
+            await pulse()
+        if desired and event == "recovered" and entity == "switch.input":
+            return False  # Device acted, service reported failure.
+        if desired and (event, entity) in (
+            ("recovered", "switch.gate"),
+            ("rebound", "switch.input"),
+        ):
+            hass.states.async_set("switch.input", "off")
+            await hass.async_block_till_done()
+        return True
+
+    owner._switch_entity = send
+    if event == "rebound":
+        monkeypatch.setattr(
+            manager, "_wait_actor_state", AsyncMock(side_effect=TimeoutError)
+        )
+    cancel = async_track_state_change_event(
+        hass, list(actors), manager.observe_actor_feedback
+    )
+    try:
+        if event == "mixed":
+            freezer.move_to(deadline - timedelta(seconds=3))
+            hass.states.async_set("switch.input", "on")
+            await hass.async_block_till_done()
+            await pulse()
+        if event in ("crash", "shared_crash", "attribute") or event.startswith("cold"):
+            freezer.move_to(deadline - timedelta(seconds=3))
+            if event == "attribute":
+                hass.states.async_set("switch.output", "on", {"power": 1})
+                await hass.async_block_till_done()
+            elif not event.startswith("cold"):
+                await pulse()
+            owner._store = _RuntimeStore(hass, 1, key, atomic_writes=True)
+            owner._cascade_state = (await owner._store.async_load())["cascade_state"]
+            if event == "cold_unknown":
+                hass.states.async_set("switch.input", "unavailable")
+                await hass.async_block_till_done()
+            if event == "cold_marker":
+                owner._cascade_state["chain"]["terminal_test_restore"][
+                    "foreign_actor"
+                ] = "switch.input"
+            if event.startswith("cold"):
+                owner._cascade_state["chain"]["terminal_test_restore"][
+                    "prepared_session"
+                ] = "expired"
+            cancel()
+            manager = owner.cascade_manager = CascadeManager(owner)
+            cancel = async_track_state_change_event(
+                hass, list(actors), manager.observe_actor_feedback
+            )
+            monkeypatch.setattr(manager, "_schedule_proof_refresh", Mock())
+        if event in ("cold_rejected", "cold_raised"):
+            book = owner.async_book_terminal_test
+
+            async def fail_handover(cid, pending):
+                if pending is not None:
+                    return await book(cid, pending)
+                if event == "cold_raised":
+                    raise OSError("Temporary storage failure")
+                return False
+
+            owner.async_book_terminal_test = fail_handover
+            await manager.async_recover_terminal_tests()
+            assert manager._state("chain")["hands_off"]
+            assert not owner.calls
+            assert manager._state("chain")["terminal_handover_save_pending"]
+            assert not manager._state("chain").get("terminal_test_safety_pending")
+            owner.async_book_terminal_test = book
+        freezer.move_to(deadline)
+        await manager.async_recover_terminal_tests()
+        if event in ("own", "attribute"):
+            assert owner.calls == [("switch.input", True), ("switch.gate", True)]
+            assert manager._state("chain")["terminal_test"]["state"] == "recovered"
+        elif shared or event in ("recovered", "rebound"):
+            expected = (
+                []
+                if shared and event not in ("loss", "removed")
+                else [("switch.input", True)]
+            )
+            if event == "recovered":
+                expected.append(("switch.gate", True))
+                assert (
+                    manager._state("chain")["actor_recovery"]["status"] == "succeeded"
+                )
+            assert owner.calls == expected
+            assert manager._state("chain")["hands_off"]
+            assert "terminal_test_restore" not in manager._state("chain")
+            stored = (
+                await _RuntimeStore(hass, 1, key, atomic_writes=True).async_load()
+            )["cascade_state"]["chain"]
+            assert stored["hands_off"]
+            assert "terminal_test_restore" not in stored
+            assert "terminal_handover_save_pending" not in stored
+        elif event == "during":
+            assert ("switch.gate", True) not in owner.calls
+            assert manager._state("chain")["fault"]
+        else:
+            assert owner.calls == []
+            blocked = manager._state("chain")["terminal_test_restore"]
+            assert dt_util.parse_datetime(
+                blocked["not_before"]
+            ) >= deadline + timedelta(seconds=899)
+    finally:
+        cancel()
+
+
+@pytest.mark.parametrize(
+    ("change", "result", "fault"),
+    [
+        ("unavailable", "failed", "terminal_test_recovery_failed"),
+        ("on", "aborted", "exclusive_actor_changed_externally"),
+        ("revoked", "aborted", None),
+        ("generation", "aborted", None),
+    ],
+)
+async def test_exclusive_restore_rechecks_prepared_vector_and_rights(
+    monkeypatch, change, result, fault
+):
+    """No other actor may start when one exclusive target loses authority."""
+    notify = Mock()
+    monkeypatch.setattr(cascade_manager_module.ir, "async_create_issue", notify)
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    snapshot = manager._terminal_test_snapshot(manager._topology("chain"))
+    manager._prepare_restore_vector(snapshot)
+    snapshot["actors"]["switch.input"] = True
+    state["terminal_test_restore"] = snapshot
+    if change == "revoked":
+        snapshot["revoked"] = True
+    elif change == "generation":
+        state["control_generation"] = 1
+    else:
+        owner.hass.states.values["switch.gate"].state = change
+
+    await manager.async_recover_terminal_tests()
+    assert state["terminal_test"]["state"] == result
+    if fault:
+        assert (
+            notify.call_args_list[0].kwargs["translation_key"]
+            == f"cascade_fault_{fault}"
+        )
+    else:
+        notify.assert_not_called()
+    assert state.get("fault") == fault
+    assert "terminal_test_restore" not in state
+    assert not any(desired for _, desired in owner.calls)
+    if change == "on":
+        assert ("switch.gate", False) in owner.calls
+    owner.calls.clear()
+    await manager.async_recover_terminal_tests()
+    assert owner.calls == []
+
+
+@pytest.mark.parametrize(
+    "interruption", ["topology", "vector", "stop", "permission", "missing"]
+)
+async def test_restart_revalidates_legacy_terminal_recovery(monkeypatch, interruption):
+    """The pre-checkpoint format has no prepared edges after power loss."""
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    notify = Mock()
+    monkeypatch.setattr(cascade_manager_module.ir, "async_create_issue", notify)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    snapshot = manager._terminal_test_snapshot(manager._topology("chain"))
+    snapshot["actors"]["switch.input"] = True
+    state["terminal_test_restore"] = snapshot
+    if interruption == "topology":
+        owner.entry.subentries.pop("leaf")
+    elif interruption == "vector":
+        snapshot["actors"].pop("switch.gate")
+    elif interruption == "stop":
+        owner.hass.states.values["switch.leaf"].state = "on"
+        owner._switch_entity = AsyncMock(return_value=False)
+        monkeypatch.setattr(
+            manager, "_wait_actor_state", AsyncMock(side_effect=TimeoutError)
+        )
+    elif interruption == "permission":
+
+        async def operator_release(_cid, _snapshot):
+            owner._load_bm_enabled = {"b1": False}
+            return True
+
+        owner.async_book_terminal_test = operator_release
+        with pytest.raises(asyncio.CancelledError):
+            await manager.async_recover_terminal_tests()
+        assert owner.calls == []
+        return
+    else:
+        owner.hass.states.values["switch.input"].state = "unavailable"
+        await manager.async_recover_terminal_tests()
+        assert state["terminal_test_restore"] is snapshot
+        assert owner.calls == []
+        owner.hass.states.values["switch.input"].state = "on"
+        await manager.async_recover_terminal_tests()
+        assert state["terminal_test"]["state"] == "recovered"
+        assert not any(desired for _, desired in owner.calls)
+        return
+    await manager.async_recover_terminal_tests()
+    assert state["terminal_test"]["state"] == "failed"
+    assert "terminal_test_restore" not in state
+    assert (
+        notify.call_args_list[0].kwargs["translation_key"]
+        == "cascade_fault_terminal_test_recovery_failed"
+    )
+    assert not any(desired for _, desired in owner.calls)
+    if interruption == "stop":
+        assert owner._switch_entity.await_args_list
+        assert all(not call.args[1] for call in owner._switch_entity.await_args_list)
+
+
+@pytest.mark.parametrize("existing_protection", [False, True])
+async def test_global_protection_distinguishes_queued_test_from_switch_authority(
+    existing_protection,
+):
+    """A test waiting for the actor lock has not taken physical ownership."""
+    now = dt_util.utcnow()
+    owner = _Coordinator(now, shared=True)
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=False, phase="idle")
+    owner.hass.states.values["switch.output"].state = "on"
+
+    await manager.async_safety_off_active("grid unavailable", now)
+    assert owner.calls == []
+
+    waiting = asyncio.Event()
+
+    class ObservedLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    lock = manager._locks["chain"] = ObservedLock()
+    async with lock:
+        terminal_test = asyncio.create_task(manager.async_test_terminal("chain"))
+        await waiting.wait()
+        assert "terminal_test_restore" not in state
+        assert state["claims"] == {}
+        if existing_protection:
+            state["terminal_test_safety_pending"] = True
+        safety = asyncio.create_task(
+            manager.async_safety_off_active("grid unavailable", now)
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await terminal_test
+    await safety
+
+    assert manager._terminal_test_tasks == {}
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert owner.calls == ([("switch.output", False)] if existing_protection else [])
+    output = owner.hass.states.get("switch.output")
+    assert output.state == ("off" if existing_protection else "on")
+
+
+@pytest.mark.parametrize("final_receipt", [False, True])
+async def test_disable_revokes_recovery_before_next_actor_command(final_receipt):
+    """Wait for an already dispatched ON, then stop it without restarting peers."""
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    snapshot = manager._terminal_test_snapshot(manager._topology("chain"))
+    snapshot["actors"].update({"switch.input": True, "switch.gate": True})
+    state["terminal_test_restore"] = snapshot
+    dispatched, revoked = asyncio.Event(), asyncio.Event()
+    receipts = []
+    switch = owner._switch_entity
+
+    def save():
+        if snapshot.get("revoked"):
+            revoked.set()
+
+    async def book(_cid, pending):
+        safety_pending = bool(state.get("terminal_test_safety_pending"))
+        receipts.append((pending is not None, safety_pending))
+        return pending is not None or safety_pending or final_receipt
+
+    async def send(entity, desired, **kwargs):
+        if entity == "switch.input" and desired:
+            dispatched.set()
+            await revoked.wait()
+        return await switch(entity, desired, **kwargs)
+
+    owner._save_persistent_state = save
+    owner.async_book_terminal_test = book
+    owner._switch_entity = send
+    recovery = asyncio.create_task(manager.async_recover_terminal_tests())
+    await dispatched.wait()
+    deactivation = asyncio.create_task(manager.async_set_enabled("chain", False))
+    with pytest.raises(asyncio.CancelledError):
+        await recovery
+    assert await deactivation is final_receipt
+
+    assert snapshot["revoked"]
+    assert owner.calls == [("switch.input", True), ("switch.input", False)]
+    assert owner.hass.states.get("switch.input").state == "off"
+    assert owner.hass.states.get("switch.gate").state == "off"
+    assert receipts == [(True, False), (False, True), (False, False)]
+    assert not state["enabled"]
+    assert "terminal_test_restore" not in state
+    assert bool(state.get("terminal_test_safety_pending")) is not final_receipt
+    assert state["terminal_test"]["state"] == ("aborted" if final_receipt else "failed")
+
+
+async def test_prepared_restore_rechecks_shared_edge_after_last_confirmation(
+    hass, freezer
+):
+    """The final pull check detects a common output pulse without its listener."""
+    owner = _Coordinator(dt_util.utcnow(), shared=True)
+    owner.hass = hass
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    for actor, actual in (
+        ("switch.input", "on"),
+        ("switch.gate", "off"),
+        ("switch.output", "on"),
+        ("switch.leaf", "off"),
+    ):
+        hass.states.async_set(actor, actual)
+    snapshot = manager._terminal_test_snapshot(manager._topology("chain"))
+    snapshot["actors"]["switch.leaf"] = True
+    manager._prepare_restore_vector(snapshot)
+    state["terminal_test_restore"] = snapshot
+
+    async def send(entity, desired, **kwargs):
+        owner.calls.append((entity, desired))
+        hass.states.async_set(
+            entity, "on" if desired else "off", context=kwargs.get("context")
+        )
+        if entity == "switch.leaf" and desired:
+            freezer.tick(timedelta(seconds=1))
+            hass.states.async_set("switch.output", "off")
+            freezer.tick(timedelta(seconds=1))
+            hass.states.async_set("switch.output", "on")
+        return True
+
+    owner._switch_entity = send
+    await manager.async_recover_terminal_tests()
+    assert owner.calls == [("switch.leaf", True)]
+    assert state["hands_off"]
+    assert not state["enabled"]
+    assert state["terminal_test"]["state"] == "aborted"
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert hass.states.get("switch.output").state == "on"
+    await manager.async_recover_terminal_tests()
+    assert owner.calls == [("switch.leaf", True)]
+
+
+@pytest.mark.parametrize(
+    ("failure", "targets", "initially_on", "minimum_off"),
+    [
+        (("switch.gate", False), ("switch.input",), ("switch.gate",), 0),
+        (("switch.input", False), ("switch.gate",), ("switch.input",), 15),
+        (("switch.input", True), ("switch.input", "switch.gate"), (), 0),
+        (("switch.gate", True), ("switch.gate", "switch.output"), (), 0),
+    ],
+)
+async def test_legacy_recovery_stops_at_unconfirmed_actor(
+    monkeypatch, freezer, failure, targets, initially_on, minimum_off
+):
+    """A missing break or make confirmation blocks all following ON commands."""
+    notify = Mock()
+    monkeypatch.setattr(cascade_manager_module.ir, "async_create_issue", notify)
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root")
+    owner.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = minimum_off
+    for actor in targets:
+        owner.hass.states.get(actor).state = "on"
+    snapshot = manager._terminal_test_snapshot(manager._topology("chain"))
+    state["terminal_test_restore"] = snapshot
+    for actor in set(targets) | set(initially_on):
+        owner.hass.states.get(actor).state = "on" if actor in initially_on else "off"
+    switch = owner._switch_entity
+
+    async def send(entity, desired, **kwargs):
+        if not owner.calls and (entity, desired) == failure:
+            owner.calls.append(failure)
+            return False
+        return await switch(entity, desired, **kwargs)
+
+    async def refresh(*args, **kwargs):
+        raise OSError("Actor gateway unavailable during refresh")
+
+    owner._switch_entity = send
+    owner.hass.services = SimpleNamespace(async_call=refresh)
+    await manager.async_recover_terminal_tests()
+    assert owner.calls[0] == failure
+    assert all(not desired for _, desired in owner.calls[1:])
+    assert all(owner.hass.states.get(actor).state == "off" for actor in initially_on)
+    assert state["terminal_test"]["state"] == "failed"
+    assert state["fault"] == "terminal_test_recovery_failed"
+    assert "terminal_test_restore" not in state
+    assert notify.call_args.kwargs["translation_key"] == (
+        "cascade_fault_terminal_test_recovery_failed"
+    )
+
+
+@pytest.mark.parametrize("blocked_by", ["minimum_off", "write_rejected", "write_error"])
+async def test_terminal_test_requires_starting_permission_before_actor_writes(
+    freezer, blocked_by
+):
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root", source="pv")
+    receipts = []
+
+    async def book(_cid, snapshot):
+        receipts.append(snapshot is not None)
+        if snapshot is not None and blocked_by == "write_error":
+            raise OSError("Terminal snapshot disk unavailable")
+        return snapshot is None
+
+    owner.async_book_terminal_test = book
+    if blocked_by == "minimum_off":
+        owner.entry.subentries["b1"].data[CONF_LOAD_MIN_OFF_MIN] = 15
+        state["actor_off_since"] = {"switch.input": dt_util.utcnow().isoformat()}
+    expected_error = {
+        "minimum_off": "minimum off interval",
+        "write_rejected": "could not persist its actor snapshot",
+        "write_error": "Terminal snapshot disk unavailable",
+    }
+    with pytest.raises(HomeAssistantError, match=expected_error[blocked_by]):
+        await manager.async_test_terminal("chain")
+    assert receipts == ([] if blocked_by == "minimum_off" else [True, False])
+    assert owner.calls == []
+    assert state["phase"] == "root"
+    assert state["source"] == "pv"
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert manager._terminal_test_tasks == {}
+
+
+async def test_manual_abort_waits_for_current_terminal_restore(freezer):
+    """A second diagnostic request waits for the already authorised break path."""
+    now = dt_util.utcnow()
+    owner = _Coordinator(now)
+    manager = CascadeManager(owner)
+    owner.entry.subentries["leaf"].data.update(
+        {CONF_LOAD_POWER_ENTITY: "sensor.leaf_power", CONF_LOAD_POWER_W: 400.0}
+    )
+    states = owner.hass.states.values
+    states["sensor.leaf_power"] = SimpleNamespace(
+        state="0", attributes={}, last_updated=now, last_reported=now
+    )
+    restoring, resume = asyncio.Event(), asyncio.Event()
+    switch = owner._switch_entity
+
+    def publish(sensor, value):
+        freezer.tick(timedelta(seconds=1))
+        telemetry = states[sensor]
+        telemetry.state = value
+        telemetry.last_updated = telemetry.last_reported = dt_util.utcnow()
+
+    async def send(entity, desired, **kwargs):
+        if entity == "switch.leaf" and not desired:
+            restoring.set()
+            await resume.wait()
+        confirmed = await switch(entity, desired, **kwargs)
+        if entity == "switch.input" and desired:
+            publish("sensor.soc", "91")
+        elif entity == "switch.leaf" and desired:
+            publish("sensor.leaf_power", "200")
+        return confirmed
+
+    owner._switch_entity = send
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await restoring.wait()
+    asyncio.get_running_loop().call_soon(resume.set)
+    await manager.async_test_terminal("chain")
+    assert test.cancelled()
+    assert owner.calls == [
+        ("switch.input", True),
+        ("switch.output", True),
+        ("switch.leaf", True),
+        ("switch.leaf", False),
+        ("switch.output", False),
+        ("switch.input", False),
+    ]
+    state = manager._state("chain")
+    assert state["terminal_test"]["state"] == "aborted"
+    assert state["phase"] == "idle"
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("cleanup_receipt", [False, True])
+async def test_protection_during_first_terminal_booking_keeps_prior_authority(
+    enabled, cleanup_receipt
+):
+    """Cancel the locked test before its first receipt and retry only storage."""
+    now = dt_util.utcnow()
+    owner = _Coordinator(now, shared=True)
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=enabled, phase="idle", source="pv")
+    owner.hass.states.values["switch.output"].state = "on"
+    initial_write = asyncio.Event()
+    receipts = []
+
+    async def book(_cid, snapshot):
+        receipts.append(snapshot is not None)
+        if snapshot is not None:
+            initial_write.set()
+            await asyncio.Future()
+        return cleanup_receipt
+
+    owner.async_book_terminal_test = book
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await initial_write.wait()
+    snapshot = state["terminal_test_restore"]
+    assert state["claims"] == {}
+    assert owner.calls == []
+
+    await manager.async_safety_off_active("grid unavailable", now)
+
+    assert test.cancelled()
+    assert snapshot["revoked"]
+    assert owner.calls == ([("switch.output", False)] if enabled else [])
+    assert receipts == [True, False]
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert state["phase"] == "idle"
+    if not enabled:
+        assert state["source"] == "pv"
+
+    assert manager.terminal_test_available("chain") is cleanup_receipt
+    expected_receipts = [True, False] if cleanup_receipt else [True, False, False]
+    cleanup_receipt = True
+    calls = owner.calls.copy()
+    await manager.async_recover_terminal_tests()
+    assert owner.calls == calls
+    assert manager.terminal_test_available("chain")
+    assert receipts == expected_receipts
+
+
+async def test_unstarted_terminal_cleanup_retries_through_normal_safety_plan(
+    hass, hass_storage, monkeypatch
+):
+    """An interrupted initial write and failed removal leave only a storage debt."""
+    from homeassistant.util.file import WriteError
+
+    from custom_components.battery_manager.coordinator import _RuntimeStore
+
+    now = dt_util.utcnow()
+    owner = _Coordinator(now, shared=True)
+    manager = owner.cascade_manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root", source="pv")
+    owner.hass.states.values["switch.output"].state = "on"
+    key = "battery_manager.unstarted_cleanup"
+    owner._control_ready = True
+    owner._store = _RuntimeStore(hass, 1, key, atomic_writes=True)
+    owner._persistent_payload = lambda: {
+        "cascade_state": manager.persistent_state_snapshot()
+    }
+    owner.async_book_terminal_test = (
+        BatteryManagerCoordinator.async_book_terminal_test.__get__(owner)
+    )
+    initial_write, release = asyncio.Event(), asyncio.Event()
+    cleanup_write, finish_cleanup = asyncio.Event(), asyncio.Event()
+    writes = []
+    write = owner._store._async_write_data
+
+    async def write_with_failed_removal(data):
+        stored = data["data"]["cascade_state"]["chain"]
+        writes.append("terminal_test_restore" in stored)
+        if len(writes) == 1:
+            initial_write.set()
+            await release.wait()
+        if len(writes) == 2:
+            raise WriteError("simulated failure to remove initial booking")
+        if len(writes) == 3:
+            cleanup_write.set()
+            await finish_cleanup.wait()
+        await write(data)
+
+    monkeypatch.setattr(owner._store, "_async_write_data", write_with_failed_removal)
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await initial_write.wait()
+    asyncio.get_running_loop().call_soon(release.set)
+    await manager.async_test_terminal("chain")
+    assert test.cancelled()
+    assert owner.calls == []
+    assert state["source"] == "pv"
+    assert state["phase"] == "root"
+    assert not manager.terminal_test_available("chain")
+    assert "terminal_test_safety_pending" not in state
+    durable = await _RuntimeStore(hass, 1, key, atomic_writes=True).async_load()
+    assert "terminal_test_restore" in durable["cascade_state"]["chain"]
+
+    state.update(phase="running", source="b1", claims={"switch.output": True})
+    owner.hass.states.get("switch.leaf").state = "on"
+    state["claims"]["switch.leaf"] = True
+    plan = _aux_plan(now)
+    plan.cascade_id = "chain"
+    config = SimpleNamespace(cascades=(SimpleNamespace(cascade_id="chain"),))
+    result = SimpleNamespace(cascade_plans=(plan,))
+    loads = (SurplusLoadState("b1", soc_percent=90), SurplusLoadState("leaf"))
+    applying = asyncio.create_task(manager.async_apply(config, result, loads, now))
+    await cleanup_write.wait()
+    try:
+        assert owner.calls == []
+        assert not manager.terminal_test_available("chain")
+        with pytest.raises(HomeAssistantError, match="Terminal test needs"):
+            await manager.async_test_terminal("chain")
+        await manager.async_safety_off_active("grid unavailable", now)
+        assert owner.calls == [("switch.leaf", False), ("switch.output", False)]
+        assert not applying.done()
+    finally:
+        finish_cleanup.set()
+        await applying
+    assert writes == [True, False, False]
+    assert manager.terminal_test_available("chain")
+    durable = await _RuntimeStore(hass, 1, key, atomic_writes=True).async_load()
+    saved = durable["cascade_state"]["chain"]
+    assert "terminal_test_cleanup_pending" not in saved
+    assert "terminal_test_restore" not in saved
+
+
+async def test_first_terminal_receipt_does_not_restore_released_generation():
+    """A late receipt must preserve the newer manual source and phase."""
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="root", source="pv")
+    initial_write, release = asyncio.Event(), asyncio.Event()
+    receipts = []
+
+    async def book(_cid, snapshot):
+        receipts.append(snapshot is not None)
+        if snapshot is not None:
+            initial_write.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+        return True
+
+    owner.async_book_terminal_test = book
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await initial_write.wait()
+    owner._load_bm_enabled = {"b1": False}
+    manager.release_member_control("b1")
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await test
+
+    assert receipts == [True, False]
+    assert state["control_generation"] == 1
+    assert state["phase"] == "idle"
+    assert state["source"] is None
+    assert state["terminal_test"]["state"] == "aborted"
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert owner.calls == []
+
+
+@pytest.mark.parametrize("storage_debt", [False, True])
+async def test_active_aux_plan_withdrawal_survives_terminal_cleanup_failure(
+    storage_debt,
+):
+    now = dt_util.utcnow()
+    owner = _Coordinator(now, shared=True)
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    state.update(enabled=True, phase="running", source="b1")
+    for actor in ("switch.output", "switch.leaf"):
+        owner.hass.states.get(actor).state = "on"
+        state["claims"][actor] = True
+    owner.hass.states.get("sensor.soc").state = "10"
+    receipts = []
+
+    async def reject(_cid, snapshot):
+        receipts.append(snapshot is not None)
+        return False
+
+    if storage_debt:
+        owner.async_book_terminal_test = reject
+        with pytest.raises(HomeAssistantError, match="Could not save terminal test"):
+            await manager.async_test_terminal("chain")
+        assert not manager.terminal_test_available("chain")
+    assert owner.calls == []
+    loads = (SurplusLoadState("b1", soc_percent=10), SurplusLoadState("leaf"))
+    cascade = SimpleNamespace(cascade_id="chain", flows=())
+    config = SimpleNamespace(cascades=(cascade,))
+    result = SimpleNamespace(cascade_plans=(cascade,))
+    await manager.async_apply(config, result, loads, now)
+    assert owner.calls == [("switch.leaf", False), ("switch.output", False)]
+    assert state["phase"] == "complete"
+    await manager.async_apply(config, result, loads, now)
+    assert owner.calls == [("switch.leaf", False), ("switch.output", False)]
+    assert receipts == ([True, False, False, False] if storage_debt else [])
+
+
+@pytest.mark.parametrize("restart_receipt", [False, True])
+async def test_restart_discards_unchanged_unstarted_terminal_vector_without_claiming(
+    hass, hass_storage, monkeypatch, restart_receipt
+):
+    from homeassistant.util.file import WriteError
+
+    from custom_components.battery_manager.coordinator import _RuntimeStore
+
+    owner = _Coordinator(dt_util.utcnow(), shared=True)
+    manager = owner.cascade_manager = CascadeManager(owner)
+    for actor in ("switch.output", "switch.leaf"):
+        owner.hass.states.get(actor).state = "on"
+    key = "battery_manager.initial_vector"
+    owner._control_ready = True
+    owner._store = _RuntimeStore(hass, 1, key, atomic_writes=True)
+    owner._persistent_payload = lambda: {
+        "cascade_state": owner.cascade_manager.persistent_state_snapshot()
+    }
+    owner.async_book_terminal_test = (
+        BatteryManagerCoordinator.async_book_terminal_test.__get__(owner)
+    )
+    stored, release = asyncio.Event(), asyncio.Event()
+    write = owner._store._async_write_data
+
+    async def interrupted_write(data):
+        if stored.is_set():
+            raise WriteError("simulated failure to remove initial booking")
+        await write(data)
+        stored.set()
+        await release.wait()
+
+    monkeypatch.setattr(owner._store, "_async_write_data", interrupted_write)
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await stored.wait()
+    # The store drains its running write on cancellation before compensating.
+    asyncio.get_running_loop().call_soon(release.set)
+    await manager.async_test_terminal("chain")
+    assert test.cancelled()
+    assert owner.calls == []
+
+    owner._store = _RuntimeStore(hass, 1, key, atomic_writes=True)
+    owner._cascade_state = (await owner._store.async_load())["cascade_state"]
+    restart = owner.cascade_manager = CascadeManager(owner)
+    state = restart._state("chain")
+    assert state["terminal_test_restore"]["actors"]["switch.leaf"]
+    assert not state["enabled"]
+
+    async def reject(_data):
+        raise WriteError("simulated restart cleanup failure")
+
+    if not restart_receipt:
+        monkeypatch.setattr(owner._store, "_async_write_data", reject)
+    await restart.async_recover_terminal_tests()
+    assert owner.calls == []
+    assert state["claims"] == {}
+    assert all(
+        owner.hass.states.get(actor).state == "on"
+        for actor in ("switch.output", "switch.leaf")
+    )
+    assert "terminal_test_restore" not in state
+    assert "terminal_test_safety_pending" not in state
+    assert restart.terminal_test_available("chain") is restart_receipt
+
+
+async def test_cancelled_terminal_cleanup_keeps_the_storage_only_retry():
+    now = dt_util.utcnow()
+    owner = _Coordinator(now, shared=True)
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    owner.hass.states.get("switch.output").state = "on"
+    initial_write, cleanup_write = asyncio.Event(), asyncio.Event()
+    receipts = []
+
+    async def book(_cid, snapshot):
+        receipts.append(snapshot is not None)
+        if len(receipts) <= 2:
+            (initial_write if snapshot is not None else cleanup_write).set()
+            await asyncio.Future()
+        return True
+
+    owner.async_book_terminal_test = book
+    test = asyncio.create_task(manager.async_test_terminal("chain"))
+    await initial_write.wait()
+    abort = asyncio.create_task(manager.async_test_terminal("chain"))
+    await cleanup_write.wait()
+    await manager.async_safety_off_active("grid unavailable", now)
+    await abort
+    assert test.cancelled()
+    assert not manager.terminal_test_available("chain")
+    assert not state.get("terminal_test_safety_pending")
+    assert "terminal_test_restore" not in state
+    assert owner.calls == []
+
+    await manager.async_recover_terminal_tests()
+    assert receipts == [True, False, False]
+    assert manager.terminal_test_available("chain")
+    assert owner.calls == []
+
+
+async def test_queued_terminal_diagnosis_rechecks_start_conditions_at_lock():
+    owner = _Coordinator(dt_util.utcnow())
+    manager = CascadeManager(owner)
+    state = manager._state("chain")
+    waiting = asyncio.Event()
+
+    class ObservedLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    lock = manager._locks["chain"] = ObservedLock()
+    async with lock:
+        test = asyncio.create_task(manager.async_test_terminal("chain"))
+        await waiting.wait()
+        state["terminal_test_cleanup_pending"] = True
+
+    with pytest.raises(HomeAssistantError, match="Terminal test needs"):
+        await test
+    assert owner.calls == []
+    assert state["terminal_test_cleanup_pending"]
+    assert "terminal_test_restore" not in state

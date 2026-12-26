@@ -1,0 +1,114 @@
+:host {
+  display: block;
+  min-width: 0;
+  --bm-text: var(--primary-text-color, CanvasText);
+  --bm-surface: var(--ha-card-background, var(--card-background-color, Canvas));
+  --bm-muted: var(
+    --secondary-text-color,
+    color-mix(in srgb, var(--bm-text) 80%, var(--bm-surface))
+  );
+  --bm-divider: var(
+    --divider-color,
+    color-mix(in srgb, var(--bm-text) 27%, var(--bm-surface))
+  );
+  --bm-control: var(
+    --secondary-background-color,
+    color-mix(in srgb, var(--bm-text) 6%, var(--bm-surface))
+  );
+  /* HA can switch surfaces independently of the browser color scheme. */
+  --bm-error: color-mix(in srgb, var(--bm-text) 72%, #cd2828);
+  color: var(--bm-text);
+  font-variant-numeric: tabular-nums;
+}
+ha-card {
+  display: block;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  color: var(--bm-text);
+  background: var(--bm-surface);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+ha-card
+  :is(
+    .legend,
+    .muted,
+    .readout,
+    .stats,
+    .forecast-note,
+    .source,
+    .switching-controls,
+    .switching-details,
+    .presence-details,
+    .supply-learning
+  ) {
+  font-size: 0.8125rem;
+  color: var(--bm-muted);
+}
+ha-card :is(button, summary, select, input:not([type="checkbox"])) {
+  box-sizing: border-box;
+  min-height: 44px;
+  max-width: 100%;
+}
+ha-card summary {
+  cursor: pointer;
+  padding: 11px 4px;
+  font-weight: 500;
+}
+ha-card :is(summary, button):hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+ha-card button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--bm-text) 12%, var(--bm-surface));
+  color: var(--bm-text);
+  border-color: currentColor;
+  font-weight: 600;
+}
+ha-card :is(button, summary, input, select, svg, [tabindex]):focus-visible {
+  outline: 2px solid var(--bm-text);
+  outline-offset: 2px;
+}
+ha-card :is(.error, .warning, .fault) {
+  color: var(--bm-error);
+  font-weight: 600;
+}
+ha-card svg {
+  max-width: 100%;
+  height: auto;
+}
+ha-card svg text {
+  fill: var(--bm-muted);
+}
+ha-card .heading {
+  flex-wrap: wrap;
+}
+.collection {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.collection label {
+  display: grid;
+  max-width: 100%;
+  gap: 4px;
+}
+.collection input,
+.collection button {
+  min-width: 0;
+  background: var(--bm-control);
+  color: var(--bm-text);
+  border: 1px solid var(--bm-divider);
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+}
+.collection button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.collection button:not(:disabled) {
+  cursor: pointer;
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime, timedelta
 from threading import Event
 from time import monotonic
@@ -32,6 +33,23 @@ PLANNING_MIN_DC_HANDOVER_S = 30.0
 PLANNING_MAX_DC_HANDOVER_S = 60.0
 
 
+def feedin_inputs(inputs: PlanInputs, result: PlanResult) -> PlanInputs:
+    """Bind the plan timer and the actuator to the same physical first period."""
+    trajectory = getattr(result, "trajectory", None)
+    if inputs.slots and trajectory and trajectory.flows:
+        flow = trajectory.flows[0]
+        # A constant export can span the end of a shorter storage run.
+        # Its compressed rate alone then contains no evidence of that edge.
+        if flow.feedin_segments or flow.load_prefixes:
+            first = replace(
+                inputs.slots[0],
+                feedin_segments=flow.feedin_segments,
+                load_prefixes=flow.load_prefixes,
+            )
+            return replace(inputs, slots=(first, *inputs.slots[1:]))
+    return inputs
+
+
 def planning_boundary(inputs: PlanInputs) -> datetime | None:
     """Return the first absolute loss of slot or market authority."""
     captured = dt_util.as_utc(inputs.now)
@@ -42,7 +60,16 @@ def planning_boundary(inputs: PlanInputs) -> datetime | None:
     ]
     if inputs.slots:
         first = inputs.slots[0]
-        boundaries.append(dt_util.as_utc(first.start) + timedelta(hours=first.duration))
+        # A slot-average export does not authorize an actuator across a
+        # physical PV, consumption or delivered feed-in transition.
+        periods = (
+            first.pv_segments
+            + first.appliance_prefixes
+            + first.load_prefixes
+            + first.feedin_segments
+        )
+        end = min((hours for hours, _ in periods), default=first.duration)
+        boundaries.append(dt_util.as_utc(first.start) + timedelta(hours=end))
     boundaries.extend(
         dt_util.as_utc(at)
         for price in inputs.market_prices

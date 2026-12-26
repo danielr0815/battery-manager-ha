@@ -840,9 +840,13 @@ async def test_appliance_exclusion_and_coverage_rule(hass, _min_samples_2):
                 unique_id=None,
             )
         ],
-        **{CONF_AC_LOAD_ENTITY: "sensor.ac_load"},
+        **{
+            CONF_AC_LOAD_ENTITY: "sensor.ac_load",
+            CONF_DC_LOAD_ENTITY: "sensor.dc_load",
+        },
     )
     await _import(hass, _power_meta("sensor.ac_load"), _power_rows(_all_hours(500.0)))
+    await _import(hass, _power_meta("sensor.dc_load"), _power_rows(_all_hours(86.0)))
     # Non-numeric running state exercises the APPLIANCE_RUNNING_STATES fallback.
     for moment, state in (
         ("2026-07-12 00:30:00+00:00", "0"),
@@ -856,6 +860,8 @@ async def test_appliance_exclusion_and_coverage_rule(hass, _min_samples_2):
     await _run_pinned(learner)
 
     daily = learner.data["daily_hours"]
+    for day in DAYS:
+        _assert_series(daily[day]["dc"], [86.0] * 24)
     _assert_series(daily["2026-07-11"]["ac"], [None] * 24)
     day2 = [500.0] * 24
     day2[0] = None  # uncovered: first state at 00:30
@@ -1672,3 +1678,84 @@ async def test_psu_prior_hour_preserves_household_balance_and_state_fallbacks(ha
     # another 80 Wh, the nominal switched load 120 Wh. Running hour excluded.
     _assert_series(learner.data["support_hours"][day]["24"][:2], [80, 80])
     _assert_series(learner.data["daily_hours"][day]["ac"][:2], [300, None])
+
+
+async def test_ac_repair_keeps_tags_then_regular_learning_reclassifies_both_paths(hass):
+    day = DAYS[0]
+    learner = _learner(
+        hass, **{CONF_AC_LOAD_ENTITY: "sensor.ac", CONF_DC_LOAD_ENTITY: "sensor.dc"}
+    )
+    await _import(hass, _power_meta("sensor.ac"), _power_rows(_all_hours(80)))
+    await _import(hass, _power_meta("sensor.dc"), _power_rows(_all_hours(50)))
+    await _run_pinned(learner)
+    expected_type = learner.data["day_log"][day]["daytype"]
+    old_ac = learner.data["profiles"]["ac"][expected_type]["p50"].copy()
+    old_dc = learner.data["profiles"]["dc"][expected_type]["p50"].copy()
+    old_samples = learner.data["samples"]["dc"][expected_type].copy()
+    learner.data["presence"]["intervals"] = [
+        {
+            "start": _at(day, 0).timestamp(),
+            "end": _at(day, 12).timestamp(),
+            "kind": "vacation",
+        }
+    ]
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        await learner.async_repair_history(date.fromisoformat(DAYS[2]))
+    assert learner.data["day_log"][day]["daytype"] == expected_type
+    assert learner.data["profiles"]["ac"][expected_type]["p50"] == old_ac
+    assert learner.data["profiles"]["dc"][expected_type]["p50"] == old_dc
+    assert learner.data["samples"]["dc"][expected_type] == old_samples
+    await _run_pinned(learner)
+    assert learner.data["day_log"][day] == {"daytype": "absence", "vacation": True}
+    assert learner.data["profiles"]["ac"]["absence"]["p50"] == [80] * 24
+    assert learner.data["profiles"]["dc"]["absence"]["p50"] == [50] * 24
+    assert learner.data["samples"]["ac"]["absence"] == [1] * 24
+    assert learner.data["samples"]["dc"]["absence"] == [1] * 24
+
+
+async def test_real_vacation_hour_compares_previously_published_base_to_recorder(hass):
+    from copy import deepcopy
+
+    day = DAYS[-1]
+    learner = _learner(
+        hass, **{CONF_AC_LOAD_ENTITY: "sensor.ac", CONF_DC_LOAD_ENTITY: "sensor.dc"}
+    )
+    learner.data["presence"]["intervals"] = [
+        {
+            "start": _at(day, 0).timestamp(),
+            "end": _at(day, 12).timestamp(),
+            "kind": "vacation",
+        }
+    ]
+    learner.record_forecasts(
+        [
+            {
+                "start": _at(day, 6).isoformat(),
+                "daytype": "absence",
+                "ac": {"p50_w": 100, "p80_w": None, "source": "vacation_base"},
+                "dc": {"p50_w": 80, "p80_w": None, "source": "vacation_base"},
+            }
+        ],
+        _at(day, 5, 59),
+        None,
+    )
+    await _import(hass, _power_meta("sensor.ac"), _power_rows(_all_hours(125)))
+    await _import(hass, _power_meta("sensor.dc"), _power_rows(_all_hours(70)))
+    await _run_pinned(learner)
+    forecast = deepcopy(learner.data["forecast_hours"][day])
+    validation = {}
+    for path, signed_error in [("ac", -25), ("dc", 10)]:
+        row = learner.data["validation"][path][-1]
+        assert row["day"] == day
+        assert row["hours"] == 1
+        assert row["bias_w"] == signed_error
+        assert row["mae_w"] == abs(signed_error)
+        assert row["forecast_basis"] == "published_before_hour"
+        assert forecast[path]["6"]["source"] == "vacation_base"
+        validation[path] = row.copy()
+    with patch.object(dt_util, "now", return_value=PINNED_NOW):
+        await learner.async_correct_absence(_at(day, 0), _at(day, 13))
+    assert learner.data["forecast_hours"][day] == forecast
+    assert {
+        path: learner.data["validation"][path][-1] for path in validation
+    } == validation

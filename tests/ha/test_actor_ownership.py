@@ -99,10 +99,11 @@ async def test_legacy_collisions_recover_pure_loads_without_touching_supply(
     hass.states.async_set("switch.shared", "on")
     await coordinator._reconcile_actor_ownership()
     assert calls == ([] if supply else ["switch.shared"])
-    assert (
-        ir.async_get(hass).async_get_issue(c.DOMAIN, "actor_conflict_" + entry.entry_id)
-        is not None
+    issue = ir.async_get(hass).async_get_issue(
+        c.DOMAIN, "actor_conflict_" + entry.entry_id
     )
+    assert issue is not None and issue.translation_key == "actor_conflict"
+    assert issue.translation_placeholders == {"actors": "switch.shared"}
     assert not await coordinator._switch_entity(
         "switch.shared", True, actor_owner="load:a"
     )

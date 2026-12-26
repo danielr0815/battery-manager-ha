@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT
 from homeassistant.core import callback
@@ -36,7 +36,9 @@ _KNX_NEGATIVE_MAX_AGE = timedelta(minutes=5)
 _KNX_PAIR = re.compile(r"(\d{1,2})/(\d)/(\d{1,3})@(\d{1,2})\.(\d{1,2})\.(\d{1,3})")
 
 
-def valid_binding(value: str) -> bool:
+def valid_binding(value: object) -> TypeGuard[str]:
+    if not isinstance(value, str):
+        return False
     if re.fullmatch(r"(?:binary_sensor|switch)\.[a-z0-9_]+", value):
         return True
     match = _KNX_PAIR.fullmatch(value)
@@ -49,6 +51,20 @@ def valid_binding(value: str) -> bool:
             )
         )
         and all(str(int(part)) == part for part in match.groups())
+    )
+
+
+def eligible_feedback(hass: Any, entity: str | None, binding: str) -> bool:
+    """Validate channel and require a switch to report its own actor."""
+    if not valid_binding(binding):
+        return False
+    if not binding.startswith("switch."):
+        return True
+    entry = entity_registry.async_get(hass).async_get(binding)
+    return (
+        binding == entity
+        and entry is not None
+        and entry.platform not in {"knx", "template"}
     )
 
 
@@ -65,15 +81,27 @@ class RailFeedback:
         config = self.coordinator.raw_config
         for actor_key, key in RAIL_FEEDBACK_KEYS.items():
             if config.get(actor_key) == entity:
-                return config.get(key) or None
+                # JSON numbers and booleans in a damaged entry are invalid
+                # channels, including zero. Only a cleared field is absent.
+                value = config.get(key)
+                return None if value in (None, "") else str(value)
         return None
 
     def is_rail_actor(self, entity: str) -> bool:
         config = self.coordinator.raw_config
         return any(config.get(key) == entity for key in RAIL_FEEDBACK_KEYS)
 
+    def _eligible(self, entity: str, binding: str) -> bool:
+        config = self.coordinator.raw_config
+        return (
+            eligible_feedback(self.coordinator.hass, entity, binding)
+            and sum(config.get(key) == binding for key in RAIL_FEEDBACK_KEYS.values())
+            == 1
+        )
+
     def uses_knx(self, entity: str) -> bool:
-        return "@" in (self.binding(entity) or "")
+        binding = self.binding(entity)
+        return bool(binding and self._eligible(entity, binding) and "@" in binding)
 
     def is_coordinated_knx_dcdc(self, entity: str) -> bool:
         config = self.coordinator.raw_config
@@ -97,11 +125,42 @@ class RailFeedback:
             and timedelta(0) <= now - report[1] <= _KNX_NEGATIVE_MAX_AGE
         )
 
+    def diagnostics(self) -> list[dict[str, Any]]:
+        """Distinguish an ineligible binding from an eligible but silent device."""
+        rows = []
+        for actor_key, role in RAIL_FEEDBACK_KEYS.items():
+            actor = self.coordinator.raw_config.get(actor_key)
+            if not actor:
+                continue
+            binding = self.binding(actor)
+            report = self.report(actor)
+            if not binding:
+                status = "not_configured"
+            elif not self._eligible(actor, binding):
+                status = "feedback_ineligible"
+            elif report is None:
+                status = "feedback_unconfirmed"
+            else:
+                status = "feedback_on" if report[0] else "feedback_off"
+            rows.append(
+                {
+                    "role": role,
+                    "entity_id": binding
+                    if valid_binding(binding) and "@" not in binding
+                    else actor,
+                    "status": status,
+                    "reported_at": report[1].isoformat() if report else None,
+                }
+            )
+        return rows
+
     def report(self, entity: str) -> tuple[bool, datetime, datetime] | None:
         """Return value, report time and start of the continuous value."""
         hass = self.coordinator.hass
         binding = self.binding(entity)
         now = dt_util.utcnow()
+        if binding and not self._eligible(entity, binding):
+            return None
         if binding and "@" in binding:
             if not any(hass.states.is_state(entity, value) for value in ("on", "off")):
                 return None
@@ -109,11 +168,7 @@ class RailFeedback:
             if report and timedelta(0) <= now - report[1] <= RAIL_REPORT_MAX_AGE:
                 return report
             return None
-        entry = entity_registry.async_get(hass).async_get(binding or entity)
-        if binding and binding.startswith("switch."):
-            if binding != entity or not entry or entry.platform in {"knx", "template"}:
-                return None
-        elif not binding:
+        if not binding:
             component = hass.data.get(SWITCH_COMPONENT)
             registry = entity_registry.async_get(hass)
             config = self.coordinator.raw_config
@@ -140,8 +195,7 @@ class RailFeedback:
 
     def invalidate_connection(self, entity: str) -> bool:
         """A known KNX outage invalidates every report from that connection."""
-        binding = self.binding(entity)
-        if not binding or "@" not in binding or not self._reports:
+        if not self.uses_knx(entity) or not self._reports:
             return False
         self._reports.clear()
         # A fresh OFF after reconnect can establish present state. It cannot
@@ -156,8 +210,8 @@ class RailFeedback:
         cfg = self.coordinator.raw_config
         actors = {
             cfg[actor_key]
-            for actor_key, feedback_key in RAIL_FEEDBACK_KEYS.items()
-            if cfg.get(actor_key) and "@" in (cfg.get(feedback_key) or "")
+            for actor_key in RAIL_FEEDBACK_KEYS
+            if cfg.get(actor_key) and self.uses_knx(cfg[actor_key])
         }
         if self._unsub is None and actors:
             self._unsub = async_dispatcher_connect(
@@ -195,7 +249,11 @@ class RailFeedback:
         binding = f"{data['destination']}@{data['source']}"
         config = self.coordinator.raw_config
         for actor_key, key in RAIL_FEEDBACK_KEYS.items():
-            if config.get(key) != binding or not (actor := config.get(actor_key)):
+            if (
+                config.get(key) != binding
+                or not (actor := config.get(actor_key))
+                or not self._eligible(actor, binding)
+            ):
                 continue
             value = bool(data["payload"])
             now = dt_util.utcnow()

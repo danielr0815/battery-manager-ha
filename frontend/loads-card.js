@@ -1,3 +1,5 @@
+import { collection } from "./collection.js";
+import { timeRange, quantity } from "./presentation.js";
 import { BatteryManagerCascadeCard } from "./cascade-card.js";
 import {
   num,
@@ -21,7 +23,11 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
     return Math.max(3, this._cascades().length * 8);
   }
 
-  _cascades() {
+  _page() {
+    return collection(this, "loads", this._allCascades(), 50);
+  }
+
+  _allCascades() {
     const attrs = this._displayState()?.attributes || {};
     const managed = new Set(
       (Array.isArray(attrs.cascades) ? attrs.cascades : []).flatMap((c) =>
@@ -44,7 +50,6 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
           !load.managed_by_cascade &&
           (!load.load_id || !managed.has(load.load_id)),
       )
-      .slice(0, 50)
       .map((load, index) => ({
         ...load,
         cascade_id: load.load_id || `legacy-load-${index}`,
@@ -55,6 +60,42 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
           .filter((b) => b && typeof b === "object")
           .map((b) => ({ ...b, root_input_wh: num(b.wh), activities: [] })),
       }));
+  }
+
+  _comparisonControls() {
+    const loads = this._allCascades();
+    if (loads.length < 2) return "";
+    const periods = new Set(
+      loads.map((load, index) => this._ui(load, index).period),
+    );
+    const t = (key) => localize(this._hass, key);
+    const options = [
+      ["today", "card_today_from_now"],
+      ["tomorrow", "card_tomorrow"],
+      ["all", "card_full_plan"],
+    ]
+      .map(
+        ([value, label]) =>
+          `<option value="${value}" ${periods.size === 1 && periods.has(value) ? "selected" : ""}>${esc(t(label))}</option>`,
+      )
+      .join("");
+    return `<label class="compare">${esc(t("common_period"))}<select data-focus-key="compare-period" id="compare-period">${periods.size > 1 ? `<option selected disabled>${esc(t("period_mixed"))}</option>` : ""}${options}</select></label>`;
+  }
+
+  _bindCharts() {
+    super._bindCharts();
+    this.shadowRoot
+      .getElementById("compare-period")
+      ?.addEventListener("change", (event) => {
+        const period = event.target.value;
+        // Apply even to loads currently filtered out. A later per-device choice
+        // remains local and changes the common selector to "Individual periods".
+        this._allCascades().forEach((load, index) => {
+          this._ui(load, index).period = period;
+        });
+        this._cursorTime = null;
+        this._render();
+      });
   }
 
   _socObservation(load) {
@@ -116,18 +157,38 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
         : load.active === false
           ? localize(this._hass, "card_recommendation_off")
           : localize(this._hass, "card_recommendation_unknown");
+    const next = this._blocks(load, "all").find(
+      (block) => block.end > Date.now(),
+    );
+    const t = (key) => localize(this._hass, key);
+    const decision =
+      this._displayState()?.attributes?.load_decisions?.[load.load_id];
+    const reason =
+      next?.why ||
+      decision?.rejected_candidates?.[0]?.reason ||
+      load.rejected_candidates?.[0]?.reason;
+    const at = Date.now();
+    const action = next
+      ? next.start <= at
+        ? `${t("plan_active")} ${this._time(next.end, true)} · ${quantity(this._hass, (next.end - at) / 60000, "min")} ${t("presence_remaining")}`
+        : `${t("next_run")} · ${timeRange(this._hass, next.start, next.end)} · ${quantity(this._hass, (next.end - next.start) / 60000, "min")}`
+      : t("plan_unassigned");
     return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2><span class="badge">${esc(state)}</span></header>
       ${load.available === false ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
       ${load.power_warning ? `<p class="fault">${esc(localize(this._hass, "card_power_draw_differs_from_expectation"))}</p>` : ""}
       ${load.soc_stale ? `<p class="fault">${esc(localize(this._hass, "card_stale_telemetry_blocks_execution"))}</p>` : ""}
       ${load.target_soc_percent != null && num(load.soc_percent) === undefined ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
-      <div class="metrics">${metrics.map(([label, value]) => `<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
-      ${load.target_soc_percent != null ? `<p class="muted">${esc(localize(this._hass, "card_state_of_charge_at_plan_start_charge_target"))}: ${this._number(num(load.soc_percent), 1)} % / ${this._number(num(load.target_soc_percent), 1)} %</p>` : ""}
+      <p class="next-action">${esc(action)}</p>
+      <p class="comparison-energy">${esc(t("period_energy"))} · ${esc(t(view.period === "all" ? "card_full_plan" : view.period === "tomorrow" ? "card_tomorrow" : "card_today_from_now"))} · ${this._energyText(this._total(blocks, "root"))}</p>
+      ${reason ? `<p>${esc(t("plan_reason"))} · ${esc(t(reason))}</p>` : ""}
       ${load.target_soc_percent != null ? this._socObservation(load) : ""}
-      <p class="muted">${esc(localize(this._hass, "card_robust_power_estimate_while_running"))}: ${this._number(num(load.observed_power_w), 0)} W · ${esc(localize(this._hass, "card_last_learned_power"))}: ${this._number(num(load.learned_power_w), 0)} W</p>
       ${this._decisions(load)}
       ${inputControlReport(this._hass, load.input_control)}
       ${storageReport(this._hass, load.storage)}
+      <details class="measurements" data-view-key="load-measure-${esc(load.cascade_id)}"><summary>${esc(t("measurements"))}</summary>
+      <div class="metrics">${metrics.map(([label, value]) => `<div class="metric"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
+      ${load.target_soc_percent != null ? `<p class="muted">${esc(localize(this._hass, "card_state_of_charge_at_plan_start_charge_target"))}: ${this._number(num(load.soc_percent), 1)} % / ${this._number(num(load.target_soc_percent), 1)} %</p>` : ""}
+      <p class="muted">${esc(localize(this._hass, "card_robust_power_estimate_while_running"))}: ${this._number(num(load.observed_power_w), 0)} W · ${esc(localize(this._hass, "card_last_learned_power"))}: ${this._number(num(load.learned_power_w), 0)} W</p>
       <div class="period">${[
         ["today", localize(this._hass, "card_today_from_now")],
         ["tomorrow", localize(this._hass, "card_tomorrow")],
@@ -155,7 +216,7 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
         .join("")}</div>
       <details data-view-key="load-schedule-${esc(load.cascade_id)}"><summary>${esc(localize(this._hass, "card_planned_running_times"))}</summary>
       ${blocks.length ? `<ol class="agenda">${blocks.map((b) => `<li class="event"><time>${esc(this._time(b.start, true))} – ${esc(this._time(b.end, true))}</time><span>${this._energyText(this._energy(b, "root"))}${b.why ? ` · ${esc(localize(this._hass, b.why))}` : ""}</span></li>`).join("")}</ol>` : `<p class="muted">${esc(localize(this._hass, "card_no_running_time_planned_in_the_selected_period"))}</p>`}</details>
-    </section>`;
+    </details></section>`;
   }
 }
 

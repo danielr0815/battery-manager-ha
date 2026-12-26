@@ -149,12 +149,19 @@ def test_deficit_interval_validation_and_dst_fold_compare_real_time():
             DCDeficitInterval(a, b, wh)
 
 
-def test_full_plan_rejects_load_despite_zero_import_and_identical_floor_soc():
+@pytest.mark.parametrize("charge_limit,expected", [(100, 0), (200, 500)])
+def test_full_plan_rejects_load_despite_zero_import_and_identical_floor_soc(
+    charge_limit, expected
+):
     config = plant(loads=(SurplusLoad("load", "Load", 1000),))
     config = replace(
-        config, charger=ConverterParams(100, 1, 0), inverter=ConverterParams(2000, 1, 0)
+        config,
+        charger=ConverterParams(charge_limit, 1, 0),
+        inverter=ConverterParams(2000, 1, 0),
     )
-    source = inputs([(1000, 0, 0), (0, 0, 850)], 80)
+    # Each case must recharge exactly 100 Wh to reach the same final floor.
+    start_soc = 80 if charge_limit == 100 else 85
+    source = inputs([(1000, 0, 0), (0, 0, 100 + (start_soc - 5) * 10)], start_soc)
     baseline = simulate(config, source, 20)
     unsafe = simulate(config, source, 20, extra_ac_wh=(1000, 0))
     assert baseline.min_soc_percent == pytest.approx(5)
@@ -162,9 +169,10 @@ def test_full_plan_rejects_load_despite_zero_import_and_identical_floor_soc():
     assert baseline.total_import_wh == unsafe.total_import_wh == 0
     assert dc_service_regression_wh(baseline, unsafe) == pytest.approx(100)
     result = plan(config, source)
-    # The unsafe full hour is rejected; the allocator can still use 30 min
-    # of genuine PV surplus without losing the capped 100 Wh battery recharge.
-    assert result.load_plans[0].planned_energy_wh == 500
+    # The first half-hour consumes all PV. A 100 W charger can then restore
+    # only 50 Wh of the 100 Wh needed for DC service. A 200 W charger
+    # can restore the full 100 Wh in the remaining half-hour.
+    assert result.load_plans[0].planned_energy_wh == expected
     assert result.load_plans[0].rejected_candidates == ((0, "dc_service"),)
     assert preserves_dc_service(result.trajectory, baseline=baseline)
 

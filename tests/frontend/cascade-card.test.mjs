@@ -496,7 +496,7 @@ test("consumption horizon clips boundary and partial slots without adding an hou
       (key) => key,
     );
     assert.equal((c._chartMeta.t1 - c._chartMeta.t0) / 3600000, hours);
-    assert.ok(c._statsText.includes(`${hours.toFixed(1)}/—`));
+    assert.ok(c._statsText.includes(`${hours.toFixed(1)} kWh · tomorrow —`));
   }
 });
 
@@ -516,7 +516,7 @@ test("consumption day totals follow HA timezone across the repeated autumn hour"
     { attributes: { consumption_forecast: points } },
     (key) => key,
   );
-  assert.ok(c._statsText.includes("25.0/23.0"));
+  assert.ok(c._statsText.includes("25.0 kWh · tomorrow 23.0 kWh"));
 });
 
 test("consumption day totals mark missing intervals and skip dates beyond tomorrow", () => {
@@ -536,11 +536,11 @@ test("consumption day totals mark missing intervals and skip dates beyond tomorr
       (key) => key,
     );
   render([slot(0, 1), slot(26, 1)]);
-  assert.match(c._statsText, /—\/— kWh/);
+  assert.match(c._statsText, /Today — · tomorrow —/);
   render([slot(0, 2), slot(26, 1)]);
-  assert.match(c._statsText, /2\.0\/— kWh/);
+  assert.match(c._statsText, /Today 2\.0 kWh · tomorrow —/);
   render([slot(0, 3)]);
-  assert.match(c._statsText, /2\.0\/1\.0 kWh/);
+  assert.match(c._statsText, /Today 2\.0 kWh · tomorrow 1\.0 kWh/);
 });
 
 test("rounded partial slots merge without hiding actual power changes or gaps", () => {
@@ -1528,7 +1528,7 @@ test("active reserve omits the inverter floor and legacy threshold from summary,
 test("off and shadow preserve the legacy threshold while the active policy does not", () => {
   for (const mode of ["off", "shadow"]) {
     const html = reserveForecastCard(mode).shadowRoot.innerHTML;
-    assert.match(html, /T\* 73 %/);
+    assert.match(html, /threshold 73 %/);
     assert.match(html, /aria-label="[^"]*threshold 73 %/);
   }
 });

@@ -1,10 +1,12 @@
 """Tests for the Battery Manager coordinator wiring."""
 
 import logging
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
+import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -248,6 +250,7 @@ async def test_gate_soc_maps_and_full_open(hass):
         sp = hass.data[DOMAIN][entry.entry_id].build_system_config().support
         assert sp.gate_soc_percent == expected
         assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
 
 
@@ -2381,3 +2384,133 @@ async def test_ha_stop_stops_actuation_and_flushes_state(hass):
         flush.assert_awaited_once()
         before = coordinator.data
         assert await coordinator._async_update_data() is before
+
+
+@pytest.mark.parametrize("date", [(2026, 3, 29), (2026, 10, 25)])
+@pytest.mark.parametrize("seconds", [-1, 21_599, 21_600, 21_601])
+async def test_soc_cache_uses_elapsed_time_across_clock_changes(hass, date, seconds):
+    entry = await _setup_entry(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    berlin = ZoneInfo("Europe/Berlin")
+    start = datetime(*date, tzinfo=berlin)
+    assert coordinator._get_soc(start) == 55
+    hass.states.async_set("sensor.test_soc", "unavailable")
+    now = (start.astimezone(UTC) + timedelta(seconds=seconds)).astimezone(berlin)
+    assert coordinator._get_soc(now) == (55 if 0 <= seconds <= 21_600 else None)
+
+
+async def test_appliance_zero_off_threshold_records_two_complete_runs(hass):
+    from datetime import timedelta
+
+    from homeassistant.config_entries import ConfigSubentryData
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.battery_manager.const import (
+        CONF_APPLIANCE_DETECTION_ENTITY,
+        CONF_APPLIANCE_ENERGY_ENTITY,
+        CONF_APPLIANCE_OFF_THRESHOLD_W,
+        CONF_APPLIANCE_POWER_ENTITY,
+        CONF_APPLIANCE_POWER_THRESHOLD_W,
+        CONF_APPLIANCE_RUN_DURATION_H,
+        CONF_APPLIANCE_RUN_ENERGY_WH,
+        SUBENTRY_TYPE_APPLIANCE,
+    )
+
+    _set_input_states(hass)
+    sensor = "sensor.dw_power"
+    counter = "sensor.dw_energy"
+    hass.states.async_set(counter, "0", {"unit_of_measurement": "Wh"})
+    hass.states.async_set(sensor, "0", {"unit_of_measurement": "W"})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=ENTRY_DATA,
+        title="Battery Manager",
+        version=2,
+        subentries_data=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: sensor,
+                    CONF_APPLIANCE_ENERGY_ENTITY: counter,
+                    CONF_APPLIANCE_OFF_THRESHOLD_W: 0.0,
+                    CONF_APPLIANCE_POWER_ENTITY: sensor,
+                    CONF_APPLIANCE_POWER_THRESHOLD_W: 20.0,
+                    CONF_APPLIANCE_RUN_ENERGY_WH: 100.0,
+                    CONF_APPLIANCE_RUN_DURATION_H: 2.0,
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Dishwasher",
+                unique_id=None,
+            )
+        ],
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = hass.data[DOMAIN][entry.entry_id]
+    c._listeners_setup = False
+    c.appliances.stop()
+    lid = next(iter(entry.subentries))
+    now = dt_util.utcnow()
+    energy = 0
+
+    def observe(power):
+        nonlocal now, energy
+        now += timedelta(seconds=10)
+        energy += 5
+        hass.states.async_set(sensor, str(power), {"unit_of_measurement": "W"})
+        hass.states.async_set(counter, str(energy), {"unit_of_measurement": "Wh"})
+        return c._get_appliance_runs(now)
+
+    assert not observe(0)
+    for count in (1, 2):
+        assert not observe(19.9)
+        assert observe(50)[0].appliance_id == lid
+        assert observe(0.1)[0].appliance_id == lid
+        assert observe(50)[0].appliance_id == lid
+        assert not observe(0)
+        assert lid not in c._appliance_started
+        assert len(c._appliance_learning.samples.get(lid, [])) == count, (
+            c._appliance_learning.metadata_payload()
+        )
+
+
+async def test_soc_forecast_publishes_mixed_quantile_coverage(hass, freezer):
+    """BM-PLAN-063: publish one evidenced and one fallback hour on the HA entity."""
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.battery_manager.const import ENTITY_SOC_FORECAST_CURVE
+
+    freezer.move_to(datetime(2026, 7, 10, 6, tzinfo=UTC))
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=ENTRY_DATA, title="Battery Manager", version=2
+    )
+    entry.add_to_hass(hass)
+    _set_input_states(hass)
+    # The two explicit AC buckets cover all of today's PV. Only 10:00 has
+    # usable quantiles, so no synthetic residual can dilute the expected half.
+    hass.states.async_set(
+        "sensor.pv_today",
+        "2.0",
+        {
+            "unit_of_measurement": "kWh",
+            "wh_period_ac": {
+                "2026-07-10 10:00:00": 1000.0,
+                "2026-07-10 11:00:00": 1000.0,
+            },
+            "wh_period_ac_p10": {"2026-07-10 10:00:00": 600.0},
+            "wh_period_ac_p90": {"2026-07-10 10:00:00": 1400.0},
+        },
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{ENTITY_SOC_FORECAST_CURVE}"
+    )
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    published = state.attributes["quantile_coverage"]
+    assert published["2026-07-10"] == {"coverage": 0.5, "source": "mixed"}
+    assert published["2026-07-11"] == {"coverage": 0.0, "source": "scalar"}
+    assert published == hass.data[DOMAIN][entry.entry_id].data["quantile_coverage"]

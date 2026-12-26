@@ -350,3 +350,152 @@ async def test_new_vacation_day_keeps_damping_and_unmeasured_bins(
     for daytype in ("weekday", "absence"):
         assert learner.data["profiles"]["ac"][daytype]["p50"][:2] == [120, 100]
         assert learner.data["samples"]["ac"][daytype][:2] == [1, 0]
+
+
+async def test_manual_correction_only_changes_contributing_hours_and_can_be_reversed(
+    hass, monkeypatch
+):
+    await hass.config.async_set_time_zone("UTC")
+    monkeypatch.setattr(dt_util, "now", lambda: utc("2026-12-10T01:00"))
+    learner = learner_for(hass)
+    day = "2026-12-08"
+    add_day(learner, day, 40)
+    add_day(learner, "2026-12-09", 200)
+    learner.data["daily_hours"][day]["ac"][1] = None
+    cfg = learner._raw_config()
+    learner._aggregate_profiles(cfg, *learner._learning_days(cfg))
+    learner.data["profiles"]["ac"]["weekday"]["p50"][1] = 100
+    before = deepcopy(learner.data)
+
+    start = utc(f"{day}T01:00")
+    end = start + timedelta(hours=12)
+    preview = await learner.async_correct_absence(start, end, preview=True)
+    assert learner.data == before
+    assert preview["days"] == [
+        {
+            "day": day,
+            "before": "weekday",
+            "after": "absence",
+            "hours": {"ac": [0, *range(2, 24)], "dc": []},
+        }
+    ]
+
+    first = await learner.async_correct_absence(start, end)
+    second = await learner.async_correct_absence(
+        start + timedelta(hours=1), end + timedelta(hours=1)
+    )
+    repeated = await learner.async_correct_absence(start, end)
+    assert repeated["correction_id"] == first["correction_id"]
+    assert second["correction_id"] != first["correction_id"]
+    assert learner.data["profiles"]["ac"]["weekday"]["p50"][1] == 100
+    assert learner.data["samples"]["ac"]["weekday"][1] == 1
+
+    learner = ProfileLearner(hass, learner.entry)
+    await learner.async_load()
+    await learner.async_revert_absence(first["correction_id"])
+    assert learner.data["day_log"][day]["daytype"] == "absence"
+    preview = await learner.async_revert_absence(second["correction_id"], preview=True)
+    assert learner.data["day_log"][day]["daytype"] == "absence"
+    assert preview["days"][0]["after"] == "weekday"
+    await learner.async_revert_absence(second["correction_id"])
+    for key in ("day_log", "profiles", "samples", "daily_hours", "daily_durations"):
+        assert learner.data[key] == before[key]
+    assert not learner.data["absence_corrections"]
+    assert not learner.data["absence_entries"]
+
+
+async def test_reverting_new_correction_preserves_unattributed_legacy_absence(
+    hass, monkeypatch
+):
+    await hass.config.async_set_time_zone("UTC")
+    monkeypatch.setattr(dt_util, "now", lambda: utc("2026-12-10T01:00"))
+    learner = learner_for(hass)
+    day = "2026-12-08"
+    add_day(learner, day, 50, "absence")
+    learner.data["day_log"][day]["vacation"] = True
+    legacy = [[utc(f"{day}T01:00").timestamp(), utc(f"{day}T13:00").timestamp()]]
+    learner.data["absence_corrections"] = legacy.copy()
+    result = await learner.async_correct_absence(
+        utc(f"{day}T02:00"), utc(f"{day}T14:00")
+    )
+    await learner.async_revert_absence(result["correction_id"])
+    assert learner.data["absence_corrections"] == legacy
+    assert learner.data["day_log"][day] == {"daytype": "absence", "vacation": True}
+
+
+@pytest.mark.parametrize("portion", [0.5, 1])
+async def test_manual_vacation_excludes_short_absence_overlap(
+    hass, monkeypatch, portion
+):
+    await hass.config.async_set_time_zone("UTC")
+    monkeypatch.setattr(dt_util, "now", lambda: utc("2026-12-10T01:00"))
+    learner = learner_for(hass)
+    day = "2026-12-08"
+    add_day(learner, day, 50)
+    start = utc(f"{day}T02:00")
+    learner.data["presence"]["intervals"] = [
+        {
+            "start": start.timestamp(),
+            "end": (start + timedelta(hours=1)).timestamp(),
+            "kind": "short",
+        }
+    ]
+    learner.record_forecasts(
+        [
+            {
+                "start": start.isoformat(),
+                "daytype": "weekday",
+                "ac": {"p50_w": 90, "source": "static"},
+                "dc": {"p50_w": 20, "source": "static"},
+            }
+        ],
+        start - timedelta(minutes=5),
+        None,
+    )
+    before = learner.data["samples"].copy()
+    end = start + timedelta(hours=portion)
+    first = await learner.async_correct_absence(start, end)
+    assert (await learner.async_correct_absence(start, end))["correction_id"] == first[
+        "correction_id"
+    ]
+    assert [row["overlap_h"] for row in learner._short_absence_diagnostics()] == (
+        [0.5] if portion == 0.5 else []
+    )
+    assert learner.data["samples"] == before
+    await learner.async_revert_absence(first["correction_id"])
+    assert [row["overlap_h"] for row in learner._short_absence_diagnostics()] == [1]
+
+
+async def test_reverting_later_correction_restores_post_learning_estimates(
+    hass, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    await hass.config.async_set_time_zone("UTC")
+    monkeypatch.setattr(dt_util, "now", lambda: utc("2026-12-10T01:00"))
+    learner = learner_for(hass)
+    hass.config.components.add("recorder")
+    add_day(learner, "2026-12-07", 10)
+    add_day(learner, "2026-12-08", 200)
+    cfg = learner._raw_config()
+    learner._aggregate_profiles(cfg, *learner._learning_days(cfg))
+    first = await learner.async_correct_absence(
+        utc("2026-12-07T01:00"), utc("2026-12-07T13:00")
+    )
+
+    add_day(learner, "2026-12-09", 500)
+    monkeypatch.setattr(learner, "_fetch_configuration_epochs", AsyncMock())
+    await learner.async_run_learning()
+    before = deepcopy(learner.data)
+    assert before["profiles"]["ac"]["weekday"]["p50"][0] == 240
+    second = await learner.async_correct_absence(
+        utc("2026-12-08T01:00"), utc("2026-12-08T13:00")
+    )
+    assert learner.data["profiles"]["ac"]["weekday"]["p50"][0] == 500
+
+    restored = ProfileLearner(hass, learner.entry)
+    await restored.async_load()
+    await restored.async_revert_absence(second["correction_id"])
+    for key in ("profiles", "samples", "day_log"):
+        assert restored.data[key] == before[key]
+    assert set(restored.data["absence_entries"]) == {first["correction_id"]}

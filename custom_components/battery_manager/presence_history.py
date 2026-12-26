@@ -64,6 +64,20 @@ def clipped_spans(spans: list[Span], start: float, end: float) -> list[Span]:
     ]
 
 
+def subtract_spans(spans: list[Span], excluded: list[Span]) -> list[Span]:
+    """Subtract disjoint half-open spans from an already merged union."""
+    remaining = []
+    for start, end in spans:
+        cursor = start
+        for left, right in clipped_spans(excluded, start, end):
+            if cursor < left:
+                remaining.append((cursor, left))
+            cursor = right
+        if cursor < end:
+            remaining.append((cursor, end))
+    return remaining
+
+
 def on_spans(
     changes: list[tuple[datetime, bool | None]], start: datetime, end: datetime
 ) -> list[Span]:

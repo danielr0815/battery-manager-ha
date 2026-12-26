@@ -1,5 +1,11 @@
+import {
+  quantity as learningQuantity,
+  dailyEnergy,
+  timeAxis,
+  timeRange,
+} from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
-import { dateTimeFormat, nextHour, selectionTime } from "./time.js";
+import { dateTimeFormat, selectionTime } from "./time.js";
 import {
   consumption_card_style_0,
   consumption_card_style_1,
@@ -16,6 +22,7 @@ import {
   DOCS_URL,
 } from "./shared.js";
 import {
+  updateDisclosure,
   replaceCardHTML,
   restoreChartSelection,
   bindEntityButtons,
@@ -44,15 +51,6 @@ function stepPath(points, values, x, y) {
       return `${start}H${x(point.end).toFixed(1)}`;
     })
     .join("");
-}
-
-function learningQuantity(hass, value, unit) {
-  const number = num(value);
-  if (number == null) return "—";
-  const formatted = new Intl.NumberFormat(hass?.language || "en", {
-    maximumFractionDigits: 1,
-  }).format(number);
-  return `${formatted} ${unit}`;
 }
 
 function firstInstantOfDay(start, end, dayKey, day) {
@@ -117,7 +115,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     this._pointerEv = null;
     this._view = "end";
     this._resizeObserver = new ResizeObserver(() => {
-      const width = this.getBoundingClientRect().width;
+      const width = this.clientWidth;
       if (width && Math.abs(width - this._width) > 4) {
         this._width = width;
         this._render();
@@ -168,15 +166,27 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       ? hass.states[this._config.entity]
       : undefined;
     const presenceState = hass.states[stateObj?.attributes?.presence_entity];
-    if (
-      stateObj !== this._lastState ||
-      presenceState !== this._lastPresenceState ||
-      presentationChanged
-    ) {
+    if (stateObj !== this._lastState || presentationChanged) {
       this._lastState = stateObj;
       this._lastPresenceState = presenceState;
       this._render();
+    } else if (presenceState !== this._lastPresenceState) {
+      this._lastPresenceState = presenceState;
+      const region = this.shadowRoot.getElementById("live-presence");
+      if (region) updateDisclosure(region, this._presenceHTML(stateObj));
+      else this._render();
     }
+  }
+
+  _presenceHTML(plan) {
+    const linked = plan?.attributes?.presence_entity;
+    const diagnostic = this._hass?.states?.[linked];
+    const presence = linked
+      ? ["unknown", "unavailable"].includes(diagnostic?.state)
+        ? undefined
+        : diagnostic?.attributes?.presence
+      : plan?.attributes?.consumption_profile?.presence;
+    return this._renderPresence(presence, (key) => localize(this._hass, key));
   }
 
   getCardSize() {
@@ -259,19 +269,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
-    const presenceState =
-      hass?.states?.[liveState?.attributes?.presence_entity];
-    const presenceFromDiagnostic =
-      ["unknown", "unavailable"].includes(liveState?.state) &&
-      presenceState &&
-      !["unknown", "unavailable"].includes(presenceState.state)
-        ? presenceState.attributes?.presence
-        : undefined;
-    const presence = this._renderPresence(
-      liveState?.attributes?.consumption_profile?.presence ??
-        presenceFromDiagnostic,
-      t,
-    );
+    const presence = this._presenceHTML(liveState);
     const stateObj = this._planDisplay.read(
       this._config.entity,
       liveState,
@@ -302,7 +300,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
           <div class="title">${esc(header ?? "")}</div>
           <div class="stats">${this._statsText || ""}</div>
         </div>
-        ${stateNotice(hass, stateObj)}${body}${presence}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
+        ${stateNotice(hass, stateObj)}<div id="live-presence">${presence}</div>${body}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
       </ha-card>
     `,
     );
@@ -367,8 +365,8 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       return this._message(t("no_data"));
     }
 
-    const width = Math.max(this._width || this.clientWidth || 320, 280);
-    const margin = { top: 8, right: 12, bottom: 16, left: 40 };
+    const width = Math.max((this._width || this.clientWidth || 320) - 24, 132);
+    const margin = { top: 30, right: 8, bottom: 24, left: 44 };
     const plotH = 120;
     const height = margin.top + plotH + margin.bottom;
     const plotW = width - margin.left - margin.right;
@@ -434,42 +432,16 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(w)}" x2="${width - margin.right}"
           y2="${y(w)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(w) + 3}" text-anchor="end"
-          font-size="9" fill="${text}">${w}</text>`,
+          font-size="13" fill="${text}">${w}</text>`,
       );
     }
     svg.push(
-      `<text x="${margin.left - 5}" y="${margin.top - 2}" text-anchor="end"
-        font-size="8" fill="${text}">W</text>`,
+      `<text x="${margin.left - 5}" y="${margin.top - 16}" text-anchor="end"
+        font-size="13" fill="${text}">W</text>`,
     );
 
-    // Vertical grid: day boundaries (labelled) and 6-hour ticks
     const timeZone = this._hass?.config?.time_zone;
-    const dayFmt = dateTimeFormat(this._hass, { weekday: "short", timeZone });
-    const hourFmt = new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit",
-      hourCycle: "h23",
-      timeZone,
-    });
-    for (let tick = nextHour(this._hass, t0); tick <= t1; tick += 3600 * 1000) {
-      const hour = Number(hourFmt.format(tick));
-      if (hour === 0) {
-        svg.push(
-          `<line x1="${x(tick)}" y1="${margin.top}" x2="${x(tick)}"
-            y2="${margin.top + plotH}" stroke="${line}" stroke-width="1.5"/>`,
-          `<text x="${x(tick) + 3}" y="${height - 4}" font-size="9"
-            fill="${text}">${dayFmt.format(tick)}</text>`,
-        );
-      } else if (hour % 6 === 0) {
-        svg.push(
-          `<line x1="${x(tick)}" y1="${margin.top}" x2="${x(tick)}"
-            y2="${margin.top + plotH}" stroke="${line}" stroke-width="1"
-            stroke-dasharray="2 3" opacity="0.7"/>`,
-          `<text x="${x(tick)}" y="${height - 4}" font-size="9"
-            text-anchor="middle" fill="${text}">${hour}</text>`,
-        );
-      }
-    }
-
+    svg.push(timeAxis(this._hass, t0, t1, x, height));
     // Only the affected consumption path dims; planned loads stay visible.
     const barMeta = [];
     points.forEach((p, i) => {
@@ -523,7 +495,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
         y2="${margin.top + plotH}" stroke="${text}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
-      `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="9"
+      `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
         fill="${text}">${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}</text>`,
     );
 
@@ -570,23 +542,30 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       daySegments(points, tomorrow, boundary(2)),
     ];
     const perDay = (powerAt) =>
-      dailySegments
-        .map((segments) => {
-          if (!segments.length) return "—";
+      dailyEnergy(
+        this._hass,
+        ...dailySegments.map((segments) => {
+          if (!segments.length) return undefined;
           let energy = 0;
           for (const [index, duration] of segments) {
             const power = powerAt(index);
-            if (power == null) return "—";
+            if (power == null) return undefined;
             energy += (power * duration) / 1000;
           }
-          return energy.toFixed(1);
-        })
-        .join("/");
+          return energy;
+        }),
+      );
     const totalPerDay = perDay((i) => totals[i]);
     const gridPerDay = showGrid ? perDay((i) => gridValues[i]) : "";
-    this._statsText = `${esc(hasAc ? viewLabel : t("total"))} ${totalPerDay} kWh ${t(
-      "today_tomorrow",
-    )}`;
+    const next = points[1];
+    const at = dateTimeFormat(this._hass, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const change = next
+      ? ` · ${at.format(next.time)} ${learningQuantity(this._hass, totals[1], "W", 0)}`
+      : "";
+    this._statsText = `${esc(hasAc ? viewLabel : t("total"))} · ${learningQuantity(this._hass, totals[0], "W", 0)}${change} · ${esc(t("remaining_plan"))} · ${totalPerDay}`;
 
     const anyStatic = points.some(
       (p) => !p.acLearned || (!acView && !p.dcLearned),
@@ -602,9 +581,9 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         .join("") +
       `<span><span class="dot" style="background:${TOTAL_COLOR}"></span>${esc(
         t("total"),
-      )} (${totalPerDay}) kWh</span>` +
+      )} (${totalPerDay})</span>` +
       (showGrid
-        ? `<span><span class="grid-swatch" style="border-color:${GRID_COLOR}"></span>${esc(t("consumption_grid_import"))} (${gridPerDay}) kWh</span>`
+        ? `<span><span class="grid-swatch" style="border-color:${GRID_COLOR}"></span>${esc(t("consumption_grid_import"))} (${gridPerDay})</span>`
         : "") +
       (anyStatic ? `<span class="off">${esc(t("static_hint"))}</span>` : "");
 
@@ -623,11 +602,11 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       }
     });
     const summary =
-      `${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}, ` +
+      `${timeRange(this._hass, t0, t1)} · ${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}, ` +
       `${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
         maxP.time,
       )}).` +
-      (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}) kWh.` : "");
+      (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}).` : "");
 
     return `
       ${
@@ -662,16 +641,19 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       (Array.isArray(ids)
         ? ids.filter((id) => typeof id === "string").join(", ")
         : "") || "—";
-    const instant = Date.parse(presence.since);
-    const since = Number.isFinite(instant)
-      ? dateTimeFormat(this._hass, {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        }).format(instant)
-      : "—";
+    const clock = dateTimeFormat(this._hass, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const at = (value) =>
+      Number.isFinite(Date.parse(value))
+        ? clock.format(Date.parse(value))
+        : "—";
+    const since = at(presence.since);
     const state = label("state", presence.state);
     const rows = [
       ["mode", label("mode", presence.mode)],
@@ -682,10 +664,51 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       ["active", sources(presence.active)],
       ["ignored", sources(presence.ignored)],
     ];
+    const profile =
+      presence.profile === "regular"
+        ? "regular"
+        : ["manual", "automatic"].includes(presence.source)
+          ? presence.source
+          : undefined;
+    const context = [
+      profile ? label("profile", profile) : "",
+      presence.mode === "observe"
+        ? t("presence_observing")
+        : presence.mode
+          ? `${t("presence_mode")} · ${label("mode", presence.mode)}`
+          : "",
+      presence.blocked ? t("presence_blocked") : "",
+    ].filter(Boolean);
+    const next = [
+      presence.visit_at
+        ? `${t("presence_visit_at")} ${at(presence.visit_at)}`
+        : "",
+      presence.next_action && presence.next_at
+        ? `${label("next", presence.next_action)} · ${at(presence.next_at)}`
+        : "",
+    ].filter(Boolean);
+    const sensors = Array.isArray(presence.sensors)
+      ? presence.sensors.filter((sensor) => sensor?.entity_id)
+      : [];
+    const sensorRows = sensors.map((sensor) => {
+      const detail = [
+        label("level", sensor.level),
+        label("signal", sensor.state),
+        label("evidence", sensor.reason),
+        num(sensor.remaining_s) !== undefined
+          ? `${learningQuantity(this._hass, sensor.remaining_s, "s")} ${t("presence_remaining")}`
+          : "",
+      ].filter(Boolean);
+      return `<li><strong>${esc(sensor.name || sensor.entity_id)}</strong> · ${esc(detail.join(" · "))}<br><small>${esc(sensor.entity_id)}</small></li>`;
+    });
     return `
+      ${context.length ? `<p class="presence-context">${esc(context.join(" "))}</p>` : ""}
+      ${next.length ? `<p class="presence-next">${esc(next.join(" · "))}</p>` : ""}
       <details class="presence-details" data-view-key="consumption-presence">
         <summary>${esc(t("presence_title"))} · ${esc(state)}</summary>
         <dl>${rows.map(([key, value]) => `<dt>${esc(t(`presence_${key}`))}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+        ${sensorRows.length ? `<strong>${esc(t("presence_sensors"))}</strong><ul class="sensor-evidence">${sensorRows.join("")}</ul>` : ""}
+        ${["observe", "auto"].includes(presence.mode) ? `<p>${esc(label("switch", presence.mode))}</p>` : ""}
       </details>`;
   }
 
@@ -821,7 +844,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
             : "—";
           const hours = (value) =>
             typeof value === "number" && Number.isFinite(value)
-              ? value.toFixed(1)
+              ? learningQuantity(this._hass, value, "", 1, true)
               : "—";
           return `<p data-learning-freshness="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_last_measurement"))}: ${esc(last)} · ${esc(t("profile_recent_hours"))}: ${hours(detail.recent_valid_hours)} / ${hours(detail.recent_window_hours)} h${Number.isFinite(detail.age_hours) ? ` · ${esc(t("profile_age_hours"))} ${hours(detail.age_hours)} h` : ""}</p>`;
         })
@@ -834,7 +857,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
               : "—";
           const hours = (value) =>
             typeof value === "number" && Number.isFinite(value)
-              ? `${value.toFixed(1)} h`
+              ? `${learningQuantity(this._hass, value, "", 1, true)} h`
               : "—";
           return `<p data-coverage-path="${esc(path)}">${esc(path.toUpperCase())} · ${esc(t("profile_window_occupancy"))}: ${percentage(detail.window_occupancy)} · ${esc(t("profile_measurement_coverage"))}: ${percentage(detail.measurement_coverage)} · ${esc(t("profile_eligible_hours"))}: ${hours(detail.valid_hours)} / ${hours(detail.eligible_hours)} · ${esc(t("profile_mature_bins"))}: ${esc(detail.mature_bins ?? "—")} / ${esc(detail.total_bins ?? "—")}${Number.isFinite(detail.uncertainty_unknown_hours) ? ` · ${esc(t("profile_without_band"))} ${hours(detail.uncertainty_unknown_hours)}` : ""}</p>`;
         })
@@ -853,6 +876,8 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
 
   _attachChartHandlers() {
     const target = this.shadowRoot.getElementById("hover-target");
+    if (target === this._boundTarget) return;
+    this._boundTarget = target;
     if (!target || !this._chartMeta) {
       return;
     }

@@ -155,6 +155,19 @@
           "env": {
             "COVERAGE_FILE": "{artifact_dir}/.coverage.branches"
           }
+        },
+        {
+          "name": "evidence",
+          "argv": [
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "scripts.check_test_execution",
+            "--pytest",
+            "{artifact_dir}/all.xml"
+          ]
         }
       ],
       "version_probes": [
@@ -299,6 +312,21 @@
             "PLAYWRIGHT_JUNIT_OUTPUT_FILE": "{artifact_dir}/browser.xml"
           },
           "timeout_seconds": 600
+        },
+        {
+          "name": "evidence",
+          "argv": [
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "scripts.check_test_execution",
+            "--node",
+            "{artifact_dir}/frontend.xml",
+            "--browser",
+            "{artifact_dir}/browser.xml"
+          ]
         }
       ],
       "version_probes": [

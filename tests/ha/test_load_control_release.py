@@ -177,13 +177,17 @@ async def test_calibration_start_off_on_cannot_use_old_permission(hass, boundary
     hass.states.async_set(ENABLE, "off")
     entered, resume = asyncio.Event(), asyncio.Event()
 
-    async def flush():
-        entered.set()
-        await resume.wait()
+    write = c._store._async_write_data
+
+    async def flush(value):
+        if value.get("data", {}).get("load_power_calibration_active"):
+            entered.set()
+            await resume.wait()
+        await write(value)
 
     if boundary == "flush":
         with (
-            patch.object(c, "async_flush_persistent_state", side_effect=flush),
+            patch.object(c._store, "_async_write_data", side_effect=flush),
             patch.object(c, "_read_power_w", return_value=0),
         ):
             running = asyncio.create_task(c.async_toggle_load_power_calibration(lid))
@@ -507,3 +511,215 @@ async def test_reload_releases_deleted_load_binding_for_replacement(hass):
     finally:
         await current.async_cancel_actuation_tasks()
         current.cleanup()
+
+
+@pytest.mark.parametrize("same_load", [True, False])
+async def test_second_calibration_press_during_persistence_aborts_without_switching(
+    hass, same_load
+):
+    from homeassistant.config_entries import ConfigSubentry
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.battery_manager.const import CONF_LOAD_CHARGE_ENABLE
+    from tests.ha.test_load_switching import POWER_FEEDBACK
+
+    calls = []
+    c, lid, data = await _setup(hass, calls)
+    c._listeners_setup = False
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(ENABLE, "off")
+    hass.states.async_set(POWER_FEEDBACK, "0")
+    previous = c.entry.subentries[lid]
+    other = ConfigSubentry(
+        subentry_type=previous.subentry_type,
+        title="Second load",
+        unique_id=None,
+        data={
+            **data,
+            CONF_LOAD_CONTROL_SWITCH: "switch.second_input",
+            CONF_LOAD_CHARGE_ENABLE: "input_boolean.second_gate",
+        },
+    )
+    hass.config_entries.async_add_subentry(c.entry, other)
+    assert c.power_calibration_supported(other.subentry_id)
+
+    entered, resume = asyncio.Event(), asyncio.Event()
+    real_write = c._store._async_write_data
+
+    async def flush(value):
+        if value.get("data", {}).get("load_power_calibration_active"):
+            entered.set()
+            await resume.wait()
+        await real_write(value)
+
+    with (
+        patch.object(c._store, "_async_write_data", side_effect=flush),
+        patch.object(c, "_run_load_power_calibration", AsyncMock()) as run,
+    ):
+        first = asyncio.create_task(c.async_toggle_load_power_calibration(lid))
+        await entered.wait()
+        if not same_load:
+            with pytest.raises(HomeAssistantError, match="Another surplus-load"):
+                await c.async_toggle_load_power_calibration(other.subentry_id)
+            assert c._load_power_calibration_id == lid
+        await c.async_toggle_load_power_calibration(lid)
+        resume.set()
+        await first
+        await hass.async_block_till_done()
+    run.assert_not_awaited()
+    assert c._load_power_calibration_id is None
+    assert c._load_power_calibration_task is None
+    assert c.load_power_calibration_diagnostics(lid)["state"] == "aborted"
+    assert calls == []
+
+
+async def test_calibration_rejects_actor_dispatch_after_failed_runtime_write(hass):
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.util.file import WriteError
+
+    from tests.ha.test_load_switching import POWER_FEEDBACK
+
+    calls = []
+    c, lid, _ = await _setup(hass, calls)
+    c._listeners_setup = False
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(ENABLE, "off")
+    hass.states.async_set(POWER_FEEDBACK, "0")
+    real_write = c._store._async_write_data
+
+    async def fail_booking(value):
+        if value.get("data", {}).get("load_power_calibration_active"):
+            raise WriteError("simulated storage rejection")
+        await real_write(value)
+
+    with (
+        patch.object(c._store, "_async_write_data", side_effect=fail_booking),
+        pytest.raises(HomeAssistantError, match="could not persist its actor binding"),
+    ):
+        await c.async_toggle_load_power_calibration(lid)
+    assert c._load_power_calibration_binding is None
+    assert c._load_power_calibration_id is None
+    assert c._load_power_calibration_task is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("interrupt", ["write_error", "manual_input"])
+async def test_second_calibration_booking_requires_receipt_and_off_state(
+    hass, freezer, interrupt
+):
+    """The first reservation authorizes the gate but does not book plug ON."""
+    from homeassistant.core import Context
+    from homeassistant.util.file import WriteError
+
+    from tests.ha.test_load_switching import POWER_FEEDBACK, _detach_listener
+
+    calls = []
+    c, lid, _ = await _setup(hass, calls)
+    _detach_listener(c)
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(ENABLE, "off")
+    hass.states.async_set(POWER_FEEDBACK, "0")
+    calls.clear()
+    bookings = []
+    real_write = c._store._async_write_data
+    manual = Context(user_id="operator")
+
+    async def write(value):
+        binding = value.get("data", {}).get("load_power_calibration_active")
+        if binding and c._store._pending_booking is not None:
+            bookings.append(
+                (dict(binding), tuple(calls), hass.states.is_state(PLUG, "off"))
+            )
+            if binding["stop_plug"]:
+                freezer.tick(timedelta(seconds=1))
+                if interrupt == "write_error":
+                    raise WriteError("simulated failure of the plug ON booking")
+                hass.states.async_set(PLUG, "on", context=manual)
+        await real_write(value)
+
+    with (
+        patch.object(c._store, "_async_write_data", side_effect=write),
+        patch.object(c, "async_request_refresh", AsyncMock()),
+    ):
+        await c.async_toggle_load_power_calibration(lid)
+        task = c._load_power_calibration_task
+        assert task is not None
+        await task
+
+    assert len(bookings) == 2
+    (first, initial_calls, _), (second, plug_calls, initially_off) = bookings
+    assert first["load_id"] == second["load_id"] == lid
+    assert first["stop_plug"] is False and first["plug_context"] is None
+    assert initial_calls == ()
+    assert second["stop_plug"] is True and second["plug_context"]
+    assert second["plug_context"] != manual.id
+    assert initially_off
+    assert plug_calls == (("turn_on", ENABLE),)
+    assert c.load_power_calibration_diagnostics(lid)["state"] == "failed"
+    assert hass.states.is_state(ENABLE, "off")
+    assert calls == [("turn_on", ENABLE), ("turn_off", ENABLE)]
+    assert c._load_power_calibration_task is None
+    if interrupt == "manual_input":
+        state = hass.states.get(PLUG)
+        assert state.state == "on" and state.context.id == manual.id
+        assert c._load_power_calibration_restored == lid
+        freezer.tick(timedelta(seconds=1))
+        hass.states.async_set(PLUG, "off", context=manual)
+        await c.async_recover_power_calibration()
+    assert hass.states.is_state(PLUG, "off")
+    assert c._load_power_calibration_restored is None
+    assert c._load_power_calibration_binding is None
+    saved = await c._store.async_load()
+    assert saved["load_power_calibration_active"] is None
+    assert calls == [("turn_on", ENABLE), ("turn_off", ENABLE)]
+
+
+async def test_restart_releases_unissued_calibration_without_assuming_plug_off(
+    hass, freezer
+):
+    """An initial reservation with no gate and no ON intent has no OFF debt."""
+    from dataclasses import asdict
+
+    from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+    from custom_components.battery_manager.load_actuation import CalibrationBinding
+
+    calls = []
+    previous, lid, _ = await _setup(hass, calls, charge_enable=None)
+    await previous.async_cancel_actuation_tasks()
+    previous.cleanup()
+    payload = previous._persistent_payload()
+
+    binding = CalibrationBinding(
+        load_id=lid,
+        control_generation=previous._load_control_generation.get(lid, 0),
+        plug=PLUG,
+        gate=None,
+        stop_plug=False,
+    )
+    assert await previous._store.async_book_load_calibration(
+        binding, lambda: {**payload, "load_power_calibration_active": asdict(binding)}
+    )
+    freezer.tick(timedelta(seconds=1))
+    hass.states.async_set(PLUG, "unavailable")
+    calls.clear()
+    restored = BatteryManagerCoordinator(hass, previous.entry)
+    try:
+        await restored.async_load_persistent_state()
+        assert restored._load_power_calibration_restored == lid
+        assert restored._load_power_calibration_binding == binding
+        assert lid not in restored._last_load_switch
+        assert lid not in restored._load_last_off
+
+        await restored.async_recover_power_calibration()
+
+        assert restored._load_power_calibration_restored is None
+        assert restored._load_power_calibration_binding is None
+        assert lid not in restored._last_load_switch
+        assert lid not in restored._load_last_off
+        saved = await restored._store.async_load()
+        assert saved["load_power_calibration_active"] is None
+        assert hass.states.is_state(PLUG, "unavailable")
+        assert calls == []
+    finally:
+        await restored.async_cancel_actuation_tasks()
+        restored.cleanup()

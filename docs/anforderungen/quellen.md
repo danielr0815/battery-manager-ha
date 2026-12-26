@@ -1,5 +1,7 @@
 # Quellen, Bezugsstand und Rückverfolgbarkeit
 
+**Aktueller Vertrag der Fassung 1.2 vom 26. Dezember 2026.** Auf 0.78.0 (`ce49da4`) folgen die [73 Änderungen für 0.79.0](../F-079.md) und die [Anwesenheitsregeln](../F-PRESENCE.md). Das [Prüfregister](pruefregister.md) führt die Fassungen zusammen. Die Tabelle zum älteren Bezugsstand erklärt weiter die übernommenen Kennzeichen R und L. Der Stand 79 bezeichnet die neuen und ersetzten Verträge. Die Prüfung der Software und die getrennten Standortnachweise stehen in der [Abnahme](abnahme.md).
+
 [Zur Gesamtspezifikation](README.md) · [Zur Zuordnung der Einzelregeln](zuordnung.md)
 
 Die **[Zuordnung](zuordnung.md)** lässt sich in beide Richtungen lesen. Wer eine alte Regel wie `F-FEEDIN R9` oder `24V-04` kennt, findet darunter die heutigen Einzelanforderungen. Wer mit einer BM-ID beginnt, findet Quelle und Prüffall direkt in der Zeile des Fachkapitels. Dieselbe Bezeichnung „R1“ hat je Ursprungsdokument eine andere Bedeutung.

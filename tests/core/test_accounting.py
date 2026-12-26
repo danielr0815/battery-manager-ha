@@ -100,7 +100,7 @@ def test_aux_input_boundary_has_downstream_delivery_but_no_source_input():
         terminal_served_wh=150,
         aux_terminal_wh=150,
         segments=(
-            CascadeSourceSegment(0, 0.0, 0.0, "root", None, True, 0),
+            CascadeSourceSegment(0, 0.0, 0.0, "house_battery", None, True, 0),
             CascadeSourceSegment(0, 0.5, 0.5, "aux", "b1", False, 150),
         ),
         member_flows=(

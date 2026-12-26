@@ -1,0 +1,60 @@
+.forecast-note {
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+  padding: 2px 4px 4px;
+  overflow-wrap: anywhere;
+}
+.msg {
+  padding: 24px 8px;
+  color: var(--secondary-text-color);
+}
+svg {
+  display: block;
+}
+.legend .active {
+  color: var(--primary-color);
+  font-weight: 500;
+}
+.legend .off {
+  font-style: italic;
+  opacity: 0.8;
+}
+
+.switching-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 6px 4px;
+  font-size: 0.8em;
+  color: var(--secondary-text-color);
+}
+.switching-controls label {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  cursor: pointer;
+}
+.switching-details {
+  padding: 4px;
+  font-size: 0.85em;
+  color: var(--secondary-text-color);
+}
+.switching-details summary {
+  cursor: pointer;
+  min-height: 32px;
+}
+.switching-details section {
+  margin: 8px 0;
+}
+.switching-details ul {
+  padding-left: 20px;
+  margin: 4px 0 12px;
+}
+.switching-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+}

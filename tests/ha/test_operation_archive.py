@@ -84,7 +84,15 @@ def test_timezone_changes_share_the_report_budget(monkeypatch):
     assert len(archive.reports()) == 2
     assert len(archive.export()["segments"]) == 2
     assert all(report["timezone"] != "UTC" for report in archive.reports())
-    assert replay_history(archive.export())["daily_matches"]
+    from scripts.replay_operation import replay_ok
+
+    report = replay_history(archive.export())
+    assert report["daily_matches"] and replay_ok(report)
+    assert report["retired_events"] == 1
+    assert archive.dropped_events == 1 and not archive.dropped
+    restored = OperationArchive(archive.timezone)
+    restored.restore(archive.export())
+    assert restored.snapshot()["retired_events"] == 1
 
 
 def test_offline_comparison_retains_segment_identity(tmp_path):

@@ -1,5 +1,16 @@
 # Projekt-Instruktionen & Index
 
+## Zielstand 0.79.0 · 26. Dezember 2026
+
+[Anforderungen](../anforderungen/README.md) · [Architektur](../ARCHITECTURE.md) · [Betrieb](../BATTERY_MANAGER_GUIDE.md) · [Befunde](../F-079.md)
+
+Die Steuerung akzeptiert einen betriebsbereiten Haupteintrag. Bestätigte
+Schutzvorgänge und Mindestpausen überdauern einen Neustart. Betreiberregeln
+D1 bis D3 bleiben maßgeblich. Zeitdauern laufen in UTC, Tagesgrenzen in
+HA-Ortszeit. Energiezähler werden auf Wh normiert. Automatische Anwesenheit
+ist optional. Downloads sind eine Stunde an das anfordernde Konto gebunden.
+Die folgenden älteren Kapitel erklären die fachliche Herkunft dieser Regeln.
+
 ### Nachtrag 0.65.0: SOC-Nachführung und Netzteil-Evidenz
 
 Der Vertrag für die getrennte Bewertung von BMS-SOC und gemessener Energie,

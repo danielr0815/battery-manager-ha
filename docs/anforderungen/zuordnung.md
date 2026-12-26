@@ -1,5 +1,19 @@
 # Zuordnung der Quellen zu den Anforderungen
 
+## Fassung 1.2 für 0.79.0
+
+Die [Anwesenheitsspezifikation](../F-PRESENCE.md) und die [Änderungen P01–P05, A05 und A06](../F-079.md) begründen sieben zusätzliche Regeln. Die früheren Zuordnungen bleiben als Herkunft erhalten. Bei PLAN-060 sowie BET-025, BET-026, BET-081, BET-090 und BET-091 gilt die neue Fassung im [Prüfregister](pruefregister.md).
+
+| Regel | Regelungsgegenstand |
+|---|---|
+| [BM-PRESENCE-01](06-betrieb.md#bm-presence-01) | Anwesenheit und Urlaub |
+| [BM-PRESENCE-02](06-betrieb.md#bm-presence-02) | Evidenz und Haustiere |
+| [BM-PRESENCE-03](06-betrieb.md#bm-presence-03) | Abreise und Rückkehr |
+| [BM-PRESENCE-04](06-betrieb.md#bm-presence-04) | Besuchsfrist |
+| [BM-PRESENCE-05](06-betrieb.md#bm-presence-05) | Schalthoheit und Beobachtung |
+| [BM-PRESENCE-06](06-betrieb.md#bm-presence-06) | Verbrauch und Korrektur |
+| [BM-PRESENCE-07](06-betrieb.md#bm-presence-07) | Diagnose und Aktualisierung |
+
 [Zum Quellenregister](quellen.md) · [Zur Gesamtspezifikation](README.md)
 
 Die Herkunft jeder Alt-ID ergibt sich aus der jeweiligen Datei. Eine Regel kann mehrere unabhängige Pflichten enthalten. Bei übernommenen Detailregeln erschließt der Quellenlink auch die ursprünglichen Begründungen und technischen Beispiele. Eine begründete Ablösung ist ausdrücklich gekennzeichnet.

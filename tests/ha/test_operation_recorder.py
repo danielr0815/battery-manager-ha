@@ -297,3 +297,84 @@ async def test_downstream_charge_needs_upstream_output_and_summary_is_defensive(
     summary = rec.summary()
     summary["days"][0]["switch_requests"] = 5000
     assert rec.summary()["days"][0]["switch_requests"] == 0
+
+
+async def test_operation_export_excludes_unassigned_simultaneous_measurement(
+    hass, coordinator
+):
+    """The exported change records contain only configured operating sources."""
+    rec = coordinator.operation_recorder
+    hass.states.async_set("sensor.pv", "100", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.unassigned", "100", {"unit_of_measurement": "W"})
+    rec.start()
+    try:
+        hass.states.async_set("sensor.pv", "234", {"unit_of_measurement": "W"})
+        hass.states.async_set("sensor.unassigned", "987", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        exported = await rec.async_export()
+    finally:
+        rec.stop()
+
+    events = [row for segment in exported["segments"] for row in segment["events"]]
+    changes = [row["data"] for row in events if row["kind"] == "state_changed"]
+    assert [(change["entity_id"], change["new"]) for change in changes] == [
+        ("sensor.pv", "234")
+    ]
+    snapshots = [
+        row["data"]["measurements"] for row in events if row["kind"] == "sample"
+    ]
+    assert snapshots[-1]["pv"]["state"] == "234"
+    assert all(
+        measurement["entity_id"] != "sensor.unassigned"
+        for snapshot in snapshots
+        for measurement in snapshot.values()
+    )
+
+
+async def test_runtime_flush_writes_disk_while_archive_restore_is_blocked(
+    hass, coordinator, monkeypatch, tmp_path, freezer
+):
+    import asyncio
+    import json
+    from pathlib import Path
+
+    from test_archive_startup import seed_archive
+
+    freezer.move_to(datetime(2026, 10, 8, 1, tzinfo=UTC))
+    rec = coordinator.operation_recorder
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    manifest = await seed_archive(coordinator)
+    monkeypatch.setattr(rec.storage, "path", manifest.parent)
+    before = await hass.async_add_executor_job(manifest.read_bytes)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_load = rec.storage.async_load
+
+    async def blocked_load():
+        entered.set()
+        await release.wait()
+        return await original_load()
+
+    async def write_runtime_to_disk(payload):
+        await hass.async_add_executor_job(coordinator._store._write_data, payload)
+
+    # Scope the real HA Store write to this entry only. The HA test fixture
+    # redirects other stores to an in-memory dictionary.
+    monkeypatch.setattr(coordinator._store, "_async_write_data", write_runtime_to_disk)
+    monkeypatch.setattr(rec.storage, "async_load", blocked_load)
+    restoring = asyncio.create_task(coordinator.async_load_persistent_state())
+    try:
+        await entered.wait()
+        assert not rec.summary()["persistence_ready"]
+        coordinator._load_runtime_seconds["b1"] = 123.0
+        await coordinator.async_flush_persistent_state()
+        assert not restoring.done()
+        assert await hass.async_add_executor_job(manifest.read_bytes) == before
+        saved = await hass.async_add_executor_job(
+            Path(coordinator._store.path).read_text
+        )
+        assert json.loads(saved)["data"]["load_runtime_seconds"]["b1"] == 123.0
+    finally:
+        release.set()
+        await restoring
+    assert rec.summary()["persistence_ready"]
+    assert rec.history.events[0]["kind"] == "before_restart"

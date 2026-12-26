@@ -494,6 +494,7 @@ CONF_WARNING_NOTIFY_ON_RESOLVE = "power_warning_notify_on_resolve"
 
 # Persistent state (SOC cache, plug ownership) survives HA restarts
 STORAGE_VERSION = 2
+FEEDIN_BOOKING_STORE_KEY = "feedin_booking"
 
 # --- Appliance subentry keys ---
 SUBENTRY_TYPE_APPLIANCE = "appliance"

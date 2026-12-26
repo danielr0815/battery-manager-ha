@@ -181,7 +181,10 @@ def test_cli_timeout_is_bounded_without_waiting(tmp_path, monkeypatch, capsys):
 
 def test_finer_grid_can_fragment_service_and_is_not_automatically_selected():
     config, inputs = case()
-    config = replace(config, loads=(SurplusLoad("leaf", "Endlast", 400),))
+    # Isolate raster fragmentation with a device that permits brief pauses.
+    config = replace(
+        config, loads=(SurplusLoad("leaf", "Endlast", 400, min_off_min=0),)
+    )
     inputs = replace(
         inputs,
         start_soc_percent=90,
@@ -203,3 +206,28 @@ def test_unsupported_grid_is_rejected():
     _, inputs = case()
     with pytest.raises(ValueError, match="15/30"):
         refine(inputs, 0)
+
+
+def test_refine_preserves_real_pv_and_appliance_boundaries_and_band():
+    from core.forecast_hours import aggregate_hours
+    from core.model import ApplianceRun, LoadProfile
+    from core.series import build_slots
+    from core.uncertainty import effective_uncertainty
+
+    config, inputs = case()
+    now = inputs.now
+    source = build_slots(
+        replace(config, ac_profile=LoadProfile(0, 0)),
+        now,
+        95,
+        [0],
+        appliance_runs=(ApplianceRun("x", 100, 1 / 3),),
+        pv_hourly=aggregate_hours(((now, 0), (now.replace(minute=30), 40))),
+        pv_hourly_p10={now: 4},
+        pv_hourly_p90={now: 80},
+    )
+    refined = refine(source, 15)
+    assert [s.start.minute for s in refined.slots[:5]] == [0, 15, 20, 30, 45]
+    assert [s.ac_wh for s in refined.slots[:5]] == pytest.approx([75, 25, 0, 0, 0])
+    assert [s.pv_wh for s in refined.slots[:5]] == pytest.approx([0, 0, 0, 20, 20])
+    assert effective_uncertainty(refined, 0.5, 1.2)[0][3:5] == pytest.approx([0.1, 0.1])

@@ -207,7 +207,15 @@ class ArchiveStorage:
                     history["dropped_events"] += int(chunk.get("count", 0))
             history["events"].sort(key=lambda row: row["sequence"])
             segments.append(history)
-        return {"schema_version": 2, "segments": segments}
+        return {
+            "schema_version": 2,
+            "segments": segments,
+            **(
+                {"retired_events": manifest["retired_events"]}
+                if "retired_events" in manifest
+                else {}
+            ),
+        }
 
     def _write(self, snapshot: dict) -> dict:
         self.path.mkdir(parents=True, exist_ok=True)
@@ -299,6 +307,8 @@ class ArchiveStorage:
             "generation": self.generation + 1,
             "segments": segments,
         }
+        if "retired_events" in snapshot:
+            manifest["retired_events"] = snapshot["retired_events"]
         raw = compact(manifest)
         if len(raw) > MAX_MANIFEST_BYTES:
             raise ValueError("Archive metadata exceeds bound")

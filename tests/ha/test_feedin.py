@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from homeassistant.core import Context
+from homeassistant.core import Context, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -782,6 +782,83 @@ async def test_restart_zeros_acknowledged_auto_export_after_adoption(
         assert former in reloaded._feedin_other_manual
 
 
+@pytest.mark.parametrize(
+    ("raw", "operator"),
+    [("-500", False), ("-0.8", True)],
+    ids=["old-command-same-raw", "actual-operator-change"],
+)
+async def test_restart_recognizes_legacy_export_written_in_raw_watts(
+    hass, raw, operator
+):
+    entry = MockConfigEntry(domain=DOMAIN, data={**BASE_DATA, **FEEDIN_DATA}, version=2)
+    entry.add_to_hass(hass)
+    c = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    legacy_context = Context()
+    report_context = Context(user_id="operator") if operator else legacy_context
+    power_unit = {"unit_of_measurement": "kW"}
+    hass.states.async_set(SETPOINT, raw, power_unit, context=report_context)
+    calls = []
+
+    async def set_value(call):
+        value = float(call.data["value"])
+        calls.append((call.data["entity_id"], value))
+        hass.states.async_set(SETPOINT, str(value), power_unit, context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    legacy_state = {
+        "feedin_last_written_w": 500.0,
+        "feedin_owned_entity": SETPOINT,
+        "feedin_stop": {
+            "export_history": [
+                {
+                    "entity_id": SETPOINT,
+                    "power_w": 500.0,
+                    "context_id": legacy_context.id,
+                }
+            ],
+        },
+    }
+
+    with patch.object(dt_util, "now", return_value=MORNING):
+        await c._restore_feedin_state(legacy_state)
+        assert c._feedin_startup_recovery
+        c._recover_feedin_startup_binding(MORNING)
+        assert c.feedin_manual() is operator
+        if not operator:
+            assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+            await c._feedin_task
+    assert calls == ([] if operator else [(SETPOINT, 0)])
+    assert c._feedin_read_power_w() == (800 if operator else 0)
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize("factor", [None, 42, "1", True])
+async def test_restart_does_not_infer_watts_for_explicitly_unknown_export_factor(
+    hass, factor
+):
+    entry = MockConfigEntry(domain=DOMAIN, data={**BASE_DATA, **FEEDIN_DATA})
+    entry.add_to_hass(hass)
+    c = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    context = Context()
+    await c._restore_feedin_state(
+        {
+            "feedin_owned_entity": SETPOINT,
+            "feedin_stop": {
+                "export_history": [
+                    {
+                        "entity_id": SETPOINT,
+                        "context_id": context.id,
+                        "power_w": 500.0,
+                        "watts_per_unit": factor,
+                    }
+                ],
+            },
+        }
+    )
+    assert c._feedin_export_history[context.id].watts_per_unit is None
+
+
 # ---------------------------------------------------------------------------
 # Entity gating: switch + mode sensor only with the config toggle
 # ---------------------------------------------------------------------------
@@ -1277,7 +1354,10 @@ async def test_short_soc_stop_withdraws_inflight_export(hass, service_fails):
         assert calls[-1] == (SETPOINT, -500)
 
 
-async def test_old_current_export_reopens_stop_but_historical_event_does_not(hass):
+@pytest.mark.parametrize("contextless", [False, True])
+async def test_old_current_export_reopens_stop_but_historical_event_does_not(
+    hass, contextless
+):
     calls = []
     coordinator, _ = await _setup_feedin(hass, calls)
     issued = {}
@@ -1299,7 +1379,15 @@ async def test_old_current_export_reopens_stop_but_historical_event_does_not(has
     assert coordinator.feedin_stop_diagnostic()["stop"] is None
     assert calls == [-500, -600, 0, -700]
 
-    hass.states.async_set(SETPOINT, "-500", context=issued[-500])
+    unrelated = "input_number.unrelated"
+    hass.states.async_set(unrelated, "-500", context=Context(user_id="operator"))
+    coordinator._observe_feedin_feedback(unrelated, hass.states.get(unrelated))
+    assert unrelated not in coordinator._feedin_other_manual
+    assert calls == [-500, -600, 0, -700]
+
+    hass.states.async_set(
+        SETPOINT, "-500", context=None if contextless else issued[-500]
+    )
     coordinator._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
     await coordinator._feedin_task
     assert calls == [-500, -600, 0, -700, 0]
@@ -1338,7 +1426,7 @@ async def test_stop_during_durable_booking_keeps_existing_zero(hass):
     calls = []
     coordinator, _ = await _setup_feedin(hass, calls)
     entered, resume = asyncio.Event(), asyncio.Event()
-    book = coordinator._store.async_book_feedin
+    book = coordinator._feedin_booking_store.async_book_feedin
 
     async def delayed_booking(context_id, payload):
         durable = await book(context_id, payload)
@@ -1348,13 +1436,18 @@ async def test_stop_during_durable_booking_keeps_existing_zero(hass):
         return durable
 
     with (
-        patch.object(coordinator._store, "async_book_feedin", delayed_booking),
+        patch.object(
+            coordinator._feedin_booking_store, "async_book_feedin", delayed_booking
+        ),
         patch.object(dt_util, "now", return_value=MORNING),
     ):
         config = coordinator.build_system_config()
         await coordinator._apply_feedin(_result(500), config, 55, MORNING)
         await asyncio.wait_for(entered.wait(), timeout=5)
         try:
+            booked_task = coordinator._feedin_task
+            await coordinator._apply_feedin(_result(500), config, 55, MORNING)
+            assert coordinator._feedin_task is booked_task
             await coordinator._feedin_force_zero("brief stop before dispatch")
             assert not calls
         finally:
@@ -1364,7 +1457,8 @@ async def test_stop_during_durable_booking_keeps_existing_zero(hass):
         assert coordinator.feedin_stop_diagnostic()["stop"] is None
 
 
-async def test_contextless_same_export_leaves_order_unconfirmed(hass):
+@pytest.mark.parametrize("late", [False, True])
+async def test_contextless_same_export_leaves_order_unconfirmed(hass, late):
     calls = []
     coordinator, _ = await _setup_feedin(hass, calls)
     await _executor_pass(hass, coordinator, _result(500))
@@ -1373,15 +1467,25 @@ async def test_contextless_same_export_leaves_order_unconfirmed(hass):
     async def set_value(call):
         value = float(call.data["value"])
         calls.append((SETPOINT, value))
+        if late and value:
+            return
         hass.states.async_set(
             SETPOINT, str(value), context=None if value else call.context
         )
 
     hass.services.async_register("input_number", "set_value", set_value)
     await _executor_pass(hass, coordinator, _result(500))
+    if late:
+        assert calls == [(SETPOINT, -500), (SETPOINT, 0), (SETPOINT, -500)]
+        assert len(coordinator._feedin_open_exports) == 1
+        hass.states.async_set(SETPOINT, "-500")
+        coordinator._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        await coordinator._feedin_task
     assert calls == [(SETPOINT, -500), (SETPOINT, 0), (SETPOINT, -500), (SETPOINT, 0)]
     diagnostic = coordinator.feedin_stop_diagnostic()
-    assert diagnostic["stop"]["reason"] == "obsolete export order unclear"
+    assert diagnostic["stop"]["reason"] == (
+        "obsolete export setpoint reported" if late else "obsolete export order unclear"
+    )
     assert diagnostic["open_exports"]
 
 
@@ -1475,3 +1579,991 @@ async def test_coordinated_feedin_does_not_issue_setpoint_for_pv_serving_psu(has
 
     assert result.trajectory.flows[0].feedin_wh == 0
     assert calls == []
+
+
+@pytest.mark.parametrize("boundary", ["slot", "market"])
+@pytest.mark.parametrize("pause_at", ["lock", "booking", "service"])
+async def test_feedin_expiry_revokes_actuation(freezer, hass, boundary, pause_at):
+    from custom_components.battery_manager.core.model import (
+        HourSlot,
+        MarketPrice,
+        PlanInputs,
+    )
+
+    freezer.move_to(MORNING)
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    config = coordinator.build_system_config()
+    now = dt_util.now()
+    expiry = now + timedelta(seconds=1)
+    market = (MarketPrice(now, expiry, 60),) if boundary == "market" else ()
+    duration = 1 / 3600 if boundary == "slot" else 1
+    inputs = PlanInputs(
+        now,
+        55,
+        (HourSlot(0, now, duration, now.hour, 0, 100, 60),),
+        market_prices=market,
+    )
+    result = _result(500)
+    result.feedin_current_day_proven = False
+    entered, resume = asyncio.Event(), asyncio.Event()
+    persist = coordinator._feedin_booking_store._async_write_data
+    booking_count = 0
+
+    async def delayed_booking(data):
+        nonlocal booking_count
+        if data.get("data", {}).get("feedin_stop", {}).get("open_exports"):
+            booking_count += 1
+            if pause_at == "booking":
+                entered.set()
+                await resume.wait()
+        await persist(data)
+
+    async def set_value(call):
+        value = float(call.data["value"])
+        calls.append((SETPOINT, value))
+        if pause_at == "service" and value < 0:
+            entered.set()
+            await resume.wait()
+        hass.states.async_set(SETPOINT, str(value), context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    # Legacy test fallback shares the supply lock until the fix introduces its
+    # own export lock. The test pauses the actual actuation lock in both cases.
+    lock = getattr(coordinator, "_feedin_lock", coordinator._switch_lock)
+    if pause_at == "lock":
+        await lock.acquire()
+    try:
+        with patch.object(
+            coordinator._feedin_booking_store, "_async_write_data", delayed_booking
+        ):
+            await coordinator._apply_feedin(
+                result, config, 55, now, inputs=inputs, trim=True
+            )
+            task = coordinator._feedin_task
+            assert task is not None
+            try:
+                if pause_at != "lock":
+                    await asyncio.wait_for(entered.wait(), timeout=5)
+                freezer.tick(timedelta(seconds=1))
+            finally:
+                resume.set()
+                if pause_at == "lock":
+                    lock.release()
+            await task
+    finally:
+        if pause_at == "lock" and lock.locked():
+            lock.release()
+    assert booking_count == (0 if pause_at == "lock" else 1)
+    assert calls == ([(SETPOINT, -500), (SETPOINT, 0)] if pause_at == "service" else [])
+    assert not coordinator._feedin_open_exports
+    assert coordinator.feedin_stop_diagnostic()["stop"] is None
+    assert coordinator._feedin_read_power_w() == 0
+
+
+@pytest.mark.parametrize("unit", [None, "W", "kW"])
+async def test_feedin_writes_and_reads_matching_unit(hass, unit):
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    attrs = {"unit_of_measurement": unit} if unit else {}
+    hass.states.async_set(SETPOINT, "0", attrs)
+
+    async def set_value(call):
+        value = call.data["value"]
+        calls.append(value)
+        hass.states.async_set(SETPOINT, str(value), attrs, context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    await _executor_pass(hass, coordinator, _result(500))
+    assert calls == [-0.5 if unit == "kW" else -500]
+    assert coordinator._feedin_read_power_w() == 500
+    assert not coordinator._feedin_open_exports
+
+
+@pytest.mark.parametrize("new_unit", ["kW", "V"])
+async def test_feedin_rechecks_unit_after_booking(hass, new_unit):
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    attrs = {"unit_of_measurement": "W"}
+    hass.states.async_set(SETPOINT, "0", attrs)
+
+    async def set_value(call):
+        value = call.data["value"]
+        calls.append(value)
+        hass.states.async_set(SETPOINT, str(value), attrs, context=call.context)
+
+    book = coordinator._feedin_booking_store.async_book_feedin
+
+    async def change_unit(*args):
+        durable = await book(*args)
+        attrs["unit_of_measurement"] = new_unit
+        hass.states.async_set(SETPOINT, "0", attrs)
+        return durable
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    with patch.object(
+        coordinator._feedin_booking_store, "async_book_feedin", change_unit
+    ):
+        await _executor_pass(hass, coordinator, _result(500))
+    assert calls == ([-0.5] if new_unit == "kW" else [])
+    assert coordinator._feedin_read_power_w() == (500 if new_unit == "kW" else None)
+    assert not coordinator._feedin_open_exports
+
+
+async def test_feedin_zeroes_old_write_when_units_change_during_service(hass):
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    attrs = {"unit_of_measurement": "W"}
+    hass.states.async_set(SETPOINT, "0", attrs)
+
+    async def set_value(call):
+        value = call.data["value"]
+        calls.append(value)
+        attrs["unit_of_measurement"] = "kW"
+        hass.states.async_set(SETPOINT, str(value), attrs, context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    await _executor_pass(hass, coordinator, _result(500))
+    assert calls == [-500, 0]
+    assert coordinator._feedin_read_power_w() == 0
+    assert not coordinator._feedin_open_exports
+    assert coordinator.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize("pause_at", ["lock", "booking", "service"])
+async def test_cancelled_feedin_cannot_dispatch_booked_export_or_bypass_zero(
+    hass, pause_at
+):
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    persist = coordinator._feedin_booking_store._async_write_data
+    old_context = None
+
+    async def write(data):
+        if pause_at == "booking" and data.get("data", {}).get("feedin_stop", {}).get(
+            "open_exports"
+        ):
+            entered.set()
+            await resume.wait()
+        await persist(data)
+
+    async def set_value(call):
+        nonlocal old_context
+        value = call.data["value"]
+        calls.append(value)
+        if pause_at == "service" and value < 0:
+            old_context = call.context
+            entered.set()
+            await resume.wait()
+        hass.states.async_set(SETPOINT, str(value), context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    lock = coordinator._feedin_lock
+    if pause_at == "lock":
+        await lock.acquire()
+
+    with patch.object(coordinator._feedin_booking_store, "_async_write_data", write):
+        task = asyncio.create_task(coordinator._execute_feedin(500, "plan slot"))
+        try:
+            if pause_at == "lock":
+                await asyncio.sleep(0)
+            else:
+                await asyncio.wait_for(entered.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            if pause_at == "booking":
+                assert not task.done()
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+                assert coordinator._feedin_booking_store._booking_lock.locked()
+        finally:
+            resume.set()
+            if pause_at == "lock":
+                lock.release()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert not lock.locked()
+    assert not coordinator._feedin_booking_store._booking_lock.locked()
+    assert not coordinator._feedin_write_pending
+    assert coordinator._feedin_booked_context is None
+    if pause_at == "service":
+        assert coordinator.feedin_stop_diagnostic()["stop"] is not None
+        assert old_context is not None
+        # The external writer can still publish after the caller cancelled.
+        hass.states.async_set(SETPOINT, "-500", context=old_context)
+        await coordinator._execute_feedin(400, "obsolete queued start")
+        assert calls == [-500, 0]
+        await coordinator._execute_feedin(400, "fresh plan")
+        assert calls == [-500, 0, -400]
+    else:
+        await coordinator.async_flush_persistent_state()
+        saved = await coordinator._store.async_load()
+        assert not saved["feedin_stop"]["open_exports"]
+        assert not calls
+    assert not coordinator._feedin_open_exports
+    assert coordinator.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize(
+    ("confirmed_first", "source_unit", "target_unit", "raw"),
+    [(False, "W", "kW", -500), (True, "W", "kW", -500), (True, "kW", "W", -0.5)],
+)
+async def test_feedin_rejects_delayed_unit_change_after_export_service(
+    hass, confirmed_first, source_unit, target_unit, raw
+):
+    from homeassistant.helpers.event import async_track_state_change_event
+
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    attrs = {"unit_of_measurement": source_unit}
+    hass.states.async_set(SETPOINT, "0", attrs)
+    original_context = None
+
+    async def set_value(call):
+        nonlocal original_context
+        value = call.data["value"]
+        calls.append(value)
+        if value < 0:
+            original_context = call.context
+        if value == 0 or confirmed_first:
+            hass.states.async_set(SETPOINT, str(value), attrs, context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+
+    @callback
+    def observe(event):
+        coordinator._observe_feedin_feedback(
+            SETPOINT, event.data["new_state"], event.data["old_state"]
+        )
+
+    unsubscribe = async_track_state_change_event(hass, SETPOINT, observe)
+    try:
+        with patch.object(dt_util, "now", return_value=MORNING):
+            await _executor_pass(hass, coordinator, _result(500))
+            assert calls == [raw]
+            assert original_context is not None
+            assert bool(coordinator._feedin_open_exports) is not confirmed_first
+            attrs["unit_of_measurement"] = target_unit
+            hass.states.async_set(
+                SETPOINT,
+                str(raw),
+                attrs,
+                context=Context(user_id="configuration-editor")
+                if confirmed_first
+                else original_context,
+            )
+            await hass.async_block_till_done(wait_background_tasks=True)
+            coordinator._update_feedin_mode(MORNING + timedelta(minutes=5))
+        assert not coordinator.feedin_manual()
+        assert calls == [raw, 0]
+        assert coordinator._feedin_read_power_w() == 0
+        assert not coordinator._feedin_open_exports
+        assert coordinator.feedin_stop_diagnostic()["stop"] is None
+    finally:
+        unsubscribe()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_feedin_plan_timer_protects_active_export_while_refresh_waits(
+    hass, freezer
+):
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    coordinator, _ = await _setup_feedin(hass, calls)
+    now = dt_util.now()
+    inputs = PlanInputs(now, 55, (HourSlot(0, now, 1 / 3600, now.hour, 0, 100, 60),))
+    result = _result(500)
+    result.feedin_current_day_proven = False
+    await coordinator._apply_feedin(
+        result, coordinator.build_system_config(), 55, now, inputs=inputs
+    )
+    await coordinator._feedin_task
+    assert calls == [(SETPOINT, -500)]
+    assert not coordinator._feedin_open_exports
+    entered, resume, zero_sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def refresh():
+        entered.set()
+        await resume.wait()
+
+    async def set_zero(call):
+        value = call.data["value"]
+        calls.append((SETPOINT, value))
+        hass.states.async_set(SETPOINT, str(value), context=call.context)
+        zero_sent.set()
+
+    hass.services.async_register("input_number", "set_value", set_zero)
+    earlier = now + timedelta(milliseconds=500)
+    expiry = now + timedelta(seconds=1)
+    coordinator._arm_exact_plan_boundary(earlier)
+    with patch.object(coordinator, "async_refresh", refresh):
+        try:
+            freezer.move_to(earlier)
+            async_fire_time_changed(hass, earlier)
+            await asyncio.wait_for(entered.wait(), 5)
+            assert calls == [(SETPOINT, -500)]
+            assert coordinator._plan_boundary_at == expiry
+            freezer.move_to(expiry)
+            async_fire_time_changed(hass, expiry)
+            await asyncio.wait_for(zero_sent.wait(), 5)
+            await coordinator._feedin_task
+            assert not resume.is_set()
+            assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+            assert coordinator._feedin_read_power_w() == 0
+            assert not coordinator._feedin_open_exports
+            assert coordinator.feedin_stop_diagnostic()["stop"] is None
+        finally:
+            resume.set()
+
+
+async def test_feedin_journal_recovers_new_booking_until_the_runtime_checkpoints_it(
+    hass,
+):
+    calls = []
+    coordinator, entry = await _setup_feedin(hass, calls)
+    await coordinator.async_flush_persistent_state()
+    before = await coordinator._store.async_load()
+
+    async def delayed_setpoint(call):
+        calls.append(call.data["value"])
+
+    hass.services.async_register("input_number", "set_value", delayed_setpoint)
+    await _executor_pass(hass, coordinator, _result(500))
+    assert calls == [-500]
+    assert coordinator._feedin_open_exports
+    journal = await coordinator._feedin_booking_store.async_load()
+    assert journal["feedin_booking_generation"] > before["feedin_booking_generation"]
+    restored = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    await restored._restore_feedin_state(before)
+    assert restored.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+    assert restored._feedin_open_exports == coordinator._feedin_open_exports
+
+    _register_setpoint_service(hass, calls)
+    request = next(iter(coordinator._feedin_open_exports.values()))
+    hass.states.async_set(SETPOINT, "-500", context=Context(id=request.context_id))
+    coordinator._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+    await coordinator._feedin_force_zero("test checkpoint")
+    await coordinator._feedin_task
+    await coordinator.async_flush_persistent_state()
+    checkpoint = await coordinator._store.async_load()
+    assert (
+        checkpoint["feedin_booking_generation"] == journal["feedin_booking_generation"]
+    )
+    settled = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    await settled._restore_feedin_state(checkpoint)
+    assert not settled._feedin_open_exports
+    assert settled.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_active_export_stops_when_new_booking_loses_soc_and_runtime_permission(
+    hass, freezer
+):
+    """Stop the confirmed predecessor without dispatching the booked successor."""
+    from unittest.mock import AsyncMock
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    await _executor_pass(hass, c, _result(500))
+    assert calls == [(SETPOINT, -500)]
+    assert not c._feedin_open_exports
+    entered, resume = asyncio.Event(), asyncio.Event()
+    real_write = c._feedin_booking_store._async_write_data
+
+    async def hold_booking(data):
+        await real_write(data)
+        entered.set()
+        await resume.wait()
+
+    async def apply(watts, soc):
+        now = dt_util.now()
+        c._feedin_plan_trace.clear()
+        await c._apply_feedin(_result(watts), c.build_system_config(), soc, now)
+
+    with (
+        patch.object(c._feedin_booking_store, "_async_write_data", hold_booking),
+        patch.object(c, "async_request_refresh", AsyncMock()),
+    ):
+        await apply(670, 55)
+        task = c._feedin_task
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await apply(670, 25)
+            c._check_live_feedin_stop(None)
+            await c.async_set_feedin_enabled(False)
+            assert c.feedin_stop_diagnostic()["stop"]["reason"].startswith("SOC 25")
+            assert c._feedin_read_power_w() == 500
+            assert calls == [(SETPOINT, -500)]
+        finally:
+            resume.set()
+        await task
+        assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+        assert not c._feedin_open_exports
+        assert c.feedin_stop_diagnostic()["stop"] is None
+
+        # The SOC stop has recovered, but runtime OFF is still authoritative.
+        await apply(670, 55)
+        assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+
+        await c.async_set_feedin_enabled(True)
+        await apply(670, 55)
+        await c._feedin_task
+        assert calls == [(SETPOINT, -500), (SETPOINT, 0), (SETPOINT, -670)]
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "timeout", "contradiction"])
+async def test_pending_export_stop_identifies_reason_until_real_zero(hass, failure):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    await _executor_pass(hass, c, _result(500))
+    expired = True
+
+    async def set_value(call):
+        value = float(call.data["value"])
+        calls.append((SETPOINT, value))
+        if expired:
+            if failure == "timeout":
+                raise TimeoutError("simulated helper timeout")
+            assert failure == "contradiction"
+            hass.states.async_set(SETPOINT, "-200", context=call.context)
+        else:
+            hass.states.async_set(SETPOINT, str(value), context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    if failure == "unavailable":
+        hass.states.async_set(SETPOINT, "unavailable")
+
+    with patch.object(dt_util, "now", return_value=MORNING):
+        await c._feedin_force_zero("test SOC protection")
+        await c._feedin_task
+        stop = c.feedin_stop_diagnostic()["stop"]
+        assert stop["reason"] == "test SOC protection"
+        assert stop["entity_id"] == SETPOINT
+        assert not c.feedin_manual()
+        expected = [(SETPOINT, -500)]
+        if failure != "unavailable":
+            expected.append((SETPOINT, 0))
+            assert stop["needs_zero_report"]
+        assert calls == expected
+
+        expired = False
+        if failure == "unavailable":
+            hass.states.async_set(SETPOINT, "-500")
+        await c._execute_feedin(670, "queued export before zero")
+        assert c.feedin_stop_diagnostic()["stop"] is None
+        assert c._feedin_read_power_w() == 0
+        assert calls == [*expected, (SETPOINT, 0)]
+
+        await c._feedin_force_zero("same protection at confirmed zero")
+        assert calls == [*expected, (SETPOINT, 0)]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_unavailable_old_helper_retains_zero_obligation_through_reload_with_replacement(
+    hass, freezer
+):
+    freezer.move_to(MORNING)
+    calls = []
+    c, entry = await _setup_feedin(hass, calls)
+    replacement = "input_number.replacement_after_reload"
+    issued = {}
+
+    async def set_value(call):
+        entity = call.data["entity_id"]
+        value = float(call.data["value"])
+        calls.append((entity, value))
+        issued.setdefault(value, []).append(call.context)
+        # Simulate the positive write returning without its report.
+        if value == 0:
+            hass.states.async_set(entity, "0", context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    await _executor_pass(hass, c, _result(500))
+    hass.states.async_set(SETPOINT, "unavailable")
+    await c.async_set_feedin_enabled(False)
+    await c._feedin_task
+    assert c.feedin_stop_diagnostic()["stop"]["entity_id"] == SETPOINT
+    assert c._feedin_open_exports
+    assert calls == [(SETPOINT, -500)]
+    await hass.config_entries.async_unload(entry.entry_id)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_FEEDIN_SETPOINT_ENTITY: replacement}
+    )
+    hass.states.async_set(replacement, "0")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    assert c.feedin_stop_diagnostic()["stop"]["entity_id"] == SETPOINT
+    assert calls == [(SETPOINT, -500)]
+
+    # An isolated zero echo from either helper cannot resolve the real order.
+    hass.states.async_set(SETPOINT, "0")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"]["entity_id"] == SETPOINT
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+
+    hass.states.async_set(SETPOINT, "-500", context=issued[-500][0])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert c.feedin_stop_diagnostic()["stop"] is None
+    assert not c._feedin_open_exports
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0), (SETPOINT, 0)]
+    await c._feedin_force_zero("unchanged stable null")
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0), (SETPOINT, 0)]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("change", ["unwired", "rewired", "operator", "soc-floor"])
+async def test_queued_export_rechecks_owner_and_permission_after_lock(
+    hass, freezer, change
+):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    config = c.build_system_config()
+    inputs = PlanInputs(
+        MORNING, 55, (HourSlot(0, MORNING, 1, MORNING.hour, 0, 100, 60),)
+    )
+    result = _result(500)
+    result.feedin_current_day_proven = False
+    booking_generation = c._feedin_booking_generation
+    replacement = "input_number.replacement_in_queue"
+    hass.states.async_set(replacement, "0")
+
+    async with c._feedin_lock:
+        await c._apply_feedin(result, config, 55, MORNING, inputs=inputs)
+        task = c._feedin_task
+        assert task is not None and not task.done()
+        if change == "operator":
+            hass.states.async_set(SETPOINT, "-700", context=Context(user_id="operator"))
+            c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+            assert c.feedin_manual()
+        elif change == "soc-floor":
+            hass.states.async_set(BASE_DATA[CONF_SOC_ENTITY], "25")
+            assert c._get_soc(dt_util.now()) == 25
+        else:
+            c.raw_config[CONF_FEEDIN_SETPOINT_ENTITY] = (
+                replacement if change == "rewired" else None
+            )
+        assert calls == []
+
+    await task
+    assert calls == []
+    assert c._feedin_booking_generation == booking_generation
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+    assert float(hass.states.get(SETPOINT).state) == (
+        -700 if change == "operator" else 0
+    )
+    assert hass.states.is_state(replacement, "0")
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    "change", ["rewired", "operator", "SOC floor", "PV revoked", "PV restricted"]
+)
+async def test_running_export_rechecks_permission_after_service(hass, freezer, change):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    config = c.build_system_config()
+    today = MORNING.date()
+    tomorrow = today + timedelta(days=1)
+    inputs = PlanInputs(
+        MORNING,
+        55,
+        (HourSlot(0, MORNING, 1, MORNING.hour, 0, 100, 60),),
+        pv_daily_credit=((today, 8), (tomorrow, 8)),
+    )
+    result = _result(500, {today.isoformat(): 90_000})
+    result.feedin_current_day_proven = change == "PV restricted"
+    expected_w = 650 if change == "PV restricted" else 500
+    if change == "PV restricted":
+        hass.states.async_set(BATT_POWER, "650")
+    replacement = "input_number.replacement_after_dispatch"
+    hass.states.async_set(replacement, "0")
+    entered, resume = asyncio.Event(), asyncio.Event()
+    stop_reasons = []
+
+    async def set_value(call):
+        entity = call.data["entity_id"]
+        value = float(call.data["value"])
+        calls.append((entity, value))
+        if value == -expected_w:
+            entered.set()
+            await resume.wait()
+            if change == "operator":
+                return  # The device keeps the more recent operator value.
+        if value == 0:
+            stop_reasons.append(c.feedin_stop_diagnostic()["stop"]["reason"])
+        hass.states.async_set(entity, str(value), context=call.context)
+
+    assert c.pv_plan_evidence_valid(config, inputs)
+    hass.services.async_register("input_number", "set_value", set_value)
+    await c._apply_feedin(result, config, 55, MORNING, inputs=inputs)
+    task = c._feedin_task
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        if change == "rewired":
+            c.raw_config[CONF_FEEDIN_SETPOINT_ENTITY] = replacement
+        elif change == "operator":
+            hass.states.async_set(SETPOINT, "-700", context=Context(user_id="operator"))
+            c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        elif change == "SOC floor":
+            hass.states.async_set(BASE_DATA[CONF_SOC_ENTITY], "25")
+            assert c._get_soc(dt_util.now()) == 25
+        else:
+            freezer.tick(timedelta(seconds=1))
+            hass.states.async_set(
+                "sensor.pv_tomorrow", "0", {"unit_of_measurement": "kWh"}
+            )
+            assert not c.pv_plan_evidence_valid(config, inputs)
+            # Today's captured basis still permits the separately proven cap.
+            assert c.pv_plan_evidence_valid(config, inputs, today_only=True)
+        assert calls == [(SETPOINT, -expected_w)]
+    finally:
+        resume.set()
+    await task
+
+    assert hass.states.is_state(replacement, "0")
+    assert c.feedin_stop_diagnostic()["stop"] is None
+    if change == "operator":
+        assert c.feedin_manual()
+        assert c._feedin_entity_export_open(SETPOINT)
+        assert hass.states.is_state(SETPOINT, "-700")
+        assert calls == [(SETPOINT, -500)]
+    elif change == "PV restricted":
+        assert calls == [(SETPOINT, -650), (SETPOINT, -500)]
+        assert c._feedin_read_power_w() == 500
+        assert not c._feedin_open_exports
+        assert not stop_reasons
+    else:
+        assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+        assert float(hass.states.get(SETPOINT).state) == 0
+        assert not c._feedin_open_exports
+        assert stop_reasons == [
+            {
+                "rewired": "setpoint no longer wired",
+                "SOC floor": "SOC 25.0 % at/below the 30 % feed-in floor",
+                "PV revoked": "PV forecast evidence lost during feed-in write",
+            }[change]
+        ]
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    "outcome", ["confirmed", "unconfirmed", "expired before send", "expired in service"]
+)
+async def test_feed_in_reduction_transfers_authority_only_on_timely_confirmation(
+    hass, freezer, outcome
+):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    config = c.build_system_config()
+    entered, resume = asyncio.Event(), asyncio.Event()
+    old_expiry = MORNING + timedelta(seconds=10)
+    new_expiry = MORNING + timedelta(hours=1)
+    original = PlanInputs(
+        MORNING, 55, (HourSlot(0, MORNING, 10 / 3600, MORNING.hour, 0, 100, 60),)
+    )
+    smaller = PlanInputs(
+        MORNING, 55, (HourSlot(0, MORNING, 1, MORNING.hour, 0, 100, 60),)
+    )
+    prior = _result(600)
+    prior.feedin_current_day_proven = False
+    reduction = _result(350)
+    reduction.feedin_current_day_proven = False
+    contexts = []
+    stop_reasons = []
+
+    async def set_value(call):
+        value = float(call.data["value"])
+        calls.append((SETPOINT, value))
+        if value == -350:
+            contexts.append(call.context)
+            entered.set()
+            await resume.wait()
+            if outcome == "unconfirmed":
+                return
+        if value == 0:
+            stop_reasons.append(c.feedin_stop_diagnostic()["stop"]["reason"])
+        hass.states.async_set(SETPOINT, str(value), context=call.context)
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    await c._apply_feedin(prior, config, 55, MORNING, inputs=original)
+    await c._feedin_task
+    assert c._feedin_permission[1] is original
+    assert calls == [(SETPOINT, -600)]
+
+    if outcome == "expired before send":
+        async with c._feedin_lock:
+            await c._apply_feedin(
+                reduction, config, 55, MORNING, inputs=smaller, trim=False
+            )
+            freezer.move_to(old_expiry)
+            assert calls == [(SETPOINT, -600)]
+        await c._feedin_task
+        assert calls == [(SETPOINT, -600), (SETPOINT, 0)]
+        assert stop_reasons == ["previous export permission expired"]
+    else:
+        await c._apply_feedin(
+            reduction, config, 55, MORNING, inputs=smaller, trim=False
+        )
+        task = c._feedin_task
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert c._feedin_permission[1] is original
+            assert calls == [(SETPOINT, -600), (SETPOINT, -350)]
+            if outcome == "expired in service":
+                freezer.move_to(old_expiry)
+        finally:
+            resume.set()
+        await task
+        if outcome == "confirmed":
+            assert c._feedin_permission[1] is smaller
+            assert c._plan_boundary_at == new_expiry
+            assert calls == [(SETPOINT, -600), (SETPOINT, -350)]
+            assert c._feedin_read_power_w() == 350
+            assert not stop_reasons
+        else:
+            assert calls == [(SETPOINT, -600), (SETPOINT, -350), (SETPOINT, 0)]
+            assert stop_reasons == ["export reduction not confirmed in time"]
+            if outcome == "unconfirmed":
+                assert c._feedin_entity_export_open(SETPOINT)
+                assert c._feedin_permission[1] is original
+                hass.states.async_set(SETPOINT, "-350", context=contexts[0])
+                c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+                await c._feedin_task
+                assert calls == [
+                    (SETPOINT, -600),
+                    (SETPOINT, -350),
+                    (SETPOINT, 0),
+                    (SETPOINT, 0),
+                ]
+            assert c._feedin_read_power_w() == 0
+
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize("protection", [False, True])
+async def test_late_contextless_confirmation_requires_unambiguous_export_order(
+    hass, protection
+):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    config = c.build_system_config()
+    zero_contexts = []
+
+    async def delayed_setpoint(call):
+        value = float(call.data["value"])
+        calls.append(value)
+        if value == 0:
+            zero_contexts.append(call.context)
+
+    hass.services.async_register("input_number", "set_value", delayed_setpoint)
+
+    def publish(raw, context=None):
+        hass.states.async_set(SETPOINT, raw, context=context, force_update=True)
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+
+    with patch.object(dt_util, "now", return_value=MORNING):
+        await c._apply_feedin(_result(500), config, 55, MORNING)
+        await c._feedin_task
+        original = next(iter(c._feedin_open_exports))
+        assert calls == [-500]
+
+        publish("unavailable")
+        assert original in c._feedin_open_exports
+        publish("0")
+        assert original in c._feedin_open_exports
+
+        if protection:
+            await c._apply_feedin(_result(0), config, 55, MORNING)
+            await c._feedin_task
+            assert calls == [-500, 0]
+            assert c.feedin_stop_diagnostic()["stop"]["reason"] == "plan slot"
+            # Even the actual first zero acknowledgement cannot settle the
+            # older positive command while its order is still unresolved.
+            publish("0", zero_contexts[0])
+            assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+            assert original in c._feedin_open_exports
+            await c._feedin_task
+            assert calls == [-500, 0]
+
+        publish("-500")
+        assert original not in c._feedin_open_exports
+        assert not c.feedin_manual()
+
+        if protection:
+            await c._feedin_task
+            assert calls == [-500, 0, 0]
+            assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+            publish("0", zero_contexts[-1])
+            assert c.feedin_stop_diagnostic()["stop"] is None
+            assert c._feedin_read_power_w() == 0
+            assert calls == [-500, 0, 0]
+        else:
+            assert c._feedin_read_power_w() == 500
+            assert c.feedin_stop_diagnostic()["stop"] is None
+            assert calls == [-500]
+
+
+async def test_contextless_feedback_recovers_acknowledged_export_after_restart(hass):
+    calls = []
+    c, entry = await _setup_feedin(hass, calls)
+    await _executor_pass(hass, c, _result(500))
+    assert calls == [(SETPOINT, -500)]
+    assert not c._feedin_open_exports
+    await c.async_flush_persistent_state()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    recovered = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    await recovered._restore_feedin_state(await recovered._store.async_load())
+    assert recovered._feedin_startup_recovery
+    hass.states.async_set(SETPOINT, "unavailable")
+    calls.clear()
+
+    with patch.object(dt_util, "now", return_value=MORNING):
+        await recovered._apply_feedin(
+            _result(700), recovered.build_system_config(), 55, MORNING
+        )
+        assert calls == []
+        assert recovered._feedin_startup_recovery
+        hass.states.async_set(SETPOINT, "-500")
+        recovered._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        assert not recovered._feedin_startup_recovery
+        assert (
+            recovered.feedin_stop_diagnostic()["stop"]["reason"]
+            == "restore acknowledged export from prior run"
+        )
+        await recovered._feedin_task
+    assert calls == [(SETPOINT, 0)]
+    assert not recovered.feedin_manual()
+    assert recovered.feedin_stop_diagnostic()["stop"] is None
+
+
+async def test_export_executor_does_not_book_for_released_shared_helper(hass):
+    from types import MappingProxyType
+
+    from homeassistant.config_entries import ConfigSubentry
+
+    from custom_components.battery_manager.const import (
+        CONF_LOAD_CONTROL_SWITCH,
+        CONF_LOAD_POWER_W,
+        SUBENTRY_TYPE_LOAD,
+    )
+
+    calls = []
+    c, entry = await _setup_feedin(hass, calls)
+    shared = ConfigSubentry(
+        subentry_type=SUBENTRY_TYPE_LOAD,
+        title="Legacy shared actuator",
+        unique_id=None,
+        data=MappingProxyType(
+            {CONF_LOAD_CONTROL_SWITCH: SETPOINT, CONF_LOAD_POWER_W: 100}
+        ),
+    )
+    hass.config_entries.async_add_subentry(entry, shared)
+    c.set_load_enabled(shared.subentry_id, False)
+    assert SETPOINT in c.released_load_actors()
+    before = c._feedin_booking_generation
+
+    await _executor_pass(hass, c, _result(500))
+    assert calls == []
+    assert c._feedin_booking_generation == before
+    assert not c._feedin_open_exports
+    assert c._feedin_read_power_w() == 0
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize("invalid", ["expired slot", "lost PV"])
+async def test_invalid_export_proposal_stops_active_setpoint_before_booking(
+    hass, freezer, invalid
+):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    await _executor_pass(hass, c, _result(500))
+    before = c._feedin_booking_generation
+
+    duration = 1 / 3600 if invalid == "expired slot" else 1
+    inputs = PlanInputs(
+        MORNING,
+        55,
+        (HourSlot(0, MORNING, duration, MORNING.hour, 0, 100, 60),),
+        pv_daily_credit=((MORNING.date(), 8),),
+    )
+    result = _result(700)
+    result.feedin_current_day_proven = False
+    freezer.tick(timedelta(seconds=1))
+    if invalid == "lost PV":
+        hass.states.async_set("sensor.pv_today", "0")
+
+    await c._apply_feedin(
+        result, c.build_system_config(), 55, dt_util.now(), inputs=inputs
+    )
+    await c._feedin_task
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+    assert c._feedin_booking_generation == before
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_existing_export_reduces_to_independent_plan_when_future_evidence_is_lost(
+    hass, freezer
+):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    config = c.build_system_config()
+    today = MORNING.date()
+    tomorrow = today + timedelta(days=1)
+    inputs = PlanInputs(
+        MORNING,
+        55,
+        (HourSlot(0, MORNING, 1, MORNING.hour, 0, 100, 60),),
+        pv_daily_credit=((today, 8), (tomorrow, 8)),
+    )
+    prior = _result(650)
+    prior.feedin_current_day_proven = False
+    await c._apply_feedin(prior, config, 55, MORNING, inputs=inputs)
+    await c._feedin_task
+    assert calls == [(SETPOINT, -650)]
+
+    freezer.tick(timedelta(seconds=1))
+    hass.states.async_set("sensor.pv_tomorrow", "0", {"unit_of_measurement": "kWh"})
+    assert c.pv_plan_evidence_valid(config, inputs, today_only=True)
+    assert not c.pv_plan_evidence_valid(config, inputs)
+    reduction = _result(500)
+    reduction.feedin_current_day_proven = True
+    await c._apply_feedin(
+        reduction, config, 55, dt_util.now(), inputs=inputs, trim=False
+    )
+    await c._feedin_task
+
+    assert calls == [(SETPOINT, -650), (SETPOINT, -500)]
+    assert c._feedin_permission == (config, inputs, 500)
+    assert c._feedin_read_power_w() == 500
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None

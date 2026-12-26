@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.0] - 2026-12-26
+
+### Added
+
+- Vorschau und gezielte Rücknahme von Urlaubskorrekturen anhand ihrer Kennung.
+  Die Verbrauchskarte zeigt wirksames Profil, manuelle Wahl, berücksichtigte
+  Melder, ignorierte Bewegungen und anstehende Entscheidungen.
+- Filter, Mengenanzeige, Tastaturbedienung und einheitliche Darstellung der
+  fünf Karten. Laufende Programme zeigen Restzeit und voraussichtliches Ende.
+
+### Changed
+
+- Zusammenhängende Besuche zählen vom ersten Eintritt bis zum bestätigten
+  Leerstand. Tür und Melder dürfen in beiden Reihenfolgen fünf Sekunden
+  auseinanderliegen. Beobachten bleibt dauerhaft wählbar.
+- Die Planung verwendet bekannte PV-Intervalle und tatsächliche Laufgrenzen,
+  berücksichtigt künftige Pausen und die reale Länge örtlicher Kalendertage.
+- Planung, Versorgungswechsel, Aktoraufträge, Kalibrierung, Bilanz und
+  Speicherung haben getrennte Module und überprüfbare Übergaben.
+
+### Fixed
+
+- Schutzstopps sperren wartende Einschaltbefehle. Wiederherstellung und
+  Kalibrierung beachten Besitzwechsel, Messwertalter und Mindestpausen.
+  Unterbrechungen setzen die 24-V-Überlappungszeit zurück.
+- Die Einspeisung prüft die Freigabe bis zur tatsächlichen Ausführung.
+  Ungültige Einheiten, widersprüchliche Rückmeldungen, Mehrfachsteuerung und
+  fehlgeschlagene Speicherungen werden erkannt.
+- Zeitumstellungen, Zählereinheiten, Teilkorrekturen und Archivlücken
+  werden in Verbrauchslernen, Ist-Bilanz und Replay berücksichtigt.
+
+### Security
+
+- Browserdownloads sind eine Stunde an das anfordernde angemeldete
+  HA-Konto gebunden. Ohne Benutzerkontext bleibt der Export privat.
+  Neue öffentliche Exportdateien unter `/local/` entfallen.
+
+### Migration
+
+- Vor dem Update einen verschlüsselten HA-Sicherungsstand anlegen. Bestehende
+  Betriebsart, manuelle Urlaubsentscheidung, Lernwerte, Tagesstände und
+  Korrekturschulden bleiben erhalten. Bei einem alten Zählerstand ohne
+  eindeutige Einheit beginnt eine neue Messreihe ohne Differenzgutschrift.
+- Zusammengeführte Altkorrekturen ohne rekonstruierbaren Ursprungszustand
+  lassen sich nicht einzeln zurücknehmen. Frühere öffentliche Exporte
+  kontrollieren und nur eindeutig zugeordnete Dateien manuell entfernen.
+- Bei konkurrierenden Einträgen die Zuordnung im Reparaturhinweis prüfen.
+  Bei einer Rückkehr zu 0.78.0 den kompatiblen Datenstand gemeinsam mit der
+  Version wiederherstellen und offene Schaltaufträge vor Freigabe abgleichen.
+
 ## [0.78.0] - 2026-12-26
 
 ### Added

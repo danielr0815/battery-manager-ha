@@ -191,11 +191,14 @@ async def async_setup_entry(
         for description in SENSOR_DESCRIPTIONS
     ]
     entities.append(BatteryManagerSocForecastSensor(coordinator))
-    if coordinator.presence.mode != "off":
-        entities.extend(
-            PresenceSensor(coordinator, key)
-            for key in ("state", "since", "duration", "reason")
-        )
+    ent_reg = er.async_get(hass)
+    for key in ("state", "since", "duration", "reason"):
+        if coordinator.presence.mode != "off":
+            entities.append(PresenceSensor(coordinator, key))
+        elif stale_presence := ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_presence_{key}"
+        ):
+            ent_reg.async_remove(stale_presence)
     # Manual/automatic mode per support PSU (F-N2) — only when the
     # respective switch is configured; a leftover sensor of a removed
     # switch is dropped from the registry instead of lingering.
@@ -541,6 +544,12 @@ class PresenceSensor(BatteryManagerEntity, SensorEntity):
         elif key == "duration":
             self._attr_device_class = SensorDeviceClass.DURATION
             self._attr_native_unit_of_measurement = UnitOfTime.MINUTES
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.presence.subscribe(self.key, self.async_write_ha_state)
+        )
 
     @property
     def available(self) -> bool:

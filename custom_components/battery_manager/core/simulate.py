@@ -26,7 +26,9 @@ from .reserve_energy import (
     dc_discharge,
     dc_loads,
     pv_storage_charge,
+    rail_supply,
 )
+from .simulation_steps import aggregate_flows, split_slot, step_extra, step_feedin
 from .voltage_gate import forecast_gate
 
 _EPS = FLOW_EPSILON_WH
@@ -104,7 +106,6 @@ def step_hour(
     if inverter_on:
         ac_total += config.inverter.standby_power_w * slot.duration
     balance = pv_wh - ac_total
-    net_charging = balance > _EPS
 
     # --- DC load split across the two buses (F-N3, docs/DC_TOPOLOGY.md) ---
     # A FIXED native-48 V base load is carved off first (a constant load wired
@@ -113,42 +114,16 @@ def step_hour(
     # native 48 V bus load. Neutral defaults (base=0, share=1.0) => whole load
     # on the rail, bit-for-bit as before.
     native48_wh, rail_wh = dc_loads(config, slot)
-    psu24_delivered_wh = 0.0
-    psu24_ac_wh = 0.0
-    dcdc_input_wh = 0.0
-    dcdc_loss_wh = 0.0
-    unserved_dc_wh = 0.0
-
-    if dc24_from_grid and support.configured:
-        # 24 V PSU feeds the rail from the grid; the DC/DC is off.
-        cap_wh = (
-            support.psu24_max_power_w * slot.duration
-            if support.psu24_max_power_w is not None
-            else rail_wh
-        )
-        served = min(rail_wh, cap_wh)
-        psu24_ac_wh = served / support.psu24_eta
-        balance -= psu24_ac_wh
-        net_charging = balance > _EPS
-        psu24_delivered_wh = served
-        unserved_dc_wh = rail_wh - served
-        bus_draw24_wh = 0.0
-    else:
-        # DC/DC converter draws the rail energy from the 48 V bus.
-        cap_wh = (
-            support.dcdc_max_power_w * slot.duration
-            if support.dcdc_max_power_w is not None
-            else rail_wh
-        )
-        served = min(rail_wh, cap_wh)
-        bus_draw24_wh = served / support.dcdc_eta
-        dcdc_input_wh = bus_draw24_wh
-        dcdc_loss_wh = bus_draw24_wh - served
-        unserved_dc_wh = rail_wh - served
-
-    # Total consumption on the 48 V bus this slot: native 48 V load + the
-    # energy the DC/DC draws to feed the 24 V rail.
-    bus_load = native48_wh + bus_draw24_wh
+    use_psu = dc24_from_grid and support.configured
+    served, intake = rail_supply(config, slot, rail_wh, use_psu)
+    psu24_delivered_wh = served if use_psu else 0.0
+    psu24_ac_wh = intake if use_psu else 0.0
+    dcdc_input_wh = 0.0 if use_psu else intake
+    dcdc_loss_wh = 0.0 if use_psu else intake - served
+    unserved_dc_wh = rail_wh - served
+    balance -= psu24_ac_wh
+    net_charging = balance > _EPS
+    bus_load = native48_wh + dcdc_input_wh
 
     # --- 48 V support PSU (F-N3 direct-offset model, docs/DC_TOPOLOGY.md §4) ---
     # For coordinated supply, relay permission and electrical delivery are
@@ -423,6 +398,10 @@ def simulate(
             config, inputs, threshold_percent, extra_ac_wh, pv_scale, feedin_wh
         )
 
+    # Keep every candidate and full-horizon gate. Only the immutable physical
+    # steps inside a plan can be reused, including exact partial-load steps.
+    from .reserve import _step_hour
+
     # Legacy schedules can also come from callers outside the planner.
     # A request for an absent PSU must leave the physical supply path intact.
     if not config.support.dc24_available:
@@ -436,20 +415,35 @@ def simulate(
     total_export = 0.0
 
     for i, slot in enumerate(inputs.slots):
-        flow = step_hour(
-            config,
-            soc,
-            slot,
-            threshold_percent,
-            extra_ac_wh=extra_ac_wh[i] if extra_ac_wh else 0.0,
-            dc24_from_grid=bool(dc24_schedule[i]) if dc24_schedule else False,
-            dc48_support=bool(dc48_schedule[i]) if dc48_schedule else False,
-            # Inline isinstance (was a `seq_scale` flag) so mypy narrows the
-            # union in each branch; same runtime semantics.
-            pv_scale=pv_scale[i]
-            if not isinstance(pv_scale, (int, float))
-            else pv_scale,
-            feedin_wh=feedin_wh[i] if feedin_wh else 0.0,
+        extra = extra_ac_wh[i] if extra_ac_wh else 0.0
+        scale = pv_scale[i] if not isinstance(pv_scale, (int, float)) else pv_scale
+        pieces = (
+            split_slot(slot, coordinated=False)
+            if slot.load_prefixes
+            or slot.appliance_prefixes
+            or slot.pv_segments
+            or slot.feedin_segments
+            else ((slot, 1.0),)
+        )
+        parts = []
+        for small, ratio in pieces:
+            flow = _step_hour(
+                config,
+                soc,
+                small,
+                threshold_percent,
+                extra_ac_wh=step_extra(slot, small, extra, ratio),
+                dc24_from_grid=bool(dc24_schedule[i]) if dc24_schedule else False,
+                dc48_support=bool(dc48_schedule[i]) if dc48_schedule else False,
+                pv_scale=scale,
+                feedin_wh=step_feedin(slot, small, feedin_wh[i]) if feedin_wh else 0.0,
+            )
+            parts.append(flow)
+            soc = flow.soc_end_percent
+        flow = (
+            parts[0]
+            if len(parts) == 1
+            else aggregate_flows(slot, parts, coordinated=False)
         )
         flows.append(flow)
         soc = flow.soc_end_percent

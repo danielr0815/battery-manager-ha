@@ -26,6 +26,7 @@ refreshes run).
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
@@ -270,7 +271,7 @@ async def test_first_refresh_learns_baseline_without_deltas(hass):
     assert realized["prevented_wh"] == 0.0
     assert realized["true_export_total_wh"] == 0.0
     assert realized["date"] == T0.date().isoformat()
-    assert realized["last_readings"] == {EXPORT: 5000.0, LOAD_A_ENERGY: 10.0}
+    assert realized["last_readings_wh"] == {EXPORT: 5000000, LOAD_A_ENERGY: 10000}
     # The export meter and the per-load energy counter wake the coordinator
     # (event-driven booking, same pattern as the feed-in trim).
     assert EXPORT in coordinator._tracked_entities()
@@ -311,7 +312,7 @@ async def test_corrected_export_subtracts_external_load(hass):
     stored = coordinator._persistent_payload()["realized"]
     assert stored["lost_wh"] == pytest.approx(480.0)
     assert stored["true_export_total_wh"] == pytest.approx(480.0)
-    assert stored["last_readings"] == {EXPORT: 5000.5, LOAD_B_ENERGY: 10.02}
+    assert stored["last_readings_wh"] == {EXPORT: 5000500, LOAD_B_ENERGY: 10020}
 
 
 async def test_negative_corrected_delta_clamps_at_zero(hass):
@@ -437,15 +438,26 @@ async def test_export_delta_after_a_cycle_gap_is_booked_not_dropped(hass):
     assert coordinator._realized["true_export_total_wh"] == pytest.approx(2400.0)
 
 
-async def test_export_counter_in_wh_is_scaled_by_its_own_unit(hass):
+@pytest.mark.parametrize(
+    ("unit", "baseline", "reading"),
+    [
+        ("Wh", "5000000", "5000480"),
+        ("kWh", "5000", "5000.48"),
+        ("MWh", "5", "5.00048"),
+        ("GJ", "18", "18.001728"),
+    ],
+)
+async def test_export_counter_in_wh_is_scaled_by_its_own_unit(
+    hass, unit, baseline, reading
+):
     """The options-flow selector filters by device class only, so a Wh-unit
     counter is a valid pick. Assuming kWh mis-scaled it by 1000x and the jump
     filter then swallowed every delta — all realized sensors stuck at 0."""
     coordinator, _entry = await _setup(hass)
-    hass.states.async_set(EXPORT, "5000000", {"unit_of_measurement": "Wh"})
+    hass.states.async_set(EXPORT, baseline, {"unit_of_measurement": unit})
     await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)  # baseline
 
-    hass.states.async_set(EXPORT, "5000480", {"unit_of_measurement": "Wh"})
+    hass.states.async_set(EXPORT, reading, {"unit_of_measurement": unit})
     await _refresh_at(hass, coordinator, T0 + 2 * FIVE_MIN, 55.2)
     assert coordinator._realized["lost_wh"] == pytest.approx(480.0)
 
@@ -455,7 +467,8 @@ async def test_export_counter_in_wh_is_scaled_by_its_own_unit(hass):
 # ---------------------------------------------------------------------------
 
 
-async def test_jump_filter_drops_implausible_negative_and_relearns(hass):
+@pytest.mark.parametrize("gap", ["unknown", "unavailable"])
+async def test_jump_filter_drops_implausible_negative_and_relearns(hass, gap):
     """The jump filter drops deltas above the plausibility cap (3.0 x 400 W x
     5 min = 100 Wh here) and negative deltas — but the reading ALWAYS advances
     so one bad jump does not poison later deltas; an unavailable dropout
@@ -471,14 +484,14 @@ async def test_jump_filter_drops_implausible_negative_and_relearns(hass):
     )
     hass.states.async_set(LOAD_A_ENERGY, "10.0", {"unit_of_measurement": "kWh"})
     await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)  # baseline
-    readings = coordinator._realized["last_readings"]
+    readings = coordinator._realized["last_readings_wh"]
 
     # Implausible jump: +150 Wh in 5 min > 100 Wh cap -> dropped, reading
     # and timestamp advance anyway.
     hass.states.async_set(LOAD_A_ENERGY, "10.15", KWH)
     await _refresh_at(hass, coordinator, T0 + 2 * FIVE_MIN, 55.2)
     assert coordinator._realized["prevented_wh"] == 0.0
-    assert readings[LOAD_A_ENERGY] == 10.15
+    assert readings[LOAD_A_ENERGY] == 10150
 
     # Plausible step from the NEW baseline: +50 Wh <= cap -> counted.
     hass.states.async_set(LOAD_A_ENERGY, "10.20", KWH)
@@ -490,7 +503,7 @@ async def test_jump_filter_drops_implausible_negative_and_relearns(hass):
     hass.states.async_set(LOAD_A_ENERGY, "10.10", KWH)
     await _refresh_at(hass, coordinator, T0 + 4 * FIVE_MIN, 55.4)
     assert coordinator._realized["prevented_wh"] == pytest.approx(50.0)
-    assert readings[LOAD_A_ENERGY] == 10.10
+    assert readings[LOAD_A_ENERGY] == 10100
 
     # Back up: +50 Wh from the reset baseline -> counted.
     hass.states.async_set(LOAD_A_ENERGY, "10.15", KWH)
@@ -498,7 +511,7 @@ async def test_jump_filter_drops_implausible_negative_and_relearns(hass):
     assert coordinator._realized["prevented_wh"] == pytest.approx(100.0)
 
     # Unavailable: nothing booked, the re-learn flag arms.
-    hass.states.async_set(LOAD_A_ENERGY, "unavailable", KWH)
+    hass.states.async_set(LOAD_A_ENERGY, gap, KWH)
     await _refresh_at(hass, coordinator, T0 + 6 * FIVE_MIN, 55.6)
     assert coordinator._realized["prevented_wh"] == pytest.approx(100.0)
     assert LOAD_A_ENERGY in coordinator._realized_relearn
@@ -508,7 +521,7 @@ async def test_jump_filter_drops_implausible_negative_and_relearns(hass):
     hass.states.async_set(LOAD_A_ENERGY, "12.0", KWH)
     await _refresh_at(hass, coordinator, T0 + 7 * FIVE_MIN, 55.7)
     assert coordinator._realized["prevented_wh"] == pytest.approx(100.0)
-    assert readings[LOAD_A_ENERGY] == 12.0
+    assert readings[LOAD_A_ENERGY] == 12000
     assert LOAD_A_ENERGY not in coordinator._realized_relearn
 
     # ...and normal counting resumes from the re-learned baseline.
@@ -608,7 +621,7 @@ async def test_midnight_rollover_resets_day_counters_keeps_total(hass):
     # 100 + the whole counter (the reading carried over as the baseline).
     assert realized["lost_wh"] == pytest.approx(100.0)
     assert realized["true_export_total_wh"] == pytest.approx(200.0)
-    assert realized["last_readings"][EXPORT] == 5000.2
+    assert realized["last_readings_wh"][EXPORT] == 5000200
     assert realized["date"] == (day + timedelta(days=1)).isoformat()
     assert coordinator.data["realized"]["date"] == (day + timedelta(days=1)).isoformat()
     assert coordinator.data["realized"]["lost_surplus_realized_kwh"] == 0.1
@@ -626,7 +639,7 @@ def _stored_realized(date_iso, **overrides):
         "prevented_wh": 20.0,
         "feedin_wh": 0.0,
         "true_export_total_wh": 1480.0,
-        "last_readings": {EXPORT: 5000.5},
+        "last_readings_wh": {EXPORT: 5000500},
     }
     payload.update(overrides)
     return {"realized": payload}
@@ -648,7 +661,7 @@ async def test_restart_same_day_restores_counters_and_readings(hass, hass_storag
     assert realized["lost_wh"] == pytest.approx(580.0)
     assert realized["prevented_wh"] == pytest.approx(20.0)
     assert realized["true_export_total_wh"] == pytest.approx(1580.0)
-    assert realized["last_readings"][EXPORT] == 5000.6
+    assert realized["last_readings_wh"][EXPORT] == 5000600
     # The feed-in integral is restored from the same-day feedin_wh.
     assert coordinator._feedin_delivered is not None
     assert coordinator._feedin_delivered[1] == 250.0
@@ -664,14 +677,16 @@ async def test_restart_stale_date_starts_day_counters_at_zero(hass, hass_storage
         hass,
         export_state="5000.6",
         hass_storage=hass_storage,
-        store_payload=_stored_realized((T0.date() - timedelta(days=1)).isoformat()),
+        store_payload=_stored_realized(
+            (T0.date() - timedelta(days=1)).isoformat(), feedin_wh=250.0
+        ),
     )
     realized = coordinator._realized
     assert realized["date"] == T0.date().isoformat()
     assert realized["lost_wh"] == pytest.approx(100.0)  # only the new delta
     assert realized["prevented_wh"] == 0.0
     assert realized["true_export_total_wh"] == pytest.approx(1580.0)
-    assert realized["last_readings"][EXPORT] == 5000.6
+    assert realized["last_readings_wh"][EXPORT] == 5000600
     # No same-day feed-in integral -> no delivered cursor restore.
     assert coordinator._feedin_delivered is None
 
@@ -715,9 +730,9 @@ async def test_restart_via_flush_and_reload_restores_counters(hass):
     assert reloaded._realized["lost_wh"] == pytest.approx(480.0)
     assert reloaded._realized["prevented_wh"] == pytest.approx(20.0)
     assert reloaded._realized["true_export_total_wh"] == pytest.approx(480.0)
-    assert reloaded._realized["last_readings"] == {
-        EXPORT: 5000.5,
-        LOAD_B_ENERGY: 10.02,
+    assert reloaded._realized["last_readings_wh"] == {
+        EXPORT: 5000500,
+        LOAD_B_ENERGY: 10020,
     }
 
 
@@ -730,8 +745,15 @@ async def test_realized_data_block_shape_and_composition(hass):
     """The data block carries exactly the sensor keys; the today values are
     realized (measured) + the fresh per-day forecast for the rest of the day,
     tomorrow is pure forecast (operator decisions 1/4/5)."""
-    coordinator, _entry = await _setup(hass)
-    hass.states.async_set(EXPORT, "5000.5", KWH)
+    hass.states.async_set(LOAD_A_ENERGY, "1.0", KWH)
+    coordinator, _entry = await _setup(
+        hass,
+        loads=(
+            (LOAD_A, {CONF_LOAD_ENERGY_ENTITY: LOAD_A_ENERGY, CONF_LOAD_POWER_W: 400}),
+        ),
+    )
+    hass.states.async_set(EXPORT, "5000.5036", KWH)
+    hass.states.async_set(LOAD_A_ENERGY, "1.0314", KWH)
     await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)
 
     realized = coordinator.data["realized"]
@@ -747,25 +769,23 @@ async def test_realized_data_block_shape_and_composition(hass):
         "true_export_total_kwh",
     }
     assert realized["date"] == T0.date().isoformat()
-    assert realized["lost_surplus_realized_kwh"] == 0.5
-    assert realized["prevented_export_realized_kwh"] == 0.0
+    assert realized["lost_surplus_realized_kwh"] == 0.504
+    assert realized["prevented_export_realized_kwh"] == 0.031
     assert realized["early_feed_in_realized_kwh"] == 0.0
-    assert realized["true_export_total_kwh"] == 0.5
+    assert realized["true_export_total_kwh"] == 0.504
 
     by_date = {e["date"]: e for e in coordinator.data["daily_surplus"]}
     today_fc = by_date[T0.date().isoformat()]
     tomorrow_fc = by_date[(T0.date() + timedelta(days=1)).isoformat()]
-    assert realized["lost_surplus_today_kwh"] == pytest.approx(
-        round(0.5 + today_fc["lost_surplus_kwh"], 3), abs=0.001
+    assert realized["lost_surplus_today_kwh"] == round(
+        0.5036 + today_fc["lost_surplus_kwh"], 3
     )
-    assert realized["lost_surplus_tomorrow_kwh"] == pytest.approx(
-        tomorrow_fc["lost_surplus_kwh"], abs=0.001
+    assert realized["lost_surplus_tomorrow_kwh"] == tomorrow_fc["lost_surplus_kwh"]
+    assert realized["prevented_export_today_kwh"] == round(
+        0.0314 + today_fc["prevented_export_kwh"], 3
     )
-    assert realized["prevented_export_today_kwh"] == pytest.approx(
-        today_fc["prevented_export_kwh"], abs=0.001
-    )
-    assert realized["prevented_export_tomorrow_kwh"] == pytest.approx(
-        tomorrow_fc["prevented_export_kwh"], abs=0.001
+    assert (
+        realized["prevented_export_tomorrow_kwh"] == tomorrow_fc["prevented_export_kwh"]
     )
 
 
@@ -937,9 +957,8 @@ async def test_stale_realized_sensors_removed_when_gates_close(hass):
     assert EXPORT not in reloaded._tracked_entities()
 
 
-async def test_nan_counter_does_not_poison_realized_ledger(hass):
-    import math
-
+@pytest.mark.parametrize("invalid", ["NaN", "inf", "-inf"])
+async def test_nan_counter_does_not_poison_realized_ledger(hass, invalid):
     hass.states.async_set(LOAD_A_ENERGY, "1.0", KWH)
     coordinator, _entry = await _setup(
         hass,
@@ -947,9 +966,363 @@ async def test_nan_counter_does_not_poison_realized_ledger(hass):
             (LOAD_A, {CONF_LOAD_POWER_W: 400, CONF_LOAD_ENERGY_ENTITY: LOAD_A_ENERGY}),
         ),
     )
-    # Exercise the real ledger with virtual timestamps.
-    for index, reading in enumerate(("1.0", "NaN", "1.01", "1.02", "1.03")):
-        hass.states.async_set(LOAD_A_ENERGY, reading, KWH)
-        coordinator._update_realized_surplus(T0 + FIVE_MIN * index, [])
-    assert math.isfinite(coordinator._realized["prevented_wh"])
-    assert coordinator._realized["prevented_wh"] == pytest.approx(20.0)
+    hass.states.async_set(LOAD_A_ENERGY, invalid, KWH)
+    await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0
+
+    hass.states.async_set(LOAD_A_ENERGY, "1.01", KWH)
+    await _refresh_at(hass, coordinator, T0 + 2 * FIVE_MIN, 55.2)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0
+
+    hass.states.async_set(LOAD_A_ENERGY, "1.03", KWH)
+    await _refresh_at(hass, coordinator, T0 + 3 * FIVE_MIN, 55.3)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0.02
+
+
+@pytest.mark.parametrize("month,day,hour,next_hour", [(3, 29, 1, 3), (10, 25, 2, 2)])
+async def test_real_elapsed_meter_and_setpoint_across_dst(
+    hass, month, day, hour, next_hour
+):
+    zone = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, month, day, hour, 55, tzinfo=zone)
+    end = datetime(2026, month, day, next_hour, 5, tzinfo=zone, fold=1)
+    c, _ = await _setup(hass)
+    c._feedin_delivered = None
+    c._feedin_last_written_w = 600
+    c._feedin_tick(start)
+    assert c._feedin_tick(end) == pytest.approx(100)
+    for meter, delta in [("sensor.capped", 500), ("sensor.valid", 100)]:
+        hass.states.async_set(meter, "0", {"unit_of_measurement": "Wh"})
+        assert c._counter_delta(meter, 600, start) is None
+        hass.states.async_set(meter, str(delta), {"unit_of_measurement": "Wh"})
+        assert c._counter_delta(meter, 600, end) == (100 if delta == 100 else None)
+
+
+async def test_counter_unit_change_survives_reload(hass):
+    c, entry = await _setup(hass)
+    meter = "sensor.normalized"
+    hass.states.async_set(meter, "1", KWH)
+    assert c._counter_delta(meter, 600, T0) is None
+    hass.states.async_set(meter, "1001", {"unit_of_measurement": "Wh"})
+    assert c._counter_delta(meter, 600, T0 + timedelta(hours=1)) == 1
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(meter, "1.003", KWH)
+    assert entry.runtime_data._counter_delta(
+        meter, 600, T0 + timedelta(hours=2)
+    ) == pytest.approx(2)
+
+
+async def test_old_unnormalized_baseline_not_applied_to_new_unit(hass, hass_storage):
+    old = _stored_realized(T0.date().isoformat())
+    old["realized"]["last_readings"] = {EXPORT: 5000.5}
+    old["realized"].pop("last_readings_wh", None)
+    c, _ = await _setup(
+        hass, export_state="5000.6", hass_storage=hass_storage, store_payload=old
+    )
+    assert c._realized["true_export_total_wh"] == 1480
+    assert c._realized["lost_wh"] == 480
+
+
+@pytest.mark.parametrize("month,day,hour,next_hour", [(3, 29, 1, 3), (10, 25, 2, 2)])
+async def test_meter_time_order_survives_reload(hass, month, day, hour, next_hour):
+    zone = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, month, day, hour, 55, tzinfo=zone)
+    after = datetime(2026, month, day, next_hour, 5, tzinfo=zone, fold=1)
+    c, entry = await _setup(hass)
+    meter = "sensor.absolute"
+    hass.states.async_set(meter, "1", KWH)
+    assert c._counter_delta(meter, 600, start) is None
+    hass.states.async_set(meter, "0", KWH)
+    assert c._counter_delta(meter, 600, start - timedelta(minutes=2)) is None
+    assert c._realized["last_readings_wh"][meter] == 1000
+    await c.async_flush_persistent_state()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    assert c._realized_last_ts[meter].timestamp() == start.timestamp()
+    hass.states.async_set(meter, "1500", {"unit_of_measurement": "Wh"})
+    assert c._counter_delta(meter, 600, after) is None
+
+
+@pytest.mark.parametrize("reload_before", [True, False])
+@pytest.mark.parametrize("to_kwh", [True, False])
+async def test_counter_unit_changes_retain_external_debt(hass, reload_before, to_kwh):
+    c, entry = await _setup(hass)
+    wh = {"unit_of_measurement": "Wh"}
+    c._realized["external_debt_wh"] = 30
+    if to_kwh:
+        hass.states.async_set(EXPORT, "5000000", wh)
+        assert c._counter_delta(EXPORT, None, T0) is None
+    if reload_before:
+        with patch.object(dt_util, "now", return_value=T0 + FIVE_MIN):
+            await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+        c = entry.runtime_data
+        c._listeners_setup = False
+        _cancel_debounce(c)
+    hass.states.async_set(
+        EXPORT, "5000.04" if to_kwh else "5000040", KWH if to_kwh else wh
+    )
+    c._update_realized_surplus(T0 + 2 * FIVE_MIN, [])
+    assert c._realized["true_export_total_wh"] == pytest.approx(10)
+    assert c._realized["external_debt_wh"] == 0
+
+
+async def test_restart_discards_nonfinite_stored_ledger_and_relearns(
+    hass, hass_storage
+):
+    coordinator, _ = await _setup(
+        hass,
+        hass_storage=hass_storage,
+        store_payload=_stored_realized(
+            T0.date().isoformat(),
+            lost_wh=float("nan"),
+            prevented_wh=float("inf"),
+            true_export_total_wh=float("-inf"),
+            last_readings_wh={EXPORT: float("inf")},
+        ),
+    )
+    realized = coordinator.data["realized"]
+    assert realized["lost_surplus_realized_kwh"] == 0
+    assert realized["prevented_export_realized_kwh"] == 0
+    assert realized["true_export_total_kwh"] == 0
+    assert coordinator._realized["last_readings_wh"][EXPORT] == 5_000_000
+
+    hass.states.async_set(EXPORT, "5000.075", KWH)
+    await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)
+    assert coordinator.data["realized"]["true_export_total_kwh"] == 0.075
+
+
+@pytest.mark.parametrize(
+    ("first_reading", "expected"), [("5002.5", 2), ("5002.501", 0)]
+)
+async def test_restart_absolute_jump_limit_without_timestamp(
+    hass, hass_storage, first_reading, expected
+):
+    coordinator, _ = await _setup(
+        hass,
+        export_state=first_reading,
+        hass_storage=hass_storage,
+        store_payload=_stored_realized(T0.date().isoformat()),
+    )
+    assert coordinator.data["realized"]["true_export_total_kwh"] == 1.48 + expected
+    hass.states.async_set(EXPORT, str(float(first_reading) + 0.08), KWH)
+    await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)
+    assert coordinator.data["realized"]["true_export_total_kwh"] == pytest.approx(
+        1.56 + expected
+    )
+
+
+async def test_load_counter_report_alone_updates_ledger(hass, freezer):
+    freezer.move_to(T0)
+    hass.states.async_set(LOAD_A_ENERGY, "1.0", KWH)
+    coordinator, _ = await _setup(
+        hass,
+        loads=(
+            (LOAD_A, {CONF_LOAD_ENERGY_ENTITY: LOAD_A_ENERGY, CONF_LOAD_POWER_W: 400}),
+        ),
+    )
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0
+    coordinator._listeners_setup = True
+    freezer.tick(timedelta(seconds=30))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0
+
+    hass.states.async_set(LOAD_A_ENERGY, "1.007", KWH)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(EXPORT).state == "5000.0"
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0.007
+
+
+async def test_restart_during_unknown_gap_relearns_first_valid_report(hass, freezer):
+    freezer.move_to(T0)
+    coordinator, entry = await _setup(hass)
+    hass.states.async_set(EXPORT, "5000.1", KWH)
+    await _refresh_at(hass, coordinator, T0 + FIVE_MIN, 55.1)
+    assert coordinator.data["realized"]["true_export_total_kwh"] == 0.1
+
+    freezer.move_to(T0 + 2 * FIVE_MIN)
+    hass.states.async_set(EXPORT, "unknown", KWH)
+    await _refresh_at(hass, coordinator, dt_util.now(), 55.2)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    freezer.move_to(T0 + 3 * FIVE_MIN)
+    hass.states.async_set(EXPORT, "5000.25", KWH)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    restarted = entry.runtime_data
+    restarted._listeners_setup = False
+    _cancel_debounce(restarted)
+    assert restarted.data["realized"]["true_export_total_kwh"] == 0.1
+
+    hass.states.async_set(EXPORT, "5000.32", KWH)
+    await _refresh_at(hass, restarted, T0 + 4 * FIVE_MIN, 55.3)
+    assert restarted.data["realized"]["true_export_total_kwh"] == 0.17
+
+
+async def test_external_debt_offsets_first_reports_after_local_midnight(hass):
+    zone = ZoneInfo("Europe/Berlin")
+    await hass.config.async_set_time_zone(zone.key)
+    at = datetime(2026, 7, 19, 23, 45, tzinfo=zone)
+    hass.states.async_set(LOAD_A_ENERGY, "1.0", KWH)
+    coordinator, _ = await _setup(
+        hass,
+        at=at,
+        loads=(
+            (
+                LOAD_A,
+                {
+                    CONF_LOAD_ENERGY_ENTITY: LOAD_A_ENERGY,
+                    CONF_LOAD_IN_HOUSE: False,
+                    CONF_LOAD_POWER_W: 400,
+                },
+            ),
+        ),
+    )
+    hass.states.async_set(EXPORT, "5000.025", KWH)
+    await _refresh_at(hass, coordinator, at + FIVE_MIN, 55.1)
+    hass.states.async_set(LOAD_A_ENERGY, "1.09", KWH)
+    await _refresh_at(hass, coordinator, at + 2 * FIVE_MIN, 55.2)
+    assert coordinator._realized["external_debt_wh"] == pytest.approx(90)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0.09
+
+    after_midnight = at + 4 * FIVE_MIN
+    assert at.astimezone(UTC).date() == after_midnight.astimezone(UTC).date()
+    _publish_pv(hass, after_midnight)
+    hass.states.async_set(EXPORT, "5000.065", KWH)
+    await _refresh_at(hass, coordinator, after_midnight, 55.3)
+    realized = coordinator.data["realized"]
+    assert realized["date"] == after_midnight.date().isoformat()
+    assert realized["lost_surplus_realized_kwh"] == 0
+    assert realized["prevented_export_realized_kwh"] == 0
+    assert realized["true_export_total_kwh"] == 0.025
+    assert coordinator._realized["external_debt_wh"] == pytest.approx(50)
+
+    hass.states.async_set(EXPORT, "5000.140", KWH)
+    await _refresh_at(hass, coordinator, after_midnight + FIVE_MIN, 55.4)
+    realized = coordinator.data["realized"]
+    assert realized["lost_surplus_realized_kwh"] == 0.025
+    assert realized["true_export_total_kwh"] == 0.05
+    assert coordinator._realized["external_debt_wh"] == 0
+
+
+async def test_runtime_baseline_after_reload_excludes_old_run_from_export(
+    hass, freezer
+):
+    freezer.move_to(T0)
+    coordinator, entry = await _setup(
+        hass,
+        pv=("0.0", "0.0", "0.0"),
+        loads=((LOAD_C, {CONF_LOAD_POWER_W: 400, CONF_LOAD_IN_HOUSE: False}),),
+    )
+    load_id = _subentry_id(entry, LOAD_C)
+    coordinator._load_runtime_seconds[load_id] = 1800
+    freezer.tick(FIVE_MIN)
+    await _refresh_at(hass, coordinator, dt_util.now(), 55.1)
+    assert coordinator.data["realized"]["prevented_export_realized_kwh"] == 0.2
+
+    freezer.tick(FIVE_MIN)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    restarted = entry.runtime_data
+    restarted._listeners_setup = False
+    _cancel_debounce(restarted)
+    assert restarted._load_runtime_seconds[load_id] == 1800
+    assert restarted.data["realized"]["prevented_export_realized_kwh"] == 0.2
+
+    restarted._load_runtime_seconds[load_id] += 900
+    hass.states.async_set(EXPORT, "5000.15", KWH)
+    freezer.tick(FIVE_MIN)
+    await _refresh_at(hass, restarted, dt_util.now(), 55.2)
+    realized = restarted.data["realized"]
+    assert realized["prevented_export_realized_kwh"] == 0.3
+    assert realized["lost_surplus_realized_kwh"] == 0.15
+    assert realized["true_export_total_kwh"] == 0.15
+
+
+async def test_export_meter_and_written_feedin_integral_are_reported_separately(
+    hass, freezer
+):
+    freezer.move_to(T0)
+    hass.states.async_set(LOAD_A_ENERGY, "1.0", KWH)
+    coordinator, entry = await _setup(
+        hass,
+        feedin=True,
+        loads=(
+            (
+                LOAD_A,
+                {
+                    CONF_LOAD_ENERGY_ENTITY: LOAD_A_ENERGY,
+                    CONF_LOAD_IN_HOUSE: False,
+                    CONF_LOAD_POWER_W: 400,
+                },
+            ),
+        ),
+    )
+    registry = er.async_get(hass)
+    integral = _realized_sensor_eid(
+        registry, entry, ENTITY_EARLY_FEED_IN_REALIZED_TODAY
+    )
+    corrected = _realized_sensor_eid(registry, entry, ENTITY_TRUE_EXPORT_ENERGY)
+    await coordinator._execute_feedin(600, "accounting test")
+    assert float(hass.states.get(SETPOINT).state) == -600
+    assert float(hass.states.get(integral).state) == 0
+
+    freezer.tick(2 * FIVE_MIN)
+    # The meter at the delivery point includes 100 Wh of early export and
+    # another 60 Wh, of which 20 Wh were consumed by a measured external load.
+    hass.states.async_set(EXPORT, "5000.16", KWH)
+    hass.states.async_set(LOAD_A_ENERGY, "1.02", KWH)
+    await _refresh_at(hass, coordinator, dt_util.now(), 55.1)
+    assert float(hass.states.get(integral).state) == 0.1
+    assert float(hass.states.get(corrected).state) == 0.14
+    assert coordinator.data["realized"]["lost_surplus_realized_kwh"] == 0.14
+
+
+async def test_first_boot_tick_does_not_integrate_downtime_after_active_write(
+    hass, freezer
+):
+    freezer.move_to(T0)
+    coordinator, entry = await _setup(hass, feedin=True)
+    integral = _realized_sensor_eid(
+        er.async_get(hass), entry, ENTITY_EARLY_FEED_IN_REALIZED_TODAY
+    )
+    await coordinator._execute_feedin(600, "accounting test")
+    assert float(hass.states.get(SETPOINT).state) == -600
+    freezer.tick(2 * FIVE_MIN)
+    assert coordinator._feedin_tick(dt_util.now()) == 100
+    coordinator._update_realized_surplus(dt_util.now(), [])
+    await coordinator.async_flush_persistent_state()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    freezer.tick(timedelta(hours=2))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    restarted = entry.runtime_data
+    assert restarted.data["realized"]["early_feed_in_realized_kwh"] == 0.1
+    assert float(hass.states.get(integral).state) == 0.1
+
+
+async def test_optional_realized_measurement_keeps_positive_load_bookings(
+    hass, freezer
+):
+    freezer.move_to(T0)
+    coordinator, entry = await _setup(
+        hass,
+        loads=((LOAD_A, {CONF_LOAD_POWER_W: 400}),),
+    )
+    before = coordinator._last_planner_recording
+    assert before is not None
+    assert any(load.allocations for load in before[2].load_plans)
+    assert "realized" in coordinator.data
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    data = dict(entry.data)
+    del data[CONF_EXPORT_METER_ENTITY]
+    hass.config_entries.async_update_entry(entry, data=data)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    restarted = entry.runtime_data
+    assert "realized" not in restarted.data
+    assert restarted._last_planner_recording == before

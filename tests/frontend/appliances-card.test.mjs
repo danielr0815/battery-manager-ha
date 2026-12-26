@@ -241,7 +241,7 @@ test("device filtering, German labels and escaping apply to every diagnostics se
   assert.ok(!c.shadowRoot.innerHTML.includes("Dryer"));
   for (const text of [
     "Einzelbeobachtung",
-    "zusätzlichen Netzbezug",
+    "Beobachtete Laufenergie",
     "Messlücke",
   ]) {
     assert.ok(c.shadowRoot.innerHTML.includes(text), text);
@@ -309,4 +309,110 @@ test("an invalid active cycle explains its learning exclusion before any history
     html.indexOf("Cycle start was not observed") <
       html.indexOf('data-view-key="history-washer"'),
   );
+});
+
+test("only idle appliances offer a start even if the previous plan still includes advice", async () => {
+  for (const status of ["running", "paused", "finished", "unknown", "idle"]) {
+    const payload = clone(applianceFixture);
+    payload.appliances[0].status = status;
+    const c = card(async () => payload, { appliance_ids: ["washer"] }, "de");
+    await flush();
+    const html = c.shadowRoot.innerHTML;
+    assert.equal(
+      html.includes("Ein Start wird aktuell nicht empfohlen"),
+      status === "idle",
+    );
+    assert.equal(html.includes("zusätzlichen Netzbezug"), status === "idle");
+    if (status === "running") {
+      assert.match(html, /35 min/);
+      assert.match(html, /10:35/);
+      assert.match(html, /Vom Gerät gemeldet/);
+    }
+  }
+});
+
+test("late and renamed appliance signals follow entry registry changes without watching unrelated devices", async () => {
+  let requests = 0;
+  const c = card(async () => {
+    requests++;
+    return clone(applianceFixture);
+  });
+  await flush();
+  const entry = { platform: "battery_manager", config_entry_id: "plant" };
+  const entities = { "sensor.washer_status": entry, "sensor.future": entry };
+  c.hass = { ...c._hass, entities };
+  await flush();
+  assert.equal(requests, 1);
+  const added = {
+    state: "idle",
+    attributes: { entry_id: "plant", appliance_id: "dryer", revision: 1 },
+  };
+  c.hass = { ...c._hass, states: state(1, { "sensor.future": added }) };
+  await flush();
+  assert.equal(requests, 2);
+  c.hass = {
+    ...c._hass,
+    entities: { "sensor.washer_status": entry, "sensor.renamed": entry },
+    states: state(1, { "sensor.renamed": added }),
+  };
+  await flush();
+  assert.equal(requests, 3);
+  c.hass = {
+    ...c._hass,
+    states: state(1, {
+      "sensor.renamed": added,
+      "sensor.future": { ...added, state: "unknown" },
+    }),
+  };
+  await flush();
+  assert.equal(requests, 3);
+});
+
+test("same entity with a replacement appliance and equal revision invalidates the payload", async () => {
+  let requests = 0;
+  const c = card(async () => ({
+    ...clone(applianceFixture),
+    appliances: [{ id: "current", name: "Generation " + ++requests }],
+  }));
+  await flush();
+  const entities = {
+    "sensor.washer_status": {
+      platform: "battery_manager",
+      config_entry_id: "plant",
+    },
+  };
+  c.hass = { ...c._hass, entities };
+  await flush();
+  assert.equal(requests, 1);
+  const states = state(1);
+  states["sensor.washer_status"].attributes.appliance_id = "replacement";
+  c.hass = { ...c._hass, states };
+  await flush();
+  assert.equal(requests, 2);
+  assert.match(c.shadowRoot.innerHTML, /Generation 2/);
+});
+
+test("legacy dashboards without an entity registry discover additional appliances", async () => {
+  let requests = 0;
+  const c = card(async () => {
+    requests++;
+    return clone(applianceFixture);
+  });
+  await flush();
+  const extra = (id) => ({
+    state: "idle",
+    attributes: { entry_id: "plant", appliance_id: id, revision: 1 },
+  });
+  const states = state(1, { "sensor.dryer": extra("dryer") });
+  c.hass = { ...c._hass, states };
+  await flush();
+  assert.equal(requests, 2);
+  states["sensor.oven"] = extra("oven");
+  c.hass = { ...c._hass, states };
+  await flush();
+  assert.equal(requests, 3);
+  states["sensor.other"] = { state: "0", attributes: {} };
+  c.hass = { ...c._hass, states };
+  await flush();
+  assert.equal(requests, 3);
 });

@@ -26,6 +26,25 @@ def dc_loads(config: SystemConfig, slot: HourSlot) -> tuple[float, float]:
     return native_base + (remaining - rail), rail
 
 
+def rail_available(config: SystemConfig, slot: HourSlot, rail: float) -> bool:
+    """An undersized supply may not displace a working DC/DC path."""
+    support = config.support
+    return support.dc24_available and (
+        support.psu24_max_power_w is None
+        or rail <= support.psu24_max_power_w * slot.duration
+    )
+
+
+def rail_supply(
+    config: SystemConfig, slot: HourSlot, rail: float, psu: bool
+) -> tuple[float, float]:
+    """Delivered rail Wh and input Wh on the selected AC or 48 V path."""
+    support = config.support
+    limit = support.psu24_max_power_w if psu else support.dcdc_max_power_w
+    served = min(rail, limit * slot.duration) if limit is not None else rail
+    return served, served / (support.psu24_eta if psu else support.dcdc_eta)
+
+
 def dc_discharge(
     energy: float, floor: float, bus_load: float, eta: float
 ) -> tuple[float, float]:
@@ -117,20 +136,16 @@ class BatteryStep:
         """Prepare coefficients once; only useful AC demand opens an AC window."""
         battery, support = config.battery, config.support
         native, rail = dc_loads(config, slot)
-        rail_available = support.dc24_available and (
-            support.psu24_max_power_w is None
-            or rail <= support.psu24_max_power_w * slot.duration
-        )
-        forced24 = support.dc24_forced_on and rail_available
         forced48 = support.dc48_forced_on and support.dc48_available
-        served = (
-            min(rail, support.dcdc_max_power_w * slot.duration)
-            if support.dcdc_max_power_w is not None
-            else rail
-        )
-        dc = native + (0.0 if forced24 else served / support.dcdc_eta)
+        forced24 = (
+            support.dc24_forced_on or (support.coordinated and forced48)
+        ) and rail_available(config, slot, rail)
+        _, intake = rail_supply(config, slot, rail, forced24)
+        dc = native + (0.0 if forced24 else intake)
         pv = min(slot.pv_wh * upper, config.pv.peak_power_w * slot.duration)
-        balance = pv - slot.ac_wh - extra
+        # 48 V permission alone proves no delivery. The known rail intake,
+        # however, consumes PV before the charger sees any headroom.
+        balance = pv - slot.ac_wh - extra - (intake if forced24 else 0.0)
         useful_ac = balance < -ENERGY_EPSILON_WH and not (forced24 or forced48)
         ac = (
             min(

@@ -18,7 +18,7 @@ from test_load_switching import (
 WITNESS = "sensor.cellar_socket_power"
 
 
-async def test_independent_meter_and_optional_power_feedback(hass):
+async def test_independent_meter_and_optional_power_feedback(hass, freezer):
     c, load_id, _ = await _setup(
         hass, [], availability_entity=WITNESS, with_control_switch=False
     )
@@ -37,6 +37,13 @@ async def test_independent_meter_and_optional_power_feedback(hass):
             hass.states.async_set(WITNESS, state)
         assert c._get_load_states()[0].available is expected
         assert c._effective_load_active(plan, dt_util.now()) is expected
+    freezer.tick(86400)
+    assert c._get_load_states()[0].available
+    for attr in ("assumed_state", "restored"):
+        hass.states.async_set(WITNESS, "0", {attr: True})
+        assert not c._get_load_states()[0].available
+    hass.states.async_set(WITNESS, "unavailable")
+    assert not c._get_load_states()[0].available
 
 
 async def test_power_feedback_opt_in_requires_usable_reading(hass):
@@ -50,6 +57,8 @@ async def test_power_feedback_opt_in_requires_usable_reading(hass):
         ("unknown", False),
         ("unavailable", False),
         ("not a number", False),
+        ("NaN", False),
+        ("+inf", False),
         ("-300", False),
         ("0", True),
         ("211", True),
@@ -137,9 +146,18 @@ async def test_foreign_gate_edge_at_input_dispatch_never_sends_input_on(hass):
     assert load_id not in c._load_run_deadline
 
 
-@pytest.mark.parametrize("external_input", [True, False])
+@pytest.mark.parametrize(
+    ("external_input", "policy", "output"),
+    [
+        (True, "auto", None),
+        (False, "auto", None),
+        (True, "always_off", None),
+        (False, "auto", "on"),
+        (False, "auto", "unavailable"),
+    ],
+)
 async def test_availability_loss_stops_owned_run_and_preserves_foreign_input(
-    hass, external_input
+    hass, external_input, policy, output
 ):
     calls = []
     c, load_id, data = await _setup(
@@ -147,17 +165,24 @@ async def test_availability_loss_stops_owned_run_and_preserves_foreign_input(
         calls,
         availability_entity=WITNESS,
         input_power=WITNESS,
+        policy=policy,
+        output_switch="switch.output" if output else None,
         min_runtime_min=30,
     )
     _detach_listener(c)
     c._floor_guard_active = False
     hass.states.async_set(WITNESS, "0")
     before = hass.states.get(WITNESS)
+    if output:
+        hass.states.async_set("switch.output", "off")
+        hass.states.async_set("sensor.output_w", "0")
     hass.states.async_set(ENABLE, "off")
     hass.states.async_set(PLUG, "on" if external_input else "off")
     await c._execute_load_switching([(load_id, data, True, external_input)])
     assert hass.states.is_state(ENABLE, "on")
     c.data["load_plans"][load_id].update(available=True, active=True)
+    if output:
+        hass.states.async_set("switch.output", output)
     calls.clear()
     hass.states.async_remove(WITNESS)
     event = SimpleNamespace(
@@ -172,11 +197,11 @@ async def test_availability_loss_stops_owned_run_and_preserves_foreign_input(
     assert not c.data["load_plans"][load_id]["available"]
     assert calls == (
         [("turn_off", ENABLE)]
-        if external_input
+        if external_input or output
         else [("turn_off", ENABLE), ("turn_off", PLUG)]
     )
     assert not c._load_last_off[load_id][1]
-    assert hass.states.is_state(PLUG, "on" if external_input else "off")
+    assert hass.states.is_state(PLUG, "on" if external_input or output else "off")
 
 
 async def test_cascade_planner_only_blocks_unavailable_suffix(hass, request):
@@ -240,3 +265,27 @@ async def test_cascade_planner_only_blocks_unavailable_suffix(hass, request):
         hass.states.async_set(witness, "unavailable")
         assert {s.load_id for s in c._get_load_states() if s.available} == expected
         hass.states.async_set(witness, "0")
+
+
+async def test_restored_zero_witness_publishes_new_available_plan(hass, monkeypatch):
+    from custom_components.battery_manager import coordinator as module
+
+    hass.states.async_set(WITNESS, "unavailable")
+    c, load_id, _ = await _setup(
+        hass, [], availability_entity=WITNESS, with_control_switch=False
+    )
+    assert not c.data["load_plans"][load_id]["available"]
+    plans = []
+    unsubscribe = c.async_add_listener(
+        lambda: plans.append(c.data["load_plans"][load_id]["available"])
+    )
+    try:
+        # The production delay has its own contract in test_coordinator.
+        monkeypatch.setattr(module, "DEBOUNCE_SECONDS", 0)
+        hass.states.async_set(WITNESS, "0", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert c._listeners_setup
+        assert plans and plans[-1]
+        assert c.data["load_plans"][load_id]["available"]
+    finally:
+        unsubscribe()

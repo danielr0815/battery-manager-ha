@@ -13,14 +13,18 @@ in place until it expires (D-C6).
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 from collections.abc import Callable
+from contextlib import suppress
 from copy import copy, deepcopy
 from datetime import date, datetime, time, timedelta, tzinfo
 from functools import partial
 from statistics import median
 from typing import Any
+from uuid import uuid4
 
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.statistics import (
@@ -28,7 +32,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_change
@@ -122,6 +126,7 @@ from .presence_history import (
     merge_spans,
     on_spans,
     stored_spans,
+    subtract_spans,
 )
 from .presence_model import valid_presence
 from .support_meter import compatible_meter
@@ -212,6 +217,10 @@ def _default_data() -> dict[str, Any]:
         "vacation_mode_active": False,
         "presence": {},
         "absence_corrections": [],
+        "absence_legacy_corrections": None,
+        "absence_entries": {},
+        "absence_day_originals": {},
+        "absence_bin_originals": {},
         "recorder_vacation": {},
         "day_log": {},  # date -> {"daytype": ..., "vacation": bool}
         "daily_hours": {},  # date -> {"ac": [24 x Wh|None]|None, "dc": ...}
@@ -478,6 +487,53 @@ def _valid_learned_data(data: Any) -> bool:
     )
 
 
+def _valid_absence_provenance(data: dict[str, Any]) -> bool:
+    entries = data.get("absence_entries", {})
+    tags = data.get("absence_day_originals", {})
+    bins = data.get("absence_bin_originals", {})
+    legacy = data.get("absence_legacy_corrections")
+    return (
+        isinstance(entries, dict)
+        and all(
+            isinstance(key, str) and stored_spans([row]) for key, row in entries.items()
+        )
+        and isinstance(tags, dict)
+        and all(
+            isinstance(tag, dict)
+            and tag.get("daytype") in (DAY_TYPE_WEEKDAY, DAY_TYPE_WEEKEND)
+            and tag.get("vacation") is False
+            for tag in tags.values()
+        )
+        and isinstance(bins, dict)
+        and all(
+            isinstance(markers, dict)
+            and all(
+                isinstance(digest, str)
+                and len(digest) == 64
+                and isinstance(row, list)
+                and len(row) == 3
+                and all(
+                    value is None
+                    or (
+                        type(value) in (int, float)
+                        and math.isfinite(value)
+                        and value >= 0
+                    )
+                    for value in row[:2]
+                )
+                and type(row[2]) is int
+                and row[2] >= 0
+                for digest, row in markers.items()
+            )
+            for markers in bins.values()
+        )
+        and (
+            legacy is None
+            or (isinstance(legacy, list) and len(legacy) == len(stored_spans(legacy)))
+        )
+    )
+
+
 class _LearnedProfileStore(Store):
     """Learner store whose migration can never crash the entry setup.
 
@@ -489,6 +545,59 @@ class _LearnedProfileStore(Store):
     history, so any combination we do not explicitly migrate is discarded
     with a warning instead of raising.
     """
+
+    _checking: dict[str, Any] | None = None
+    _checked: bool = False
+    _unconfirmed: dict[str, Any] | None = None
+
+    def write_pending(self) -> bool:
+        return self._unconfirmed is not None or self._write_lock.locked()
+
+    def async_stage(self, snapshot: dict[str, Any]) -> None:
+        # HA consumes its pending slot even when the file write fails.
+        self._unconfirmed = snapshot
+        self.async_delay_save(lambda: snapshot, 10)
+
+    def async_stage_presence(self, data: dict[str, Any]) -> None:
+        revision: dict[str, Any] = {}
+        self._unconfirmed = revision
+
+        def snapshot() -> dict[str, Any]:
+            revision.update(deepcopy(data))
+            return revision
+
+        self.async_delay_save(snapshot, 10)
+
+    async def async_save_checked(self, snapshot: dict[str, Any]) -> None:
+        """A returned async_save can hide a serialization or file error."""
+        pending_before = self._unconfirmed
+        self._checking = snapshot
+        self._checked = False
+        try:
+            await self.async_save(snapshot)
+            if not self._checked:
+                # The Store can leave a deferred write at HA shutdown.
+                # Failed transactions must never publish through that slot.
+                if self._data is not None and self._data.get("data") is snapshot:
+                    self._data = None
+                raise OSError("Could not save consumption history")
+            if self._unconfirmed is pending_before:
+                self._unconfirmed = None
+        finally:
+            self._checking = None
+
+    async def _async_write_data(self, data: dict) -> None:
+        await super()._async_write_data(data)
+        if self._unconfirmed is not None and data.get("data") is self._unconfirmed:
+            self._unconfirmed = None
+        if self._checking is not None and data.get("data") is self._checking:
+            self._checked = True
+
+    async def async_remove(self) -> None:
+        async with self._write_lock:
+            self._data = None
+            self._unconfirmed = None
+            await super().async_remove()
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
@@ -515,14 +624,16 @@ class ProfileLearner:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        self._store: Store = _LearnedProfileStore(
+        self._store = _LearnedProfileStore(
             hass,
             LEARNED_STORE_MAJOR,
             f"{DOMAIN}.{LEARNED_STORE_KEY}.{entry.entry_id}",
+            atomic_writes=True,
         )
         self.data: dict[str, Any] = _default_data()
         self._lock = asyncio.Lock()
         self._repairing = False
+        self._closed = False
         self._runtime_owner: ProfileLearner | None = None
         self._unsub_nightly: Callable[[], None] | None = None
 
@@ -546,6 +657,17 @@ class ProfileLearner:
         if isinstance(stored, dict) and not valid_presence(stored.get("presence", {})):
             _LOGGER.warning("Discarding malformed presence state")
             stored = {**stored, "presence": {}}
+        if isinstance(stored, dict) and not _valid_absence_provenance(stored):
+            _LOGGER.warning(
+                "Preserving vacation evidence without invalid correction provenance"
+            )
+            stored = {
+                **stored,
+                "absence_legacy_corrections": None,
+                "absence_entries": {},
+                "absence_day_originals": {},
+                "absence_bin_originals": {},
+            }
         if (
             isinstance(stored, dict)
             and "support_hours" in stored
@@ -594,12 +716,22 @@ class ProfileLearner:
                 LEARNED_STORE_VERSION,
             )
 
+    def stage_presence(self) -> None:
+        """Coalesce sensor bursts. HA resolves data_func in the event loop.
+
+        A repair always works on an isolated learner. Once it commits it
+        merges the latest runtime state and re-stages any concurrent changes.
+        """
+        if self._repairing or self._closed:
+            return
+        self._store.async_stage_presence(self.data)
+
     def _save(self) -> None:
-        if not self._repairing:
+        if not self._repairing and not self._closed:
             # A pending save may fire while a manual repair awaits Recorder.
             # Capture the committed state so it cannot persist partial work.
             snapshot = deepcopy(self.data)
-            self._store.async_delay_save(lambda: snapshot, 10)
+            self._store.async_stage(snapshot)
 
     def _migrate_hour_durations(self, already_current: bool) -> None:
         """Never reinterpret old folded Wh as W without their observation basis."""
@@ -718,11 +850,53 @@ class ProfileLearner:
         self._save()
 
     async def async_flush_presence(self) -> None:
-        """Finish a queued presence write before unloading the entry."""
-        if not self.data["presence"]:
+        """Finish queued learning and manual-vacation writes before reload."""
+        if self.hass.state is CoreState.stopping:
+            # HA drains its own Store final-write listeners during shutdown.
+            if self._store.write_pending():
+                self._store.async_stage(deepcopy(self.data))
             return
         async with self._lock:
-            await self._store.async_save(deepcopy(self.data))
+            if self._store.write_pending():
+                await self._store.async_save_checked(deepcopy(self.data))
+
+    def close(self) -> None:
+        """Invalidate callbacks queued before the final flush."""
+        self.async_unschedule()
+        self._closed = True
+
+    async def async_remove(self) -> None:
+        """Remove the store while keeping its delayed writers serialized."""
+        async with self._lock:
+            await self._store.async_remove()
+
+    async def _commit_working_copy(self, worker: ProfileLearner) -> None:
+        """Publish after durable success, even if the caller leaves mid-write."""
+        self._merge_runtime_state(worker)
+        snapshot = deepcopy(worker.data)
+        self._repairing = True
+
+        async def commit() -> None:
+            try:
+                await self._store.async_save_checked(snapshot)
+                self._merge_runtime_state(worker)
+                self.data = worker.data
+            finally:
+                self._repairing = False
+                if self.data != snapshot:
+                    self._save()
+
+        task = asyncio.create_task(commit())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(task)
+            if not task.cancelled():
+                with suppress(Exception):
+                    task.result()
+            raise
 
     # ------------------------------------------------------------------
     # Read access for the coordinator
@@ -979,6 +1153,16 @@ class ProfileLearner:
         spans = automatic_spans(self.data["presence"], "short", now)
         if not spans:
             return []
+        vacation = merge_spans(
+            automatic_spans(self.data["presence"], "vacation", now)
+            + stored_spans(self.data["absence_corrections"])
+            + [
+                span
+                for rows in self.data["recorder_vacation"].values()
+                for span in stored_spans(rows)
+            ]
+        )
+        spans = subtract_spans(spans, vacation)
         rows = []
         for day in sorted(self.data["forecast_hours"]):
             if not clipped_spans(spans, *self._day_span(day)):
@@ -1101,7 +1285,8 @@ class ProfileLearner:
     async def async_run_learning(self) -> None:
         try:
             async with self._lock:
-                await self._run_learning()
+                if not self._closed:
+                    await self._run_learning()
         except TimeoutError:
             # A hung recorder DB must surface, not stall silently: one
             # warning per timed-out run plus an idempotent repair issue that
@@ -1146,7 +1331,9 @@ class ProfileLearner:
         self.data = worker.data
         self._save()
 
-    async def _run_learning_working_copy(self) -> None:
+    async def _run_learning_working_copy(
+        self, repair_since: date | None = None
+    ) -> None:
         cfg = self._raw_config()
         self._capture_configuration(cfg)
         sources = self._sources()
@@ -1224,6 +1411,12 @@ class ProfileLearner:
             if day in recent
         }
         missing["support"] = recent if any(cfg.get(key) for key in _INTAKE_KEYS) else []
+        if repair_since is not None:
+            missing = {
+                "ac": [day for day in missing["ac"] if day >= repair_since.isoformat()],
+                "dc": [],
+                "support": [],
+            }
         all_missing = sorted(
             set(missing["ac"]) | set(missing["dc"]) | set(missing["support"])
         )
@@ -1267,11 +1460,10 @@ class ProfileLearner:
             if day in wanted_days
         }
         boundary = self._hour_start(wanted_days[0], 0).timestamp()
-        self.data["absence_corrections"] = [
-            [max(start, boundary), end]
-            for start, end in stored_spans(self.data["absence_corrections"])
-            if end > boundary
-        ]
+        if repair_since is None:
+            self._refresh_absence_union(boundary)
+            if not self.data["absence_entries"]:
+                self.data["absence_bin_originals"].clear()
 
         # Bounded additive diagnostics: legacy gaps have no invented reasons.
         reasons = self.data["diagnostics"].get("excluded_hours", {})
@@ -1302,10 +1494,12 @@ class ProfileLearner:
         owner = self._runtime_owner
         if owner is not None:
             owner._merge_runtime_state(self)
-        await self._load_vacation_history(today, wanted_days)
-        if owner is not None:
-            owner._merge_runtime_state(self)
-        changed = self._retag_presence_days(today, wanted_days)
+        changed = {}
+        if repair_since is None:
+            await self._load_vacation_history(today, wanted_days)
+            if owner is not None:
+                owner._merge_runtime_state(self)
+            changed = self._retag_presence_days(today, wanted_days)
 
         day_types = {
             day: entry.get("daytype", DAY_TYPE_WEEKDAY)
@@ -1327,6 +1521,7 @@ class ProfileLearner:
             wanted_days,
             reclassified=changed,
             prior=owner.data if owner else None,
+            only_changed_bins=repair_since is not None,
         )
         self.data["diagnostics"]["aggregation_policy"] = _AGGREGATION_POLICY
         self.data["support_version"] = _SUPPORT_VERSION
@@ -1400,42 +1595,123 @@ class ProfileLearner:
             for day in missing:
                 self._record_vacation_day(day, known)
 
+    def _refresh_absence_union(self, boundary: float) -> None:
+        # Legacy merged intervals have no recoverable identity or prior tag.
+        # Keep them as independent evidence when newer corrections are removed.
+        legacy = self.data["absence_legacy_corrections"]
+        if legacy is None:
+            legacy = self.data["absence_corrections"]
+        self.data["absence_legacy_corrections"] = [
+            [max(start, boundary), end]
+            for start, end in stored_spans(legacy)
+            if end > boundary
+        ]
+        entries = self.data["absence_entries"]
+        self.data["absence_entries"] = {
+            key: row for key, row in entries.items() if row[1] > boundary
+        }
+        self.data["absence_corrections"] = [
+            list(span)
+            for span in merge_spans(
+                stored_spans(self.data["absence_legacy_corrections"])
+                + [
+                    (max(start, boundary), end)
+                    for start, end in self.data["absence_entries"].values()
+                ]
+            )
+        ]
+        self.data["absence_day_originals"] = {
+            day: tag
+            for day, tag in self.data["absence_day_originals"].items()
+            if day in self.data["day_log"]
+        }
+
     def _retag_presence_days(self, today: date, days: list[str]) -> dict[str, str]:
+        until = self._hour_start(today.isoformat(), 0).timestamp()
+        legacy = self.data["absence_legacy_corrections"]
+        independent = automatic_spans(
+            self.data["presence"], "vacation", until
+        ) + stored_spans(self.data["absence_corrections"] if legacy is None else legacy)
         spans = self._confirmed_vacations(today)
+        originals = self.data["absence_day_originals"]
         changed: dict[str, str] = {}
+        threshold = LEARNING_VACATION_MIN_HOURS * 3600
         for day in days:
             entry = self.data["day_log"].get(day)
-            if entry is None or entry.get("vacation"):
-                continue
-            extra = clipped_spans(spans, *self._day_span(day))
-            if not extra:
+            if entry is None:
                 continue
             recorder = stored_spans(self.data["recorder_vacation"].get(day))
-            total = sum(end - start for start, end in merge_spans(recorder + extra))
-            if total >= LEARNING_VACATION_MIN_HOURS * 3600:
+            bounds = self._day_span(day)
+            original = originals.get(day)
+            if entry.get("vacation") and original is None:
+                continue
+            without_manual = merge_spans(recorder + clipped_spans(independent, *bounds))
+            with_manual = merge_spans(recorder + clipped_spans(spans, *bounds))
+            natural_vacation = (
+                sum(end - start for start, end in without_manual) >= threshold
+            )
+            vacation = sum(end - start for start, end in with_manual) >= threshold
+            if original is not None and natural_vacation:
+                originals.pop(day)
+            elif original is not None and not vacation:
                 changed[day] = entry["daytype"]
+                self.data["day_log"][day] = originals.pop(day)
+            elif not entry.get("vacation") and vacation:
+                changed[day] = entry["daytype"]
+                if not natural_vacation:
+                    originals[day] = entry.copy()
                 entry.update(daytype=DAY_TYPE_ABSENCE, vacation=True)
         return changed
 
-    async def async_correct_absence(self, start: datetime, end: datetime) -> None:
-        """Add a confirmed historical interval and reclassify its cached days."""
+    async def async_correct_absence(
+        self, start: datetime, end: datetime, *, preview: bool = False
+    ) -> dict[str, Any]:
+        """Preview or add an independently removable historical correction."""
         if start.utcoffset() is None or end.utcoffset() is None:
             raise ValueError("Absence timestamps must include a time zone")
-        begin, stop = start.timestamp(), end.timestamp()
+        return await self._adjust_absence(
+            [start.timestamp(), end.timestamp()], None, preview
+        )
+
+    async def async_revert_absence(
+        self, correction_id: str, *, preview: bool = False
+    ) -> dict[str, Any]:
+        """Preview or undo a correction with known provenance."""
+        return await self._adjust_absence(None, correction_id, preview)
+
+    async def _adjust_absence(
+        self,
+        interval: list[float] | None,
+        correction_id: str | None,
+        preview: bool,
+    ) -> dict[str, Any]:
         async with self._lock:
+            if self._closed:
+                raise ValueError("Consumption history is unloading")
             cfg = self._raw_config()
             today, days = self._learning_days(cfg)
             earliest = self._hour_start(days[0], 0).timestamp()
-            if not earliest <= begin < stop <= dt_util.now().timestamp():
-                raise ValueError(
-                    "Absence must be a completed interval in the learning window"
-                )
-            current = stored_spans(self.data["absence_corrections"])
-            corrected = merge_spans([*current, (begin, stop)])
-            if current == corrected:
-                return
             worker = self._working_copy()
-            worker.data["absence_corrections"] = [list(span) for span in corrected]
+            worker._refresh_absence_union(earliest)
+            entries = worker.data["absence_entries"]
+            response: dict[str, Any] = {"source": "manual", "days": []}
+            if interval is None:
+                if correction_id not in entries:
+                    raise ValueError("No current vacation correction has this ID")
+                interval = entries.pop(correction_id)
+            else:
+                begin, stop = interval
+                if not earliest <= begin < stop <= dt_util.now().timestamp():
+                    raise ValueError(
+                        "Absence must be a completed interval in the learning window"
+                    )
+                for existing, row in entries.items():
+                    if interval == row:
+                        return {**response, "correction_id": existing}
+                correction_id = uuid4().hex if not preview else None
+                entries[correction_id] = interval
+            worker._refresh_absence_union(earliest)
+            begin, stop = interval
             affected = [
                 day
                 for day in days
@@ -1444,25 +1720,35 @@ class ProfileLearner:
             await worker._load_vacation_history(today, affected)
             self._merge_runtime_state(worker)
             changed = worker._retag_presence_days(today, affected)
-            if changed:
-                worker._aggregate_profiles(
-                    cfg,
-                    today,
-                    days,
-                    reclassified=changed,
-                    prior=self.data,
-                    preserve_other_types=True,
+            for day in affected:
+                observations = worker._observations(day, worker.data)
+                response["days"].append(
+                    {
+                        "day": day,
+                        "before": self.data["day_log"].get(day, {}).get("daytype"),
+                        "after": worker.data["day_log"].get(day, {}).get("daytype"),
+                        "hours": {
+                            path: [hour for hour, _, _ in observations[path]]
+                            if day in changed
+                            else []
+                            for path in _PATHS
+                        },
+                    }
                 )
-            snapshot = deepcopy(worker.data)
-            self._repairing = True
-            try:
-                await self._store.async_save(snapshot)
-                self._merge_runtime_state(worker)
-                self.data = worker.data
-            finally:
-                self._repairing = False
-                if self.data != snapshot:
-                    self._save()
+            if not preview:
+                if changed:
+                    worker._aggregate_profiles(
+                        cfg,
+                        today,
+                        days,
+                        prior=self.data,
+                        only_changed_bins=True,
+                        save_absence_originals=True,
+                    )
+                if not worker.data["absence_entries"]:
+                    worker.data["absence_bin_originals"].clear()
+                await self._commit_working_copy(worker)
+            return {**response, "correction_id": correction_id}
 
     def _aggregate_profiles(
         self,
@@ -1472,7 +1758,8 @@ class ProfileLearner:
         *,
         reclassified: dict[str, str] | None = None,
         prior: dict[str, Any] | None = None,
-        preserve_other_types: bool = False,
+        only_changed_bins: bool = False,
+        save_absence_originals: bool = False,
     ) -> None:
         day_types = {
             day: entry.get("daytype", DAY_TYPE_WEEKDAY)
@@ -1521,7 +1808,7 @@ class ProfileLearner:
                 _MIN_SAMPLES,
                 # Damping and retained estimates remain valid for bins
                 # that used correctly classified measurements.
-                previous,
+                None if only_changed_bins else previous,
                 LEARNING_RATE_LIMIT,
                 _CLAMPS[path],
                 weights=weights,
@@ -1535,12 +1822,9 @@ class ProfileLearner:
                     for day, values in self.data["daily_durations"].items()
                 },
             )
-            if preserve_other_types and previous and reclassified:
-                affected = {DAY_TYPE_ABSENCE, *reclassified.values()}
-                bins.update(
-                    (daytype, values)
-                    for daytype, values in previous.items()
-                    if daytype not in affected
+            if only_changed_bins and prior is not None:
+                self._retain_unchanged_bins(
+                    path, wanted_days, bins, samples, prior, save_absence_originals
                 )
             self.data["profiles"][path] = bins
             self.data["samples"][path] = samples
@@ -1564,6 +1848,78 @@ class ProfileLearner:
             self.data["diagnostics"].setdefault("coverage_detail", {})[path] = detail
 
         self.data["diagnostics"]["coverage"] = coverage
+
+    def _observations(
+        self, day: str, data: dict[str, Any]
+    ) -> dict[str, list[tuple[int, float, float]]]:
+        observations: dict[str, list[tuple[int, float, float]]] = {}
+        since = data.get("ac_valid_since")
+        boundary = _stored_datetime(since) if since else None
+        for path in _PATHS:
+            values = data["daily_hours"].get(day, {}).get(path) or []
+            durations = data["daily_durations"].get(day, {}).get(path)
+            if durations is None:
+                durations = local_hour_durations(
+                    date.fromisoformat(day), dt_util.get_default_time_zone()
+                )
+            observations[path] = [
+                (hour, float(value), float(durations[hour]))
+                for hour, value in enumerate(values)
+                if value is not None
+                and durations[hour] > 0
+                and (
+                    path != "ac"
+                    or boundary is None
+                    or self._hour_start(day, hour) >= boundary
+                )
+            ]
+        return observations
+
+    def _bin_observations(
+        self, path: str, days: list[str], data: dict[str, Any]
+    ) -> dict[tuple[str, int], list[tuple[str, float, float]]]:
+        result: dict[tuple[str, int], list[tuple[str, float, float]]] = {}
+        for day in days:
+            tag = data["day_log"].get(day, {}).get("daytype", DAY_TYPE_WEEKDAY)
+            for hour, value, duration in self._observations(day, data)[path]:
+                result.setdefault((tag, hour), []).append((day, value, duration))
+        return result
+
+    def _retain_unchanged_bins(
+        self,
+        path: str,
+        days: list[str],
+        bins: Bins,
+        samples: dict[str, list[int]],
+        prior: dict[str, Any],
+        save_absence_originals: bool,
+    ) -> None:
+        before = self._bin_observations(path, days, prior)
+        after = self._bin_observations(path, days, self.data)
+        previous = prior["profiles"][path]
+        previous_samples = prior["samples"][path] or {}
+        originals = self.data["absence_bin_originals"]
+        for tag, estimates in bins.items():
+            for hour in range(24):
+                old = before.get((tag, hour), [])
+                new = after.get((tag, hour), [])
+                count = previous_samples.get(tag, [0] * 24)[hour]
+                p50 = profile_value(previous, tag, hour)
+                p80 = profile_value(previous, tag, hour, "p80")
+                if old != new:
+                    if not save_absence_originals:
+                        continue
+                    key = f"{path}/{tag}/{hour}"
+                    old_digest = hashlib.sha256(json.dumps(old).encode()).hexdigest()
+                    new_digest = hashlib.sha256(json.dumps(new).encode()).hexdigest()
+                    markers = originals.setdefault(key, {})
+                    markers[old_digest] = [p50, p80, count]
+                    if new_digest not in markers:
+                        continue
+                    p50, p80, count = markers.pop(new_digest)
+                estimates["p50"][hour] = p50
+                estimates["p80"][hour] = p80
+                samples[tag][hour] = count
 
     def _without_misclassified_hours(
         self,
@@ -1983,6 +2339,8 @@ class ProfileLearner:
         values, DC history and previously observed day types are retained.
         """
         async with self._lock:
+            if self._closed:
+                raise ValueError("Consumption history is unloading")
             now = dt_util.now()
             cfg = self._raw_config()
             earliest = now.date() - timedelta(days=int(cfg[CONF_LEARNING_WINDOW_DAYS]))
@@ -1997,19 +2355,7 @@ class ProfileLearner:
                 raise ValueError("AC measurement and Recorder must be available")
             worker = self._working_copy()
             await worker._repair_working_copy(since, cfg, now, self.data)
-            self._merge_runtime_state(worker)
-            snapshot = deepcopy(worker.data)
-            # Store has one pending slot. Avoid scheduling the old AC
-            # profile over the immediate write while it is in flight.
-            self._repairing = True
-            try:
-                await self._store.async_save(snapshot)
-                self._merge_runtime_state(worker)
-                self.data = worker.data
-            finally:
-                self._repairing = False
-                if self.data != snapshot:
-                    self._save()
+            await self._commit_working_copy(worker)
 
     async def _repair_working_copy(
         self, since: date, cfg: dict[str, Any], now: datetime, previous: dict[str, Any]
@@ -2032,7 +2378,7 @@ class ProfileLearner:
             ).isoformat()
         # A correction must not be damped by the known-bad old bins.
         self.data["profiles"]["ac"] = None
-        await self._run_learning_working_copy()
+        await self._run_learning_working_copy(repair_since=since)
         repaired = [
             value
             for day, values in self.data["daily_hours"].items()
@@ -2044,9 +2390,14 @@ class ProfileLearner:
             raise ValueError("No usable AC history in the selected period")
         # The action repairs AC only; do not change DC attribution or
         # historical DC profiles as a side effect of a manual rebuild.
-        for day, values in previous["daily_hours"].items():
-            if day in self.data["daily_hours"]:
-                self.data["daily_hours"][day]["dc"] = values.get("dc")
+        for key in ("daily_hours", "daily_durations"):
+            for day, values in previous[key].items():
+                replacement = self.data[key].setdefault(day, {})
+                if day < since.isoformat():
+                    self.data[key][day] = values
+                elif "dc" in values:
+                    replacement["dc"] = values["dc"]
+        self.data["day_log"].update(previous["day_log"])
         self.data["profiles"]["dc"] = previous["profiles"]["dc"]
         self.data["samples"]["dc"] = previous["samples"]["dc"]
         self.data["validation"] = previous["validation"]

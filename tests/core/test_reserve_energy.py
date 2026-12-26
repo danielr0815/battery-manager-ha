@@ -125,7 +125,12 @@ def test_forced_sources_close_ac_window_and_only_verified_24v_removes_rail_load(
     unknown48 = BatteryStep.build(
         replace(
             config,
-            support=replace(config.support, dc24_forced_on=False, dc48_forced_on=True),
+            support=replace(
+                config.support,
+                dc24_forced_on=False,
+                dc48_forced_on=True,
+                native48_base_w=10,
+            ),
         ),
         slot,
         0,

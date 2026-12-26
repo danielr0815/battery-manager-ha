@@ -231,7 +231,7 @@ for (const mode of ["off", "shadow"])
     await expect(page.locator('[data-marker^="inverter-floor"]')).toHaveCount(
       0,
     );
-    await expect(page.locator("svg")).toContainText("T* 73 %");
+    await expect(page.locator("svg")).toContainText("threshold 73 %");
     await expect(page.locator("#chart")).toHaveAttribute(
       "aria-label",
       /threshold 73 %/,
@@ -339,16 +339,12 @@ test("supply toggle, focus and exact-time disclosure survive HA updates", async 
   await expect(page.locator("#readout")).toContainText("10:35");
   await expect(page.locator("#readout")).toContainText("48 V power supply: on");
   // Pointer and keyboard agree immediately before/after the 10:35 edge.
-  const box = await chart.boundingBox();
-  const view = await chart.evaluate((el) => el.viewBox.baseVal.width);
+  const box = await page.locator("#hover-target").boundingBox();
   for (const [minute, state] of [
     [34, "off"],
     [36, "on"],
   ]) {
-    await page.mouse.move(
-      box.x + ((32 + ((view - 62) * minute) / 120) / view) * box.width,
-      box.y + 40,
-    );
+    await page.mouse.move(box.x + (minute / 120) * box.width, box.y + 40);
     await expect(page.locator("#readout")).toContainText(
       `48 V power supply: ${state}`,
     );

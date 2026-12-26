@@ -54,12 +54,38 @@ export function replaceCardHTML(card, html) {
     const template = card.ownerDocument.createElement("template");
     template.innerHTML = html;
     const nextFrame = template.content.querySelector("ha-card");
-    for (const attr of [...frame.attributes]) frame.removeAttribute(attr.name);
-    for (const attr of nextFrame.attributes)
-      frame.setAttribute(attr.name, attr.value);
+    const previous = new Map(
+      [...frame.attributes].map((attr) => [attr.name, attr.value]),
+    );
+    for (const { name, value } of nextFrame.attributes) {
+      if (previous.get(name) !== value) frame.setAttribute(name, value);
+      previous.delete(name);
+    }
+    for (const name of previous.keys()) frame.removeAttribute(name);
+    // Keep Lit attached, and don't reinstall the shadow stylesheet on every
+    // publication. Error and normal views can use different stylesheets.
+    const style =
+      root.querySelector(":scope > style") ?? root.firstElementChild;
+    const nextStyle = template.content.querySelector("style");
+    if (
+      style?.tagName === "STYLE" &&
+      nextStyle &&
+      style.textContent !== nextStyle.textContent
+    )
+      style.textContent = nextStyle.textContent;
+    // Plan reports and daily totals can change without altering the plotted
+    // series. Keep the actual SVG and its handlers in that case. Its listeners
+    // read the latest chart metadata through the card, never captured slots.
+    const chart = frame.querySelector?.("svg#chart");
+    const replacement = nextFrame.querySelector?.("svg#chart");
+    if (chart && replacement) {
+      // The marker is transient view state. Compare just the published
+      // geometry, then restore the selected instant using the new metadata.
+      const marker = chart.querySelector("#hover-marker");
+      if (marker?.hasChildNodes()) marker.replaceChildren();
+      if (chart.isEqualNode(replacement)) replacement.replaceWith(chart);
+    }
     frame.replaceChildren(...nextFrame.childNodes);
-    nextFrame.replaceWith(frame);
-    root.replaceChildren(template.content);
   } else {
     root.innerHTML = html;
   }
@@ -69,9 +95,12 @@ export function replaceCardHTML(card, html) {
       node.querySelector("summary")?.focus({ preventScroll: true });
   }
   if (controlKey) {
-    const control = [...root.querySelectorAll("[data-focus-key]")].find(
-      (node) => node.dataset.focusKey === controlKey,
-    );
+    const controls = [...root.querySelectorAll("[data-focus-key]")];
+    const control =
+      controls.find((node) => node.dataset.focusKey === controlKey) ??
+      controls.find(
+        (node) => node.dataset.focusKey === focused.dataset.focusFallback,
+      );
     control?.focus({ preventScroll: true });
     if (selection && control?.setSelectionRange)
       control.setSelectionRange(...selection);
@@ -127,4 +156,19 @@ export function bindEntityButtons(card) {
       ),
     );
   }
+}
+
+// A live sensor can publish many times between plans. Its disclosure is
+// independent of the chart, pointer capture, layout and other reports.
+export function updateDisclosure(region, html) {
+  const details = region.querySelector("details");
+  const open = details?.open;
+  const focused =
+    details &&
+    details.querySelector("summary") === region.getRootNode().activeElement;
+  region.innerHTML = html;
+  const next = region.querySelector("details");
+  if (next && open) next.open = true;
+  if (next && focused)
+    next.querySelector("summary").focus({ preventScroll: true });
 }

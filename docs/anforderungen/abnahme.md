@@ -1,5 +1,22 @@
 # Fachliche Freigabe und Prüfnachweise
 
+## Fassung 1.2 vom 26. Dezember 2026
+
+Das [Prüfregister](pruefregister.md) ordnet 433 bisherigen sowie sieben neuen Regeln die Fachkapitel und Prüfsuiten zu. Die 90 zuvor offenen oder teilweise belegten Zeilen sind einzeln gekennzeichnet. Die [73 Befunde](befunde-079.md) haben einen eigenen Umsetzungs- und Prüfnachweis. Die Betreiberentscheidungen D1 bis D3 bleiben unverändert.
+
+Der jeweilige CI-Lauf bindet die Ergebnisse an den geprüften Commit. `scripts/update_test_references.py --check` prüft Fundstellen. `python -m scripts.check_test_execution --pytest all.xml --node frontend.xml --browser browser.xml --csv abnahme.csv` führt die drei JUnit-Berichte des gleichen Stands zusammen. Die CSV enthält je ID den Teststatus, die Anzahl bestandener Fälle und die Fundstelle. Parametrisierte Fälle zählen einzeln. Fehlende, übersprungene und fehlgeschlagene Nachweise verhindern die Softwareabnahme. Die CSV enthält keine Haushaltsdaten.
+
+| Offener Standortnachweis | Was automatisiert oder beobachtet wurde | Was fehlt |
+|---|---|---|
+| ANL-001 | Einrichtung mit leerem HA-Testeintrag | Erstinstallation über HACS auf einem frischen HA-System |
+| ENER-038 | Die Überwachung erfasste am 26. Dezember über mehr als drei Minuten neun reguläre Rückmeldungen ohne positiven Zusatzbetrag. Die Grenzwerte sind simuliert. | Positiver Zusatzbetrag aus realer Leistungsreserve |
+| Versorgungswechsel | KNX-Herkunft nachgewiesen, Freigaben und Ausfallpfade simuliert | Physisch gemessene vollständige Lastübernahme |
+| PLAN-074 | Zeitgenaue Referenzrechnung | Vergleich mit einer realen Gerätekurve am Standort |
+
+Für das Update gelten getrennt die [Freigabeschritte](../../CONTRIBUTING.md). Es werden keine Stromausfälle, Schutzabschaltungen oder Kalibrierungen an der laufenden Anlage ausgelöst.
+
+## Historische Abnahme
+
 [Zur Gesamtspezifikation](README.md) · [Zum Quellenregister](quellen.md)
 
 **Freigabestand der Fassung 1.1 am 28. November 2026.** Der Betreiber hat D1 bis D3 ausdrücklich angenommen. Diese Entscheidungen gelten ab dieser Fassung. Für die übrige Gesamtausgabe steht die Betreiberfreigabe weiterhin aus. Die Statusfelder in den Fachkapiteln weisen die Umsetzung und die vorhandenen Tests separat aus.
@@ -70,4 +87,4 @@ Die folgende Tabelle dokumentiert die Prüfung der Vorfassung 1.0.
 
 ### Prüfung der Fassung 1.1
 
-Die Strukturprüfung der 430 Anforderungen bestätigte eindeutige IDs, gültige Verweise und Rückverfolgbarkeit im Quellenregister. Die tatsächlichen Quellen der beiden KNX-Rückmeldungen und die Reihenfolge gegenüber der HA-Schalteranzeige wurden anhand der oben beschriebenen Aufzeichnungen geprüft. Die bestehenden Regressionen zu ausbleibender Zielbestätigung in beiden Betriebsarten, gesperrter Inverterfreigabe, verspätetem eigenem Export und dessen Abgrenzung von einer manuellen Übernahme ergaben 13 bestandene Testfälle. Vier weitere bestandene Fälle prüfen ein bereits gesendetes DC/DC-AUS mit ungewissem Ergebnis bei erneuter Ausführungsprüfung. Die neu verlangten Gegenproben zur Herkunft und zur erneuten Freigabe nach einem Schutzimpuls bleiben bis zu ihrem eigenen Ausführungsnachweis offen.
+Die damalige Strukturprüfung der 430 Anforderungen bestätigte eindeutige IDs, gültige Verweise und Rückverfolgbarkeit im Quellenregister. Die tatsächlichen Quellen der beiden KNX-Rückmeldungen und die Reihenfolge gegenüber der HA-Schalteranzeige wurden anhand der oben beschriebenen Aufzeichnungen geprüft. Die bestehenden Regressionen zu ausbleibender Zielbestätigung in beiden Betriebsarten, gesperrter Inverterfreigabe, verspätetem eigenem Export und dessen Abgrenzung von einer manuellen Übernahme ergaben 13 bestandene Testfälle. Vier weitere bestandene Fälle prüfen ein bereits gesendetes DC/DC-AUS mit ungewissem Ergebnis bei erneuter Ausführungsprüfung. Die neu verlangten Gegenproben zur Herkunft und zur erneuten Freigabe nach einem Schutzimpuls bleiben bis zu ihrem eigenen Ausführungsnachweis offen.

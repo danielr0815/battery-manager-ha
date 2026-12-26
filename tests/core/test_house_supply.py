@@ -70,12 +70,17 @@ def test_house_supply_removes_avoidable_surplus_load(cascade, monkeypatch):
     assert result.inverter_on
     assert result.threshold_percent == 31
     assert result.grid_import_kwh == pytest.approx(0.2)
-    assert result.grid_export_kwh < previous.grid_export_kwh
+    # The old policy can now book a physically feasible quarter-hour as
+    # well as the full hour. This saves another 112.5 Wh of export but
+    # still buys a full extra kWh from the grid for household consumption.
+    assert result.grid_export_kwh == pytest.approx(0.07237056)
+    assert previous.grid_export_kwh == pytest.approx(0.06116120)
+    assert result.grid_export_kwh < simulate(config, inputs, 95).total_export_wh / 1000
     if cascade:
-        assert previous.cascade_plans[0].planned_root_energy_wh == pytest.approx(450)
+        assert previous.cascade_plans[0].planned_root_energy_wh == pytest.approx(562.5)
         assert result.cascade_plans[0].planned_root_energy_wh == 0
     else:
-        assert previous.load_plans[0].planned_energy_wh == pytest.approx(450)
+        assert previous.load_plans[0].planned_energy_wh == pytest.approx(562.5)
         assert result.load_plans[0].planned_energy_wh == 0
 
     # A lower threshold cannot simply ride the cutoff. Verify every slot on

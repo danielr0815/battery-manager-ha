@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 
-from .forecast_hours import coverage_and_residual
+from .forecast_hours import HourlyForecast, coverage_and_residual
 from .model import (
     ApplianceRun,
     CascadeRuntimeState,
@@ -16,21 +16,20 @@ from .model import (
     PlanInputs,
     SurplusLoadState,
     SystemConfig,
+    validate_runtime_ids,
 )
+from .uncertainty import valid_band
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def _slot_duration_hours(index: int, slot_start: datetime) -> float:
-    """Slot length in hours: slot 0 is the partial hour from `now` to the next
-    full hour; every later slot is a full hour.
+def _slot_duration_hours(slot_start: datetime) -> float:
+    """Time to the next hour, including partial hours after a 30-minute DST jump.
 
     Seconds and microseconds MUST count (code review 2026-07): the old
     `(60 - minute) / 60` dropped them, stretching slot 0 by up to 59 s and
     systematically over-booking PV and load in the first slot of every cycle.
     """
-    if index != 0:
-        return 1.0
     hour_start = slot_start.replace(minute=0, second=0, microsecond=0)
     return (hour_start + timedelta(hours=1) - slot_start).total_seconds() / 3600.0
 
@@ -101,7 +100,7 @@ def slot_starts(now: datetime, num_days: int) -> tuple[datetime, ...]:
     while cursor < end:
         local = cursor.astimezone(now.tzinfo) if aware else cursor
         starts.append(fixed_local_time(local))
-        cursor += timedelta(hours=_slot_duration_hours(len(starts) - 1, local))
+        cursor += timedelta(hours=_slot_duration_hours(local))
     return tuple(starts)
 
 
@@ -110,6 +109,44 @@ def _series_value(series: tuple[float | None, ...] | None, index: int) -> float 
     if series is None or index >= len(series):
         return None
     return series[index]
+
+
+def _daily_shares(
+    config: SystemConfig, now: datetime, days: int
+) -> dict[date, list[float]]:
+    """Normalise each PV window over the entire physical day, never its tail."""
+    pv = config.pv
+    ordinary = [pv_hour_share(pv, hour) for hour in range(24)]
+    result = {}
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for offset in range(days):
+        day = midnight + timedelta(days=offset)
+        if day.utcoffset() == (day + timedelta(days=1)).utcoffset():
+            result[day.date()] = ordinary
+            continue
+        elapsed = [0.0] * 24
+        for start in slot_starts(day, 1):
+            elapsed[start.hour] += _slot_duration_hours(start)
+        weights = ordinary.copy()
+        boundary = min(24, max(0, pv.morning_end_hour))
+        for hours in (range(boundary), range(boundary, 24)):
+            target = sum(ordinary[h] for h in hours)
+            actual = sum(ordinary[h] * elapsed[h] for h in hours)
+            if actual:
+                for h in hours:
+                    weights[h] *= target / actual
+        # A wholly skipped window transfers its share to the surviving one.
+        total = sum(w * d for w, d in zip(weights, elapsed, strict=True))
+        if not total:
+            # Even a 100% share may belong to a skipped local hour. Allocate
+            # that share over the surviving configured daylight hours only.
+            weights = [
+                float(pv.morning_start_hour <= h < pv.afternoon_end_hour)
+                for h in range(24)
+            ]
+            total = sum(w * d for w, d in zip(weights, elapsed, strict=True))
+        result[day.date()] = [w / total for w in weights] if total else weights
+    return result
 
 
 def _pv_wh_series(
@@ -125,11 +162,14 @@ def _pv_wh_series(
     (docs/F-PREDRAIN.md F1); otherwise the legacy two-window synthesis is used
     and the result is bit-identical to the pre-F1 code.
     """
+    shares = _daily_shares(config, now, len(daily_forecasts_kwh))
     if pv_hourly:
-        return _pv_wh_hourly(config, now, daily_forecasts_kwh, starts, pv_hourly)
+        return _pv_wh_hourly(
+            config, now, daily_forecasts_kwh, starts, pv_hourly, shares
+        )
     result: list[float] = []
-    for index, slot_start in enumerate(starts):
-        duration = _slot_duration_hours(index, slot_start)
+    for slot_start in starts:
+        duration = _slot_duration_hours(slot_start)
         day_offset = (slot_start.date() - now.date()).days
         daily_wh = (
             _daily_forecast_wh(daily_forecasts_kwh[day_offset], day_offset)
@@ -137,7 +177,7 @@ def _pv_wh_series(
             else 0.0
         )
         pv_w = min(
-            daily_wh * pv_hour_share(config.pv, slot_start.hour),
+            daily_wh * shares[slot_start.date()][slot_start.hour],
             config.pv.peak_power_w,
         )
         result.append(max(0.0, pv_w) * duration)
@@ -150,6 +190,7 @@ def _pv_wh_hourly(
     daily_forecasts_kwh: list[float],
     starts: tuple[datetime, ...],
     pv_hourly: dict[datetime, float],
+    shares: dict[date, list[float]],
 ) -> list[float]:
     """Map an hourly PV forecast onto the slot grid (docs/F-PREDRAIN.md F1).
 
@@ -190,14 +231,14 @@ def _pv_wh_hourly(
         residual_by_day[day] = residual_wh
 
     result: list[float] = []
-    for index, slot_start in enumerate(starts):
-        duration = _slot_duration_hours(index, slot_start)
+    for slot_start in starts:
+        duration = _slot_duration_hours(slot_start)
         cap = peak * duration
         hour_key = slot_start.replace(minute=0, second=0, microsecond=0)
         if hour_key in buckets:
             pv_wh = buckets[hour_key] * duration
         else:
-            share = pv_hour_share(config.pv, slot_start.hour)
+            share = shares[slot_start.date()][slot_start.hour]
             pv_wh = residual_by_day.get(slot_start.date(), 0.0) * share * duration
         result.append(min(max(0.0, pv_wh), cap))
     return result
@@ -238,7 +279,7 @@ def _split_at_load_release(
     """
     releases = sorted(
         {
-            at
+            fixed_local_time(at)
             for state in states
             for at in (
                 state.not_before,
@@ -247,7 +288,11 @@ def _split_at_load_release(
             )
             if at
         }
-        | {at for runtime in cascade_states for at in runtime.aux_path_releases or ()}
+        | {
+            fixed_local_time(at)
+            for runtime in cascade_states
+            for at in runtime.aux_path_releases or ()
+        }
     )
     result: list[HourSlot] = []
     for slot in slots:
@@ -260,7 +305,9 @@ def _split_at_load_release(
                 replace(
                     slot,
                     index=len(result),
-                    start=start,
+                    start=start.astimezone(slot.start.tzinfo)
+                    if slot.start.tzinfo
+                    else start,
                     duration=duration,
                     pv_wh=slot.pv_wh * fraction,
                     ac_wh=slot.ac_wh * fraction,
@@ -274,6 +321,44 @@ def _split_at_load_release(
                 )
             )
     return result
+
+
+def _with_pv_periods(
+    slot: HourSlot,
+    hourly: HourlyForecast,
+    peak: float,
+) -> HourSlot:
+    """Intersect the selected period starts with the actual slot, in elapsed h.
+
+    A period ends at the next published boundary or the end of its hour.
+    No production is borrowed from a period that has already elapsed. Hourly
+    uncertainty ratios follow the physical median shape, including zero gaps.
+    """
+    hour = slot.start.replace(minute=0, second=0, microsecond=0)
+    periods = hourly.periods.get(hour)
+    if not periods or (len(periods) == 1 and 0 in periods):
+        return slot
+    left = (slot.start - hour).total_seconds() / 3600
+    right = (slot.start + timedelta(hours=slot.duration) - hour).total_seconds() / 3600
+    starts = sorted({0.0, *periods})
+    segments = []
+    energy = 0.0
+    for start, stop in zip(starts, [*starts[1:], 1.0], strict=True):
+        duration = min(stop, right) - max(start, left)
+        if duration <= 1e-12:
+            continue
+        watts = min(peak, max(0.0, periods.get(start, 0.0)) / (stop - start))
+        end = slot.duration if stop >= right - 1e-12 else stop - left
+        segments.append((end, watts))
+        energy += watts * duration
+    ratio = energy / slot.pv_wh if slot.pv_wh else 0.0
+    return replace(
+        slot,
+        pv_wh=energy,
+        pv_segments=tuple(segments) if len(segments) > 1 else (),
+        pv_p10_wh=None if slot.pv_p10_wh is None else slot.pv_p10_wh * ratio,
+        pv_p90_wh=None if slot.pv_p90_wh is None else slot.pv_p90_wh * ratio,
+    )
 
 
 def build_slots(
@@ -309,13 +394,14 @@ def build_slots(
     None/empty maps leave every slot's band fields None (the R8 bit-identity
     anchor — the planner then falls back to the scalar alpha/beta dials).
     """
+    validate_runtime_ids(load_states, appliance_runs, cascade_runtime_states)
     slots: list[HourSlot] = []
 
     starts = slot_starts(now, len(daily_forecasts_kwh))
     pv_wh_series = _pv_wh_series(config, now, daily_forecasts_kwh, starts, pv_hourly)
 
     for index, slot_start in enumerate(starts):
-        duration = _slot_duration_hours(index, slot_start)
+        duration = _slot_duration_hours(slot_start)
 
         hour_of_day = slot_start.hour
         ac_override = _series_value(ac_load_w, index)
@@ -331,6 +417,8 @@ def build_slots(
             else config.dc_profile.power_w(hour_of_day)
         )
 
+        p10 = _quantile_wh(pv_hourly_p10, slot_start, 1.0)
+        p90 = _quantile_wh(pv_hourly_p90, slot_start, 1.0)
         slots.append(
             HourSlot(
                 index=index,
@@ -340,8 +428,11 @@ def build_slots(
                 pv_wh=pv_wh_series[index],
                 ac_wh=ac_w * duration,
                 dc_wh=dc_w * duration,
-                pv_p10_wh=_quantile_wh(pv_hourly_p10, slot_start, duration),
-                pv_p90_wh=_quantile_wh(pv_hourly_p90, slot_start, duration),
+                pv_p10_wh=p10 * duration if p10 is not None else None,
+                pv_p90_wh=p90 * duration if p90 is not None else None,
+                source_band=valid_band(pv_wh_series[index] / duration, p10, p90)
+                if p10 is not None and p90 is not None
+                else None,
             )
         )
 
@@ -350,6 +441,8 @@ def build_slots(
         for state in load_states
     ) or any(runtime.aux_path_releases for runtime in cascade_runtime_states):
         slots = _split_at_load_release(slots, load_states, cascade_runtime_states)
+    if isinstance(pv_hourly, HourlyForecast):
+        slots = [_with_pv_periods(s, pv_hourly, config.pv.peak_power_w) for s in slots]
     slots = _apply_appliance_runs(slots, appliance_runs)
 
     return PlanInputs(
@@ -372,7 +465,27 @@ def _apply_appliance_runs(
     extra_wh = appliance_run_energy(slots, runs)
     # dataclasses.replace keeps every other slot field (incl. the optional
     # P10/P90 band, F-QUANTILE-BANDS R2) instead of silently dropping it.
-    return [replace(s, ac_wh=s.ac_wh + extra_wh[i]) for i, s in enumerate(slots)]
+    result = []
+    elapsed = 0.0
+    for i, slot in enumerate(slots):
+        prefixes = tuple(
+            (
+                run.remaining_hours - elapsed,
+                run.remaining_energy_wh / run.remaining_hours,
+            )
+            for run in runs
+            if run.remaining_energy_wh > 0
+            and elapsed + 1e-10 < run.remaining_hours < elapsed + slot.duration - 1e-10
+        )
+        result.append(
+            replace(
+                slot,
+                ac_wh=slot.ac_wh + extra_wh[i],
+                appliance_prefixes=slot.appliance_prefixes + prefixes,
+            )
+        )
+        elapsed += slot.duration
+    return result
 
 
 def appliance_run_energy(

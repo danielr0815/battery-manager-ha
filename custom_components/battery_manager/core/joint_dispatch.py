@@ -4,7 +4,7 @@ Local flow estimates only construct proposals. Every published proposal receives
 a sequential physical proof against the original, fixed PV recharge windows.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta
 
@@ -373,98 +373,10 @@ def dispatch(
         # Release proposal storage before retaining further accepted schedules.
         balanced = ()
         proposal = ()
-        # Price/physical-time boundaries define targets; no daily hour quota.
-        targets: list[tuple[int, ...]] = []
-        windows = source_windows(steps)
-        for window in windows:
-            block: list[int] = []
-            duration = 0.0
-            for i in window:
-                if raw[i] is None:
-                    if block:
-                        targets.append(tuple(block))
-                    block, duration = [], 0.0
-                    continue
-                if block and (
-                    raw[i] != raw[block[0]]
-                    or duration + steps[i].slot.duration > JOINT_BLOCK_HOURS + 1e-9
-                    or abs(
-                        steps[i].slot.start.timestamp()
-                        - steps[block[-1]].slot.start.timestamp()
-                        - steps[block[-1]].slot.duration * 3600
-                    )
-                    > 1e-6
-                ):
-                    targets.append(tuple(block))
-                    block, duration = [], 0.0
-                block.append(i)
-                duration += steps[i].slot.duration
-            if block:
-                targets.append(tuple(block))
-        window_for = {
-            i: number for number, window in enumerate(windows) for i in window
-        }
-        aggregate: list[tuple[int, ...]] = []
-        for group in targets:
-            if (
-                aggregate
-                and window_for[aggregate[-1][0]] == window_for[group[0]]
-                and raw[aggregate[-1][0]] == raw[group[0]]
-                and aggregate[-1][-1] + 1 == group[0]
-                and abs(
-                    steps[group[0]].slot.start.timestamp()
-                    - steps[aggregate[-1][-1]].slot.start.timestamp()
-                    - steps[aggregate[-1][-1]].slot.duration * 3600
-                )
-                < 1e-6
-            ):
-                aggregate[-1] += group
-            else:
-                aggregate.append(group)
-        targets = aggregate
-        targets.sort(
-            key=lambda block: (
-                -price_at(block[0]),
-                -len(block),
-                steps[block[0]].slot.start.timestamp(),
-            )
+        windows, window_for, receiver_states, rounds = _receiver_rounds(
+            steps, raw, choices, price_at
         )
         seen: set[tuple[tuple[bool, bool, float], ...]] = set()
-        # Every available actuator state gets its own receiver turn, including
-        # INV-off/both-PSUs-off (pure DC). State ordering is deterministic, with
-        # actual avoided imports first. No synthetic capped price enters ranking.
-        receiver_states = sorted(
-            {
-                (*source_state(f), f.inverter_limit_w)
-                for option in choices
-                for f in option
-            }
-        )
-        # Price families get one turn before their subblocks. Receiver variants
-        # are adjacent within that turn, so failed full AC/DC proofs cannot spend
-        # the whole allowance across other targets before DC-only gets a chance.
-        blocks = {
-            target: tuple(
-                dict.fromkeys(
-                    [
-                        target,
-                        *(target[:n] for n in range(1, min(12, len(target)) + 1)),
-                        *(target[-n:] for n in range(1, min(12, len(target)) + 1)),
-                        *(target[n : n + 6] for n in range(0, len(target), 6)),
-                    ]
-                )
-            )
-            for target in targets
-        }
-        rounds = (
-            (block, receiver, donor)
-            for block_number in range(max((len(b) for b in blocks.values()), default=0))
-            for donor in range(DONOR_VARIANTS)
-            for family in targets
-            if block_number < len(blocks[family])
-            for block in (blocks[family][block_number],)
-            for receiver in range(len(receiver_states))
-        )
         constructions = 0
         for target, receiver, donor_variant in rounds:
             if constructions >= MAX_JOINT_PROPOSALS:
@@ -515,104 +427,18 @@ def dispatch(
                 diagnostics.record(target, variant, "local", "no_improvement")
                 continue
             constructions += 1
-            # A receiver and ALL of its compensating donors are one candidate.
-            donors = sorted(
-                (
-                    i
-                    for i in window
-                    if i not in target
-                    and raw[i] is not None
-                    and price_at(i)
-                    < min(part.price for j in target for part in slices[j])
-                ),
-                key=lambda i: (price_at(i), steps[i].slot.start.timestamp()),
+            _compensate_receiver(
+                steps,
+                raw,
+                slices,
+                choices,
+                price_at,
+                window,
+                target,
+                donor_variant,
+                current,
+                proposed,
             )
-            donor_indices = set(donors)
-            # Different first donors and source combinations can produce equal
-            # local savings but different sequential reserve/phase outcomes.
-            # Four reproducible paths avoid committing to one cheapest prefix.
-            if donors and donor_variant:
-                elapsed = 0.0
-                offset = 0
-                for index in donors:
-                    if elapsed >= donor_variant * JOINT_BLOCK_HOURS - 1e-9:
-                        break
-                    elapsed += steps[index].slot.duration
-                    offset += 1
-                offset = min(offset, len(donors) - 1)
-                donors = donors[offset:] + donors[:offset]
-            extra = sum(net_draw(proposed[j]) - net_draw(steps[j].flow) for j in window)
-            for i in donors:
-                if extra <= ENERGY_EPSILON_WH:
-                    break
-                donor_block: list[int] = []
-                duration = 0.0
-                for neighbor in range(i, window.stop):
-                    if neighbor not in donor_indices or (
-                        donor_block
-                        and abs(
-                            steps[neighbor].slot.start.timestamp()
-                            - steps[donor_block[-1]].slot.start.timestamp()
-                            - steps[donor_block[-1]].slot.duration * 3600
-                        )
-                        > 1e-6
-                    ):
-                        break
-                    donor_block.append(neighbor)
-                    duration += steps[neighbor].slot.duration
-                    if duration >= JOINT_BLOCK_HOURS - 1e-9:
-                        break
-                block_options: list[
-                    tuple[float, float, tuple[int, ...], tuple[HourFlows, ...]]
-                ] = []
-                for candidate in choices[i]:
-                    desired = source_state(candidate)
-                    if candidate.inverter_limit_w:
-                        continue
-                    selected_block = (
-                        (i,)
-                        if desired == source_state(current[i]) and not any(desired)
-                        else tuple(donor_block)
-                    )
-                    if selected_block != (i,) and duration < JOINT_BLOCK_HOURS - 1e-9:
-                        continue
-                    option = tuple(
-                        next(
-                            (
-                                f
-                                for f in choices[j]
-                                if source_state(f) == desired and not f.inverter_limit_w
-                            ),
-                            current[j],
-                        )
-                        for j in selected_block
-                    )
-                    if any(source_state(f) != desired for f in option):
-                        continue
-                    saving = sum(
-                        net_draw(proposed[j]) - net_draw(f)
-                        for j, f in zip(selected_block, option, strict=True)
-                    )
-                    loss = sum(
-                        f.grid_import_wh - proposed[j].grid_import_wh
-                        for j, f in zip(selected_block, option, strict=True)
-                    )
-                    if saving > ENERGY_EPSILON_WH:
-                        block_options.append(
-                            (
-                                max(0.0, loss) / saving,
-                                abs(extra - saving),
-                                selected_block,
-                                option,
-                            )
-                        )
-                if not block_options:
-                    continue
-                block_options.sort(key=lambda item: (item[0], item[1], item[2]))
-                chosen = block_options[min(donor_variant, len(block_options) - 1)]
-                for j, flow in zip(chosen[2], chosen[3], strict=True):
-                    extra -= net_draw(proposed[j]) - net_draw(flow)
-                    proposed[j] = flow
             if (
                 sum(net_draw(proposed[i]) - net_draw(steps[i].flow) for i in window)
                 > ENERGY_EPSILON_WH
@@ -668,6 +494,274 @@ def dispatch(
                 ],
             ]
             status = "accepted"
+    intervals, hours = _economic_intervals(
+        steps, best_steps, raw, slices, choices, len(known) > 1
+    )
+    # Reasons apply to individual proposals. The bounded family is never an
+    # impossibility proof for every combination of subhour source decisions.
+    if status == "no_improvement" and len(known) > 1:
+        rejection.add("unsearched_alternatives")
+    summary = JointDispatchSummary(
+        status,
+        budget,
+        unavoidable,
+        shared_budget.used,
+        tuple(sorted(rejection)),
+        tuple(
+            sorted(
+                intervals,
+                key=lambda interval: (
+                    -interval.eur_per_mwh,
+                    interval.start.timestamp(),
+                ),
+            )
+        ),
+        tuple(sorted(hours.items())),
+        reference.total_import_wh,
+        best.total_import_wh,
+        reference.total_export_wh,
+        best.total_export_wh,
+        reference.end_soc_percent,
+        best.end_soc_percent,
+        budget,
+        sum(net_draw(s.flow) for s in best_steps),
+        sum(
+            max(0.0, net_draw(b.flow) - net_draw(a.flow))
+            for a, b in zip(steps, best_steps, strict=True)
+        ),
+    )
+    summary = replace(
+        summary,
+        target_diagnostics=diagnostics.summary(),
+        target_diagnostics_truncated=diagnostics.truncated,
+    )
+    return _publish_dispatch(
+        config, reference, steps, best, best_steps, summary, len(known) > 1
+    )
+
+
+type _Choices = tuple[tuple[HourFlows, ...], ...]
+type _Slices = tuple[tuple[_PriceSlice, ...], ...]
+type _Receiver = tuple[bool, bool, float]
+type _Round = tuple[tuple[int, ...], int, int]
+
+
+def _receiver_rounds(
+    steps: tuple[SourceStep, ...],
+    raw: tuple[float | None, ...],
+    choices: _Choices,
+    price_at: Callable[[int], float],
+) -> tuple[tuple[range, ...], dict[int, int], list[_Receiver], Iterator[_Round]]:
+    """Construct the bounded search order independently of acceptance state."""
+    # Price/physical-time boundaries define targets; no daily hour quota.
+    targets: list[tuple[int, ...]] = []
+    windows = source_windows(steps)
+    for window in windows:
+        block: list[int] = []
+        duration = 0.0
+        for i in window:
+            if raw[i] is None:
+                if block:
+                    targets.append(tuple(block))
+                block, duration = [], 0.0
+                continue
+            if block and (
+                raw[i] != raw[block[0]]
+                or duration + steps[i].slot.duration > JOINT_BLOCK_HOURS + 1e-9
+                or abs(
+                    steps[i].slot.start.timestamp()
+                    - steps[block[-1]].slot.start.timestamp()
+                    - steps[block[-1]].slot.duration * 3600
+                )
+                > 1e-6
+            ):
+                targets.append(tuple(block))
+                block, duration = [], 0.0
+            block.append(i)
+            duration += steps[i].slot.duration
+        if block:
+            targets.append(tuple(block))
+    window_for = {i: number for number, window in enumerate(windows) for i in window}
+    aggregate: list[tuple[int, ...]] = []
+    for group in targets:
+        if (
+            aggregate
+            and window_for[aggregate[-1][0]] == window_for[group[0]]
+            and raw[aggregate[-1][0]] == raw[group[0]]
+            and aggregate[-1][-1] + 1 == group[0]
+            and abs(
+                steps[group[0]].slot.start.timestamp()
+                - steps[aggregate[-1][-1]].slot.start.timestamp()
+                - steps[aggregate[-1][-1]].slot.duration * 3600
+            )
+            < 1e-6
+        ):
+            aggregate[-1] += group
+        else:
+            aggregate.append(group)
+    targets = aggregate
+    targets.sort(
+        key=lambda block: (
+            -price_at(block[0]),
+            -len(block),
+            steps[block[0]].slot.start.timestamp(),
+        )
+    )
+    # Every available actuator state gets its own receiver turn, including
+    # INV-off/both-PSUs-off (pure DC). State ordering is deterministic, with
+    # actual avoided imports first. No synthetic capped price enters ranking.
+    receiver_states = sorted(
+        {(*source_state(f), f.inverter_limit_w) for option in choices for f in option}
+    )
+    # Price families get one turn before their subblocks. Receiver variants
+    # are adjacent within that turn, so failed full AC/DC proofs cannot spend
+    # the whole allowance across other targets before DC-only gets a chance.
+    blocks = {
+        target: tuple(
+            dict.fromkeys(
+                [
+                    target,
+                    *(target[:n] for n in range(1, min(12, len(target)) + 1)),
+                    *(target[-n:] for n in range(1, min(12, len(target)) + 1)),
+                    *(target[n : n + 6] for n in range(0, len(target), 6)),
+                ]
+            )
+        )
+        for target in targets
+    }
+    rounds = (
+        (block, receiver, donor)
+        for block_number in range(max((len(b) for b in blocks.values()), default=0))
+        for donor in range(DONOR_VARIANTS)
+        for family in targets
+        if block_number < len(blocks[family])
+        for block in (blocks[family][block_number],)
+        for receiver in range(len(receiver_states))
+    )
+    return windows, window_for, receiver_states, rounds
+
+
+def _compensate_receiver(
+    steps: tuple[SourceStep, ...],
+    raw: tuple[float | None, ...],
+    slices: _Slices,
+    choices: _Choices,
+    price_at: Callable[[int], float],
+    window: range,
+    target: tuple[int, ...],
+    donor_variant: int,
+    current: list[HourFlows],
+    proposed: list[HourFlows],
+) -> None:
+    """Modify the tentative transfer only. Global proof follows construction."""
+    # A receiver and ALL of its compensating donors are one candidate.
+    donors = sorted(
+        (
+            i
+            for i in window
+            if i not in target
+            and raw[i] is not None
+            and price_at(i) < min(part.price for j in target for part in slices[j])
+        ),
+        key=lambda i: (price_at(i), steps[i].slot.start.timestamp()),
+    )
+    donor_indices = set(donors)
+    # Different first donors and source combinations can produce equal
+    # local savings but different sequential reserve/phase outcomes.
+    # Four reproducible paths avoid committing to one cheapest prefix.
+    if donors and donor_variant:
+        elapsed = 0.0
+        offset = 0
+        for index in donors:
+            if elapsed >= donor_variant * JOINT_BLOCK_HOURS - 1e-9:
+                break
+            elapsed += steps[index].slot.duration
+            offset += 1
+        offset = min(offset, len(donors) - 1)
+        donors = donors[offset:] + donors[:offset]
+    extra = sum(net_draw(proposed[j]) - net_draw(steps[j].flow) for j in window)
+    for i in donors:
+        if extra <= ENERGY_EPSILON_WH:
+            break
+        donor_block: list[int] = []
+        duration = 0.0
+        for neighbor in range(i, window.stop):
+            if neighbor not in donor_indices or (
+                donor_block
+                and abs(
+                    steps[neighbor].slot.start.timestamp()
+                    - steps[donor_block[-1]].slot.start.timestamp()
+                    - steps[donor_block[-1]].slot.duration * 3600
+                )
+                > 1e-6
+            ):
+                break
+            donor_block.append(neighbor)
+            duration += steps[neighbor].slot.duration
+            if duration >= JOINT_BLOCK_HOURS - 1e-9:
+                break
+        block_options: list[
+            tuple[float, float, tuple[int, ...], tuple[HourFlows, ...]]
+        ] = []
+        for candidate in choices[i]:
+            desired = source_state(candidate)
+            if candidate.inverter_limit_w:
+                continue
+            selected_block = (
+                (i,)
+                if desired == source_state(current[i]) and not any(desired)
+                else tuple(donor_block)
+            )
+            if selected_block != (i,) and duration < JOINT_BLOCK_HOURS - 1e-9:
+                continue
+            option = tuple(
+                next(
+                    (
+                        f
+                        for f in choices[j]
+                        if source_state(f) == desired and not f.inverter_limit_w
+                    ),
+                    current[j],
+                )
+                for j in selected_block
+            )
+            if any(source_state(f) != desired for f in option):
+                continue
+            saving = sum(
+                net_draw(proposed[j]) - net_draw(f)
+                for j, f in zip(selected_block, option, strict=True)
+            )
+            loss = sum(
+                f.grid_import_wh - proposed[j].grid_import_wh
+                for j, f in zip(selected_block, option, strict=True)
+            )
+            if saving > ENERGY_EPSILON_WH:
+                block_options.append(
+                    (
+                        max(0.0, loss) / saving,
+                        abs(extra - saving),
+                        selected_block,
+                        option,
+                    )
+                )
+        if not block_options:
+            continue
+        block_options.sort(key=lambda item: (item[0], item[1], item[2]))
+        chosen = block_options[min(donor_variant, len(block_options) - 1)]
+        for j, flow in zip(chosen[2], chosen[3], strict=True):
+            extra -= net_draw(proposed[j]) - net_draw(flow)
+            proposed[j] = flow
+
+
+def _economic_intervals(
+    steps: tuple[SourceStep, ...],
+    best_steps: tuple[SourceStep, ...],
+    raw: tuple[float | None, ...],
+    slices: _Slices,
+    choices: _Choices,
+    variable_prices: bool,
+) -> tuple[list[EconomicInterval], dict[str, float]]:
+    """Attribute only the confirmed exchange to real price and day boundaries."""
     intervals: list[EconomicInterval] = []
     hours: dict[str, float] = {}
     for i, (old, new) in enumerate(zip(steps, best_steps, strict=True)):
@@ -675,7 +769,7 @@ def dispatch(
         price = raw[i]
         local_choices = (
             new.joint_choice_factory()
-            if price is not None and len(known) > 1 and new.joint_choice_factory
+            if price is not None and variable_prices and new.joint_choice_factory
             else choices[i]
         )
         minimum = min(local_choices, key=lambda f: (net_draw(f), f.grid_import_wh))
@@ -717,47 +811,22 @@ def dispatch(
                     hours.get(day, 0.0)
                     + (part.end.timestamp() - part.start.timestamp()) / 3600
                 )
-    # Reasons apply to individual proposals. The bounded family is never an
-    # impossibility proof for every combination of subhour source decisions.
-    if status == "no_improvement" and len(known) > 1:
-        rejection.add("unsearched_alternatives")
-    summary = JointDispatchSummary(
-        status,
-        budget,
-        unavoidable,
-        shared_budget.used,
-        tuple(sorted(rejection)),
-        tuple(
-            sorted(
-                intervals,
-                key=lambda interval: (
-                    -interval.eur_per_mwh,
-                    interval.start.timestamp(),
-                ),
-            )
-        ),
-        tuple(sorted(hours.items())),
-        reference.total_import_wh,
-        best.total_import_wh,
-        reference.total_export_wh,
-        best.total_export_wh,
-        reference.end_soc_percent,
-        best.end_soc_percent,
-        budget,
-        sum(net_draw(s.flow) for s in best_steps),
-        sum(
-            max(0.0, net_draw(b.flow) - net_draw(a.flow))
-            for a, b in zip(steps, best_steps, strict=True)
-        ),
-    )
-    summary = replace(
-        summary,
-        target_diagnostics=diagnostics.summary(),
-        target_diagnostics_truncated=diagnostics.truncated,
-    )
+    return intervals, hours
+
+
+def _publish_dispatch(
+    config: SystemConfig,
+    reference: Trajectory,
+    steps: tuple[SourceStep, ...],
+    best: Trajectory,
+    best_steps: tuple[SourceStep, ...],
+    summary: JointDispatchSummary,
+    variable_prices: bool,
+) -> Trajectory:
+    """Only the first confirmed step can create a present live permission."""
     decision = best.reserve_decision
     assert decision is not None
-    if len(known) > 1 and best_steps:
+    if variable_prices and best_steps:
         first = best_steps[0].flow
         local = best_steps[0].joint_choice_factory
         off = (

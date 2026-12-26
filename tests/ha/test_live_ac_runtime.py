@@ -1238,3 +1238,28 @@ async def test_reservation_balance_must_follow_actual_input_start_in_all_channel
             )
         assert c.live_ac.load_pv_permission(50)
     assert "cascade:first" not in c.live_ac._pv_start_reservations
+
+
+@pytest.mark.parametrize(
+    ("house", "pv", "imported", "age", "expected"),
+    [
+        (None, None, 300, 0, None),
+        (1200, -50, 900, 0, 1200),
+        (1200, 500, 1400, 0, 1400),
+        (1200, 500, 1400, 31, 700),
+        (100, 500, -400, 0, 0),
+    ],
+)
+async def test_alternative_ac_demand_needs_house_and_pv(
+    live, hass, freezer, house, pv, imported, age, expected
+):
+    c, *_ = live
+    hass.states.async_set("sensor.import", str(imported), {"unit_of_measurement": "W"})
+    freezer.tick(timedelta(seconds=age))
+    for entity, value in (("sensor.house", house), ("sensor.pv", pv)):
+        hass.states.async_set(
+            entity,
+            "unavailable" if value is None else str(value),
+            {"unit_of_measurement": "W"},
+        )
+    assert c.live_ac.measured_demand() == expected

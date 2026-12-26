@@ -92,9 +92,9 @@ def test_cascade_probes_do_not_restart_joint_search_and_finalize_accepted_bookin
         joint_searches.append(args)
         return dispatch(*args, **kwargs)
 
-    def finalize_spy(config, inputs, result):
+    def finalize_spy(config, inputs, result, path_overheads):
         finalized.append((config, inputs, result))
-        return finalize(config, inputs, result)
+        return finalize(config, inputs, result, path_overheads)
 
     def augment_spy(*args):
         result = augment(*args)

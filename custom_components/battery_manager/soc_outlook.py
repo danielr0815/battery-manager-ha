@@ -87,7 +87,7 @@ from .psu_observation import (
     _load_meter_entities,
     actor_generation,
 )
-from .rail_feedback import RAIL_FEEDBACK_KEYS
+from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 from .support_meter import compatible_meter
 
 if TYPE_CHECKING:
@@ -487,6 +487,8 @@ class SocOutlook:
         ):
             expected[cfg[role].lower()] = "on" if on else "off"
             feedback = cfg.get(RAIL_FEEDBACK_KEYS.get(role, ""))
+            if feedback not in (None, "") and not valid_binding(feedback):
+                return None
             if feedback:
                 expected[feedback.lower()] = expected[cfg[role].lower()]
         actors = tuple(

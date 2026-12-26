@@ -1,10 +1,12 @@
 """October recorder findings: source continuity and measured learning freshness."""
 
+import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from test_coordinated_actuation import DCDC, PSU24, PSU48, execute
@@ -272,3 +274,138 @@ async def test_late_first_source_receives_full_overlap_before_old_source_off(rig
         assert await c._sequence_dc24(True, PSU24)
     delay.assert_awaited_once_with(3.0)
     assert hass.states.is_state(DCDC, "off")
+
+
+@pytest.mark.parametrize("continued", [False, True])
+async def test_grid_report_continuity_during_overlap(freezer, rig, hass, continued):
+    c, calls, _, _ = rig
+    configure_reserve(c, hass, 80)
+    c.raw_config[CONF_SUPPORT_SWITCH_DELAY_S] = 3
+    freezer.tick(timedelta(seconds=29))
+    assert c._reserve_grid_available() is True
+    c._schedule_replan = Mock()
+
+    async def overlap(seconds):
+        assert seconds == 3
+        freezer.tick(timedelta(seconds=1 if continued else 2))
+        hass.states.async_set("binary_sensor.grid", "on")
+        freezer.tick(timedelta(seconds=2 if continued else 1))
+
+    with patch(
+        "custom_components.battery_manager.coordinator.asyncio.sleep",
+        side_effect=overlap,
+    ):
+        await execute(c, dc24=True)
+    assert ((DCDC, False) in calls) is continued
+    if not continued:
+        c._schedule_replan.assert_called_once()
+
+
+@pytest.mark.parametrize("pause_at", ["booking", "service"])
+@pytest.mark.parametrize("knx_retry", [False, True])
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_grid_fallback_runs_while_export_is_paused(
+    hass, rig, freezer, pause_at, knx_retry
+):
+    from test_feedin import FEEDIN_DATA, SETPOINT
+
+    c, calls, _, _ = rig
+    configure_reserve(c, hass, 80)
+    c.raw_config.update(FEEDIN_DATA)
+    c._feedin_switch_on = True
+    c._feedin_adopted = True
+    c.async_request_refresh = AsyncMock()
+    c._schedule_replan = Mock()
+    hass.states.async_set(SETPOINT, "0")
+    hass.states.async_set(PSU24, "on")
+    hass.states.async_set(DCDC, "off")
+    c._switch_entity = BatteryManagerCoordinator._switch_entity.__get__(c)
+    entered, resume = asyncio.Event(), asyncio.Event()
+    dc_on = asyncio.Event()
+    persist = c._feedin_booking_store._async_write_data
+
+    def report_dcdc(on):
+        async_dispatcher_send(
+            hass,
+            "knx_telegram",
+            None,
+            {
+                "direction": "Incoming",
+                "source": "1.1.14",
+                "destination": "2/1/32",
+                "telegramtype": "GroupValueResponse",
+                "payload": int(on),
+            },
+        )
+
+    if knx_retry:
+        c.raw_config["support_dcdc_feedback"] = "2/1/32@1.1.14"
+        c.rail_feedback.start()
+        prior = ActorRequest(True, dt_util.utcnow() - timedelta(seconds=31), "pending")
+        c._supply_actor_requests[DCDC] = prior
+        report_dcdc(False)
+        c._rail_feedback_updated(DCDC, False)
+        assert prior.state == "on_unmet"
+
+    async def write(data):
+        if pause_at == "booking" and data.get("data", {}).get("feedin_stop", {}).get(
+            "open_exports"
+        ):
+            entered.set()
+            await resume.wait()
+        await persist(data)
+
+    async def set_value(call):
+        value = call.data["value"]
+        calls.append((SETPOINT, value))
+        if pause_at == "service" and value < 0:
+            entered.set()
+            await resume.wait()
+        hass.states.async_set(SETPOINT, str(value), context=call.context)
+
+    async def switch(call):
+        entity = call.data["entity_id"]
+        on = call.service == "turn_on"
+        calls.append((entity, on))
+        hass.states.async_set(entity, "on" if on else "off", context=call.context)
+        if entity == DCDC and on:
+            if knx_retry:
+                # The actual storage record must precede the repeated ON.
+                checkpoint = await c._store.async_load()
+                command = checkpoint["support_commands_pending"][DCDC]
+                assert command["knx_on_retried"]
+                assert command["context_id"] == call.context.id
+                freezer.tick(timedelta(milliseconds=1))
+                report_dcdc(True)
+            dc_on.set()
+
+    hass.services.async_register("input_number", "set_value", set_value)
+    hass.services.async_register("homeassistant", "turn_on", switch)
+    hass.services.async_register("homeassistant", "turn_off", switch)
+    with patch.object(c._feedin_booking_store, "_async_write_data", write):
+        export = hass.async_create_task(c._execute_feedin(600, "test"))
+        protection = None
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            hass.states.async_set("binary_sensor.grid", "off")
+            protection = hass.async_create_task(execute(c, dc24=True))
+            # The stop of this particular export waits behind its old command.
+            c._latch_feedin_stop(SETPOINT, "test protection")
+            stop = hass.async_create_task(c._execute_feedin(0, "test protection"))
+            await asyncio.wait_for(dc_on.wait(), timeout=1)
+            assert not export.done() and not stop.done()
+            assert (SETPOINT, 0) not in calls
+        finally:
+            resume.set()
+            await export
+            if protection is not None:
+                await protection
+                await stop
+    assert hass.states.is_state(DCDC, "on")
+    assert hass.states.is_state(PSU24, "off")
+    assert calls.count((DCDC, True)) == 1
+    assert [value for entity, value in calls if entity == SETPOINT] == (
+        [-600, 0] if pause_at == "service" else []
+    )
+    assert not c._feedin_open_exports
+    assert not c._feedin_stops

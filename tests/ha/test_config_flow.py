@@ -284,7 +284,8 @@ async def test_options_flow_rejects_inverted_controller_band(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "controller_off_below_on"}
+    assert result["errors"]["base"] == "controller_off_below_on"
+    assert len(result["errors"]) == 3
 
 
 async def test_options_flow_rejects_bad_support_hysteresis(hass):
@@ -373,24 +374,28 @@ async def test_options_flow_rejects_bad_support_hysteresis(hass):
     # 24 V recover-SOC not above its activate-SOC -> no dead band.
     res = await submit({"support_dc24_recovery_soc": 10.0})  # == default activate 10
     assert res["type"] == "form"
-    assert res["errors"] == {"base": "support_dc24_recovery_not_above_activate"}
+    assert res["errors"]["base"] == "support_dc24_recovery_not_above_activate"
+    assert len(res["errors"]) == 3
 
     # 48 V recover-SOC not above its activate-SOC.
     res = await submit({"support_dc48_recovery_soc": 4.0})  # < default activate 5.5
     assert res["type"] == "form"
-    assert res["errors"] == {"base": "support_dc48_recovery_not_above_activate"}
+    assert res["errors"]["base"] == "support_dc48_recovery_not_above_activate"
+    assert len(res["errors"]) == 3
 
     # 48 V activate above the 24 V activate -> deeper stage would fire later.
     res = await submit(
         {"support_dc48_activate_soc": 11.0, "support_dc48_recovery_soc": 13.0}
     )
     assert res["type"] == "form"
-    assert res["errors"] == {"base": "support_dc48_activate_above_dc24"}
+    assert res["errors"]["base"] == "support_dc48_activate_above_dc24"
+    assert len(res["errors"]) == 3
 
     # 48 V recover above the 24 V recover -> releases later than the 24 V stage.
     res = await submit({"support_dc48_recovery_soc": 13.0})  # > default 24 V recover 11
     assert res["type"] == "form"
-    assert res["errors"] == {"base": "support_dc48_recovery_above_dc24"}
+    assert res["errors"]["base"] == "support_dc48_recovery_above_dc24"
+    assert len(res["errors"]) == 3
 
     # The operator's example ladder saves, stored flat.
     res = await submit(
@@ -466,16 +471,10 @@ async def test_predrain_options_no_change_reconfigure_is_behaviour_preserving(ha
     assert "import_trade_ratio" not in opts  # retired field never re-persists
     assert CONF_PV_WINDOW_END_HOUR not in opts or opts[CONF_PV_WINDOW_END_HOUR] is None
 
-    entry2 = MockConfigEntry(
-        domain=DOMAIN, data=ENTRY_DATA, options=opts, title="Battery Manager", version=2
-    )
-    entry2.add_to_hass(hass)
-    hass.states.async_set("sensor.test_soc", "55", {"unit_of_measurement": "%"})
-    for pv in ("sensor.pv_today", "sensor.pv_tomorrow", "sensor.pv_day_after"):
-        hass.states.async_set(pv, "10.0", {"unit_of_measurement": "kWh"})
-    assert await hass.config_entries.async_setup(entry2.entry_id)
+    # Exercise HA's actual options listener, including the single-entry guard.
     await hass.async_block_till_done()
-    ctrl2 = hass.data[DOMAIN][entry2.entry_id].build_system_config().control
+    assert dict(entry.options) == opts
+    ctrl2 = entry.runtime_data.build_system_config().control
     assert ctrl2.import_trade_ratio == ctrl.import_trade_ratio
     assert ctrl2.predrain_pv_confidence == ctrl.predrain_pv_confidence
     assert ctrl2.upper_pv_reserve == ctrl.upper_pv_reserve
@@ -679,7 +678,8 @@ async def test_pv_step_rejects_misordered_windows(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "pv"
-    assert result["errors"] == {"base": "pv_windows_out_of_order"}
+    assert result["errors"]["base"] == "pv_windows_out_of_order"
+    assert len(result["errors"]) > 1
 
 
 async def test_config_flow_all_steps_render(hass):
@@ -743,72 +743,7 @@ async def test_setup_wizard_completes_with_sectioned_steps(hass):
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
     )
-    payloads = [
-        ENTRY_DATA,
-        {
-            "battery_capacity_wh": 5000.0,
-            "battery_min_soc_percent": 5.0,
-            "battery_max_soc_percent": 95.0,
-            "battery_charge_efficiency": 0.97,
-            "battery_discharge_efficiency": 0.97,
-        },
-        {
-            "pv_max_power_w": 3200.0,
-            "pv_morning_start_hour": 7,
-            "pv_morning_end_hour": 13,
-            "pv_afternoon_end_hour": 18,
-            "pv_morning_ratio": 0.8,
-        },
-        {  # consumers (sectioned)
-            "consumption_profile": {
-                "ac_base_load_w": 50.0,
-                "ac_variable_load_w": 75.0,
-                "ac_variable_start_hour": 6,
-                "ac_variable_end_hour": 20,
-                "dc_base_load_w": 50.0,
-                "dc_variable_load_w": 25.0,
-                "dc_variable_start_hour": 6,
-                "dc_variable_end_hour": 22,
-            },
-            "consumption_learning": {},
-        },
-        {  # power
-            "charger_max_power_w": 2300.0,
-            "charger_efficiency": 0.92,
-            "charger_standby_power_w": 10.0,
-            "inverter_max_power_w": 2300.0,
-            "inverter_efficiency": 0.95,
-            "inverter_standby_power_w": 15.0,
-            "inverter_min_soc_percent": 20.0,
-        },
-        {  # control (sectioned)
-            "planner_tuning": {
-                "soc_buffer_percent": 5.0,
-                "hysteresis_percent": 1.0,
-                "threshold_inertia_percent": 2.0,
-                "min_switch_interval_s": 60,
-            },
-            "support_paths": {
-                "support_dc48_power_w": 60.0,
-                "support_switch_delay_s": 3,
-            },
-            "dc_devices": {
-                "dc24_share_percent": 100.0,
-                "dcdc_output_voltage_v": 24.0,
-                "dcdc_efficiency": 1.0,
-                "dcdc_max_current_a": 0.0,
-                "psu24_output_voltage_v": 24.0,
-                "psu24_efficiency": 1.0,
-                "psu24_max_current_a": 0.0,
-                "psu48_output_voltage_v": 49.56,
-                "psu48_efficiency": 1.0,
-                "psu48_max_current_a": 0.0,
-                "battery_cells_series": 16,
-                "gate_soc_percent": 100.0,
-            },
-        },
-    ]
-    for payload in payloads:
+    for payload in _setup_steps():
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], payload
         )
@@ -1254,7 +1189,7 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
     extra_data = {**ENTRY_DATA, "battery_min_soc_percent": 7.0, "soc_buffer_percent": 5}
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data=extra_data,
+        data={**extra_data, "pv_forecast_mode": "auto"},
         title="Battery Manager",
         version=2,
         subentries_data=[
@@ -1291,6 +1226,19 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
         == "sensor.pv_today"
     )
 
+    for key in (
+        CONF_SOC_ENTITY,
+        CONF_PV_FORECAST_TODAY,
+        CONF_PV_FORECAST_TOMORROW,
+        CONF_PV_FORECAST_DAY_AFTER,
+    ):
+        assert _suggested(result["data_schema"].schema, key) == ENTRY_DATA[key]
+    hass.states.async_set("sensor.test_soc", "55", {"unit_of_measurement": "%"})
+    for day in ("today", "tomorrow", "d2"):
+        hass.states.async_set(
+            f"sensor.balcony_{day}", "2", {"unit_of_measurement": "kWh"}
+        )
+
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
@@ -1306,6 +1254,7 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
 
     # PV keys repointed; SOC and every non-PV key preserved.
     assert entry.data[CONF_PV_FORECAST_TODAY] == "sensor.balcony_today"
+    assert entry.data[CONF_PV_FORECAST_TOMORROW] == "sensor.balcony_tomorrow"
     assert entry.data[CONF_PV_FORECAST_DAY_AFTER] == "sensor.balcony_d2"
     assert entry.data[CONF_SOC_ENTITY] == "sensor.test_soc"
     assert entry.data["battery_min_soc_percent"] == 7.0
@@ -1317,6 +1266,23 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
         if sub.subentry_type == SUBENTRY_TYPE_LOAD
     ] == load_ids
     assert entry.subentries[load_ids[0]].data[CONF_LOAD_POWER_W] == 300.0
+    assert entry.data["pv_forecast_mode"] == "auto"
+    if getattr(entry, "runtime_data", None) is None:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await entry.runtime_data._initial_refresh_task
+    published = entry.runtime_data.data
+    assert published["valid"]
+    assert list(published["pv_source"].values()) == ["two_window"] * 3
+    assert sum(row["pv_production_wh"] for row in published["hourly_details"]) > 0
+    reopened = await entry.start_reconfigure_flow(hass)
+    for key in (
+        CONF_SOC_ENTITY,
+        CONF_PV_FORECAST_TODAY,
+        CONF_PV_FORECAST_TOMORROW,
+        CONF_PV_FORECAST_DAY_AFTER,
+    ):
+        assert _suggested(reopened["data_schema"].schema, key) == entry.data[key]
+    hass.config_entries.flow.async_abort(reopened["flow_id"])
 
 
 def test_notify_services_filters_non_targets(hass):
@@ -1668,7 +1634,8 @@ async def test_options_flow_rejects_inverted_stale_edge_bounds(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "stale_edge_low_not_below_high"}
+    assert result["errors"]["base"] == "stale_edge_low_not_below_high"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_flow_updates_pv_dimensions(hass):
@@ -1748,7 +1715,8 @@ async def test_options_flow_rejects_inverted_soc_bounds(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "min_soc_above_max"}
+    assert result["errors"]["base"] == "min_soc_above_max"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_flow_rejects_misordered_pv_windows(hass):
@@ -1764,7 +1732,8 @@ async def test_options_flow_rejects_misordered_pv_windows(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "pv_windows_out_of_order"}
+    assert result["errors"]["base"] == "pv_windows_out_of_order"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_base_update_preserves_subentries_and_learned_state(hass):
@@ -1847,7 +1816,8 @@ async def test_options_flow_rejects_feedin_enabled_without_entities(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "feedin_entities_required"}
+    assert result["errors"]["base"] == "feedin_entities_required"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_flow_rejects_feedin_max_w_out_of_range(hass):
@@ -1857,7 +1827,8 @@ async def test_options_flow_rejects_feedin_max_w_out_of_range(hass):
     _, result = await _submit_feedin_options(hass, _feedin_section(feedin_max_w=0.0))
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "feedin_max_w_out_of_range"}
+    assert result["errors"]["base"] == "feedin_max_w_out_of_range"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_flow_rejects_feedin_min_soc_not_above_battery_min(hass):
@@ -1868,7 +1839,8 @@ async def test_options_flow_rejects_feedin_min_soc_not_above_battery_min(hass):
     )
     assert result["type"] == "form"
     assert result["step_id"] == "init"
-    assert result["errors"] == {"base": "feedin_min_soc_not_above_battery_min"}
+    assert result["errors"]["base"] == "feedin_min_soc_not_above_battery_min"
+    assert len(result["errors"]) > 1
 
 
 async def test_options_flow_saves_feedin_section(hass):
@@ -2304,8 +2276,22 @@ def test_load_reconfigure_checks_cascade_before_writing_and_clears_optional_fiel
     assert result["errors"]["base"] == "cascade_member_invalid"
     flow._renumber_siblings.assert_not_called()
     flow.async_update_and_abort.assert_not_called()
-    # With the chain removed, clearing selectors really removes them.
+    leaf.subentry_id = "leaf"
+    flow._get_reconfigure_subentry = lambda: leaf
+    flow._basic[c.CONF_LOAD_ENERGY_LIMITED] = True
+    assert Flow._finish(flow, {})["errors"]["base"] == "cascade_terminal_invalid"
+    flow._renumber_siblings.assert_not_called()
+    flow.async_update_and_abort.assert_not_called()
+
+    # Skipping the storage form preserves values for a future conversion.
     del entry.subentries["chain"]
+    flow._get_reconfigure_subentry = lambda: member
+    flow._basic[c.CONF_LOAD_ENERGY_LIMITED] = False
+    Flow._finish(flow, {})
+    flow._existing = flow.async_update_and_abort.call_args.kwargs["data"]
+    assert flow._existing[c.CONF_LOAD_CHARGE_ENABLE] == "switch.old"
+    assert flow._existing[c.CONF_LOAD_MAX_CHARGE_POWER_W] == 500
+    # Returning to the storage form and clearing both fields really removes them.
     flow._basic[c.CONF_LOAD_ENERGY_LIMITED] = True
     Flow._finish(flow, {})
     saved = flow.async_update_and_abort.call_args.kwargs["data"]
@@ -2744,7 +2730,10 @@ async def test_support_counter_options_require_energy(hass, unit, device_class, 
     if valid:
         assert updated["type"] == "create_entry"
     else:
-        assert updated["errors"] == {"base": "invalid_support_meter"}
+        assert updated["errors"] == {
+            "base": "invalid_support_meter",
+            "support_dc24_energy_entity": "invalid_support_meter",
+        }
 
 
 def test_schema_library_matches_host_and_legacy_flow(monkeypatch):
@@ -2761,3 +2750,297 @@ def test_schema_library_matches_host_and_legacy_flow(monkeypatch):
     legacy = runpy.run_path(schema_compat.__file__)["vol"]
     with pytest.raises(voluptuous.Invalid):
         legacy.Schema({legacy.Required("entry_id"): str})({})
+
+
+def _setup_steps():
+    return [
+        ENTRY_DATA,
+        {
+            "battery_capacity_wh": 5000.0,
+            "battery_min_soc_percent": 5.0,
+            "battery_max_soc_percent": 95.0,
+            "battery_charge_efficiency": 0.97,
+            "battery_discharge_efficiency": 0.97,
+        },
+        {
+            "pv_max_power_w": 3200.0,
+            "pv_morning_start_hour": 7,
+            "pv_morning_end_hour": 13,
+            "pv_afternoon_end_hour": 18,
+            "pv_morning_ratio": 0.8,
+        },
+        {  # consumers (sectioned)
+            "consumption_profile": {
+                "ac_base_load_w": 50.0,
+                "ac_variable_load_w": 75.0,
+                "ac_variable_start_hour": 6,
+                "ac_variable_end_hour": 20,
+                "dc_base_load_w": 50.0,
+                "dc_variable_load_w": 25.0,
+                "dc_variable_start_hour": 6,
+                "dc_variable_end_hour": 22,
+            },
+            "consumption_learning": {},
+        },
+        {  # power
+            "charger_max_power_w": 2300.0,
+            "charger_efficiency": 0.92,
+            "charger_standby_power_w": 10.0,
+            "inverter_max_power_w": 2300.0,
+            "inverter_efficiency": 0.95,
+            "inverter_standby_power_w": 15.0,
+            "inverter_min_soc_percent": 20.0,
+        },
+        {  # control (sectioned)
+            "planner_tuning": {
+                "soc_buffer_percent": 5.0,
+                "hysteresis_percent": 1.0,
+                "threshold_inertia_percent": 2.0,
+                "min_switch_interval_s": 60,
+            },
+            "support_paths": {
+                "support_dc48_power_w": 60.0,
+                "support_switch_delay_s": 3,
+            },
+            "dc_devices": {
+                "dc24_share_percent": 100.0,
+                "dcdc_output_voltage_v": 24.0,
+                "dcdc_efficiency": 1.0,
+                "dcdc_max_current_a": 0.0,
+                "psu24_output_voltage_v": 24.0,
+                "psu24_efficiency": 1.0,
+                "psu24_max_current_a": 0.0,
+                "psu48_output_voltage_v": 49.56,
+                "psu48_efficiency": 1.0,
+                "psu48_max_current_a": 0.0,
+                "battery_cells_series": 16,
+                "gate_soc_percent": 100.0,
+            },
+        },
+    ]
+
+
+async def test_overlapping_setup_wizards_create_only_one_controller(hass):
+    flow = hass.config_entries.flow
+    one, two = [
+        await flow.async_init(DOMAIN, context={"source": "user"}) for _ in range(2)
+    ]
+    for payload in _setup_steps():
+        one = await flow.async_configure(one["flow_id"], payload)
+        if one["type"] == "form":
+            two = await flow.async_configure(two["flow_id"], payload)
+    assert one["type"] == "create_entry"
+    assert two["flow_id"] not in {
+        f["flow_id"] for f in flow.async_progress_by_handler(DOMAIN)
+    }
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+async def test_reject_voltage_as_house_soc_in_setup_and_runtime(hass):
+    from homeassistant.util import dt as dt_util
+
+    sensor = ENTRY_DATA[CONF_SOC_ENTITY]
+    hass.states.async_set(sensor, "52", {"unit_of_measurement": "V"})
+    flow = hass.config_entries.flow
+    form = await flow.async_init(DOMAIN, context={"source": "user"})
+    rejected = await flow.async_configure(form["flow_id"], ENTRY_DATA)
+    assert rejected["errors"] == {CONF_SOC_ENTITY: "invalid_soc_unit"}
+    flow.async_abort(form["flow_id"])
+    entry = await _setup_entry(hass)
+    c = entry.runtime_data
+    now = dt_util.now()
+    assert c._get_soc(now) == 55
+    hass.states.async_set(sensor, "52", {"unit_of_measurement": "V"})
+    assert c._get_soc(now) is None
+    assert c.voltage_gate._soc(dt_util.utcnow()) is None
+    assert (
+        next(r for r in c.source_health_snapshot(now) if r["role"] == "house_soc")[
+            "status"
+        ]
+        == "invalid"
+    )
+    form = await flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id}
+    )
+    rejected = await flow.async_configure(form["flow_id"], ENTRY_DATA)
+    assert rejected["errors"] == {CONF_SOC_ENTITY: "invalid_soc_unit"}
+
+
+async def test_existing_duplicate_never_arms_second_controller(hass):
+    from homeassistant.helpers import issue_registry as ir
+
+    first = await _setup_entry(hass)
+    duplicate = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, version=2)
+    duplicate.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(duplicate.entry_id)
+    assert list(hass.data[DOMAIN]) == [first.entry_id]
+    assert ir.async_get(hass).async_get_issue(
+        DOMAIN, "duplicate_entry_" + duplicate.entry_id
+    )
+
+
+@pytest.mark.parametrize("platform", ["knx", "template", "mqtt"])
+async def test_unqualified_switch_feedback_rejected_in_setup_and_options(
+    hass, platform
+):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.battery_manager.const import CONF_SUPPORT_DC24_SWITCH
+
+    feedback = er.async_get(hass).async_get_or_create(
+        "switch", platform, "channel", suggested_object_id="target"
+    )
+    actor = "switch.other" if platform == "mqtt" else feedback.entity_id
+    values = {
+        CONF_SUPPORT_DC24_SWITCH: actor,
+        "support_dc24_feedback": feedback.entity_id,
+    }
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    steps = _setup_steps()
+    steps[-1]["support_paths"].update(values)
+    for payload in steps:
+        result = await flow.async_configure(result["flow_id"], payload)
+    assert result["errors"] == {
+        "base": "invalid_rail_feedback",
+        "support_dc24_feedback": "invalid_rail_feedback",
+    }
+    assert not result["data_schema"].schema["support_paths"].options["collapsed"]
+    flow.async_abort(result["flow_id"])
+    entry = await _setup_entry(hass)
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    data = _no_change_options_payload(form["data_schema"].schema)
+    data["support_paths"].update(values)
+    result = await options.async_configure(form["flow_id"], data)
+    assert result["errors"] == {
+        "base": "invalid_rail_feedback",
+        "support_dc24_feedback": "invalid_rail_feedback",
+    }
+    assert not result["data_schema"].schema["support_paths"].options["collapsed"]
+
+
+async def test_options_reject_voltage_setpoint(hass):
+    hass.states.async_set(
+        "input_number.acpowersetpoint", "0", {"unit_of_measurement": "V"}
+    )
+    _, result = await _submit_feedin_options(hass, _feedin_section())
+    assert result["errors"]["base"] == "invalid_export_unit"
+    assert len(result["errors"]) > 1
+
+
+@pytest.mark.parametrize(
+    "channel", ["switch", "binary_sensor.unconfirmed", "2/1/32@1.1.14"]
+)
+async def test_eligible_feedback_can_be_saved_but_needs_live_evidence(hass, channel):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.battery_manager.const import CONF_SUPPORT_DC24_SWITCH
+
+    actor = (
+        er.async_get(hass)
+        .async_get_or_create("switch", "mqtt", "channel", suggested_object_id="target")
+        .entity_id
+    )
+    binding = actor if channel == "switch" else channel
+    settings = {CONF_SUPPORT_DC24_SWITCH: actor, "support_dc24_feedback": binding}
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    steps = _setup_steps()
+    steps[-1]["support_paths"].update(settings)
+    for payload in steps:
+        result = await flow.async_configure(result["flow_id"], payload)
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    entry = result["result"]
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    data = _no_change_options_payload(form["data_schema"].schema)
+    data["support_paths"].update(settings)
+    result = await options.async_configure(form["flow_id"], data)
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    feedback = entry.runtime_data.rail_feedback
+    assert feedback.report(actor) is None
+    assert feedback.diagnostics()[0]["status"] == "feedback_unconfirmed"
+    if "@" not in binding:
+        hass.states.async_set(binding, "on", {"assumed_state": True})
+        assert feedback.diagnostics()[0]["status"] == "feedback_unconfirmed"
+        for state in ("on", "off"):
+            hass.states.async_set(binding, state)
+            assert feedback.diagnostics()[0]["status"] == f"feedback_{state}"
+
+
+async def test_first_options_submit_notify_only_preserves_running_entry(
+    hass, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from custom_components.battery_manager.const import CONF_WARNING_NOTIFY_TARGETS
+
+    entry = await _setup_entry(hass)
+    c = entry.runtime_data
+    listener = AsyncMock(return_value=True)
+    monkeypatch.setattr(hass.config_entries, "async_reload", listener)
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    values = _no_change_options_payload(form["data_schema"].schema)
+    values["notifications"][CONF_WARNING_NOTIFY_TARGETS] = ["mobile_app_test"]
+    result = await hass.config_entries.options.async_configure(form["flow_id"], values)
+    await hass.async_block_till_done()
+    assert result["type"] == "create_entry"
+    changed = {
+        key: (c.raw_config.get(key), val)
+        for key, val in result["data"].items()
+        if c.raw_config.get(key) != val
+    }
+    assert not listener.called, repr(changed)
+    assert c.raw_config[CONF_WARNING_NOTIFY_TARGETS] == ["mobile_app_test"]
+
+
+def test_cascade_reconfigure_errors_are_localized_in_both_languages():
+    """Both reconfiguration paths must explain an invalid member or terminal."""
+    import json
+    from pathlib import Path
+
+    translations = (
+        Path(__file__).parents[2] / "custom_components/battery_manager/translations"
+    )
+    for subentry in ("surplus_load", "cascade"):
+        for code in ("cascade_member_invalid", "cascade_terminal_invalid"):
+            messages = [
+                json.loads(
+                    (translations / f"{language}.json").read_text(encoding="utf-8")
+                )["config_subentries"][subentry]["error"][code]
+                for language in ("de", "en")
+            ]
+            assert all(text.strip() and text != code for text in messages)
+            assert messages[0] != messages[1]
+
+
+async def test_bad_feedback_and_meter_conflicts_remain_visible_with_bad_soc(hass):
+    """The first invalid section must not obscure other fields the user needs."""
+    entry = await _setup_entry(hass)
+    hass.states.async_set("sensor.wrong", "52", {"unit_of_measurement": "V"})
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    payload = _no_change_options_payload(form["data_schema"].schema)
+    payload["battery"].update(battery_min_soc_percent=70, battery_max_soc_percent=65)
+    payload["support_paths"].update(
+        support_dc24_feedback="switch.unrelated",
+        support_dcdc_feedback="binary_sensor.valid",
+        support_dc24_power_entity="sensor.wrong",
+        support_dc48_energy_entity="sensor.shared",
+    )
+    payload["consumption_learning"]["ac_balance_in_entities"] = ["sensor.shared"]
+    result = await options.async_configure(form["flow_id"], payload)
+    errors = result["errors"]
+    assert errors["base"] == "min_soc_above_max"
+    assert errors["support_dc24_feedback"] == "invalid_rail_feedback"
+    assert "support_dcdc_feedback" not in errors
+    assert errors["support_dc24_power_entity"] == "invalid_support_meter"
+    for key in ("ac_balance_in_entities", "support_dc48_energy_entity"):
+        assert errors[key] == "support_meter_conflict"
+    sections = result["data_schema"].schema
+    for name in ("battery", "support_paths", "consumption_learning"):
+        assert not sections[name].options["collapsed"]
+    assert sections["notifications"].options["collapsed"]

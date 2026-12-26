@@ -1,3 +1,4 @@
+import { quantity } from "./presentation.js";
 import { esc, num, DOCS_URL } from "./shared.js";
 import { dateTimeFormat } from "./time.js";
 import { replaceCardHTML } from "./dom.js";
@@ -15,9 +16,7 @@ const list = (value) =>
         .filter((item) => item && typeof item === "object")
         .slice(0, MAX_ITEMS)
     : [];
-const STYLE = `<style>
-:host{display:block;color:var(--primary-text-color)}ha-card{overflow:hidden}.wrap{padding:16px}h2{font-size:20px;margin:0 0 16px}h3{font-size:17px;margin:0}h4{font-size:14px;margin:12px 0 6px}.appliance{border-top:1px solid var(--divider-color,#ddd);padding:16px 0}.appliance:first-of-type{border-top:0}.heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.status{font-size:13px;border:1px solid var(--divider-color,#ddd);border-radius:12px;padding:2px 9px}.muted,.source{color:var(--secondary-text-color);font-size:13px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:14px 0}.metric{display:flex;flex-direction:column;gap:4px}.metric span{font-size:13px;color:var(--secondary-text-color)}.metric strong{font-size:16px;font-weight:500}details{margin:8px 0}summary{cursor:pointer;padding:9px 0;font-weight:500}button,select,input{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--divider-color,#aaa);border-radius:5px;padding:6px 10px;background:var(--card-background-color,#fff)}.entity{border:0;background:none;padding:5px 0;color:var(--primary-color,#1976d2);text-align:left;overflow-wrap:anywhere}button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--primary-color,#1976d2);outline-offset:3px}.table-scroll{overflow:auto;max-height:360px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:8px;vertical-align:top;border-bottom:1px solid var(--divider-color,#ddd)}th{font-weight:600}td{min-width:90px}p{line-height:1.45;overflow-wrap:anywhere}.warning{color:var(--error-color,#b3261e)}.profile{padding:4px 0 12px}.editor{display:grid;gap:16px;padding:12px}.editor label{display:grid;gap:6px}.editor input,.editor select{width:100%;box-sizing:border-box;padding:8px;background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#888);border-radius:4px}.editor select[multiple]{min-height:120px}.editor small{color:var(--secondary-text-color)}
-</style>`;
+import { applianceStyle as STYLE } from "./styles.js";
 
 function configValue(config) {
   if (
@@ -55,6 +54,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     this._refresh();
   }
   disconnectedCallback() {
+    this._watched = undefined;
     this._connected = false;
     this._generation++;
     this._pending = false;
@@ -65,6 +65,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     this._payload = null;
     this._error = false;
     this._signal = undefined;
+    this._watched = undefined;
     this._render();
     this._refresh();
   }
@@ -73,19 +74,48 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       hass.language !== this._hass?.language ||
       hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
+    const states = hass.states ?? {};
     const ids = this._config?.appliance_ids;
-    const signal = JSON.stringify(
-      Object.entries(hass.states || {})
-        .filter(
-          ([, state]) =>
-            state?.attributes?.entry_id === this._config?.entry_id &&
-            state.attributes.appliance_id &&
-            (!ids || ids.includes(state.attributes.appliance_id)),
+    const matches = (id) => {
+      const attrs = states[id]?.attributes;
+      return (
+        attrs?.entry_id === this._config?.entry_id &&
+        attrs?.appliance_id &&
+        (!ids || ids.includes(attrs.appliance_id))
+      );
+    };
+    // The entity registry can arrive before an entity publishes its first
+    // state. Remember those candidates, too, including during an HA reload.
+    // Without a registry there is no addition signal. Inspect the snapshot
+    // instead, including in-place additions in legacy dashboard adapters.
+    if (!this._watched || !hass.entities || hass.entities !== this._registry) {
+      this._registry = hass.entities;
+      const candidates = new Set(Object.keys(states).filter(matches));
+      for (const [id, entry] of Object.entries(hass.entities || {})) {
+        if (
+          id.startsWith("sensor.") &&
+          entry?.platform === "battery_manager" &&
+          (!entry.config_entry_id ||
+            entry.config_entry_id === this._config?.entry_id)
         )
-        .map(([id, state]) => [id, state.attributes.revision, state.state])
-        .sort(([a], [b]) => a.localeCompare(b)),
-    );
-    if (signal !== this._signal) {
+          candidates.add(id);
+      }
+      this._watched = [...candidates].sort();
+    }
+    const signal = this._watched
+      .filter(matches)
+      .map((id) => [
+        id,
+        states[id].attributes.appliance_id,
+        states[id].attributes.revision,
+        states[id].state,
+      ]);
+    if (
+      signal.length !== this._signal?.length ||
+      signal.some((row, i) =>
+        row.some((value, j) => value !== this._signal[i][j]),
+      )
+    ) {
       this._signal = signal;
       // A backend reload can repeat an old revision signal (A → B → A).
       // Invalidate by publication identity, rather than numerical revision.
@@ -171,10 +201,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     return applianceText(this._hass, key);
   }
   _number(value, unit = "", digits = 1) {
-    const number = num(value);
-    return number === undefined
-      ? "—"
-      : `${new Intl.NumberFormat(this._hass?.language || "en", { maximumFractionDigits: digits }).format(number)}${unit ? ` ${unit}` : ""}`;
+    return quantity(this._hass, value, unit, digits);
   }
   _time(value) {
     if (typeof value !== "string" || !value) return "—";
@@ -264,9 +291,9 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     const profileBody = `${learning.device_profile && typeof learning.device_profile === "object" ? this._profile(learning.device_profile, true) : ""}${profiles.map((profile) => this._profile(profile)).join("")}`;
     return `<section class="appliance" data-view-key="appliance-${esc(appliance.id)}"><div class="heading"><h3>${esc(appliance.name || appliance.id)}</h3><span class="status">${esc(this._t(status === "error" ? "device_error" : status))}</span></div>
       <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(appliance.program || "—")}</p>
-      <div class="metrics">${this._metric("power", this._number(observation.power_w, "W"))}${this._metric("remaining", this._number(observation.remaining_minutes, "min"), observation.remaining_source)}${this._metric("expected_end", this._time(observation.expected_end))}${this._metric("cycle_energy", this._number(observation.cycle_energy_wh, "Wh"), observation.energy_source)}</div>
+      ${status === "idle" ? `<p>${esc(this._t(recommendation.allowed === true ? "recommendation_yes" : recommendation.allowed === false ? "recommendation_no" : "recommendation_unknown"))}</p>${this._reasons(recommendation.reasons)}` : ""}
+      ${status !== "idle" || [observation.power_w, observation.remaining_minutes, observation.expected_end, observation.cycle_energy_wh].some((v) => v != null) ? `<div class="metrics">${this._metric("remaining", this._number(observation.remaining_minutes, "min"), observation.remaining_source)}${this._metric("expected_end", this._time(observation.expected_end))}${this._metric("power", this._number(observation.power_w, "W"))}${this._metric("cycle_energy", this._number(observation.cycle_energy_wh, "Wh"), observation.energy_source)}</div>` : ""}
       ${observation.started_at ? `<p class="muted">${esc(this._t("started_at"))}: ${esc(this._time(observation.started_at))} · ${esc(this._t(observation.complete ? "complete" : "incomplete"))}</p>` : ""}
-      <p>${esc(this._t(recommendation.allowed === true ? "recommendation_yes" : recommendation.allowed === false ? "recommendation_no" : "recommendation_unknown"))}</p>${this._reasons(recommendation.reasons)}
       ${this._details(`planning-${appliance.id}`, "planning", `<div class="metrics">${this._metric("planned_energy", this._number(planning.energy_wh, "Wh"), planning.energy_source)}${this._metric("planned_duration", this._number(planning.duration_minutes, "min"), planning.duration_source)}</div>`)}
       ${this._details(`profiles-${appliance.id}`, "profiles", `<p class="muted">${esc(this._t("learning"))}: ${esc(this._t(learning.status || "unknown"))} · ${esc(this._t("samples"))}: ${esc(this._number(learning.sample_count, "", 0))} · ${esc(this._t("last_learned"))}: ${esc(this._time(learning.last_learned_at))}</p>${this._reasons(learning.reasons)}${this._reasons(learning.warnings)}${profileBody || `<p class="muted">${esc(this._t("no_profiles"))}</p>`}<p class="muted">${esc(this._t("profile_note"))}</p>`)}
       ${this._details(`history-${appliance.id}`, "history", this._history(appliance))}

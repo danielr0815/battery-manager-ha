@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
@@ -55,7 +56,9 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
         # marker survives so setup can force an interrupted grid-powered
         # probe OFF before the normal planner starts.
         "load_power_calibration_active": (
-            self._load_power_calibration_id or self._load_power_calibration_restored
+            asdict(binding)
+            if (binding := self._load_power_calibration_binding) is not None
+            else self._load_power_calibration_restored
         ),
         # F-SUBHOUR H1: persist the appliance run start so a restart mid-run
         # does not re-latch at `now` and re-inject the full run energy.
@@ -171,15 +174,7 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
             if request.state != "confirmed"
         },
         # F-FEEDIN: see async_load_persistent_state for the rationale.
-        "feedin_switch_on": self._feedin_switch_on,
-        "feedin_manual_until": (
-            self._feedin_manual_until.isoformat()
-            if self._feedin_manual_until is not None
-            else None
-        ),
-        "feedin_last_written_w": self._feedin_last_written_w,
-        "feedin_owned_entity": self._feedin_owned_entity,
-        "feedin_stop": self._persistent_feedin_stop(),
+        **self._persistent_feedin_state(),
         # F-REALIZED-SURPLUS: measured day counters + monotone true-export
         # total + last counter readings (decision 8; rationale in
         # async_load_persistent_state).
@@ -202,6 +197,15 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
             "feedin_wh": self._realized["feedin_wh"],
             "true_export_total_wh": self._realized["true_export_total_wh"],
             "external_debt_wh": self._realized["external_debt_wh"],
-            "last_readings": dict(self._realized["last_readings"]),
+            "last_readings_wh": {
+                key: value
+                for key, value in self._realized["last_readings_wh"].items()
+                if key not in self._realized_relearn
+            },
+            "reading_times_utc": {
+                key: dt_util.as_utc(stamp).isoformat()
+                for key, stamp in self._realized_last_ts.items()
+                if key not in self._realized_relearn
+            },
         },
     }

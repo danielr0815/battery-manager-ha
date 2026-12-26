@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
@@ -49,6 +49,104 @@ LOAD_CONFIRM_TIMEOUT_S = ACTOR_CONFIRM_TIMEOUT_S
 LOAD_RETRY_INTERVAL_S = 60
 
 
+@dataclass
+class CalibrationConfirmation:
+    """Track activation while each sent actor uses one confirmation window."""
+
+    timeout: float
+    confirmed: bool = False
+
+
+@dataclass(frozen=True)
+class CalibrationBinding:
+    load_id: str
+    control_generation: int
+    plug: str
+    gate: str | None
+    stop_plug: bool
+    output: str | None = None
+    input_policy: str = INPUT_OFF_POLICY_AUTO
+    minimum_runtime_min: float = 30.0
+    plug_context: str | None = None
+    manual_input: bool = False
+
+    def matches(self, data: Mapping[str, Any]) -> bool:
+        return (
+            self.matches_charge_path(data)
+            and data.get(CONF_LOAD_OUTPUT_SWITCH) == self.output
+        )
+
+    def matches_charge_path(self, data: Mapping[str, Any]) -> bool:
+        """Only input and gate delimit the physical charging interval."""
+        return (
+            data.get(CONF_LOAD_CONTROL_SWITCH) == self.plug
+            and data.get(CONF_LOAD_CHARGE_ENABLE) == self.gate
+        )
+
+    def roles_preserved(self, data: Mapping[str, Any]) -> bool:
+        """A load ID grants no authority over an actor repurposed as an output."""
+        return not (
+            (
+                self.gate
+                and self.gate
+                in (
+                    data.get(CONF_LOAD_CONTROL_SWITCH),
+                    data.get(CONF_LOAD_OUTPUT_SWITCH),
+                )
+            )
+            or self.plug
+            in (data.get(CONF_LOAD_CHARGE_ENABLE), data.get(CONF_LOAD_OUTPUT_SWITCH))
+        )
+
+    @classmethod
+    def from_storage(cls, value: Any) -> CalibrationBinding | None:
+        if not isinstance(value, dict):
+            return None
+        load_id = value.get("load_id")
+        generation = value.get("control_generation")
+        plug = value.get("plug")
+        gate = value.get("gate")
+        stop_plug = value.get("stop_plug")
+        output = value.get("output")
+        policy = value.get("input_policy", INPUT_OFF_POLICY_AUTO)
+        minimum_runtime = value.get("minimum_runtime_min", 30.0)
+        plug_context = value.get("plug_context")
+        manual_input = value.get("manual_input", False)
+        if (
+            not isinstance(load_id, str)
+            or not isinstance(generation, int)
+            or not isinstance(plug, str)
+            or gate is not None
+            and not isinstance(gate, str)
+            or not isinstance(stop_plug, bool)
+            or output is not None
+            and not isinstance(output, str)
+            or policy
+            not in (
+                INPUT_OFF_POLICY_AUTO,
+                INPUT_OFF_POLICY_ALWAYS,
+                INPUT_OFF_POLICY_KEEP,
+            )
+            or not isinstance(minimum_runtime, int | float)
+            or plug_context is not None
+            and not isinstance(plug_context, str)
+            or not isinstance(manual_input, bool)
+        ):
+            return None
+        return cls(
+            load_id,
+            generation,
+            plug,
+            gate,
+            stop_plug,
+            output,
+            policy,
+            minimum_runtime,
+            plug_context,
+            manual_input,
+        )
+
+
 @dataclass(frozen=True)
 class LoadAction:
     load_id: str
@@ -67,6 +165,7 @@ class LoadAction:
     grid_stop: GridStopEvidence | None = None
     report_only_changes: bool = False
     availability_stop: bool = False
+    calibration_confirmation: CalibrationConfirmation | None = None
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -1183,24 +1282,35 @@ def _record_revoked_attempt(
         c._save_persistent_state()
 
 
-async def confirm_state(hass: HomeAssistant, entity_id: str, desired: bool) -> bool:
+async def confirm_state(
+    hass: HomeAssistant,
+    entity_id: str,
+    desired: bool,
+    *,
+    deadline: float | None = None,
+) -> bool:
     """Wait for reported state; subscribe before checking to avoid lost events."""
     target = "on" if desired else "off"
     confirmed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    if deadline is None:
+        deadline = loop.time() + LOAD_CONFIRM_TIMEOUT_S
 
     @callback
     def changed(_event: Any) -> None:
-        if hass.states.is_state(entity_id, target):
+        if loop.time() <= deadline and hass.states.is_state(entity_id, target):
             confirmed.set()
 
     unsubscribe = async_track_state_change_event(hass, [entity_id], changed)
     try:
         changed(None)
-        async with asyncio.timeout(LOAD_CONFIRM_TIMEOUT_S):
+        async with asyncio.timeout_at(deadline):
             await confirmed.wait()
         return hass.states.is_state(entity_id, target)
     except TimeoutError:
-        return False
+        # A publication at the deadline can wake the task in the same
+        # event-loop turn as the timeout.
+        return confirmed.is_set() and hass.states.is_state(entity_id, target)
     finally:
         unsubscribe()
 
@@ -1238,30 +1348,61 @@ def input_decision(c: BatteryManagerCoordinator, load_id: str) -> str:
     return "pending_off"
 
 
-def input_off_allowed(c: BatteryManagerCoordinator, load_id: str) -> bool:
-    """Final live authorization; no waiting or cached action data."""
+def input_off_allowed(
+    c: BatteryManagerCoordinator,
+    load_id: str,
+    *,
+    calibration: CalibrationBinding | None = None,
+) -> bool:
+    """Final live authorization, including cleanup of a replaced input binding."""
     sub = c.entry.subentries.get(load_id)
     if sub is None or load_id in c.cascade_manager.managed_load_ids():
         return False
     data = sub.data
     gate = data.get(CONF_LOAD_CHARGE_ENABLE)
+    plug = data.get(CONF_LOAD_CONTROL_SWITCH)
+    output = data.get(CONF_LOAD_OUTPUT_SWITCH)
     policy = data.get(CONF_LOAD_INPUT_OFF_POLICY, INPUT_OFF_POLICY_AUTO)
+    minimum_runtime = data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)
+    owned = c._load_plug_owned.get(load_id, False)
+    since = c._load_input_on_since.get(load_id)
+    if calibration is not None:
+        if not calibration.stop_plug or calibration.manual_input:
+            return False
+        plug = calibration.plug
+        state = c.hass.states.get(plug)
+        same_binding = calibration.matches(data)
+        current_ownership = owned and c._load_plug_owned_entities.get(load_id) == plug
+        exact_report = (
+            calibration.plug_context is not None
+            and state is not None
+            and state.context.user_id is None
+            and calibration.plug_context in (state.context.id, state.context.parent_id)
+        )
+        if not current_ownership and not exact_report:
+            return False
+        owned = True
+        since = state.last_changed if state is not None else since
+        # A retained input must still obey the new gate, output and policy.
+        if not same_binding and plug != data.get(CONF_LOAD_CONTROL_SWITCH):
+            # An actor that changed roles in the replacement cannot be stopped
+            # through the old input's ownership.
+            if plug in (gate, output):
+                return False
+            gate = calibration.gate
+            output = calibration.output
+            policy = calibration.input_policy
+            minimum_runtime = calibration.minimum_runtime_min
     if gate and c._entity_tristate(gate) is not False:
         return False
     if policy == INPUT_OFF_POLICY_KEEP:
         return False
     if policy == INPUT_OFF_POLICY_ALWAYS or not gate:
-        # Legacy output mappings may lack a charge gate. The input is then
-        # the only physical stop actuator; passthrough cannot override a
-        # charge/safety stop. New configurations reject this combination.
+        # Without a separate gate the input is the physical charge stop.
         return True
-    output = data.get(CONF_LOAD_OUTPUT_SWITCH)
-    if output:
-        if not c._load_plug_owned.get(load_id, False):
-            return False
-        if c._entity_tristate(output) is not False:
-            return False
-    if gate and input_decision(c, load_id) not in ("pending_off", "off"):
+    if output and (not owned or c._entity_tristate(output) is not False):
+        return False
+    if not owned and (not plug or c._entity_tristate(plug) is not False):
         return False
     gate_request = c._load_actor_requests.get(gate) if isinstance(gate, str) else None
     if (
@@ -1270,13 +1411,11 @@ def input_off_allowed(c: BatteryManagerCoordinator, load_id: str) -> bool:
         and gate_request.state != "service_failed"
     ):
         return False
-    if data.get(CONF_LOAD_OUTPUT_SWITCH):
-        since = c._load_input_on_since.get(load_id)
-        if since is not None and dt_util.now() < since + timedelta(
-            minutes=data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)
-        ):
-            return False
-    return True
+    return not (
+        output
+        and since is not None
+        and dt_util.now() < since + timedelta(minutes=minimum_runtime)
+    )
 
 
 def input_diagnostics(c: BatteryManagerCoordinator, load_id: str) -> dict[str, Any]:
@@ -1314,6 +1453,7 @@ def reconcile_feedback(
     coordinator: BatteryManagerCoordinator, event: Any = None
 ) -> None:
     """Reconcile state and retain OFF evidence across queued OFF/ON events."""
+    from . import power_calibration
     from .load_safety import confirmation_grid_stop
 
     changed = False
@@ -1456,6 +1596,20 @@ def reconcile_feedback(
             )
         ):
             continue
+        if (
+            active
+            and load_id
+            in (
+                getattr(coordinator, "_load_power_calibration_id", None),
+                getattr(coordinator, "_load_power_calibration_restored", None),
+            )
+            and not power_calibration.charging_reported_on(
+                coordinator,
+                sub.data[CONF_LOAD_CONTROL_SWITCH],
+                sub.data.get(CONF_LOAD_CHARGE_ENABLE),
+            )
+        ):
+            continue
         # Late device feedback starts a dwell at the actual edge. An input
         # cleanup behind an already-OFF gate leaves the charge clock intact.
         coordinator._load_charging_active[load_id] = active
@@ -1563,6 +1717,15 @@ def _start_awaits_retry(c: BatteryManagerCoordinator, command: LoadAction) -> bo
 def _coordinate_action_allowed(
     c: BatteryManagerCoordinator, command: LoadAction
 ) -> bool:
+    if command.calibration_confirmation is not None:
+        subentry = c.entry.subentries.get(command.load_id)
+        return bool(
+            subentry is not None
+            and dict(subentry.data) == command.data
+            and c.load_bm_enabled(command.load_id)
+            and c._load_control_generation.get(command.load_id, 0)
+            == command.control_generation
+        )
     if not command.activate or command.bypass_guards:
         return True
     from .load_safety import effective_start_power_w, load_sources_available
@@ -1665,6 +1828,7 @@ async def _execute_load_switching(
     now: datetime | None = None,
 ) -> None:
     # Local import avoids a cycle: load_safety builds typed LoadAction requests.
+    from . import power_calibration
     from .load_safety import load_sources_available, start_blocked
 
     reconcile_feedback(self)
@@ -1724,6 +1888,13 @@ async def _execute_load_switching(
             continue
         subentry = self.entry.subentries.get(subentry_id)
         if subentry is None or dict(subentry.data) != data:
+            continue
+        binding = getattr(self, "_load_power_calibration_binding", None)
+        if (
+            binding is not None
+            and binding.load_id == subentry_id
+            and not binding.matches(subentry.data)
+        ):
             continue
         plug = data[CONF_LOAD_CONTROL_SWITCH]
         enable = data.get(CONF_LOAD_CHARGE_ENABLE)
@@ -1921,12 +2092,20 @@ async def _execute_load_switching(
                     ]
                 )
                 continue
+            if subentry_id in self._load_power_calibration_release and (
+                binding is None
+                or binding.load_id != subentry_id
+                or not power_calibration.complete_reported_on(self, binding, data)
+            ):
+                continue
             now = dt_util.now()
             confirm_start = getattr(
                 getattr(self, "live_ac", None), "confirm_pv_start", None
             )
             if callable(confirm_start):
                 confirm_start("load:" + subentry_id)
+            if command.calibration_confirmation is not None:
+                command.calibration_confirmation.confirmed = True
             self._load_charging_active[subentry_id] = True
             if not any(
                 entity
@@ -1943,8 +2122,6 @@ async def _execute_load_switching(
             # V9a: exactly one INFO line per confirmed switch action,
             # carrying the anlass derived at the decision point.
             _LOGGER.info("Load %s -> ON (%s)", label, reason)
-            if subentry_id in self._load_power_calibration_release:
-                self._complete_power_calibration_release(subentry_id)
         else:
             charging_was_active = (
                 self._load_charging_active.get(
@@ -1989,6 +2166,19 @@ async def _execute_load_switching(
             ):
                 continue
             if enable and self._entity_tristate(enable) is not False:
+                continue
+            calibration_stop_binding = (
+                binding
+                if binding is not None
+                and binding.load_id == subentry_id
+                and self._load_power_calibration_restored == subentry_id
+                else None
+            )
+            if (
+                calibration_stop_binding is not None
+                and enable
+                and power_calibration.reported_off_at(self, enable) is None
+            ):
                 continue
             confirmed_stop_at = dt_util.now()
             if enable:
@@ -2039,8 +2229,10 @@ async def _execute_load_switching(
                     reason,
                     "off" if input_confirmed else "stays on",
                 )
-                if subentry_id in self._load_power_calibration_release:
-                    self._complete_power_calibration_release(subentry_id)
+            if calibration_stop_binding is not None:
+                power_calibration.complete_reported_off(
+                    self, calibration_stop_binding, data
+                )
     self._save_persistent_state()
     if self.data:
         plans = self.data.get("load_plans") or {}

@@ -114,6 +114,7 @@ async def test_boot_protects_only_after_handover_while_archive_loads(hass, monke
     setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
     try:
         await in_runtime.wait()
+        await _export_must_be_unavailable(hass)
         c = entry.runtime_data
         hass.states.async_set("sensor.test_soc", "6")
         await hass.async_block_till_done()
@@ -358,6 +359,8 @@ async def test_setup_failure_unsubscribes_after_control_started(hass, monkeypatc
         BatteryManagerCoordinator, "async_recover_power_calibration", fail
     )
     assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.entry_id not in hass.data.get(DOMAIN, {})
+    await _export_must_be_unavailable(hass)
     c = entry.runtime_data
     assert c._unsub_state_listener is None
     assert c.live_ac._cancel is None
@@ -367,3 +370,225 @@ async def test_setup_failure_unsubscribes_after_control_started(hass, monkeypatc
     hass.states.async_set("sensor.test_soc", "5")
     await hass.async_block_till_done()
     protect.assert_not_called()
+
+
+async def _export_must_be_unavailable(hass):
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.battery_manager.const import SERVICE_EXPORT_HOURLY_DETAILS
+
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, {}, blocking=True
+        )
+    assert err.value.translation_key == "entry_not_setup"
+
+
+async def test_duplicate_cannot_take_over_during_disable(hass, monkeypatch):
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    _set_input_states(hass)
+    owner = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, version=2)
+    duplicate = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, version=2)
+    owner.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(owner.entry_id)
+    await hass.async_block_till_done()
+    duplicate.add_to_hass(hass)
+    entered, finish = asyncio.Event(), asyncio.Event()
+    unload = ConfigEntries.async_unload_platforms
+
+    async def hold(manager, entry, platforms):
+        entered.set()
+        await finish.wait()
+        return await unload(manager, entry, platforms)
+
+    monkeypatch.setattr(ConfigEntries, "async_unload_platforms", hold)
+    disabling = asyncio.create_task(
+        hass.config_entries.async_set_disabled_by(
+            owner.entry_id, ConfigEntryDisabler.USER
+        )
+    )
+    try:
+        await entered.wait()
+        await _export_must_be_unavailable(hass)
+        assert not await hass.config_entries.async_setup(duplicate.entry_id)
+    finally:
+        finish.set()
+        await disabling
+        if duplicate.entry_id in hass.data.get(DOMAIN, {}):
+            await hass.config_entries.async_unload(duplicate.entry_id)
+    assert await hass.config_entries.async_reload(duplicate.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(duplicate.entry_id)
+
+
+async def test_failed_platform_unload_keeps_original_owner(hass, monkeypatch):
+    from custom_components.battery_manager import async_unload_entry
+    from custom_components.battery_manager.const import SERVICE_EXPORT_HOURLY_DETAILS
+
+    _set_input_states(hass)
+    entry = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, version=2)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    with monkeypatch.context() as m:
+        m.setattr(
+            ConfigEntries, "async_unload_platforms", AsyncMock(return_value=False)
+        )
+        assert not await async_unload_entry(hass, entry)
+    assert hass.data[DOMAIN] == {entry.entry_id: c}
+    assert not c.actuation_stopped()
+    write = AsyncMock()
+    monkeypatch.setattr("custom_components.battery_manager._async_write_export", write)
+    c.data = {"hourly_details": [{"soc_percent": 55}]}
+    await hass.services.async_call(
+        DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, {"as_table": False}, blocking=True
+    )
+    write.assert_awaited_once()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_notification_only_changes_skip_archive_and_recovery(hass, monkeypatch):
+    from custom_components.battery_manager.const import (
+        CONF_WARNING_NOTIFY_ON_RESOLVE,
+        CONF_WARNING_NOTIFY_TARGETS,
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data=ENTRY_DATA)
+    entry.add_to_hass(hass)
+    _set_input_states(hass)
+    from time import perf_counter
+
+    timings = {}
+
+    def record(target, name):
+        run = getattr(target, name)
+
+        async def measured(*args, **kwargs):
+            start = perf_counter()
+            result = await run(*args, **kwargs)
+            timings[name] = (perf_counter() - start) * 1000
+            return result
+
+        monkeypatch.setattr(target, name, measured)
+
+    record(ArchiveStorage, "async_load")
+    record(BatteryManagerCoordinator, "async_load_persistent_state")
+    record(BatteryManagerCoordinator, "async_recover_power_calibration")
+    record(CascadeManager, "async_recover_terminal_tests")
+    record(ConfigEntries, "async_forward_entry_setups")
+    start = perf_counter()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    print(
+        "startup_ms",
+        round((perf_counter() - start) * 1000, 3),
+        {k: round(v, 3) for k, v in timings.items()},
+    )
+    assert list(timings) == [
+        "async_load",
+        "async_load_persistent_state",
+        "async_recover_power_calibration",
+        "async_recover_terminal_tests",
+        "async_forward_entry_setups",
+    ]
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    recovery = AsyncMock(side_effect=AssertionError("unexpected recovery"))
+    monkeypatch.setattr(CascadeManager, "async_recover_terminal_tests", recovery)
+    archive = AsyncMock(side_effect=AssertionError("unexpected archive read"))
+    monkeypatch.setattr(
+        BatteryManagerCoordinator, "async_load_persistent_state", archive
+    )
+    options = {
+        CONF_WARNING_NOTIFY_TARGETS: ["mobile_app_test"],
+        CONF_WARNING_NOTIFY_ON_RESOLVE: False,
+    }
+    hass.config_entries.async_update_entry(entry, options=options)
+    await hass.async_block_till_done()
+    assert entry.runtime_data is c
+    assert c.raw_config[CONF_WARNING_NOTIFY_TARGETS] == ["mobile_app_test"]
+    assert c.raw_config[CONF_WARNING_NOTIFY_ON_RESOLVE] is False
+    hass.config_entries.async_update_entry(entry, options={})
+    await hass.async_block_till_done()
+    assert not c.raw_config.get(CONF_WARNING_NOTIFY_TARGETS)
+    assert c.raw_config.get(CONF_WARNING_NOTIFY_ON_RESOLVE, True)
+    recovery.assert_not_awaited()
+    archive.assert_not_awaited()
+    reload_entry = AsyncMock(return_value=True)
+    monkeypatch.setattr(hass.config_entries, "async_reload", reload_entry)
+    hass.config_entries.async_update_entry(
+        entry, options={**options, "battery_capacity_wh": 25000}
+    )
+    await hass.async_block_till_done()
+    reload_entry.assert_awaited_once_with(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "binding", [32, 0, "input_boolean.fake", "binary_sensor.bad state"]
+)
+@pytest.mark.parametrize("direct", [True, False])
+async def test_bad_legacy_rail_channel_does_not_disable_other_listeners(
+    hass, monkeypatch, binding, direct
+):
+    """Reject the evidence without dropping unrelated event-driven protection."""
+    from custom_components.battery_manager.const import (
+        CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
+    )
+    from custom_components.battery_manager.net_discharge import (
+        BATTERY_COORDINATE_KEYS,
+        _Topology,
+    )
+    from custom_components.battery_manager.psu_observation import _OnTopology
+
+    _set_input_states(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **ENTRY_DATA,
+            CONF_DCDC_SWITCH: DCDC,
+            CONF_INVERTER_LIMIT_ENTITY: LIMIT,
+            CONF_SUPPORT_DC24_SWITCH: PSU24,
+            CONF_SUPPORT_DC48_SWITCH: PSU48,
+            CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY: "sensor.dc_output"
+            if direct
+            else None,
+            "support_dcdc_feedback": binding,
+            "support_dc24_feedback": "binary_sensor.psu_status",
+            **{
+                key: f"sensor.coordinate_{i}"
+                for i, key in enumerate(BATTERY_COORDINATE_KEYS)
+            },
+        },
+    )
+    entry.add_to_hass(hass)
+    c = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    from homeassistant.core import callback
+
+    received = []
+
+    @callback
+    def listen(event):
+        received.append(event.data["entity_id"])
+
+    monkeypatch.setattr(c, "_handle_entity_change", listen)
+    try:
+        c._setup_entity_listeners()
+        assert c._listeners_setup
+        assert c.rail_feedback.report(DCDC) is None
+        row = next(
+            item
+            for item in c.rail_feedback.diagnostics()
+            if item["role"] == "support_dcdc_feedback"
+        )
+        assert row["status"] == "feedback_ineligible"
+        hass.states.async_set(c.raw_config["soc_entity"], "44")
+        hass.states.async_set("binary_sensor.psu_status", "off")
+        await hass.async_block_till_done()
+        assert {c.raw_config["soc_entity"], "binary_sensor.psu_status"} <= set(received)
+        if direct:
+            assert _OnTopology.from_owner(c) == "invalid_dc_topology"
+        else:
+            assert _Topology.from_owner(c) == "net_topology_unavailable"
+    finally:
+        await c.async_cancel_actuation_tasks()

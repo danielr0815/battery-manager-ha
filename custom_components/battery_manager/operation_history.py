@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from .core.accounting import expected_interval as expected_interval
 from .core.replay import recording, replay
+from .source_health import is_percent_unit
 
 SCHEMA = 1
 MAX_EVENTS = 100_000
@@ -48,7 +49,9 @@ def measured_value(sample: dict | None, at: datetime, *, power: bool = True):
     if not math.isfinite(value) or not 0 <= age <= MAX_SAMPLE_S:
         return None
     if not power:
-        return value if 0 <= value <= 100 else None
+        return (
+            value if is_percent_unit(sample.get("unit")) and 0 <= value <= 100 else None
+        )
     factor = {"W": 1, "kW": 1000}.get(sample.get("unit") or "")
     return value * factor if factor is not None and value >= 0 else None
 
@@ -191,9 +194,11 @@ class OperationHistory:
         self._previous = (at, deepcopy(measurements), deepcopy(actors))
         self.event(at, "sample", {"measurements": measurements, "actors": actors})
 
-    def _interval(self, start, end, samples, actors):
+    def _interval(self, start, end, samples, actors, *, gap=False):
         start, end = start.astimezone(UTC), end.astimezone(UTC)
-        observed_end = min(end, start + timedelta(seconds=MAX_SAMPLE_S))
+        observed_end = (
+            start if gap else min(end, start + timedelta(seconds=MAX_SAMPLE_S))
+        )
         cursor = start
         while cursor < end:
             local = cursor.astimezone(ZoneInfo(self.timezone))
@@ -206,6 +211,9 @@ class OperationHistory:
             duration = (valid_stop - cursor).total_seconds() / 3600
             day["observed_hours"] += duration
             day["gap_hours"] += (stop - cursor).total_seconds() / 3600 - duration
+            if gap:
+                cursor = stop
+                continue
             expected = expected_interval(
                 self._record, cursor, valid_stop, self._decoded
             )
@@ -317,14 +325,23 @@ class OperationHistory:
         previous_sequence = 0
         for row in data["events"]:
             at = datetime.fromisoformat(row["at"])
-            if at.tzinfo is None or row["sequence"] <= previous_sequence:
+            if (
+                at.tzinfo is None
+                or type(row["sequence"]) is not int
+                or row["sequence"] <= previous_sequence
+            ):
                 raise ValueError("Invalid event order or timestamp")
             if not isinstance(row["data"], dict) or not isinstance(row["kind"], str):
                 raise ValueError("Invalid event payload")
             if row["plan_id"] is not None and row["plan_id"] not in data["plans"]:
                 raise ValueError("Missing referenced plan")
             previous_sequence = row["sequence"]
-        if int(data["sequence"]) < previous_sequence or int(data["dropped_events"]) < 0:
+        if (
+            type(data["sequence"]) is not int
+            or type(data["dropped_events"]) is not int
+            or data["sequence"] < previous_sequence
+            or data["dropped_events"] < 0
+        ):
             raise ValueError("Invalid archive counters")
         for day, report in data["daily"].items():
             date.fromisoformat(day)
@@ -376,6 +393,14 @@ class OperationHistory:
         self._plan_refs = Counter(row["plan_id"] for row in self.events)
 
 
+def segment_identity(segment: dict) -> str:
+    """Use exactly the migration identity when comparing pre-segment archives."""
+    return (
+        segment.get("segment_id")
+        or hashlib.sha256(json.dumps(segment, sort_keys=True).encode()).hexdigest()[:32]
+    )
+
+
 def replay_history(data: dict, *, check_plans: bool = True) -> dict:
     """Replay observations in order; never silently promise a complete truncated day."""
     if data.get("schema_version") == 2:
@@ -389,6 +414,7 @@ def replay_history(data: dict, *, check_plans: bool = True) -> dict:
         ]
         return {
             "schema_version": 2,
+            "retired_events": validated.retired_events,
             "segments": [
                 {
                     "segment_id": segment.get("segment_id"),
@@ -416,13 +442,20 @@ def replay_history(data: dict, *, check_plans: bool = True) -> dict:
     records = {key: unpack_plan(blob) for key, blob in data["plans"].items()}
     if check_plans:
         exact = {key: replay(record)[1] for key, record in records.items()}
+    missing = data["sequence"] - len(data["events"])
+    gap_start = None
     previous_sequence = None
     for row in data["events"]:
         if previous_sequence is not None and row["sequence"] != previous_sequence + 1:
             # A recovered missing chunk must never integrate its unseen gap.
+            if history._previous is not None:
+                gap_start = history._previous[0]
             history._previous = None
         previous_sequence = row["sequence"]
         at = datetime.fromisoformat(row["at"])
+        if gap_start is not None and row["kind"] in {"sample", "observation_break"}:
+            history._interval(gap_start, at, {}, {}, gap=True)
+            gap_start = None
         if row["kind"] == "plan":
             history._record = records[row["plan_id"]]
             history._plan_id = row["plan_id"]
@@ -439,6 +472,20 @@ def replay_history(data: dict, *, check_plans: bool = True) -> dict:
         "schema_version": SCHEMA,
         "daily": history.daily,
         "exact_plans": exact,
-        "complete_event_history": data.get("dropped_events", 0) == 0,
+        # Legacy archives also credited whole retired timezones to this
+        # counter. Such a counter cannot excuse drift in an intact sequence.
+        "complete_event_history": not missing,
+        "counter_consistent": data["dropped_events"] == missing,
+        "unexplained_missing": max(0, missing - data["dropped_events"]),
+        "missing_events": missing,
+        "unknown_boundary_duration": bool(
+            missing
+            and (
+                not data["events"]
+                or data["events"][0]["sequence"] != 1
+                or previous_sequence != data["sequence"]
+                or gap_start is not None
+            )
+        ),
         "daily_matches": history.daily == data["daily"],
     }

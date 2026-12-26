@@ -84,7 +84,10 @@ async def test_presence_options_reject_failed_contract(hass, updates, error):
             payload["presence"].pop(key)
     result = await hass.config_entries.options.async_configure(form["flow_id"], payload)
     assert result["type"] == "form"
-    assert result["errors"] == {"base": error}
+    assert result["errors"]["base"] == error
+    assert any(
+        k.startswith("presence_") and v == error for k, v in result["errors"].items()
+    )
 
 
 async def test_presence_options_allow_old_clients_and_clear_selectors(hass):
@@ -104,3 +107,49 @@ async def test_presence_options_allow_old_clients_and_clear_selectors(hass):
     assert saved["data"]["presence_door"] is None
     for level in ("high", "normal", "low", "support"):
         assert saved["data"][f"presence_{level}"] == []
+
+
+async def test_all_invalid_sections_are_expanded_and_keep_edits(hass):
+    form, payload = await _options(hass, CONFIGURED_PRESENCE)
+    payload["battery"].update(battery_min_soc_percent=70, battery_max_soc_percent=65)
+    payload["pv"].update(pv_morning_start_hour=10, pv_morning_end_hour=9)
+    payload["presence"].update(CONFIGURED_PRESENCE)
+    payload["presence"]["presence_low"] = []
+    payload["presence"]["presence_support"] = ["binary_sensor.entry"]
+    result = await hass.config_entries.options.async_configure(form["flow_id"], payload)
+    errors = result["errors"]
+    assert errors["base"] == "min_soc_above_max"
+    sections = result["data_schema"].schema
+    for name in ("battery", "pv", "presence"):
+        assert not sections[name].options["collapsed"]
+    assert sections["notifications"].options["collapsed"]
+    assert errors["battery_min_soc_percent"] == "min_soc_above_max"
+    assert errors["pv_morning_end_hour"] == "pv_windows_out_of_order"
+    assert (
+        errors["presence_high"]
+        == errors["presence_support"]
+        == ("presence_sources_not_distinct")
+    )
+    assert "presence_normal" not in errors
+    for name, key in (
+        ("pv", "pv_morning_end_hour"),
+        ("battery", "battery_min_soc_percent"),
+        ("presence", "presence_support"),
+        ("presence", "presence_low"),
+    ):
+        field = next(x for x in sections[name].schema.schema if x == key)
+        value = (
+            field.default()
+            if field.default is not vol.UNDEFINED
+            else field.description["suggested_value"]
+        )
+        assert value == payload[name][key]
+    payload["battery"]["battery_min_soc_percent"] = 20
+    payload["pv"]["pv_morning_end_hour"] = 12
+    payload["presence"]["presence_high"] = []
+    fixed = await hass.config_entries.options.async_configure(
+        result["flow_id"], payload
+    )
+    assert fixed["type"] == "create_entry"
+    assert fixed["data"]["presence_support"] == ["binary_sensor.entry"]
+    assert fixed["data"]["presence_high"] == []

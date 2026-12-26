@@ -53,7 +53,7 @@ from .const import (
 from .core.model import PsuDeliverySnapshot, PsuPowerObservation
 from .core.psu_expectation import MAX_PROJECTION_SECONDS, MIN_OBSERVED_SECONDS
 from .core.voltage_gate import observed_psu_efficiency, present_delivery_w
-from .rail_feedback import RAIL_FEEDBACK_KEYS
+from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 from .support_meter import compatible_meter
 
 if TYPE_CHECKING:
@@ -132,7 +132,7 @@ class _Source:
     since: float
 
 
-def _observation_actors(config: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+def _observation_actors(config: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
     # Watch separate HA feedback too. A brief contradiction between two
     # meter reports must retire the episode even if the relay never changed.
     actors = []
@@ -142,6 +142,9 @@ def _observation_actors(config: dict[str, Any]) -> tuple[tuple[str, str], ...]:
         actors.append((entity.lower(), expected))
         if key in RAIL_FEEDBACK_KEYS:
             binding = config.get(RAIL_FEEDBACK_KEYS[key])
+            # A damaged status channel cannot establish physical delivery.
+            if binding not in (None, "") and not valid_binding(binding):
+                return None
             if binding and "@" not in binding and binding.lower() != entity.lower():
                 actors.append((binding.lower(), expected))
     return tuple(actors)
@@ -167,6 +170,8 @@ class _OnTopology:
             return "invalid_dc_topology"
         meter = meter.lower()
         actors = _observation_actors(config)
+        if actors is None:
+            return "invalid_dc_topology"
         actor_entities = {entity for entity, _ in actors}
         # Only a dedicated DC output reading establishes source delivery.
         # A plausible watt reading can also be a site or secondary meter.

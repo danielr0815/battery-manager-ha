@@ -1,6 +1,12 @@
+import {
+  collection,
+  bindCollections,
+  protectionNotices,
+} from "./collection.js";
+import { quantity, dailyEnergy, timeRange, timeAxis } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
 import { switchingLanes, switchingDetails } from "./switching.js";
-import { dateTimeFormat, nextHour, localHour, selectionTime } from "./time.js";
+import { dateTimeFormat, selectionTime } from "./time.js";
 import { forecast_card_style_0, forecast_card_style_1 } from "./styles.js";
 import { localize } from "./translations.js";
 import {
@@ -66,7 +72,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     this._rafId = null; // pending pointermove animation frame
     this._pointerEv = null;
     this._resizeObserver = new ResizeObserver(() => {
-      const width = this.getBoundingClientRect().width;
+      const width = this.clientWidth;
       if (width && Math.abs(width - this._width) > 4) {
         this._width = width;
         this._render();
@@ -108,6 +114,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
         `${CARD_TYPE}: ${localize(this._hass, "invalid_show_power_supplies")}`,
       );
     }
+    this._filters = new Map();
     this._config = {
       hours: 48,
       show_power_supplies: false,
@@ -251,19 +258,47 @@ export class BatteryManagerForecastCard extends HTMLElement {
       `
       ${forecast_card_style_1}
       <ha-card>
-        <div class="header">
-          <div class="title">${esc(header ?? "")}</div>
-          <div class="stats">${this._statsLine(stateObj, t)}</div>
-        </div>
-        ${stateNotice(hass, stateObj)}${loadGridGuardReport(hass, stateObj)}${body}
+        <div class="header"><div class="title">${esc(header ?? "")}</div></div>
+        ${stateNotice(hass, stateObj)}${loadGridGuardReport(hass, stateObj)}
+        ${this._chartMeta ? this._switchSummary(t) : ""}
+        <div class="stats">${this._statsLine(stateObj, t)}</div>${body}
         ${inverterControlReport(hass, stateObj?.attributes, stateObj?.state)}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
         ${reserveReport(this._hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration)}${operationReport(this._hass, stateObj?.attributes?.operation_report)}${feedinDecisions(this._hass, stateObj?.attributes?.feedin_decisions)}
       </ha-card>
     `,
     );
+    bindCollections(this);
     this._attachChartHandlers();
     bindEntityButtons(this);
     restoreChartSelection(this);
+  }
+
+  _switchSummary(t) {
+    const { allSwitchLanes: planned, t0, points } = this._chartMeta;
+    const current = planned.flatMap((lane) => {
+      const first = lane.schedule.find(
+        (block) => block.start <= t0 && t0 < block.end,
+      );
+      return first
+        ? [`${lane.name} ${t(first.on ? "card_on" : "card_off")}`]
+        : [];
+    });
+    const next = planned
+      .flatMap((lane) =>
+        lane.schedule
+          .filter((block) => block.start > t0)
+          .map((block) => ({ ...block, name: lane.name })),
+      )
+      .sort((a, b) => a.start - b.start)[0];
+    const when = dateTimeFormat(this._hass, {
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const action = next
+      ? `${t("next_switch")} · ${when.format(next.start)} · ${next.name} ${t(next.on ? "card_on" : "card_off")}`
+      : t(current.length ? "no_switch" : "switching_unavailable");
+    return `<div class="plan-summary"><strong>${esc(t("remaining_plan"))} · ${quantity(this._hass, points[0].soc, "%")}</strong>${current.length ? " · " + esc(current.join(" · ")) : ""}<br>${esc(action)}</div>`;
   }
 
   _statsLine(stateObj, t) {
@@ -274,19 +309,15 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const parts = [];
     const threshold = num(a.soc_threshold_percent);
     if (a.reserve?.mode !== "active" && threshold !== undefined) {
-      parts.push(`T* ${Math.round(threshold)} %`);
+      parts.push(
+        `${t("inverter_lane")} · ${t("threshold")} ${Math.round(threshold)} %`,
+      );
     }
-    // Per-day today/tomorrow figures from the `daily` breakdown (import +
-    // lost surplus since v0.9.1, load energy since v0.10.1). Shown as
-    // `today/tomorrow` with a single trailing legend so the slash format is
-    // explained once (operator request 2026-07-11).
+    // Daily pairs label both days and their units explicitly.
     const daily = Array.isArray(a.daily) ? a.daily : null;
     if (daily && daily.length) {
-      const td = (key) => {
-        const today = num(daily[0]?.[key]) ?? 0;
-        const tomorrow = num(daily[1]?.[key]) ?? 0;
-        return `${today.toFixed(1)}/${tomorrow.toFixed(1)}`;
-      };
+      const td = (key) =>
+        dailyEnergy(this._hass, daily[0]?.[key], daily[1]?.[key]);
       parts.push(`${t("import")} ${td("grid_import_kwh")}`);
       // F-REALIZED-SURPLUS: with the `realized` block the backend delivers
       // measured-so-far plus combined totals (Ist + rest-of-day forecast).
@@ -296,10 +327,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
       const realized =
         a.realized && typeof a.realized === "object" ? a.realized : null;
       if (realized) {
+        // BET-076 defines omitted individual fields of a present realized
+        // ledger as zero. Missing forecast days remain unknown.
         const rtd = (todayKey, tomorrowKey, realizedKey) =>
-          `${(num(realized[todayKey]) ?? 0).toFixed(1)}/` +
-          `${(num(realized[tomorrowKey]) ?? 0).toFixed(1)} ` +
-          `(${t("realized")} ${(num(realized[realizedKey]) ?? 0).toFixed(1)})`;
+          `${dailyEnergy(this._hass, num(realized[todayKey]) ?? 0, num(realized[tomorrowKey]) ?? 0)} (${t("realized")} ${quantity(this._hass, num(realized[realizedKey]) ?? 0, "kWh", 1, true)})`;
         parts.push(
           `${t("lost")} ${rtd(
             "lost_surplus_today_kwh",
@@ -319,7 +350,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
         const feedinRealized = num(realized.early_feed_in_realized_kwh) ?? 0;
         if (feedinRealized > 0) {
           parts.push(
-            `${t("feedin_realized")} ${t("realized")} ${feedinRealized.toFixed(1)}`,
+            `${t("feedin_realized")} ${t("realized")} ${quantity(this._hass, feedinRealized, "kWh", 1, true)}`,
           );
         }
       } else {
@@ -338,18 +369,22 @@ export class BatteryManagerForecastCard extends HTMLElement {
         parts.push(`${t("feedin")} ${td("planned_feedin_kwh")}`);
       }
       parts.push(`${t("loads")} ${td("loads_kwh")}`);
-      parts.push(t("today_tomorrow"));
+
       return parts.join(" · ");
     }
     // Fallback for a pre-0.9.1 backend without the per-day breakdown: the
     // horizon totals, exactly as before.
     const gridImport = num(a.grid_import_kwh);
     if (gridImport !== undefined) {
-      parts.push(`${t("import")} ${gridImport.toFixed(1)} kWh`);
+      parts.push(
+        `${t("import")} ${quantity(this._hass, gridImport, "kWh", 1, true)}`,
+      );
     }
     const lostSurplus = num(a.lost_surplus_kwh);
     if (lostSurplus !== undefined) {
-      parts.push(`${t("lost")} ${lostSurplus.toFixed(1)} kWh`);
+      parts.push(
+        `${t("lost")} ${quantity(this._hass, lostSurplus, "kWh", 1, true)}`,
+      );
     }
     return parts.join(" · ");
   }
@@ -418,66 +453,6 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const forecast = [...points];
     insertSupplyEndpoint(forecast, supplyEnd, supply?.end_soc);
 
-    const loads = (Array.isArray(a.loads) ? a.loads : [])
-      .filter((load) => load && typeof load === "object")
-      .slice(0, MAX_LANES)
-      .map((load, i) => ({
-        ...load,
-        schedule: (Array.isArray(load.schedule) ? load.schedule : [])
-          .filter((b) => b && typeof b === "object")
-          .slice(0, MAX_BLOCKS),
-        color: LOAD_COLORS[i % LOAD_COLORS.length],
-        // `kind` tells the hover readout where this lane's per-hour energy
-        // comes from: a load carries it on its schedule block (`wh`), the
-        // feed-in lane derives it from the point's planned power.
-        kind: "load",
-      }));
-    // Cascade-managed loads do not appear in `loads`: this chart treats the
-    // complete chain as one black-box consumer at its Root boundary. Internal
-    // charge/discharge/output details belong exclusively to the cascade card.
-    const cascades = (Array.isArray(a.cascades) ? a.cascades : [])
-      .filter((cascade) => cascade && typeof cascade === "object")
-      .slice(0, MAX_LANES)
-      .map((cascade, i) => ({
-        name: `${t("cascade")} ${cascade.name ?? "?"}`,
-        planned_root_energy_kwh: num(cascade.planned_root_energy_kwh) ?? 0,
-        today_kwh: num(cascade.today_kwh),
-        tomorrow_kwh: num(cascade.tomorrow_kwh),
-        schedule: (Array.isArray(cascade.schedule) ? cascade.schedule : [])
-          .filter(
-            (block) =>
-              block &&
-              typeof block === "object" &&
-              (num(block.root_input_wh) ?? 0) > 0,
-          )
-          .slice(0, MAX_BLOCKS)
-          .map((block) => ({
-            ...block,
-            wh: num(block.root_input_wh) ?? 0,
-            label: `${t("root")} ${Math.round(num(block.root_input_wh) ?? 0)} Wh`,
-          })),
-        kind: "cascade",
-        color: LOAD_COLORS[(loads.length + i) % LOAD_COLORS.length],
-      }));
-    // Detected appliance runs (washer, dishwasher, …): the backend ships one
-    // block per run (now -> run end) carrying the run's remaining energy.
-    // Colors continue the load cycle so adjacent lanes differ.
-    const appliances = (Array.isArray(a.appliances) ? a.appliances : [])
-      .filter((ap) => ap && typeof ap === "object")
-      .slice(0, MAX_LANES)
-      .map((ap, i) => ({
-        name: ap.name,
-        active: true,
-        total_wh: num(ap.schedule?.[0]?.wh),
-        schedule: (Array.isArray(ap.schedule) ? ap.schedule : [])
-          .filter((b) => b && typeof b === "object")
-          .slice(0, MAX_BLOCKS),
-        kind: "appliance",
-        color:
-          LOAD_COLORS[
-            (loads.length + cascades.length + i) % LOAD_COLORS.length
-          ],
-      }));
     // Early grid feed-in (F-FEEDIN): the backend stores a slot's power on its
     // END point. Keep one block per physical slot so hover can use the exact
     // power × duration energy instead of shifting values by one boundary.
@@ -506,22 +481,103 @@ export class BatteryManagerForecastCard extends HTMLElement {
           },
         ]
       : [];
-    const switchLanes = switchingLanes(a, t0, t1, this._showPowerSupplies, t);
+    // Visibility is a chart preference. The status above it must still
+    // announce planned PSU transitions while their lanes are collapsed.
+    const allSwitchLanes = switchingLanes(a, t0, t1, true, t);
+    const switchLanes = this._showPowerSupplies
+      ? allSwitchLanes
+      : allSwitchLanes.slice(0, 1);
+    const pinned = [...switchLanes, ...feedinLanes];
+    const candidates = ["loads", "cascades", "appliances"].flatMap((kind) =>
+      (Array.isArray(a[kind]) ? a[kind] : [])
+        .filter((item) => item && typeof item === "object")
+        .map((item) => ({
+          kind,
+          item,
+          name: item.name,
+          load_id: item.load_id,
+          cascade_id: item.cascade_id,
+        })),
+    );
+    const { shown, controls } = collection(
+      this,
+      "lanes",
+      candidates,
+      MAX_LANES - pinned.length,
+      pinned.length,
+    );
+    const loads = shown
+      .filter((row) => row.kind === "loads")
+      .map((row) => row.item)
+      .map((load, i) => ({
+        ...load,
+        schedule: (Array.isArray(load.schedule) ? load.schedule : [])
+          .filter((b) => b && typeof b === "object")
+          .slice(0, MAX_BLOCKS),
+        color: LOAD_COLORS[i % LOAD_COLORS.length],
+        // `kind` tells the hover readout where this lane's per-hour energy
+        // comes from: a load carries it on its schedule block (`wh`), the
+        // feed-in lane derives it from the point's planned power.
+        kind: "load",
+      }));
+    // Cascade-managed loads do not appear in `loads`: this chart treats the
+    // complete chain as one black-box consumer at its Root boundary. Internal
+    // charge/discharge/output details belong exclusively to the cascade card.
+    const cascades = shown
+      .filter((row) => row.kind === "cascades")
+      .map((row) => row.item)
+      .map((cascade, i) => ({
+        name: `${t("cascade")} ${cascade.name ?? "?"}`,
+        planned_root_energy_kwh: num(cascade.planned_root_energy_kwh),
+        today_kwh: num(cascade.today_kwh),
+        tomorrow_kwh: num(cascade.tomorrow_kwh),
+        schedule: (Array.isArray(cascade.schedule) ? cascade.schedule : [])
+          .filter(
+            (block) =>
+              block &&
+              typeof block === "object" &&
+              (num(block.root_input_wh) ?? 0) > 0,
+          )
+          .slice(0, MAX_BLOCKS)
+          .map((block) => ({
+            ...block,
+            wh: num(block.root_input_wh) ?? 0,
+            label: `${t("root")} ${Math.round(num(block.root_input_wh) ?? 0)} Wh`,
+          })),
+        kind: "cascade",
+        color: LOAD_COLORS[(loads.length + i) % LOAD_COLORS.length],
+      }));
+    // Detected appliance runs (washer, dishwasher, …): the backend ships one
+    // block per run (now -> run end) carrying the run's remaining energy.
+    // Colors continue the load cycle so adjacent lanes differ.
+    const appliances = shown
+      .filter((row) => row.kind === "appliances")
+      .map((row) => row.item)
+      .map((ap, i) => ({
+        name: ap.name,
+        active: true,
+        total_wh: num(ap.schedule?.[0]?.wh),
+        schedule: (Array.isArray(ap.schedule) ? ap.schedule : [])
+          .filter((b) => b && typeof b === "object")
+          .slice(0, MAX_BLOCKS),
+        kind: "appliance",
+        color:
+          LOAD_COLORS[
+            (loads.length + cascades.length + i) % LOAD_COLORS.length
+          ],
+      }));
     const lanes = [
-      ...switchLanes,
+      ...pinned,
       ...loads.filter((l) => l.schedule.length > 0),
       ...cascades.filter((l) => l.schedule.length > 0),
       ...appliances.filter((l) => l.schedule.length > 0),
-      ...feedinLanes,
-    ].slice(0, MAX_LANES);
+    ];
     this._laneCount = lanes.length;
 
-    const width = Math.max(this._width || this.clientWidth || 320, 280);
-    // Generous right margin: the curve must not run into the card edge
-    // and the T* label needs room next to the plot.
-    const margin = { top: 8, right: 30, bottom: 16, left: 32 };
-    const laneH = 8;
-    const laneGap = 3;
+    const width = Math.max((this._width || this.clientWidth || 320) - 24, 132);
+    const margin = { top: 24, right: 12, bottom: 24, left: 36 };
+    const laneH = 10;
+    const laneGap = 23;
     const lanesH = lanes.length ? lanes.length * (laneH + laneGap) + 4 : 0;
     const plotH = 150;
     const height = margin.top + plotH + lanesH + margin.bottom;
@@ -571,46 +627,31 @@ export class BatteryManagerForecastCard extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(pct)}" x2="${width - margin.right}"
           y2="${y(pct)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(pct) + 3}" text-anchor="end"
-          font-size="9" fill="${text}">${pct}</text>`,
+          font-size="13" fill="${text}">${pct}</text>`,
       );
     }
 
-    // Vertical grid: day boundaries (labelled) and 6-hour ticks
-    const dayFmt = dateTimeFormat(this._hass, { weekday: "short" });
-    const gridBottom = margin.top + plotH + lanesH;
-    for (let tick = nextHour(this._hass, t0); tick <= t1; tick += 3600 * 1000) {
-      const hour = localHour(this._hass, tick);
-      if (hour === 0) {
-        svg.push(
-          `<line x1="${x(tick)}" y1="${margin.top}" x2="${x(tick)}"
-            y2="${gridBottom}" stroke="${line}" stroke-width="1.5"/>`,
-          `<text x="${x(tick) + 3}" y="${height - 4}" font-size="9"
-            fill="${text}">${dayFmt.format(tick)}</text>`,
-        );
-      } else if (hour % 6 === 0) {
-        svg.push(
-          `<line x1="${x(tick)}" y1="${margin.top}" x2="${x(tick)}"
-            y2="${gridBottom}" stroke="${line}" stroke-width="1"
-            stroke-dasharray="2 3" opacity="0.7"/>`,
-          `<text x="${x(tick)}" y="${height - 4}" font-size="9"
-            text-anchor="middle" fill="${text}">${hour}</text>`,
-        );
-      }
-    }
-
+    svg.push(timeAxis(this._hass, t0, t1, x, height));
     const threshold = num(a.soc_threshold_percent);
     const showThreshold =
       !activeReserve &&
       threshold !== undefined &&
       threshold >= 0 &&
       threshold <= 100;
+    const nowLabelY = y(points[0].soc) - 6;
     if (showThreshold) {
+      // Preserve the actual line. Move only its label away from the current
+      // value, including charts where both percentages coincide.
+      let labelY = y(threshold) - 3;
+      if (plotW < 210 && Math.abs(labelY - nowLabelY) < 21) {
+        labelY = nowLabelY + (nowLabelY + 21 <= y(0) ? 21 : -21);
+      }
       svg.push(
         `<line x1="${margin.left}" y1="${y(threshold)}"
           x2="${width - margin.right}" y2="${y(threshold)}" stroke="${warn}"
           stroke-width="1.5" stroke-dasharray="5 3"/>`,
-        `<text x="${width - margin.right - 2}" y="${y(threshold) - 3}"
-          text-anchor="end" font-size="9" fill="${warn}">T* ${Math.round(
+        `<text x="${width - margin.right - 2}" y="${labelY}"
+          text-anchor="end" font-size="13" fill="${warn}">${t("threshold")} ${Math.round(
             threshold,
           )} %</text>`,
       );
@@ -640,18 +681,20 @@ export class BatteryManagerForecastCard extends HTMLElement {
     svg.push(
       `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
-      `<text x="${x(t0) + 5}" y="${y(points[0].soc) - 6}" font-size="9"
+      `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
         fill="${text}">${t("now")} ${Math.round(points[0].soc)} %</text>`,
     );
 
     // Load lanes below the plot
     lanes.forEach((load, i) => {
-      const laneY = margin.top + plotH + 4 + i * (laneH + laneGap);
-      if (load.kind === "switching") {
-        svg.push(
-          `<text x="${margin.left - 3}" y="${laneY + laneH - 1}" text-anchor="end" font-size="8" fill="${text}">${esc(load.shortName)}</text>`,
-        );
-      }
+      const laneY = margin.top + plotH + laneGap + i * (laneH + laneGap);
+      const name = String(load.name ?? "?");
+      const maxChars = Math.max(5, Math.floor(plotW / 9));
+      const label =
+        name.length > maxChars ? name.slice(0, maxChars - 1) + "…" : name;
+      svg.push(
+        `<text class="lane-label" x="${margin.left}" y="${laneY - 4}" font-size="13"><title>${esc(name)}</title>${esc(label)}</text>`,
+      );
       for (const block of load.schedule) {
         const start = new Date(block.start).getTime();
         const end = new Date(block.end).getTime();
@@ -674,16 +717,6 @@ export class BatteryManagerForecastCard extends HTMLElement {
             height="${laneH}" rx="2" fill="${off ? text : load.color}" opacity="${off ? "0.18" : "0.85"}"
             ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block.on ? "on" : "off"}"` : ""}/>`,
         );
-        // Per-block power label (feed-in lane); only when the block is wide
-        // enough to carry legible text.
-        if (block.label && bw >= 34) {
-          svg.push(
-            `<text x="${(bx + bw / 2).toFixed(1)}" y="${laneY + laneH - 1.5}"
-              text-anchor="middle" font-size="7" fill="#fff">${esc(
-                block.label,
-              )}</text>`,
-          );
-        }
       }
     });
 
@@ -716,6 +749,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
       t1,
       lang,
       lanes,
+      allSwitchLanes,
       estimated,
     };
 
@@ -735,7 +769,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
       if (p.soc > maxP.soc) maxP = p;
     }
     const summary =
-      `${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ` +
+      `${timeRange(this._hass, t0, t1)} · ${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ` +
       `${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
         minP.time,
       )}), ` +
@@ -743,14 +777,13 @@ export class BatteryManagerForecastCard extends HTMLElement {
         maxP.time,
       )})` +
       (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") +
-      ".";
+      `. ${lanes.map((lane) => lane.name).join(", ")}.`;
     const statsText = this._statsLine(stateObj, t);
 
     const legend = loads
       .map((load) => {
-        const planned = num(load.planned_energy_kwh) ?? 0;
-        // Per-load heute/morgen split when the backend supplies it (the slash
-        // format is explained once by the subtitle's `today_tomorrow` legend);
+        const planned = num(load.planned_energy_kwh);
+        // Per-load breakdown when the backend supplies both days;
         // fall back to the horizon total for a pre-0.11.1 backend, or when the
         // load only runs on day 3+ (both today and tomorrow zero).
         const today = load.today_kwh;
@@ -760,10 +793,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
           typeof tomorrow === "number" &&
           (today > 0 || tomorrow > 0);
         const detail = hasPerDay
-          ? `${today.toFixed(1)}/${tomorrow.toFixed(1)} kWh`
-          : planned
-            ? `${planned.toFixed(1)} kWh`
-            : t("nothing_planned");
+          ? dailyEnergy(this._hass, today, tomorrow)
+          : planned === 0
+            ? t("nothing_planned")
+            : quantity(this._hass, planned, "kWh", 1, true);
         const planningPower = num(load.planning_power_w);
         const powerDetail =
           planningPower !== undefined
@@ -826,8 +859,8 @@ export class BatteryManagerForecastCard extends HTMLElement {
         return null;
       }
       const today = num(dailyArr[0][key]) ?? 0;
-      const tomorrow = num(dailyArr[1]?.[key]) ?? 0;
-      return `${today.toFixed(1)}/${tomorrow.toFixed(1)} kWh`;
+      const tomorrow = num(dailyArr[1]?.[key]);
+      return dailyEnergy(this._hass, today, tomorrow);
     };
     const feedinLegend = feedinLanes
       .map((l) => {
@@ -847,7 +880,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
             ap.name ?? "?",
           )}${
             ap.total_wh != null
-              ? ` (${(ap.total_wh / 1000).toFixed(1)} kWh)`
+              ? ` (${quantity(this._hass, ap.total_wh / 1000, "kWh", 1, true)})`
               : ""
           } · <span class="active">${t("active")}</span></span>`,
       )
@@ -860,11 +893,17 @@ export class BatteryManagerForecastCard extends HTMLElement {
           typeof cascade.tomorrow_kwh === "number" &&
           (cascade.today_kwh > 0 || cascade.tomorrow_kwh > 0);
         const root = hasPerDay
-          ? `${cascade.today_kwh.toFixed(1)}/${cascade.tomorrow_kwh.toFixed(1)}`
-          : cascade.planned_root_energy_kwh.toFixed(2);
+          ? dailyEnergy(this._hass, cascade.today_kwh, cascade.tomorrow_kwh)
+          : quantity(
+              this._hass,
+              cascade.planned_root_energy_kwh,
+              "kWh",
+              2,
+              true,
+            );
         return `<span><span class="dot" style="background:${cascade.color}"></span>${esc(
           cascade.name,
-        )} (${t("root")} ${root} kWh)</span>`;
+        )} (${t("root")} ${root})</span>`;
       })
       .join("");
 
@@ -884,6 +923,11 @@ export class BatteryManagerForecastCard extends HTMLElement {
 
     return `
       ${curveExplanation ? `<div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(curveExplanation)}</div>` : ""}
+      ${controls}${protectionNotices(
+        this._hass,
+        candidates.map((row) => row.item),
+        a.load_decisions,
+      )}
       <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
@@ -913,6 +957,8 @@ export class BatteryManagerForecastCard extends HTMLElement {
         this._render();
       });
     const target = this.shadowRoot.getElementById("hover-target");
+    if (target === this._boundTarget) return;
+    this._boundTarget = target;
     if (!target || !this._chartMeta) {
       return;
     }

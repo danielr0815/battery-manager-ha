@@ -611,6 +611,7 @@ def test_pass2_preemptive_charging_when_sun_window_too_short():
         if on and 11 <= inputs.slots[i].hour_of_day < 14
     )
     preemptive_hours = sum(result.load_plans[0].schedule) - window_hours
+    _assert_booking_reasons(result, required={2})
     # More energy than the window alone could deliver, thanks to pass 2 ...
     assert preemptive_hours > 0
     # ... never in a zero-PV (night) slot (F-GATE-PARITY daylight rule) ...
@@ -1494,11 +1495,18 @@ def test_reasons_align_one_to_one_with_allocations():
     top-up), pass-2 reasons carry the structural lateness claim, and pass-3
     reasons the block's latest-start claim."""
     result, _ = _s3_plan()
+    _assert_booking_reasons(result, required={1, 3})
+    assert result.load_plans
+
+
+def _assert_booking_reasons(result, required):
+    passes = set()
     for lp in result.load_plans:
         assert len(lp.reasons) == len(lp.allocations)
         for (_start, _count, pass_no, _wh), why in zip(
             lp.allocations, lp.reasons, strict=True
         ):
+            passes.add(pass_no)
             assert why.startswith(f"pass {pass_no} @ ")
             if pass_no == 1:
                 assert "direct surplus" in why or "at-max top-up" in why
@@ -1506,8 +1514,7 @@ def test_reasons_align_one_to_one_with_allocations():
                 assert "latest feasible slot" in why
             else:
                 assert "latest feasible start" in why
-    # The scenario books at least one allocation, so the check is not vacuous.
-    assert any(lp.allocations for lp in result.load_plans)
+    assert required <= passes
 
 
 def test_legacy_load_plan_defaults_to_empty_reasons():
@@ -1871,7 +1878,7 @@ def test_refill_index_settles_at_first_actual_refill():
     from types import SimpleNamespace
 
     def traj(socs):
-        return SimpleNamespace(flows=[SimpleNamespace(soc_end_percent=s) for s in socs])
+        return SimpleNamespace(flows=[SimpleNamespace(maximum_soc=s) for s in socs])
 
     full = 94.9
     socs = [50, 60, 95, 95, 40, 30, 20, 60, 95, 70]
@@ -4230,6 +4237,8 @@ def test_slot_serviceable_grid_fed_and_both_cutoff_endpoints():
         return SimpleNamespace(
             soc_start_percent=start,
             soc_end_percent=end,
+            minimum_soc=end,
+            load_grid_deficit=False,
             inverter_on=inv,
             extra_ac_wh=extra,
         )
@@ -5601,3 +5610,17 @@ def test_coordinated_microsecond_slots_keep_elapsed_coverage_and_energy(
         left.end == right.start
         for left, right in zip(intervals, intervals[1:], strict=False)
     )
+
+
+@pytest.mark.parametrize(
+    "start_soc, expected", [(9, (True, False)), (20, (False, False))]
+)
+def test_planning_buffer_does_not_move_physical_protection(start_soc, expected):
+    config = SystemConfig(support=SupportParams(configured=True, native48_base_w=121))
+    inputs = PlanInputs(datetime(2026, 1, 1), start_soc, (_esc_slot(0, pv=0, dc=300),))
+    for buffer in (0, 12):
+        changed = replace(
+            config, control=replace(config.control, soc_buffer_percent=buffer)
+        )
+        result = plan(changed, inputs)
+        assert (result.support_dc24_now, result.support_dc48_now) == expected

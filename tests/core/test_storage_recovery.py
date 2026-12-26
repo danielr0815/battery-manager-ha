@@ -631,8 +631,10 @@ def test_satisfied_recovery_does_not_claim_an_unmet_target_from_an_earlier_veto(
 
 
 @pytest.mark.parametrize("minimum_soc", [None, 50.0])
+@pytest.mark.parametrize("final_pv", [300, 350])
 def test_public_plan_preserves_available_dcdc_before_optional_storage_charging(
     minimum_soc,
+    final_pv,
 ):
     """Preserve existing DC supply; this test claims no new DC certificate."""
     from datetime import UTC
@@ -660,7 +662,7 @@ def test_public_plan_preserves_available_dcdc_before_optional_storage_charging(
     # The house has genuine AC and 24-V demand. Only the surplus left after
     # that service can fund the empty optional storage. Lower PV still leaves
     # the already available DCDC service physically safe.
-    series = ((0, 100, 100), (200, 50, 100), (300, 0, 0))
+    series = ((0, 100, 100), (200, 50, 100), (final_pv, 0, 0))
     slots = tuple(
         HourSlot(
             index,
@@ -699,6 +701,13 @@ def test_public_plan_preserves_available_dcdc_before_optional_storage_charging(
     assert sum(
         flow.psu24_delivered_wh for flow in actual.trajectory.flows
     ) == pytest.approx(sum(flow.psu24_delivered_wh for flow in house.trajectory.flows))
+    if final_pv == 300:
+        # The old 150 W hourly average hid 15 Wh of unfunded grid import:
+        # the accepted source cannot supply 300 W from the stressed 270 W.
+        assert booking.planned_energy_wh == 0
+        assert (2, "house_recharge") in booking.rejected_candidates
+        assert actual.grid_import_kwh == house.grid_import_kwh
+        return
     assert 0 < booking.planned_energy_wh < storage.capacity_wh
     assert booking.planned_energy_wh <= house.trajectory.total_export_wh + 1e-6
     assert sum(flow.extra_ac_wh for flow in actual.trajectory.flows) == pytest.approx(
@@ -1248,8 +1257,11 @@ def test_public_plan_keeps_legal_forty_minute_charge_on_five_minute_search_raste
     assert fine.trajectory.total_import_wh == pytest.approx(
         deliberately_coarse.trajectory.total_import_wh
     )
-    assert fine.trajectory.min_soc_percent == pytest.approx(
-        deliberately_coarse.trajectory.min_soc_percent
+    # The 100 Wh test battery dips while the load actually runs, then
+    # refills. The two schedules no longer hide that dip in an hourly net.
+    assert fine.trajectory.min_soc_percent == pytest.approx(95 - power / 3 * 2 / 3)
+    assert deliberately_coarse.trajectory.min_soc_percent == pytest.approx(
+        90 - (power - (5 + power * 0.25) / first_hours) * 0.25
     )
     assert fine.trajectory.end_soc_percent == pytest.approx(
         deliberately_coarse.trajectory.end_soc_percent

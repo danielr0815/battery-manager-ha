@@ -118,3 +118,59 @@ async def test_fresh_start_allows_persistence_after_absent_archive(coordinator):
     await rec.async_flush()
     stored = await rec.storage.async_load()
     assert stored["segments"][0]["events"][0]["kind"] == "first_start"
+
+
+async def test_legacy_cleanup_error_keeps_validated_archive(coordinator, monkeypatch):
+    await seed_archive(coordinator)
+    recorder = coordinator.operation_recorder
+    monkeypatch.setattr(
+        recorder.storage,
+        "async_mark_restored",
+        AsyncMock(side_effect=PermissionError("read-only")),
+    )
+    await recorder.async_restore(None)
+    assert recorder.summary()["persistence_ready"]
+    assert recorder.summary()["last_error"] == "PermissionError"
+    assert recorder.history.events[-1]["kind"] == "before_restart"
+
+
+async def test_two_entry_restarts_retry_only_obsolete_backup_cleanup(hass, monkeypatch):
+    from pathlib import Path
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from test_coordinator import ENTRY_DATA, _set_input_states
+
+    from custom_components.battery_manager.const import DOMAIN
+
+    entry = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, version=2)
+    entry.add_to_hass(hass)
+    _set_input_states(hass)
+    store = ArchiveStorage(hass, entry.entry_id)
+    history = OperationArchive(hass.config.time_zone)
+    history.event(dt_util.utcnow(), "old_journal", {})
+    store.legacy_backup = history.export()
+    await store.async_flush(history.snapshot())
+    backup = store.path / "legacy.json.zlib"
+    assert backup.exists()
+    original = Path.unlink
+
+    def protected(path, *args, **kwargs):
+        if path == backup:
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", protected)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert backup.exists()
+        assert hass.data[DOMAIN][entry.entry_id].operation_recorder.summary()[
+            "persistence_ready"
+        ]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    rec = hass.data[DOMAIN][entry.entry_id].operation_recorder
+    assert not backup.exists()
+    assert sum(row["kind"] == "old_journal" for row in rec.history.events) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -394,3 +394,89 @@ def test_offline_compare_checks_the_second_archive_and_reports_invalid_input(tmp
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 2 and "Invalid operating archive" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_unreported_gap_never_counts_as_complete(position):
+    history = OperationHistory()
+    for minute in range(3):
+        at = NOW + timedelta(minutes=minute)
+        history.sample(at, sample(at), {})
+    data = history.export()
+    data["events"].pop(position)
+    result = replay_history(data)
+    assert not result["complete_event_history"]
+    from scripts.replay_operation import replay_ok
+
+    assert result["missing_events"] == result["unexplained_missing"] == 1
+    assert not replay_ok(result)
+    if position == 1:
+        assert result["daily"]["2026-09-08"]["gap_hours"] == pytest.approx(2 / 60)
+        assert result["daily"]["2026-09-08"]["observed_hours"] == 0
+
+
+def test_segment_validation_and_migrated_comparison():
+    from custom_components.battery_manager.operation_archive import OperationArchive
+    from scripts.replay_operation import compare, replay_ok
+
+    first = OperationHistory()
+    first.event(NOW, "command_requested", {})
+    legacy = first.export()
+    archive = OperationArchive()
+    archive.restore(legacy)
+    migrated = archive.export()
+    assert list(compare(legacy, migrated)) == [archive.segment_id]
+    broken = deepcopy(legacy)
+    broken["events"] = []
+    broken["dropped_events"] = 1
+    migrated["segments"].append(broken)
+    migrated["segments"][0]["daily"]["2026-09-08"]["switch_requests"] += 7
+    report = replay_history(migrated)
+    assert not report["complete_event_history"]
+    assert not replay_ok(report)
+
+
+def test_counter_contradiction_does_not_hide_report_drift():
+    from scripts.replay_operation import compare, replay_ok
+
+    history = OperationHistory()
+    history.event(NOW, "command_requested", {})
+    data = history.export()
+    data["dropped_events"] = 1
+    data["daily"]["2026-09-08"]["switch_requests"] += 7
+    report = replay_history(data)
+    assert not report["counter_consistent"] and not replay_ok(report)
+    archived = {"schema_version": 2, "segments": [dict(data, segment_id="s")]}
+    other = deepcopy(archived)
+    other["segments"][0]["daily"] = {}
+    assert compare(archived, other) == {}
+
+
+@pytest.mark.parametrize(
+    "payload", ["null", "[]", '{"data":false}', '{"operation_history":0}']
+)
+def test_replay_cli_rejects_non_object_roots(tmp_path, payload):
+    from scripts.replay_operation import read
+
+    path = tmp_path / "example.json"
+    path.write_text(payload)
+    with pytest.raises(ValueError):
+        read(path)
+
+
+@pytest.mark.parametrize("unit,minimum", [("V", 70), ("%", 52), (None, 52), ("", 52)])
+def test_soc_units_in_raw_events_daily_extrema_and_replay(unit, minimum):
+    history = OperationHistory()
+    for seconds, value, source_unit in ((0, "70", "%"), (1, "52", unit)):
+        at = NOW + timedelta(seconds=seconds)
+        raw = {"state": value, "unit": source_unit, "reported_at": at.isoformat()}
+        history.sample(at, {"soc": raw, "soc:b1": raw}, {})
+    data = history.export()
+    assert data["events"][-1]["data"]["measurements"]["soc"] == raw
+    day = history.daily["2026-09-08"]
+    for row in (day, day["storage_soc"]["b1"]):
+        assert (row["soc_min_percent"], row["soc_max_percent"]) == (minimum, 70)
+    assert replay_history(data)["daily_matches"]
+    if unit == "V":
+        data["daily"]["2026-09-08"]["soc_min_percent"] = 52
+        assert not replay_history(data)["daily_matches"]

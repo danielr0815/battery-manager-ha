@@ -261,7 +261,7 @@ export function stateNotice(hass, state) {
     hasPlan && captured
       ? ` ${localize(hass, "forecast_last_plan")}: ${reportTime(hass, captured)}`
       : "";
-  return `<p class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px;color:var(--warning-color,#b26a00)">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
+  return `<p class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
 }
 
 export function inverterControlReport(hass, attributes, state) {
