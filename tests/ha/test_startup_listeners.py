@@ -48,6 +48,17 @@ def record_switches(hass, calls):
         hass.services.async_register("homeassistant", service, switch)
 
 
+def hold_platform_setup(monkeypatch, release):
+    """Keep these protection scenarios ahead of the first economic plan."""
+    forward = ConfigEntries.async_forward_entry_setups
+
+    async def blocked(manager, entry, platforms):
+        await release.wait()
+        return await forward(manager, entry, platforms)
+
+    monkeypatch.setattr(ConfigEntries, "async_forward_entry_setups", blocked)
+
+
 async def test_boot_protects_only_after_handover_while_archive_loads(hass, monkeypatch):
     _set_input_states(hass)
     entry = MockConfigEntry(
@@ -111,6 +122,7 @@ async def test_boot_protects_only_after_handover_while_archive_loads(hass, monke
     monkeypatch.setattr(_RuntimeStore, "async_delay_save", save)
     monkeypatch.setattr(ArchiveStorage, "async_load", load_archive)
     monkeypatch.setattr(BatteryManagerCoordinator, "_async_update_data_serial", plan)
+    hold_platform_setup(monkeypatch, release_archive)
     setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
     try:
         await in_runtime.wait()
@@ -241,6 +253,7 @@ async def test_rail_protection_while_archive_loads(hass, monkeypatch, freezer, e
     plan = AsyncMock(return_value={"valid": True})
     monkeypatch.setattr(ArchiveStorage, "async_load", load_archive)
     monkeypatch.setattr(BatteryManagerCoordinator, "_async_update_data_serial", plan)
+    hold_platform_setup(monkeypatch, release_archive)
     setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
     try:
         await in_archive.wait()
@@ -291,7 +304,6 @@ async def test_rail_protection_while_archive_loads(hass, monkeypatch, freezer, e
     ("owner", "method", "restored"),
     [
         pytest.param(_RuntimeStore, "async_load", False, id="runtime"),
-        pytest.param(ArchiveStorage, "async_load", False, id="archive"),
         pytest.param(
             BatteryManagerCoordinator,
             "async_recover_power_calibration",
@@ -461,11 +473,22 @@ async def test_notification_only_changes_skip_archive_and_recovery(hass, monkeyp
     from time import perf_counter
 
     timings = {}
+    calls = []
+    archive_ready_at = None
+    restore = OperationRecorder.async_restore
+
+    async def measured_restore(recorder, data):
+        nonlocal archive_ready_at
+        await restore(recorder, data)
+        finished_at = perf_counter()
+        if recorder.summary()["restore_status"] == "ready":
+            archive_ready_at = finished_at
 
     def record(target, name):
         run = getattr(target, name)
 
         async def measured(*args, **kwargs):
+            calls.append(name)
             start = perf_counter()
             result = await run(*args, **kwargs)
             timings[name] = (perf_counter() - start) * 1000
@@ -478,22 +501,28 @@ async def test_notification_only_changes_skip_archive_and_recovery(hass, monkeyp
     record(BatteryManagerCoordinator, "async_recover_power_calibration")
     record(CascadeManager, "async_recover_terminal_tests")
     record(ConfigEntries, "async_forward_entry_setups")
+    monkeypatch.setattr(OperationRecorder, "async_restore", measured_restore)
     start = perf_counter()
     assert await hass.config_entries.async_setup(entry.entry_id)
+    startup_ms = (perf_counter() - start) * 1000
+    c = entry.runtime_data
+    await c.operation_recorder.async_wait_restored()
+    assert archive_ready_at is not None
     print(
         "startup_ms",
-        round((perf_counter() - start) * 1000, 3),
+        round(startup_ms, 3),
+        "archive_ready_ms",
+        round((archive_ready_at - start) * 1000, 3),
         {k: round(v, 3) for k, v in timings.items()},
     )
-    assert list(timings) == [
-        "async_load",
+    assert calls.count("async_load") == 1
+    assert [name for name in timings if name != "async_load"] == [
         "async_load_persistent_state",
         "async_recover_power_calibration",
         "async_recover_terminal_tests",
         "async_forward_entry_setups",
     ]
     await hass.async_block_till_done()
-    c = entry.runtime_data
     recovery = AsyncMock(side_effect=AssertionError("unexpected recovery"))
     monkeypatch.setattr(CascadeManager, "async_recover_terminal_tests", recovery)
     archive = AsyncMock(side_effect=AssertionError("unexpected archive read"))
@@ -515,6 +544,7 @@ async def test_notification_only_changes_skip_archive_and_recovery(hass, monkeyp
     assert c.raw_config.get(CONF_WARNING_NOTIFY_ON_RESOLVE, True)
     recovery.assert_not_awaited()
     archive.assert_not_awaited()
+    assert calls.count("async_load") == 1
     reload_entry = AsyncMock(return_value=True)
     monkeypatch.setattr(hass.config_entries, "async_reload", reload_entry)
     hass.config_entries.async_update_entry(

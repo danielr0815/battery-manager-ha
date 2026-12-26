@@ -140,7 +140,8 @@ jobs:
 
   tests:
     runs-on: "ubuntu-latest"
-    timeout-minutes: 15
+    # Both line and branch coverage execute the entire HA suite.
+    timeout-minutes: 30
     name: Tests (pytest)
     steps:
       - name: Checkout

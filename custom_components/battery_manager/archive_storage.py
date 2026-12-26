@@ -10,6 +10,7 @@ import shutil
 import zlib
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,23 @@ EVENT_BUDGET = 100_000
 CHUNK_EVENTS = 512
 SAVE_DELAY_S = 10
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+async def async_finish_job[T](job: asyncio.Future[T]) -> T:
+    """Keep the entry's ownership until even a repeatedly cancelled job exits.
+
+    Cancelling an asyncio waiter cannot stop an executor thread. Letting it
+    outlive unload can race filesystem mutations or double peak restore RAM.
+    """
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        while not job.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await asyncio.shield(job)
+        if not job.cancelled():
+            job.exception()
+        raise
 
 
 def archive_directory(hass: HomeAssistant, entry_id: str) -> Path:
@@ -103,12 +121,7 @@ class ArchiveStorage:
             snapshot, self._pending = self._pending, None
             job = self.hass.async_add_executor_job(self._write, snapshot)
             try:
-                # Unload waits for this task; cancellation cannot detach a
-                # filesystem worker and let it overwrite the next coordinator.
-                result = await asyncio.shield(job)
-            except asyncio.CancelledError:
-                await job
-                raise
+                result = await async_finish_job(job)
             except Exception as err:
                 self.last_error = type(err).__name__
                 self._builders.clear()
@@ -131,7 +144,7 @@ class ArchiveStorage:
             self._task = self.hass.async_create_background_task(
                 self._drain(), "battery_manager_archive_flush"
             )
-        await asyncio.shield(self._task)
+        await async_finish_job(self._task)
 
     def stop_scheduling(self) -> None:
         if self._cancel is not None:
@@ -140,7 +153,7 @@ class ArchiveStorage:
         self._closed = True
 
     async def async_load(self) -> dict | None:
-        return await self.hass.async_add_executor_job(self._load)
+        return await async_finish_job(self.hass.async_add_executor_job(self._load))
 
     def _read_manifest(self) -> dict | None:
         for name in ("manifest.json", "manifest.previous.json"):
@@ -371,9 +384,10 @@ class ArchiveStorage:
 
     async def async_mark_restored(self) -> None:
         """Retire migration backup only after a verified successful reload."""
-        await self.hass.async_add_executor_job(
+        job = self.hass.async_add_executor_job(
             lambda: (self.path / "legacy.json.zlib").unlink(missing_ok=True)
         )
+        await async_finish_job(job)
 
     async def async_remove(self) -> None:
         self.stop_scheduling()

@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Home Assistant muss beim Start nicht mehr auf die Prüfung des gesamten
+  Betriebsarchivs warten. Frühe Befehle und ihre Rückmeldungen behalten
+  beim Laden der Historie ihre Zuordnung.
+
 - Schutzstopps sperren wartende Einschaltbefehle. Wiederherstellung und
   Kalibrierung beachten Besitzwechsel, Messwertalter und Mindestpausen.
   Unterbrechungen setzen die 24-V-Überlappungszeit zurück.

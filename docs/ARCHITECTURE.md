@@ -264,11 +264,18 @@ behaviour is frozen by golden snapshots (`scripts/gen_golden.py`).
 
 `operation_recorder.py` verbindet konfigurierte HA-Messquellen und Aktorereignisse
 mit `operation_history.py` (HA-freie Intervallbilanz und begrenztes Archiv).
-Der Coordinator persistiert das Archiv; `diagnostics.py` exportiert es und
+`archive_storage.py` speichert das Archiv. `diagnostics.py` exportiert es und
 `sensor.py` stellt den kompakten Tagesbericht für beide Prognosekarten bereit.
 `scripts/replay_operation.py` prüft die Aufzeichnung offline. Vertrag:
 [F-OPERATION-HISTORY.md](F-OPERATION-HISTORY.md).
 
+
+Ab 0.79.0 stellt der Coordinator die Schalthoheit und den Laufzeitstand
+vor der Freigabe wieder her. Die Aufgabe `battery_manager_archive_restore`
+gehört zum HA-Eintrag und liegt außerhalb der Startbarriere. Sie validiert
+die Altdaten und ergänzt neue Ereignisse in einem separaten Journal. Erst
+nach dem letzten Sequenzabgleich übernimmt der Recorder den Gesamtstand.
+[Startregeln und Fehlerfälle](F-ARCHIVE-STARTUP.md) gelten auch beim Reload.
 
 ### Ausführbarkeit (0.41.0)
 

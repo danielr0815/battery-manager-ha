@@ -905,9 +905,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if starting_control:
             reconcile_supply_feedback(self)
             self._start_planning_protection()
-        await self.operation_recorder.async_restore(legacy_history)
         if not self._actuation_shutdown:
-            self.operation_recorder.start()
+            self.operation_recorder.start_restore(legacy_history)
 
     def _persistent_payload(self) -> dict[str, Any]:
         return persistent_payload(self)
@@ -934,16 +933,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def async_flush_persistent_state(self) -> None:
-        """Write the persistent state immediately, cancelling any pending
-        delayed save. Called on unload so a config-entry reload (which does not
-        fire EVENT_HOMEASSISTANT_FINAL_WRITE) cannot beat the 10 s delayed write
-        and read back a stale support-mode / caused-off record (review round 3)."""
+        """Acknowledge control state independently of the diagnostic writer."""
         if not self._control_ready:
             return
-        await self.operation_recorder.async_flush()
         await self._store.async_save(self._persistent_payload())
-        if self._actuation_shutdown:
+        self.operation_recorder.schedule_storage()
+
+    async def async_flush_final_state(self) -> None:
+        """Drain both stores before the next owner can read them on reload."""
+        if not self._control_ready:
+            return
+        try:
+            # Only a committed archive can retire the runtime migration copy.
+            await self.operation_recorder.async_flush()
+        finally:
             self.operation_recorder.storage.stop_scheduling()
+            await self._store.async_save(self._persistent_payload())
 
     # ------------------------------------------------------------------
     # Configuration assembly
@@ -7876,7 +7881,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_cancel_actuation_tasks(self) -> None:
         """Cancel and await any in-flight background actuation task.
 
-        Called on unload BEFORE async_flush_persistent_state so that no detached
+        Called on unload BEFORE async_flush_final_state so that no detached
         switch/controller task can take the switch lock and mutate the persisted
         support-mode / caused-off state AFTER the flush has captured the payload
         (the flush awaits an executor write, yielding the loop; review #7).
@@ -7900,6 +7905,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for load_id in list(self._load_off_timer):
             self._cancel_off_timer(load_id)
         tasks = [
+            self.operation_recorder.restore_task,
             self.live_ac.task,
             self._initial_refresh_task,
             self._update_task,

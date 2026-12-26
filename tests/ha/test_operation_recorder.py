@@ -46,7 +46,8 @@ async def test_disk_load_failure_retains_legacy_until_commit(coordinator):
     await rec.async_restore(data)
     assert rec.storage.last_error == "OSError"
     assert rec.legacy_backup == data
-    assert rec.export() == data
+    assert not rec.summary()["persistence_ready"]
+    assert rec.export() == {"restore_status": "failed"}
 
 
 @pytest.fixture
@@ -361,13 +362,14 @@ async def test_runtime_flush_writes_disk_while_archive_restore_is_blocked(
     # redirects other stores to an in-memory dictionary.
     monkeypatch.setattr(coordinator._store, "_async_write_data", write_runtime_to_disk)
     monkeypatch.setattr(rec.storage, "async_load", blocked_load)
-    restoring = asyncio.create_task(coordinator.async_load_persistent_state())
+    loading_runtime = asyncio.create_task(coordinator.async_load_persistent_state())
     try:
         await entered.wait()
+        await loading_runtime
         assert not rec.summary()["persistence_ready"]
         coordinator._load_runtime_seconds["b1"] = 123.0
         await coordinator.async_flush_persistent_state()
-        assert not restoring.done()
+        assert not rec.restore_task.done()
         assert await hass.async_add_executor_job(manifest.read_bytes) == before
         saved = await hass.async_add_executor_job(
             Path(coordinator._store.path).read_text
@@ -375,6 +377,7 @@ async def test_runtime_flush_writes_disk_while_archive_restore_is_blocked(
         assert json.loads(saved)["data"]["load_runtime_seconds"]["b1"] == 123.0
     finally:
         release.set()
-        await restoring
+        await loading_runtime
+        await rec.async_wait_restored()
     assert rec.summary()["persistence_ready"]
     assert rec.history.events[0]["kind"] == "before_restart"

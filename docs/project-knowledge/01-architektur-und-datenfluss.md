@@ -89,16 +89,15 @@ seiteneffektfrei ist.
 | `forecast_hours.py` | Reduziert rohe `wh_period`-Buckets (15-min oder stündlich) auf eine naive-lokale Stunde→Wh-Map und berechnet den Tages-Residual für unabgedeckte Stunden. | `aggregate_hours`, `coverage_and_residual` |
 | `load_profile.py` | Reine Mathematik der Verbrauchsprofile: Tagestypen (`DAY_TYPE_WEEKDAY/WEEKEND/ABSENCE`), Quantile (`QUANTILE_KEYS` = p50/p80), gewichtete Quantile, Tages-Cleaning/Balancing, Bin-Aggregation. | `weighted_quantile`, `profile_value`, `aggregate_bins`, `day_type` |
 | `power_learning.py` | **F-ROBUST-POWER**: zeitgewichteter Fenster-Median der Ist-Leistung einer Last mit Warm-up, Dominanz-Bar und Fast-Adopt. Ersetzt den früheren EMA/Run-Max. | `robust_power_estimate`, `PowerEstimate` |
-| `__init__.py` | Reserviert genau einen Steuereintrag und gibt Aktionen nach der Wiederherstellung frei. | `async_setup_entry`, `async_unload_entry` |
-| `downloads.py` | Kontogebundener Export mit absoluter Frist. | `Downloads`, `read_download` |
-| `presence_model.py`, `presence.py` | Zeitliche Evidenz, manuelle Wahl, gezielte Diagnose und Profilübergang. | `evaluate`, `PresenceController` |
+| `__init__.py` | Öffentliche Schnittstelle für Planung, Simulation, Datenklassen und Profilberechnung. | `plan`, `simulate`, `build_slots` |
 
 ### 2.2 HA-Schicht: `custom_components/battery_manager/`
 
 | Modul | Verantwortung | Einstiegspunkte |
 |---|---|---|
 | `coordinator.py` | Führt Eingänge, Fachmodule und Planung zusammen. | `BatteryManagerCoordinator`, `effective_config` |
-| `__init__.py` | Reserviert genau einen Steuereintrag und gibt Aktionen nach der Wiederherstellung frei. | `async_setup_entry`, `async_unload_entry` |
+| `__init__.py` | Reserviert einen Steuereintrag und gibt Aktionen nach der Wiederherstellung der Schaltverpflichtungen frei. | `async_setup_entry`, `async_unload_entry` |
+| `operation_recorder.py`, `operation_archive.py` | Lädt das Diagnosearchiv im Hintergrund und ergänzt die während des Starts beobachteten Ereignisse. | `start_restore`, `append_startup` |
 | `downloads.py` | Kontogebundener Export mit absoluter Frist. | `Downloads`, `read_download` |
 | `presence_model.py`, `presence.py` | Zeitliche Evidenz, manuelle Wahl, gezielte Diagnose und Profilübergang. | `evaluate`, `PresenceController` |
 | `const.py` | Single Source of Truth für Config-Keys, Defaults (`DEFAULT_CONFIG`, `DEFAULT_LOAD_CONFIG`) und alle HA-seitigen Tunables. Re-exportiert `GATE_TOPUP_MIN_WH` und `MERGE_TERMINAL_RAMP_WH` aus `core/optimize.py` (deren Konsument ist der pure Kern, deshalb wohnen sie dort). | (nur Konstanten) |
@@ -482,12 +481,13 @@ Attribut `daily` bzw. im Coordinator-Key `daily_surplus`.
 
 ### 6.1 Coordinator-Store
 
-Ein HA-`Store` je Config-Entry: `Store(hass, STORAGE_VERSION=1,
-f"{DOMAIN}.{entry_id}")`. Geschrieben verzögert
-(`_save_persistent_state` → `async_delay_save(..., 10)`), beim Unload sofort
-geflusht (`async_flush_persistent_state`) — ein Entry-Reload feuert kein
-`EVENT_HOMEASSISTANT_FINAL_WRITE`, ohne den Flush ginge z.B. ein frisch
-gesetzter Power-Warning-Latch verloren.
+Der HA-Store pro Integrationseintrag verwendet `STORAGE_VERSION=1` und
+den Schlüssel `f"{DOMAIN}.{entry_id}"`. Reguläre Änderungen werden nach
+zehn Sekunden geschrieben. `async_flush_persistent_state` bestätigt
+angeforderte Laufzeitsicherungen unmittelbar und plant die Archivspeicherung
+unabhängig ein. Beim Entladen schließt `async_flush_final_state` beide
+Speicher ab. Das ist bei einem Reload erforderlich, weil HA dabei kein
+`EVENT_HOMEASSISTANT_FINAL_WRITE` auslöst.
 
 Inhalt laut `_persistent_payload`:
 

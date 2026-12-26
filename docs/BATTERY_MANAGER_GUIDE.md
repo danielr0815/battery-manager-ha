@@ -36,6 +36,15 @@ Die [Fachspezifikation](F-PRESENCE.md) erläutert Neustart und Ausfälle.
 
 ## Betrieb nach einem Neustart
 
+Die erste Planung kann schon vor dem Betriebsarchiv bereit sein. Im Attribut
+`operation_report` des SOC-Prognosesensors bedeutet `restore_status: pending`,
+dass die Historie noch geladen wird. Für eine vollständige Diagnose auf
+`ready` und `persistence_ready: true` warten. Bei `failed` den Wert
+`last_error` und das HA-Protokoll prüfen. Das vorhandene Archiv aufbewahren.
+`restore_read_ms` und `restore_validate_ms` zeigen die Dauer von Lesen und
+Prüfen in Millisekunden einschließlich der Wartezeit auf den jeweiligen
+Hintergrundthread.
+
 Ein Endlasttest sichert den alten Zustand vor dem ersten Auftrag.
 „Warten auf Mindestpause“ bedeutet, dass ein früher aktiver Verbraucher
 noch gesperrt ist. Währenddessen keine erneute Kalibrierung anstoßen.

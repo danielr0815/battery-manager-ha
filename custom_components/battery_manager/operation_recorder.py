@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import timedelta
+from time import perf_counter
 
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from .archive_storage import ArchiveStorage
+from .archive_storage import ArchiveStorage, async_finish_job
 from .const import (
     CONF_DCDC_SWITCH,
     CONF_FEEDIN_SETPOINT_ENTITY,
@@ -37,19 +40,23 @@ _LOGGER = logging.getLogger(__name__)
 class OperationRecorder:
     """Collect separate observation events; never request a control replan."""
 
-    def __init__(self, coordinator):
+    def __init__(self, coordinator) -> None:
         self.coordinator = coordinator
         self.history = OperationArchive(coordinator.hass.config.time_zone)
-        self._cancel = None
+        self._cancel: Callable[[], None] | None = None
         self._saved_at = None
-        self.last_error = None
+        self.last_error: str | None = None
         self._decisions: dict[str, tuple] = {}
         self.storage = ArchiveStorage(coordinator.hass, coordinator.entry.entry_id)
-        self.legacy_backup = None
+        self.legacy_backup: dict | None = None
         # Sensor callbacks already run while setup awaits disk/executor work.
         # Publishing their empty startup journal would replace the archive
         # being loaded (OOM recovery incident, 2026-10-08).
-        self._storage_ready = False
+        self._restore_task: asyncio.Task[None] | None = None
+        self._restore_status = "idle"
+        self._read_ms: float | None = None
+        self._validate_ms: float | None = None
+        self._startup_sequence = self._startup_offset = 0
 
     def _safe(self, action, *args):
         try:
@@ -63,53 +70,116 @@ class OperationRecorder:
         if data is not None:
             self._safe(self.history.restore, data)
 
+    def start_restore(self, data) -> None:
+        """Observe immediately while HA continues setup and initial planning."""
+        self.start()
+        self._restore_task = self.coordinator.entry.async_create_background_task(
+            self.coordinator.hass,
+            self.async_restore(data),
+            "battery_manager_archive_restore",
+        )
+
+    @property
+    def restore_task(self) -> asyncio.Task[None] | None:
+        return self._restore_task
+
+    async def async_wait_restored(self) -> None:
+        """Wait for the background restore without transferring cancellation."""
+        if self._restore_task is not None:
+            await asyncio.shield(self._restore_task)
+
     async def async_restore(self, data) -> None:
-        """Validate an isolated journal in the worker, then adopt atomically."""
-        self._storage_ready = False
+        """Publish the complete journal only after the last startup row is owned."""
+        self._restore_status = "pending"
+        try:
+            restored = await self._async_load(data)
+            if restored is not None and restored is not self.history:
+                await self._async_append_startup(restored)
+        except asyncio.CancelledError:
+            self._restore_status = "cancelled"
+            raise
+        except Exception as err:
+            self.last_error = type(err).__name__
+            _LOGGER.warning("Operating history unavailable: %s", err)
+            restored = None
+
+        if self.coordinator._actuation_shutdown:
+            self._restore_status = "cancelled"
+            return
+        if restored is None:
+            self._restore_status = "failed"
+        else:
+            # No yield between the final sequence check and adoption.
+            self.history = restored
+            self._restore_status = "ready"
+            # A startup save may already have passed while persistence was gated.
+            if self._cancel:
+                self._safe(self.schedule_storage)
+        self._safe(self.coordinator.async_update_listeners)
+
+    async def _async_load(self, data: dict | None) -> OperationArchive | None:
+        self.legacy_backup = data
+        start = perf_counter()
         try:
             stored = await self.storage.async_load()
         except Exception as err:
             self.storage.last_error = type(err).__name__
-            stored = None
+            raise
+        finally:
+            self._read_ms = (perf_counter() - start) * 1000
         if stored is not None:
             data = stored
-        elif data is not None:
-            # The old runtime Store remains authoritative until the first
-            # atomic archive manifest commits, including a migration backup.
-            self.legacy_backup = data
+        elif self.storage.last_error is not None:
+            # Even a valid fallback in the runtime store must not overwrite
+            # an unreadable archive that may contain newer evidence.
+            return None
+        elif data is None:
+            return self.history  # first start
+        else:
             self.storage.legacy_backup = data
-        if data is None:
-            # Missing storage is a valid first start; an unreadable archive
-            # must remain on disk for recovery rather than become empty.
-            self._storage_ready = (
-                self.storage.last_error is None
-                and not self.coordinator._actuation_shutdown
-            )
-            return
-        timezone = self.history.timezone
 
-        def restore():
-            history = OperationArchive(timezone)
-            history.restore(data)
-            return history
-
+        restored = OperationArchive(self.history.timezone)
+        start = perf_counter()
         try:
-            restored = await self.coordinator.hass.async_add_executor_job(restore)
-        except Exception as err:
-            self.last_error = type(err).__name__
-            _LOGGER.warning("Operating history unavailable: %s", err)
+            await async_finish_job(
+                self.coordinator.hass.async_add_executor_job(restored.restore, data)
+            )
+        finally:
+            self._validate_ms = (perf_counter() - start) * 1000
+        if self.coordinator._actuation_shutdown:
+            return None
+        if stored is not None and self.storage.last_error is None:
+            try:
+                await self.storage.async_mark_restored()
+            except OSError as err:
+                # The committed manifest remains authoritative. Retry obsolete
+                # backup cleanup on the next boot.
+                self.last_error = type(err).__name__
+                _LOGGER.warning("Deferred archive backup cleanup: %s", err)
+        return restored
+
+    async def _async_append_startup(self, restored: OperationArchive) -> None:
+        if not self.history.sequence:
             return
-        if not self.coordinator._actuation_shutdown:
-            self.history = restored
-            if stored is not None and self.storage.last_error is None:
-                try:
-                    await self.storage.async_mark_restored()
-                except OSError as err:
-                    # Only the obsolete backup is left. The committed manifest
-                    # remains authoritative and cleanup is retried at next boot.
-                    self.last_error = type(err).__name__
-                    _LOGGER.warning("Deferred archive backup cleanup: %s", err)
-            self._storage_ready = not self.coordinator._actuation_shutdown
+        offset = restored.sequence
+        baseline = deepcopy(restored.daily)
+        consumed = self.history.sequence
+        with self.history.capture_handoff_plans() as plans:
+            job = self.coordinator.hass.async_add_executor_job(
+                restored.append_startup,
+                self.history.startup_delta(0),
+                offset,
+                baseline,
+            )
+            await async_finish_job(job)
+            # A further worker round would require a quiet interval on a busy
+            # installation. Only the new suffix remains, with live plan models.
+            if self.history.sequence > consumed:
+                restored.append_delta(
+                    self.history.startup_delta(consumed), offset, baseline, plans
+                )
+            self._startup_sequence = self.history.sequence
+            self._startup_offset = offset
 
     def _sources(self):
         c = self.coordinator
@@ -168,6 +238,8 @@ class OperationRecorder:
         self.sample()
 
     def stop(self):
+        if self._restore_task is not None and not self._restore_task.done():
+            self._restore_task.cancel()
         if self._cancel:
             self._cancel()
             self._cancel = None
@@ -197,6 +269,14 @@ class OperationRecorder:
         self.sample()
 
     def event(self, kind, data):
+        # A dispatch can straddle adoption. New requests are strictly above
+        # the entire startup range, even when the previous segment was empty.
+        if (
+            kind in ("command_result", "command_cancelled")
+            and isinstance(request := data.get("request"), int)
+            and request <= self._startup_sequence
+        ):
+            data = {**data, "request": request + self._startup_offset}
         number = self._safe(self.history.event, dt_util.utcnow(), kind, data)
         self._schedule_save()
         return number
@@ -320,7 +400,10 @@ class OperationRecorder:
             "dropped_events": self.history.dropped_events,
             "last_error": self.last_error or self.storage.last_error,
             "archive_generation": self.storage.generation,
-            "persistence_ready": self._storage_ready,
+            "persistence_ready": self._restore_status == "ready",
+            "restore_status": self._restore_status,
+            "restore_read_ms": self._read_ms,
+            "restore_validate_ms": self._validate_ms,
             "sources": self._sources(),
             "retention": self.history.retention(),
             "load_names": {
@@ -331,6 +414,8 @@ class OperationRecorder:
         }
 
     def export(self):
+        if self._restore_status not in ("idle", "ready"):
+            return {"restore_status": self._restore_status}
         return self.history.export()
 
     def apply_storage_retention(self, manifest: dict) -> None:
@@ -354,17 +439,19 @@ class OperationRecorder:
                 history._release_plan(row["plan_id"])
 
     def schedule_storage(self) -> None:
-        if not self._storage_ready:
+        if self._restore_status != "ready":
             return
         self.storage.schedule(self.history.snapshot(), self.apply_storage_retention)
 
     async def async_flush(self) -> None:
-        if not self._storage_ready:
+        if self._restore_status != "ready":
             return
         await self.storage.async_flush(
             self.history.snapshot(), self.apply_storage_retention
         )
 
     async def async_export(self) -> dict:
+        if self._restore_status not in ("idle", "ready"):
+            return {"restore_status": self._restore_status}
         snapshot = self.history.snapshot()
         return await self.coordinator.hass.async_add_executor_job(deepcopy, snapshot)

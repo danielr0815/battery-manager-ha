@@ -3,13 +3,31 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime
 from uuid import uuid4
 
 from . import operation_history as journal
+from .core.replay import decode
 from .operation_history import OperationHistory
 
 ARCHIVE_SCHEMA = 2
+
+
+def _merge_reports(target: dict, delta: dict) -> None:
+    """Keep aggregates when startup itself outlasts detailed retention."""
+    for key, value in delta.items():
+        if key not in target:
+            target[key] = value
+        elif isinstance(value, dict):
+            _merge_reports(target[key], value)
+        elif key == "soc_min_percent":
+            target[key] = min(target[key], value)
+        elif key == "soc_max_percent":
+            target[key] = max(target[key], value)
+        elif key != "day":
+            target[key] += value
 
 
 class OperationArchive(OperationHistory):
@@ -24,6 +42,7 @@ class OperationArchive(OperationHistory):
         self.retired_events = 0
         self._past: list[tuple[str, OperationHistory]] = []
         self.segment_id = uuid4().hex
+        self._handoff_plans: dict | None = None
 
     def export(self) -> dict:
         segments = [
@@ -112,6 +131,92 @@ class OperationArchive(OperationHistory):
             self.segment_id = uuid4().hex
         self._past = restored
         self.retired_events = retired
+
+    @contextmanager
+    def capture_handoff_plans(self):
+        """Retain live plan references only while the worker appends startup."""
+        self._handoff_plans = {}
+        try:
+            yield self._handoff_plans
+        finally:
+            self._handoff_plans = None
+
+    def activate_plan(self, at, config, inputs, result, version):
+        key = super().activate_plan(at, config, inputs, result, version)
+        if self._handoff_plans is not None and key in self.plans:
+            self._handoff_plans[key] = (self._record, self._decoded)
+        return key
+
+    def _release_plan(self, key):
+        super()._release_plan(key)
+        if self._handoff_plans and key not in self.plans:
+            self._handoff_plans.pop(key, None)
+
+    def startup_delta(self, consumed: int) -> dict:
+        """Snapshot only the unprocessed suffix. Rows and samples never mutate."""
+        return {
+            "events": self.events[consumed - self.sequence :],
+            "plans": dict(self.plans),
+            "gap": max(0, self.dropped - consumed),
+            "daily": deepcopy(self.daily) if self.dropped > consumed else None,
+            "previous": self._previous,
+        }
+
+    def append_startup(self, startup: dict, offset: int, baseline: dict) -> None:
+        """Replay only the new suffix on an isolated worker-owned journal.
+
+        Applying intervals in their original order preserves exact daily replay
+        (adding two floating-point daily totals can change the last bit).
+        """
+        self.append_delta(startup, offset, baseline, None)
+
+    def append_delta(
+        self, startup: dict, offset: int, baseline: dict, live_plans: dict | None
+    ) -> None:
+        """Use the live models for late events, without decoding on HA's loop."""
+        gap = startup["gap"]
+        self.sequence += gap
+        self.dropped += gap
+        if gap:
+            self._previous = None
+        for row in startup["events"]:
+            at = datetime.fromisoformat(row["at"])
+            kind, data, key = row["kind"], row["data"], row["plan_id"]
+            if key != self._plan_id:
+                previous, self._plan_id = self._plan_id, key
+                self._release_plan(previous)
+                self._record = self._decoded = None
+                if key is not None:
+                    blob = startup["plans"][key]
+                    if key not in self.plans:
+                        self.plans[key] = blob
+                        self._bytes += len(blob) + len(key) + 6
+                    if live_plans is not None:
+                        self._record, self._decoded = live_plans[key]
+                    else:
+                        record = journal.unpack_plan(blob)
+                        self._record = record
+                        self._decoded = tuple(
+                            decode(record[name])
+                            for name in ("inputs", "result", "config")
+                        )
+            if kind == "sample":
+                self.sample(at, data["measurements"], data["actors"])
+            elif kind == "observation_break":
+                self.break_observation(at, data["reason"])
+            else:
+                if kind in ("command_result", "command_cancelled") and isinstance(
+                    request := data.get("request"), int
+                ):
+                    data = {**data, "request": request + offset}
+                self.event(at, kind, data)
+        if gap:
+            # The retained suffix cannot explain the entire day's totals.
+            self._previous = startup["previous"]
+            self.daily = deepcopy(baseline)
+            _merge_reports(self.daily, startup["daily"])
+            if startup["events"]:
+                self._trim(datetime.fromisoformat(startup["events"][-1]["at"]))
 
     def _trim(self, now: datetime) -> None:
         super()._trim(now)

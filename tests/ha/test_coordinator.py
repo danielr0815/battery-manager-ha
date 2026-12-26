@@ -2375,7 +2375,9 @@ async def test_ha_stop_stops_actuation_and_flushes_state(hass):
     entry = await _setup_entry(hass)
     coordinator = hass.data[DOMAIN][entry.entry_id]
     with patch.object(
-        coordinator, "async_flush_persistent_state", new_callable=AsyncMock
+        coordinator,
+        "async_flush_final_state",
+        wraps=coordinator.async_flush_final_state,
     ) as flush:
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
         await hass.async_block_till_done()

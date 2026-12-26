@@ -34,6 +34,24 @@ unabhängig von der noch nicht zugeordneten Speicherspitze des HA-Prozesses.
 6. `operation_report.persistence_ready` macht die Schreibfreigabe sichtbar.
    Das Archivschema und vorhandene Diagnoseattribute bleiben kompatibel.
 
+## Einrichtung ab 0.79.0
+
+Das Warten auf die Archivprüfung blockierte bei großen Datenmengen den
+HA-Start. Das betriebliche Journal wird jetzt als Hintergrundaufgabe des
+Eintrags wiederhergestellt. Der Laufzeitspeicher und die Übernahme der
+Schaltverpflichtungen bleiben im Startpfad. Die Statuswerte von
+`operation_report.restore_status` sind `idle`, `pending`, `ready`, `failed`
+und `cancelled`. Während der Wiederherstellung und nach Fehler oder Abbruch
+kennzeichnet ein Diagnoseexport den Zustand, ohne eine Teilhistorie als
+fertiges Archiv auszugeben.
+
+Die neuen Beobachtungen laufen im begrenzten Startjournal weiter. Die
+Übernahme ordnet auch dann eine Antwort dem ursprünglichen Auftrag zu,
+wenn die Übernahme zwischen Anforderung und Antwort liegt. Bei gemeinsamem
+Kalendertag werden die Messintervalle in ihrer ursprünglichen Reihenfolge
+berücksichtigt. [Spezifikation und Design](F-079.md) beschreiben die Grenzen
+bei einer Zeitumstellung, einem Abbruch oder einer Entladung.
+
 ## Nachweise
 
 `tests/ha/test_archive_startup.py` prüft den Inhalt echter Dateien vor und

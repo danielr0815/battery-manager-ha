@@ -395,7 +395,7 @@ async def async_setup_entry(
                 await coordinator.async_cancel_actuation_tasks()
             finally:
                 coordinator.cleanup()
-            await coordinator.async_flush_persistent_state()
+            await coordinator.async_flush_final_state()
             raise
     finally:
         if not ready:
@@ -440,7 +440,7 @@ async def _async_setup_coordinator(
         await coordinator.async_cancel_actuation_tasks()
         await coordinator.learner.async_flush_presence()
         coordinator.cleanup()
-        await coordinator.async_flush_persistent_state()
+        await coordinator.async_flush_final_state()
 
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
@@ -540,7 +540,7 @@ async def async_unload_entry(
         # does not fire EVENT_HOMEASSISTANT_FINAL_WRITE, so the persisted
         # support-mode / caused-off record would otherwise be lost if the
         # reload beats the 10 s delayed write (review round 3).
-        await coordinator.async_flush_persistent_state()
+        await coordinator.async_flush_final_state()
         try:
             await coordinator.learner.async_flush_presence()
         except OSError:

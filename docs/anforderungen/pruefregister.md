@@ -432,8 +432,8 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-079 · Sprache des Tabellenexports](06-betrieb.md#bm-bet-079) | Zugeordnet | B/R | HA | 1 |  |
 | [BM-BET-080 · Eigener Kartentitel](06-betrieb.md#bm-bet-080) | Zugeordnet | B/R | Node | 1 |  |
 | [BM-BET-081 · Dateiname eines Downloads](06-betrieb.md#bm-bet-081) | Zugeordnet | B/79 | HA | 1 | Abgelöst durch geschützten Download mit Kontobindung. |
-| [BM-BET-082 · Sichtbare Archiv-Schreibfreigabe](06-betrieb.md#bm-bet-082) | Zugeordnet | B/R | HA | 1 |  |
-| [BM-BET-083 · Getrennte Persistenz](06-betrieb.md#bm-bet-083) | Offen | B/R | HA | 1 |  |
+| [BM-BET-082 · Sichtbare Archiv-Schreibfreigabe](06-betrieb.md#bm-bet-082) | Zugeordnet | B/R | HA | 3 |  |
+| [BM-BET-083 · Getrennte Persistenz](06-betrieb.md#bm-bet-083) | Offen | B/R | HA | 3 |  |
 | [BM-BET-084 · Cursor in einer Lücke](06-betrieb.md#bm-bet-084) | Offen | B/R | Browser | 1 |  |
 | [BM-BET-085 · Teilintervall am Horizont](06-betrieb.md#bm-bet-085) | Zugeordnet | B/R | Node | 1 |  |
 | [BM-BET-086 · Eintragsspezifischer Abruf](06-betrieb.md#bm-bet-086) | Offen | B/R | Browser | 2 |  |
