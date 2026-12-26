@@ -642,7 +642,10 @@
       "reserve_requires_coordinated_support": "Reserve requires the numeric inverter discharge limit.",
       "reserve_requires_grid_signal": "Active reserve requires a grid availability signal.",
       "reserve_requires_verified_transfer": "Verify and confirm autonomous 24 V fallback before activation.",
-      "actor_in_use": "This actor is already assigned to a load, cascade or supply path."
+      "actor_in_use": "This actor is already assigned to a load, cascade or supply path.",
+      "presence_invalid_delay": "Enter a positive whole number for each presence duration.",
+      "presence_sources_required": "Select a door contact and at least one high-confidence or standard sensor.",
+      "presence_sources_not_distinct": "Assign each binary sensor only once, including the door contact."
     },
     "step": {
       "init": {
@@ -965,6 +968,32 @@
               "power_warning_notify_targets": "The phones/notify services to alert (e.g. your Home Assistant companion apps). Add one per person who should be notified. Empty = no push.",
               "power_warning_notify_on_resolve": "Send a follow-up notification when the load runs at its configured power again."
             }
+          },
+          "presence": {
+            "name": "Presence and vacation",
+            "description": "Detect absence from a door contact and activity sensors.",
+            "data": {
+              "presence_mode": "Mode",
+              "presence_door": "Door contact",
+              "presence_high": "High-confidence sensors",
+              "presence_normal": "Standard sensors",
+              "presence_low": "Low-confidence sensors",
+              "presence_support": "Supporting sensors",
+              "presence_empty_minutes": "Quiet period after departure",
+              "presence_vacation_hours": "Time away before vacation",
+              "presence_visit_minutes": "Maximum brief visit duration"
+            },
+            "data_description": {
+              "presence_mode": "Observe logs transitions. Automatic mode can also control vacation mode and classify consumption history.",
+              "presence_door": "Binary sensor used to detect entry and exit. On means open.",
+              "presence_high": "Activity counts immediately.",
+              "presence_normal": "Activity counts after more than three minutes or when another regular sensor confirms it.",
+              "presence_low": "Activity counts after ten minutes or with confirmed activity from a regular sensor.",
+              "presence_support": "Shown for context, for example activity in a room used by a pet.",
+              "presence_empty_minutes": "Minutes of quiet after closing the door before absence is confirmed.",
+              "presence_vacation_hours": "Hours since departure at which vacation mode is activated automatically.",
+              "presence_visit_minutes": "A departure within this many minutes of returning can preserve vacation mode if the home is then empty again."
+            }
           }
         }
       }
@@ -996,6 +1025,13 @@
         "off": "Off",
         "shadow": "Shadow",
         "active": "Active (after shadow period)"
+      }
+    },
+    "presence_mode": {
+      "options": {
+        "off": "Off",
+        "observe": "Observe",
+        "auto": "Automatic"
       }
     }
   },
@@ -1128,6 +1164,38 @@
           "measuring": "Observing cycle",
           "learned": "Learned data available",
           "invalid": "Observation not usable"
+        }
+      },
+      "presence_state": {
+        "name": "Presence state",
+        "state": {
+          "off": "Off",
+          "home": "Home",
+          "departing": "Possible departure",
+          "away": "Away",
+          "vacation": "Vacation",
+          "visit": "Possible brief visit",
+          "unclear": "Unclear"
+        }
+      },
+      "presence_since": {
+        "name": "Presence state since"
+      },
+      "presence_duration": {
+        "name": "Presence state duration"
+      },
+      "presence_reason": {
+        "name": "Presence reason",
+        "state": {
+          "off": "Presence detection is off",
+          "home": "Presence confirmed",
+          "door_closed": "Door closed, checking for activity",
+          "empty": "Absence confirmed",
+          "long_absence": "Time away reached the vacation threshold",
+          "visit": "Checking the duration of a return",
+          "visit_exit": "Door closed after a brief visit",
+          "missing": "Required sensor data is missing",
+          "returned": "Return confirmed"
         }
       }
     },
@@ -1348,6 +1416,24 @@
         "since": {
           "name": "Unchanged since",
           "description": "First day with confirmed unchanged configuration, within the learning window."
+        }
+      }
+    },
+    "correct_absence": {
+      "name": "Correct historical absence",
+      "description": "Mark a completed absence as vacation for consumption learning.",
+      "fields": {
+        "entry_id": {
+          "name": "Integration",
+          "description": "Battery Manager entry to update."
+        },
+        "start": {
+          "name": "Start of absence",
+          "description": "Date and time the absence began."
+        },
+        "end": {
+          "name": "End of absence",
+          "description": "Date and time the absence ended. The period must be in the past."
         }
       }
     }

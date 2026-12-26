@@ -642,7 +642,10 @@
       "reserve_requires_coordinated_support": "Reserve benötigt das numerische Inverter-Entladelimit.",
       "reserve_requires_grid_signal": "Aktive Reserve benötigt ein Signal für Netzverfügbarkeit.",
       "reserve_requires_verified_transfer": "Vor Aktivierung den autonomen 24-V-Rückfall prüfen und bestätigen.",
-      "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet."
+      "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet.",
+      "presence_invalid_delay": "Gib für jede Anwesenheitsfrist eine positive ganze Zahl ein.",
+      "presence_sources_required": "Wähle einen Türkontakt und mindestens einen Melder mit hoher oder normaler Verlässlichkeit.",
+      "presence_sources_not_distinct": "Weise jeden Binärsensor nur einmal zu, einschließlich des Türkontakts."
     },
     "step": {
       "init": {
@@ -965,6 +968,32 @@
               "power_warning_notify_targets": "Die Smartphones/Notify-Dienste, die alarmiert werden (z. B. eure Home-Assistant-Companion-Apps). Ein Ziel pro Person hinzufügen, die benachrichtigt werden soll. Leer = keine Push-Nachricht.",
               "power_warning_notify_on_resolve": "Sende eine weitere Benachrichtigung, sobald die Last wieder mit ihrer Nennleistung läuft."
             }
+          },
+          "presence": {
+            "name": "Anwesenheit und Urlaub",
+            "description": "Erkennt Abwesenheit anhand eines Türkontakts und mehrerer Aktivitätsmelder.",
+            "data": {
+              "presence_mode": "Betriebsart",
+              "presence_door": "Türkontakt",
+              "presence_high": "Melder mit hoher Verlässlichkeit",
+              "presence_normal": "Normale Melder",
+              "presence_low": "Melder mit niedriger Verlässlichkeit",
+              "presence_support": "Unterstützende Melder",
+              "presence_empty_minutes": "Ruhezeit nach dem Verlassen",
+              "presence_vacation_hours": "Abwesenheit bis zum Urlaubsmodus",
+              "presence_visit_minutes": "Höchstdauer eines Kurzbesuchs"
+            },
+            "data_description": {
+              "presence_mode": "Beobachten protokolliert die Übergänge. Automatisch steuert außerdem den Urlaubsmodus und ordnet den Verbrauchsverlauf zu.",
+              "presence_door": "Binärsensor für das Betreten und Verlassen. Ein bedeutet offen.",
+              "presence_high": "Aktivität zählt sofort.",
+              "presence_normal": "Aktivität zählt nach mehr als drei Minuten oder wenn ein zweiter regulärer Melder sie bestätigt.",
+              "presence_low": "Aktivität zählt nach zehn Minuten oder zusammen mit bestätigter Aktivität eines regulären Melders.",
+              "presence_support": "Für die Diagnose, etwa bei Aktivität in einem von Haustieren genutzten Raum.",
+              "presence_empty_minutes": "Minuten ohne bestätigte Aktivität nach dem Schließen der Tür, bis die Abwesenheit bestätigt wird.",
+              "presence_vacation_hours": "Stunden seit Abreise, ab denen der Urlaubsmodus automatisch eingeschaltet wird.",
+              "presence_visit_minutes": "Beim erneuten Verlassen innerhalb dieser Minutenzahl bleibt der Urlaubsmodus bestehen, wenn die Wohnung danach wieder leer ist."
+            }
           }
         }
       }
@@ -996,6 +1025,13 @@
         "off": "Aus",
         "shadow": "Schattenbetrieb",
         "active": "Aktiv (nach Schattenbetrieb)"
+      }
+    },
+    "presence_mode": {
+      "options": {
+        "off": "Aus",
+        "observe": "Beobachten",
+        "auto": "Automatisch"
       }
     }
   },
@@ -1128,6 +1164,38 @@
           "measuring": "Durchgang wird beobachtet",
           "learned": "Lernwerte vorhanden",
           "invalid": "Messung nicht verwertbar"
+        }
+      },
+      "presence_state": {
+        "name": "Anwesenheitszustand",
+        "state": {
+          "off": "Aus",
+          "home": "Zu Hause",
+          "departing": "Mögliche Abreise",
+          "away": "Abwesend",
+          "vacation": "Urlaub",
+          "visit": "Möglicher Kurzbesuch",
+          "unclear": "Unklar"
+        }
+      },
+      "presence_since": {
+        "name": "Anwesenheitszustand seit"
+      },
+      "presence_duration": {
+        "name": "Dauer des Anwesenheitszustands"
+      },
+      "presence_reason": {
+        "name": "Grund für den Anwesenheitszustand",
+        "state": {
+          "off": "Anwesenheitserkennung ist ausgeschaltet",
+          "home": "Anwesenheit bestätigt",
+          "door_closed": "Tür geschlossen, Aktivität wird geprüft",
+          "empty": "Abwesenheit bestätigt",
+          "long_absence": "Abwesenheit hat die Urlaubsgrenze erreicht",
+          "visit": "Dauer der Rückkehr wird geprüft",
+          "visit_exit": "Tür nach einem Kurzbesuch geschlossen",
+          "missing": "Daten benötigter Melder fehlen",
+          "returned": "Rückkehr bestätigt"
         }
       }
     },
@@ -1348,6 +1416,24 @@
         "since": {
           "name": "Unverändert seit",
           "description": "Erster Tag mit sicher unveränderter Konfiguration, innerhalb des Lernfensters."
+        }
+      }
+    },
+    "correct_absence": {
+      "name": "Historische Abwesenheit nachtragen",
+      "description": "Trägt eine abgeschlossene Abwesenheit für die Verbrauchsprofile als Urlaub nach.",
+      "fields": {
+        "entry_id": {
+          "name": "Integration",
+          "description": "Zu korrigierender Battery-Manager-Eintrag."
+        },
+        "start": {
+          "name": "Beginn der Abwesenheit",
+          "description": "Datum und Uhrzeit, zu der die Abwesenheit begann."
+        },
+        "end": {
+          "name": "Ende der Abwesenheit",
+          "description": "Datum und Uhrzeit, zu der die Abwesenheit endete. Der Zeitraum muss in der Vergangenheit liegen."
         }
       }
     }

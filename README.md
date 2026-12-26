@@ -92,6 +92,29 @@ reverts to the safety plan until a new qualified forecast is available.
 The one-hour state is interpolated between published plan points. A shorter
 plan uses its final point. Time to maximum is expressed in elapsed hours.
 
+## Optional vacation detection
+
+Open **Battery Manager → Configure** and select a door contact and at least
+one high or normal presence sensor. Start in **Observe** to check the
+decisions on the consumption card. Switch to **Automatic** to let a new
+departure operate the vacation switch. Detection defaults to off.
+
+- High sensitivity reacts immediately. Normal filters isolated signals up
+  to three minutes. Low requires ten minutes or corroborating presence.
+  Use supporting sensors for pet rooms. They never decide on their own.
+- The defaults are 15 minutes of quiet after a door cycle, 12 hours away
+  before vacation and a 30-minute allowance for visitors. A second door
+  cycle followed by quiet confirms that the visitor left.
+- Manual ON stays on until manually cleared. Manual OFF blocks automatic
+  activation for the current absence. Disabling detection leaves an
+  active vacation switch under manual control.
+
+To mark a missed vacation, run **Battery Manager → Correct vacation history**
+with the entry and the actual start and end times inside the learning window.
+This adds historical evidence without switching devices. Overlapping times
+count once. Check the dates carefully as the action only adds evidence.
+See the [detection and learning contract](docs/F-PRESENCE.md).
+
 ## Installation
 
 ### HACS (custom repository)

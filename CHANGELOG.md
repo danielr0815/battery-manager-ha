@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.78.0] - 2026-12-26
+
+### Added
+
+- Optionale Abwesenheitserkennung mit vier Empfindlichkeitsstufen,
+  Beobachtungsmodus, Besuchsfrist und manuellem Vorrang. Die Verbrauchskarte
+  zeigt die Entscheidung und ihre Quellen. Kurzabwesenheiten werden separat
+  ausgewertet. Fehlende Urlaubszeiten lassen sich gezielt nachtragen.
+
 ## [0.77.10] - 2026-12-18
 
 ### Fixed

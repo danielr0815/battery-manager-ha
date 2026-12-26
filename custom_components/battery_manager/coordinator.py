@@ -338,6 +338,7 @@ from .planning import (
     PlanningRunner,
     planning_boundary,
 )
+from .presence import PresenceController
 from .rail_feedback import RAIL_FEEDBACK_KEYS, RAIL_REPORT_MAX_AGE, RailFeedback
 from .reserve_runtime import (
     RESERVE_POLICY_VERSION,
@@ -1066,6 +1067,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Learned consumption profiles (docs/CONSUMPTION_FORECAST.md)
         self.learner = ProfileLearner(hass, entry)
+        self.presence = PresenceController(self)
 
         self._planning = PlanningRunner()
         self._update_lock = asyncio.Lock()

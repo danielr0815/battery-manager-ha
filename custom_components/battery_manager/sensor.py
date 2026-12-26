@@ -10,7 +10,13 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower, UnitOfTime
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfPower,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
@@ -185,6 +191,11 @@ async def async_setup_entry(
         for description in SENSOR_DESCRIPTIONS
     ]
     entities.append(BatteryManagerSocForecastSensor(coordinator))
+    if coordinator.presence.mode != "off":
+        entities.extend(
+            PresenceSensor(coordinator, key)
+            for key in ("state", "since", "duration", "reason")
+        )
     # Manual/automatic mode per support PSU (F-N2) — only when the
     # respective switch is configured; a leftover sensor of a removed
     # switch is dropped from the registry instead of lingering.
@@ -515,6 +526,41 @@ class FeedInModeSensor(BatteryManagerEntity, SensorEntity):
         )
 
 
+class PresenceSensor(BatteryManagerEntity, SensorEntity):
+    """Report presence even while forecasts are unavailable."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _unrecorded_attributes = frozenset({"presence"})
+
+    def __init__(self, coordinator: BatteryManagerCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"presence_{key}")
+        self._attr_translation_key = f"presence_{key}"
+        self.key = key
+        if key == "since":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif key == "duration":
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.MINUTES
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> str | int | datetime | None:
+        value = self.coordinator.presence.snapshot()[self.key]
+        if self.key == "since" and value:
+            return datetime.fromisoformat(value)
+        return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.key != "state":
+            return None
+        snapshot = self.coordinator.presence.snapshot()
+        return {"presence": snapshot}
+
+
 class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
     """Forecasted SOC curve: state = SOC in one hour, attribute = full curve.
 
@@ -561,6 +607,18 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
 
     def __init__(self, coordinator: BatteryManagerCoordinator) -> None:
         super().__init__(coordinator, ENTITY_SOC_FORECAST_CURVE)
+
+    @property
+    def capability_attributes(self) -> dict[str, Any]:
+        # HA suppresses extra state attributes when a plan is unavailable.
+        # Link to the independent diagnostic sensor even in that case.
+        attrs = dict(super().capability_attributes or {})
+        if self.coordinator.presence.mode != "off":
+            registry = er.async_get(self.coordinator.hass)
+            attrs["presence_entity"] = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{self.coordinator.entry.entry_id}_presence_state"
+            )
+        return attrs
 
     @property
     def native_value(self) -> float | None:
@@ -708,7 +766,14 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             # Detected appliance runs (washer, dishwasher, …) as card lanes
             # (operator request 2026-08-08); [] when nothing is running.
             "appliances": data.get("appliance_plans") or [],
-            "consumption_profile": data.get("consumption_profile") or {},
+            "consumption_profile": {
+                **(data.get("consumption_profile") or {}),
+                **(
+                    {"presence": self.coordinator.presence.snapshot()}
+                    if self.coordinator.presence.mode != "off"
+                    else {}
+                ),
+            },
             # Consumption forecast card (v0.25.5): per-slot planned W split
             # by voltage level (AC / 48 V / 24 V) + planned surplus loads.
             "consumption_forecast": data.get("consumption_forecast") or [],

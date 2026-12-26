@@ -94,3 +94,22 @@ repair_consumption_history:
       required: true
       selector:
         date:
+
+correct_absence:
+  name: Correct vacation history
+  description: Mark a completed vacation interval for consumption learning.
+  fields:
+    entry_id:
+      required: true
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    start:
+      required: true
+      selector:
+        datetime:
+    end:
+      required: true
+      selector:
+        datetime:

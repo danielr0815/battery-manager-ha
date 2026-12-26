@@ -187,7 +187,7 @@ function switchingDetails(lanes, hass, showSupplies, t) {
 var forecast_card_style_0 = "<style>\n        ha-card { display: block; padding: 12px 16px; }\n        .error { color: var(--error-color, #db4437); }\n      </style>";
 var forecast_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .forecast-note { font-size: 0.8em; color: var(--secondary-text-color); padding: 2px 4px 4px; overflow-wrap: anywhere; }\n        .msg {\n          padding: 24px 8px; color: var(--secondary-text-color);\n        }\n        svg { display: block; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .legend .active {\n          color: var(--primary-color); font-weight: 500;\n        }\n        .legend .off {\n          font-style: italic; opacity: 0.8;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .switching-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:6px 4px; font-size:.8em; color:var(--secondary-text-color); }\n        .switching-controls label { display:flex; align-items:center; min-height:36px; cursor:pointer; }\n        .switching-details { padding:4px; font-size:.85em; color:var(--secondary-text-color); }\n        .switching-details summary { cursor:pointer; min-height:32px; }\n        .switching-details section { margin:8px 0; }\n        .switching-details ul { padding-left:20px; margin:4px 0 12px; }\n        .switching-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
 var consumption_card_style_0 = "<style>\n        ha-card { display: block; padding: 12px 16px; }\n        .error { color: var(--error-color, #db4437); }\n        #consumption-learning { margin-top: 12px; color: var(--secondary-text-color); }\n        #consumption-learning summary { cursor: pointer; padding: 8px 0; }\n        #consumption-learning table { width: 100%; border-collapse: collapse; font-size: .85em; }\n        #consumption-learning td, #consumption-learning th { text-align: left; padding: 4px; border-bottom: 1px solid var(--divider-color); overflow-wrap: anywhere; }\n      </style>";
-var consumption_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .msg { padding: 24px 8px; color: var(--secondary-text-color); }\n        svg { display: block; max-width: 100%; height: auto; }\n        .consumption-views { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px; }\n        .consumption-views button { font: inherit; font-size: .9em; cursor: pointer; min-height: 36px; border: 1px solid var(--divider-color, #bdbdbd); border-radius: 8px; padding: 3px 12px; background: transparent; color: var(--primary-text-color); }\n        .consumption-views button[aria-pressed=true] { border-color: var(--primary-color, #039be5); background: color-mix(in srgb, var(--primary-color, #039be5) 12%, transparent); font-weight: 600; }\n        .consumption-views button:focus-visible { outline: 2px solid var(--primary-color, #039be5); outline-offset: 2px; }\n        .grid-swatch { display: inline-block; vertical-align: middle; width: 14px; margin-right: 4px; border-top: 2px dashed var(--primary-text-color, #212121); }\n        .supply-learning { margin-top: 8px; font-size: .85em; }\n        .supply-learning summary { cursor: pointer; padding: 8px 4px; }\n        .supply-learning table { width: 100%; border-collapse: collapse; }\n        .supply-learning caption { text-align: left; padding: 4px; }\n        .supply-learning td, .supply-learning th { text-align: left; padding: 4px; border-bottom: 1px solid var(--divider-color, #e0e0e0); overflow-wrap: anywhere; }\n        .supply-learning dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 0 4px; }\n        .supply-learning dd { margin: 0; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
+var consumption_card_style_1 = "<style>\n        :host { display: block; }\n        ha-card { padding: 12px 12px 8px; }\n        .header {\n          display: flex; flex-wrap: wrap; align-items: baseline;\n          justify-content: space-between; gap: 4px 12px; padding: 0 4px 6px;\n        }\n        .title {\n          font-size: 1.1em; font-weight: 500;\n          color: var(--primary-text-color);\n        }\n        .stats {\n          font-size: 0.85em; color: var(--secondary-text-color);\n        }\n        .msg { padding: 24px 8px; color: var(--secondary-text-color); }\n        svg { display: block; max-width: 100%; height: auto; }\n        .consumption-views { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px; }\n        .consumption-views button { font: inherit; font-size: .9em; cursor: pointer; min-height: 36px; border: 1px solid var(--divider-color, #bdbdbd); border-radius: 8px; padding: 3px 12px; background: transparent; color: var(--primary-text-color); }\n        .consumption-views button[aria-pressed=true] { border-color: var(--primary-color, #039be5); background: color-mix(in srgb, var(--primary-color, #039be5) 12%, transparent); font-weight: 600; }\n        .consumption-views button:focus-visible { outline: 2px solid var(--primary-color, #039be5); outline-offset: 2px; }\n        .grid-swatch { display: inline-block; vertical-align: middle; width: 14px; margin-right: 4px; border-top: 2px dashed var(--primary-text-color, #212121); }\n        .presence-details { margin-top: 8px; font-size: .85em; }\n        .presence-details summary { cursor: pointer; padding: 8px 4px; }\n        .presence-details dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 12px; padding: 0 4px; }\n        .presence-details dd { margin: 0; overflow-wrap: anywhere; }\n        .supply-learning { margin-top: 8px; font-size: .85em; }\n        .supply-learning summary { cursor: pointer; padding: 8px 4px; }\n        .supply-learning table { width: 100%; border-collapse: collapse; }\n        .supply-learning caption { text-align: left; padding: 4px; }\n        .supply-learning td, .supply-learning th { text-align: left; padding: 4px; border-bottom: 1px solid var(--divider-color, #e0e0e0); overflow-wrap: anywhere; }\n        .supply-learning dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 0 4px; }\n        .supply-learning dd { margin: 0; }\n        svg:focus { outline: none; }\n        svg:focus-visible {\n          outline: 2px solid var(--primary-color, #03a9f4);\n          outline-offset: 2px; border-radius: 2px;\n        }\n        .visually-hidden {\n          position: absolute; width: 1px; height: 1px; margin: -1px;\n          padding: 0; overflow: hidden; clip: rect(0 0 0 0);\n          clip-path: inset(50%); white-space: nowrap; border: 0;\n        }\n        .legend {\n          display: flex; flex-wrap: wrap; gap: 2px 14px;\n          padding: 6px 4px 0; font-size: 0.8em;\n          color: var(--secondary-text-color);\n        }\n        .legend .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n        .readout {\n          font-size: 0.8em; color: var(--secondary-text-color);\n          text-align: right; min-height: 1.2em; padding: 2px 4px 0;\n        }\n        .readout .chip { margin-left: 8px; white-space: nowrap; }\n        .readout .dot {\n          display: inline-block; width: 8px; height: 8px;\n          border-radius: 50%; margin-right: 4px;\n        }\n      </style>";
 var cascade_card_style_0 = "<style>\n      :host{display:block;min-width:0}*{box-sizing:border-box}.wrap{container-type:inline-size;padding:0 16px 16px;color:var(--primary-text-color,#eee);font-size:14px;line-height:1.5;overflow-wrap:anywhere}\n      .cascade{border-top:1px solid var(--divider-color,#444);padding-top:16px}.cascade+.cascade{margin-top:24px}h2,h3,h4,p{margin:0}h2{font-size:1.4em}h3{font-size:1.1em}h4{margin-top:16px}.muted,.readout,small{color:var(--secondary-text-color,#aaa);font-size:.86em}.muted{margin:8px 0}.fault{color:var(--error-color,#f66)}\n      .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.section-heading>*{min-width:0}.badge{padding:3px 9px;border:1px solid var(--divider-color,#444);border-radius:12px;color:var(--secondary-text-color,#aaa);font-size:.85em}\n      button{font:inherit;white-space:normal;overflow-wrap:anywhere;text-align:left;cursor:pointer;border:1px solid var(--divider-color,#444);border-radius:9px;background:var(--secondary-background-color,#222);color:var(--primary-text-color,#eee);padding:9px 12px;min-height:44px;max-width:100%}button:hover,button[aria-pressed=true]{border-color:var(--primary-color,#039be5);background:color-mix(in srgb,var(--primary-color,#039be5) 12%,transparent)}button:focus-visible,svg:focus-visible{outline:2px solid var(--primary-color,#039be5);outline-offset:2px}nav,.period{display:flex;gap:6px;flex-wrap:wrap}.period{margin:16px 0}\n      .topology{color:var(--secondary-text-color,#aaa);margin:8px 0 16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px}.metric{display:grid;gap:5px;padding:10px;border:1px solid var(--divider-color,#444);border-radius:9px}.metric>button{font-size:.85em}.metrics strong{font-size:1.35em}.metrics span{color:var(--secondary-text-color,#aaa)}.members{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-top:16px}.member,.terminal,.details{padding:14px;border:1px solid var(--divider-color,#444);border-radius:12px;min-width:0}.terminal{margin-top:12px}.member-energy{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;font-size:.85em}.member-energy span{flex:1;min-width:85px;color:var(--secondary-text-color,#aaa)}.member-energy b{display:block;color:var(--primary-text-color,#eee)}\n      .plot{overflow-x:auto;padding:3px}svg{display:block;width:100%;min-width:300px;height:auto;touch-action:pan-y}.axis{fill:var(--secondary-text-color,#aaa);font:12px sans-serif}.grid{stroke:var(--divider-color,#444)}.forecast-line{stroke-width:2.5;stroke-dasharray:6 3;stroke-linejoin:round}.soc-target{stroke:var(--warning-color,#ffb300);stroke-width:1;stroke-dasharray:3 5}.marker{stroke:var(--primary-text-color,#eee);stroke-width:1;stroke-dasharray:3 3}.readout{min-height:1.5em;margin-top:4px;white-space:normal;overflow-wrap:anywhere}.details{border-color:var(--primary-color,#039be5);margin:16px 0}.details:focus{outline:none}\n      .agenda{list-style:none;padding:0;margin:12px 0}.event{display:grid;grid-template-columns:minmax(110px,150px) minmax(0,1fr);gap:12px;margin-bottom:12px}.event time{font-size:.88em;color:var(--primary-color,#039be5);padding-top:12px}.event-body{border:1px solid var(--divider-color,#444);border-radius:12px;padding:12px}.event-title{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.flows{list-style:none;margin:8px 0;padding:0}.flows li{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--divider-color,#444)}.flow-label{flex:1;min-width:min(180px,100%)}.flows strong{font-variant-numeric:tabular-nums}.flow-label i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}\n      .history{display:inline;padding:0;min-height:0;border:0;background:none;text-decoration:underline;text-decoration-style:dotted}.history:hover{background:none}.activity-tracks{max-width:600px;margin:8px 0 12px}.activity-row{position:relative;margin:4px 0}.activity-row>span{display:block;min-height:18px;margin-bottom:2px;font-size:.8em;color:var(--secondary-text-color)}.activity-axis{position:relative;height:10px;margin-left:8%;margin-right:2.667%;background:var(--divider-color,#444);border-radius:3px}.activity-marker{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--primary-text-color,#eee);transform:translateX(-1px);z-index:1;pointer-events:none}.activity-axis:focus-visible{outline:2px solid var(--primary-color,#039be5);outline-offset:3px}.activity-bar{position:absolute;height:100%;border-radius:3px;min-width:2px}.activity-bar.estimated{background-image:repeating-linear-gradient(45deg,transparent,transparent 3px,#777 3px,#777 5px)}.activity-tip{display:none;position:absolute;bottom:calc(100% + 6px);left:0;right:0;z-index:2;padding:6px;background:var(--card-background-color,#222);border:1px solid var(--divider-color,#444);border-radius:4px;font-size:12px;white-space:normal;overflow-wrap:anywhere;pointer-events:none}.activity-bar:hover + .activity-tip,.activity-axis:not(:has(.activity-bar:hover)) .activity-bar:focus + .activity-tip{display:block}.balance-residual{font-size:.85em;color:var(--secondary-text-color)}.pause{color:var(--secondary-text-color);font-size:.85em}.pause>span{padding-top:12px}\n      .chart-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;margin-top:16px}.chart-grid>.members{display:contents}.chart-grid>.terminal,.chart-grid>.details{margin:0}.chart-grid>.details{grid-column:span 1}\n      @container(min-width:740px){.chart-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\n      @container(min-width:1180px){.chart-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.chart-grid>.details{grid-column:span 2}}\n      @container(min-width:1600px){.chart-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.chart-grid>.details{grid-column:span 1}}\n      /* Bound SVG scaling on wide dashboards; keep wrapping readouts outside scrolling. */\n      .plot,.readout{width:100%;max-width:600px}.details .plot,.details .readout,.details .activity-tracks{max-width:900px}\n      @media(max-width:480px){.event{grid-template-columns:1fr;gap:4px}.wrap{padding:0 12px 12px}.member,.terminal,.details{padding:10px}}\n    </style>";
 
 // frontend/translations.js
@@ -607,6 +607,36 @@ var STRINGS = {
     kbd_hint: "Use the arrow keys to step through the forecast.",
     // Consumption card
     chart_label_consumption: "Consumption forecast",
+    presence_title: "Presence",
+    presence_mode: "Mode",
+    presence_source: "Vacation control",
+    presence_since: "Since",
+    presence_duration: "Duration",
+    presence_reason: "Reason",
+    presence_active: "Contributing sensors",
+    presence_ignored: "Ignored sensors",
+    presence_source_off: "Off",
+    presence_source_manual: "Manual",
+    presence_source_automatic: "Automatic",
+    presence_state_off: "Off",
+    presence_state_home: "Home",
+    presence_state_departing: "Possible departure",
+    presence_state_away: "Away",
+    presence_state_vacation: "Vacation",
+    presence_state_visit: "Possible brief visit",
+    presence_state_unclear: "Unclear",
+    presence_reason_off: "Presence detection is off",
+    presence_reason_home: "Presence confirmed",
+    presence_reason_door_closed: "Door closed, checking for activity",
+    presence_reason_empty: "Absence confirmed",
+    presence_reason_long_absence: "Time away reached the vacation threshold",
+    presence_reason_visit: "Checking the duration of a return",
+    presence_reason_visit_exit: "Door closed after a brief visit",
+    presence_reason_missing: "Required sensor data is missing",
+    presence_reason_returned: "Return confirmed",
+    presence_mode_off: "Off",
+    presence_mode_observe: "Observe",
+    presence_mode_auto: "Automatic",
     consumption_view: "Consumption forecast view",
     consumption_view_end: "End-use consumption",
     consumption_view_ac: "AC demand",
@@ -1104,6 +1134,36 @@ var STRINGS = {
     kbd_hint: "Mit den Pfeiltasten durch die Prognose gehen.",
     // Verbrauchs-Card
     chart_label_consumption: "Verbrauchsprognose",
+    presence_title: "Anwesenheit",
+    presence_mode: "Betriebsart",
+    presence_source: "Steuerung des Urlaubsmodus",
+    presence_since: "Seit",
+    presence_duration: "Dauer",
+    presence_reason: "Grund",
+    presence_active: "Ber\xFCcksichtigte Melder",
+    presence_ignored: "Ignorierte Melder",
+    presence_source_off: "Aus",
+    presence_source_manual: "Manuell",
+    presence_source_automatic: "Automatisch",
+    presence_state_off: "Aus",
+    presence_state_home: "Zu Hause",
+    presence_state_departing: "M\xF6gliche Abreise",
+    presence_state_away: "Abwesend",
+    presence_state_vacation: "Urlaub",
+    presence_state_visit: "M\xF6glicher Kurzbesuch",
+    presence_state_unclear: "Unklar",
+    presence_reason_off: "Anwesenheitserkennung ist ausgeschaltet",
+    presence_reason_home: "Anwesenheit best\xE4tigt",
+    presence_reason_door_closed: "T\xFCr geschlossen, Aktivit\xE4t wird gepr\xFCft",
+    presence_reason_empty: "Abwesenheit best\xE4tigt",
+    presence_reason_long_absence: "Abwesenheit hat die Urlaubsgrenze erreicht",
+    presence_reason_visit: "Dauer der R\xFCckkehr wird gepr\xFCft",
+    presence_reason_visit_exit: "T\xFCr nach einem Kurzbesuch geschlossen",
+    presence_reason_missing: "Daten ben\xF6tigter Melder fehlen",
+    presence_reason_returned: "R\xFCckkehr best\xE4tigt",
+    presence_mode_off: "Aus",
+    presence_mode_observe: "Beobachten",
+    presence_mode_auto: "Automatisch",
     consumption_view: "Ansicht der Verbrauchsprognose",
     consumption_view_end: "Endverbrauch",
     consumption_view_ac: "AC-Bedarf",
@@ -3423,14 +3483,17 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     this._view = "end";
     this._selectedTime = null;
     this._lastState = void 0;
+    this._lastPresenceState = void 0;
     this._render();
   }
   set hass(hass) {
     const presentationChanged = hass.language !== this._hass?.language || hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
     const stateObj = this._config?.entity ? hass.states[this._config.entity] : void 0;
-    if (stateObj !== this._lastState || presentationChanged) {
+    const presenceState = hass.states[stateObj?.attributes?.presence_entity];
+    if (stateObj !== this._lastState || presenceState !== this._lastPresenceState || presentationChanged) {
       this._lastState = stateObj;
+      this._lastPresenceState = presenceState;
       this._render();
     }
   }
@@ -3503,9 +3566,16 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const t = (key) => localize(hass, key);
     let body;
     let header = this._config.title;
+    const liveState = hass?.states?.[this._config.entity];
+    const presenceState = hass?.states?.[liveState?.attributes?.presence_entity];
+    const presenceFromDiagnostic = ["unknown", "unavailable"].includes(liveState?.state) && presenceState && !["unknown", "unavailable"].includes(presenceState.state) ? presenceState.attributes?.presence : void 0;
+    const presence = this._renderPresence(
+      liveState?.attributes?.consumption_profile?.presence ?? presenceFromDiagnostic,
+      t
+    );
     const stateObj = this._planDisplay.read(
       this._config.entity,
-      this._config.entity ? hass?.states?.[this._config.entity] : void 0,
+      liveState,
       isConsumptionEntity
     );
     if (!this._config.entity) {
@@ -3514,6 +3584,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       body = this._message(`${t("not_found")} ${esc(this._config.entity)}`);
     } else if (!isConsumptionEntity(stateObj)) {
       body = this._message(t("no_consumption"));
+      if (presence) header ??= t("chart_label_consumption");
     } else {
       header = this._config.title ?? t("chart_label_consumption");
       body = this._renderChart(stateObj, t) + this._renderSupplyLearning(stateObj.attributes.consumption_profile, t) + this._renderLearning(stateObj.attributes.consumption_profile, t);
@@ -3527,7 +3598,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
           <div class="title">${esc(header ?? "")}</div>
           <div class="stats">${this._statsText || ""}</div>
         </div>
-        ${stateNotice(hass, stateObj)}${body}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
+        ${stateNotice(hass, stateObj)}${body}${presence}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
       </ha-card>
     `
     );
@@ -3809,6 +3880,39 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
+  }
+  _renderPresence(presence, t) {
+    if (!presence?.state) return "";
+    const label = (field, value) => {
+      if (typeof value !== "string" || !value) return "\u2014";
+      const key = `presence_${field}_${value}`;
+      const translated = t(key);
+      return translated === key ? value : translated;
+    };
+    const sources = (ids) => (Array.isArray(ids) ? ids.filter((id) => typeof id === "string").join(", ") : "") || "\u2014";
+    const instant = Date.parse(presence.since);
+    const since = Number.isFinite(instant) ? dateTimeFormat(this._hass, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(instant) : "\u2014";
+    const state = label("state", presence.state);
+    const rows = [
+      ["mode", label("mode", presence.mode)],
+      ["source", label("source", presence.source)],
+      ["since", since],
+      ["duration", learningQuantity(this._hass, presence.duration, "min")],
+      ["reason", label("reason", presence.reason)],
+      ["active", sources(presence.active)],
+      ["ignored", sources(presence.ignored)]
+    ];
+    return `
+      <details class="presence-details" data-view-key="consumption-presence">
+        <summary>${esc(t("presence_title"))} \xB7 ${esc(state)}</summary>
+        <dl>${rows.map(([key, value]) => `<dt>${esc(t(`presence_${key}`))}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+      </details>`;
   }
   _renderSupplyLearning(profile, t) {
     const psus = profile?.psu_learning;

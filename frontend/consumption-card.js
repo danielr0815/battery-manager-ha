@@ -155,6 +155,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     this._view = "end";
     this._selectedTime = null;
     this._lastState = undefined;
+    this._lastPresenceState = undefined;
     this._render();
   }
 
@@ -166,8 +167,14 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     const stateObj = this._config?.entity
       ? hass.states[this._config.entity]
       : undefined;
-    if (stateObj !== this._lastState || presentationChanged) {
+    const presenceState = hass.states[stateObj?.attributes?.presence_entity];
+    if (
+      stateObj !== this._lastState ||
+      presenceState !== this._lastPresenceState ||
+      presentationChanged
+    ) {
       this._lastState = stateObj;
+      this._lastPresenceState = presenceState;
       this._render();
     }
   }
@@ -251,9 +258,23 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
 
     let body;
     let header = this._config.title;
+    const liveState = hass?.states?.[this._config.entity];
+    const presenceState =
+      hass?.states?.[liveState?.attributes?.presence_entity];
+    const presenceFromDiagnostic =
+      ["unknown", "unavailable"].includes(liveState?.state) &&
+      presenceState &&
+      !["unknown", "unavailable"].includes(presenceState.state)
+        ? presenceState.attributes?.presence
+        : undefined;
+    const presence = this._renderPresence(
+      liveState?.attributes?.consumption_profile?.presence ??
+        presenceFromDiagnostic,
+      t,
+    );
     const stateObj = this._planDisplay.read(
       this._config.entity,
-      this._config.entity ? hass?.states?.[this._config.entity] : undefined,
+      liveState,
       isConsumptionEntity,
     );
 
@@ -263,6 +284,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       body = this._message(`${t("not_found")} ${esc(this._config.entity)}`);
     } else if (!isConsumptionEntity(stateObj)) {
       body = this._message(t("no_consumption"));
+      if (presence) header ??= t("chart_label_consumption");
     } else {
       header = this._config.title ?? t("chart_label_consumption");
       body =
@@ -280,7 +302,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
           <div class="title">${esc(header ?? "")}</div>
           <div class="stats">${this._statsText || ""}</div>
         </div>
-        ${stateNotice(hass, stateObj)}${body}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
+        ${stateNotice(hass, stateObj)}${body}${presence}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
       </ha-card>
     `,
     );
@@ -626,6 +648,45 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
+  }
+
+  _renderPresence(presence, t) {
+    if (!presence?.state) return "";
+    const label = (field, value) => {
+      if (typeof value !== "string" || !value) return "—";
+      const key = `presence_${field}_${value}`;
+      const translated = t(key);
+      return translated === key ? value : translated;
+    };
+    const sources = (ids) =>
+      (Array.isArray(ids)
+        ? ids.filter((id) => typeof id === "string").join(", ")
+        : "") || "—";
+    const instant = Date.parse(presence.since);
+    const since = Number.isFinite(instant)
+      ? dateTimeFormat(this._hass, {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(instant)
+      : "—";
+    const state = label("state", presence.state);
+    const rows = [
+      ["mode", label("mode", presence.mode)],
+      ["source", label("source", presence.source)],
+      ["since", since],
+      ["duration", learningQuantity(this._hass, presence.duration, "min")],
+      ["reason", label("reason", presence.reason)],
+      ["active", sources(presence.active)],
+      ["ignored", sources(presence.ignored)],
+    ];
+    return `
+      <details class="presence-details" data-view-key="consumption-presence">
+        <summary>${esc(t("presence_title"))} · ${esc(state)}</summary>
+        <dl>${rows.map(([key, value]) => `<dt>${esc(t(`presence_${key}`))}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+      </details>`;
   }
 
   _renderSupplyLearning(profile, t) {

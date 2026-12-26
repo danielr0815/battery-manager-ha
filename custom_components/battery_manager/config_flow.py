@@ -192,6 +192,7 @@ SECTION_POWER = "power"
 SECTION_TUNING = "planner_tuning"
 SECTION_PROFILE = "consumption_profile"
 SECTION_LEARNING = "consumption_learning"
+SECTION_PRESENCE = "presence"
 SECTION_SUPPORT = "support_paths"
 SECTION_FEEDIN = "early_feed_in"
 SECTION_SURPLUS_ACCOUNTING = "surplus_accounting"
@@ -204,6 +205,7 @@ _OPTION_SECTIONS = (
     SECTION_TUNING,
     SECTION_PROFILE,
     SECTION_LEARNING,
+    SECTION_PRESENCE,
     SECTION_SUPPORT,
     SECTION_FEEDIN,
     SECTION_SURPLUS_ACCOUNTING,
@@ -329,6 +331,75 @@ _LEARNING_MULTI_KEYS = (
     CONF_DC_BALANCE_IN,
     CONF_DC_BALANCE_OUT,
 )
+_PRESENCE_SENSOR_KEYS = (
+    "presence_high",
+    "presence_normal",
+    "presence_low",
+    "presence_support",
+)
+_PRESENCE_DELAYS = {
+    "presence_empty_minutes": (15, "min"),
+    "presence_vacation_hours": (12, "h"),
+    "presence_visit_minutes": (30, "min"),
+}
+_PRESENCE_KEYS = (
+    "presence_mode",
+    "presence_door",
+    *_PRESENCE_SENSOR_KEYS,
+    *_PRESENCE_DELAYS,
+)
+
+
+def _presence_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
+    fields = {
+        vol.Required(
+            "presence_mode", default=current.get("presence_mode", "off")
+        ): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=["off", "observe", "auto"],
+                translation_key="presence_mode",
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        ),
+        vol.Optional(
+            "presence_door",
+            description={"suggested_value": current.get("presence_door")},
+        ): _entity("binary_sensor"),
+    }
+    for key in _PRESENCE_SENSOR_KEYS:
+        fields[
+            vol.Optional(key, description={"suggested_value": current.get(key) or []})
+        ] = _entity("binary_sensor", multiple=True)
+    for key, (default, unit) in _PRESENCE_DELAYS.items():
+        fields[vol.Required(key, default=current.get(key, default))] = (
+            selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1,
+                    step=1,
+                    unit_of_measurement=unit,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            )
+        )
+    return fields
+
+
+def _validate_presence(data: dict[str, Any]) -> str | None:
+    """Validate presence timing and require independent sources in active modes."""
+    for key in _PRESENCE_DELAYS:
+        value = data[key]
+        if value <= 0 or not float(value).is_integer():
+            return "presence_invalid_delay"
+    door = data.get("presence_door")
+    if data["presence_mode"] != "off" and (
+        not door or not (data.get("presence_high") or data.get("presence_normal"))
+    ):
+        return "presence_sources_required"
+    sources = [door, *(entity for key in _PRESENCE_SENSOR_KEYS for entity in data[key])]
+    if len(set(sources)) != len(sources):
+        return "presence_sources_not_distinct"
+    return None
+
 
 # The eight static profile values stay the fallback profile (D-C6) and are
 # editable in the options flow as well.
@@ -1160,6 +1231,18 @@ class BatteryManagerOptionsFlow(OptionsFlow):
         if user_input is not None:
             data = _flatten_sections(user_input)
             current = {**self.config_entry.data, **self.config_entry.options}
+            has_presence_input = SECTION_PRESENCE in user_input
+            if has_presence_input:
+                data.setdefault("presence_door", None)
+                for key in _PRESENCE_SENSOR_KEYS:
+                    data.setdefault(key, [])
+            else:
+                # Clients submitting an older form did not edit these options.
+                data.update(
+                    (key, self.config_entry.options[key])
+                    for key in _PRESENCE_KEYS
+                    if key in self.config_entry.options
+                )
             for actor_key, feedback_key in RAIL_FEEDBACK_KEYS.items():
                 if data.get(actor_key) != current.get(actor_key) and data.get(
                     feedback_key
@@ -1175,6 +1258,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 or _validate_controller_voltages(data)
                 or _validate_support_hysteresis(data)
                 or _validate_feedin(data)
+                or (_validate_presence(data) if has_presence_input else None)
             )
             proposed = {**self.config_entry.data, **self.config_entry.options, **data}
             for key in (*SUPPLY_ACTOR_KEYS, CONF_FEEDIN_SETPOINT_ENTITY):
@@ -1191,6 +1275,9 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             ):
                 error = "actor_in_use"
             if error is None:
+                if has_presence_input:
+                    for key in _PRESENCE_DELAYS:
+                        data[key] = int(data[key])
                 # Cleared selector fields are absent from the input. Store an
                 # explicit None/[] so the options override the value still
                 # present in entry.data (raw_config merges data + options).
@@ -1233,7 +1320,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
         current = {
             **self.config_entry.data,
             **self.config_entry.options,
-            **(_flatten_sections(user_input) if user_input else {}),
+            **(data if user_input is not None else {}),
         }
 
         tuning = {
@@ -1356,6 +1443,9 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             ),
             vol.Required(SECTION_LEARNING): section(
                 vol.Schema(learning), {"collapsed": True}
+            ),
+            vol.Optional(SECTION_PRESENCE): section(
+                vol.Schema(_presence_schema_fields(current)), {"collapsed": True}
             ),
             vol.Required(SECTION_SUPPORT): section(
                 vol.Schema(support), {"collapsed": True}

@@ -105,13 +105,15 @@ class BatteryManagerVacationSwitch(BatteryManagerEntity, SwitchEntity):
         return self.coordinator.learner.vacation_active
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        self.coordinator.presence.manual(True)
         await self.coordinator.learner.async_set_vacation(True)
-        self.async_write_ha_state()
+        self.coordinator.async_update_listeners()
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        self.coordinator.presence.manual(False)
         await self.coordinator.learner.async_set_vacation(False)
-        self.async_write_ha_state()
+        self.coordinator.async_update_listeners()
         await self.coordinator.async_request_refresh()
 
 

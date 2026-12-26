@@ -313,9 +313,11 @@ Per historical hour, in order:
   the **local** hour of the row start. 23/25-h days are treated as normal
   samples; dedicated tests (§4.9).
 
-### D-C4: Vacation mode (manual, operator wish 2026-07-04)
+### D-C4: Vacation mode
 
-No auto-detection of absence (rejected, §8) — instead a **manual switch**:
+The manual switch takes precedence. Optional [presence detection](F-PRESENCE.md)
+can operate it after a confirmed departure. Observation alone never changes
+the switch or the training data.
 
 - New entity of the integration: `switch.<device>_urlaubsmodus`
   (state persists across restarts, §4.6; icon `mdi:beach`).
@@ -330,7 +332,9 @@ No auto-detection of absence (rejected, §8) — instead a **manual switch**:
   absence bins instead of weekday/weekend. Tagging: the nightly job records the
   previous day in the Store (`day_log`); for the backfill additionally the
   switch history from the recorder (the integration's own entity, which is
-  recorded). Old days before its introduction = normal.
+  recorded). Confirmed automatic vacation intervals and explicit historical
+  corrections are combined with recorder ON intervals by elapsed-time union.
+  Short absences alone never change the day type.
 - **Expected appliance runs (Stage 3) are 0 in vacation mode.**
 - Rearrangements during the absence (example Appendix A: the dehumidifier
   moves into the apartment) remain **manual reconfiguration** — explicitly no
@@ -610,7 +614,6 @@ rate wastes this information — the probability of a run depends strongly on
 | Explicit season model (monthly buckets) | Recency weighting / rolling window covers the season with ~1 month latency; monthly buckets fragment the sample (Saturday in February = 4 samples). |
 | 7×24 weekday matrix | ~6–8 samples/bin → unstable medians or a sluggish huge window; fixed weekday patterns are covered by the appliance detection. The bin scheme stays extensibly encapsulated. |
 | Temperature/weather regression | Typical battery systems of this class carry no large thermal loads; high effort, overfitting risk. An extension option. |
-| Automatic vacation/absence detection | Fragile heuristic; the operator's wish is the manual mode (D-C4). |
 | P90 quantile | Too unstable at n_eff ≈ 20–80; P80 + clamps is enough. |
 | Pessimism factor on the load series | Explicitly rejected by D-A3 (distorts the surplus allocation) — uncertainty acts only via the buffer (D-C8). |
 | Separate `learning_enabled` toggle | Implicit opt-in via the measurement entities; less configuration surface. |

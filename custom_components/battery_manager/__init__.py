@@ -28,6 +28,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_AS_TABLE,
@@ -277,6 +278,30 @@ def _register_services(hass: HomeAssistant) -> None:
             export_profiles_service,
             schema=export_schema,
         )
+    if not hass.services.has_service(DOMAIN, "correct_absence"):
+
+        async def correct_absence(call: ServiceCall) -> None:
+            _, target = _service_coordinator(hass, call)
+            try:
+                await target.learner.async_correct_absence(
+                    dt_util.as_utc(call.data["start"]), dt_util.as_utc(call.data["end"])
+                )
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+            await target.async_request_refresh()
+
+        hass.services.async_register(
+            DOMAIN,
+            "correct_absence",
+            correct_absence,
+            schema=vol.Schema(
+                {
+                    vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
+                    vol.Required("start"): cv.datetime,
+                    vol.Required("end"): cv.datetime,
+                }
+            ),
+        )
     if not hass.services.has_service(DOMAIN, SERVICE_REPAIR_CONSUMPTION_HISTORY):
 
         async def repair_history_service(call: ServiceCall) -> None:
@@ -350,7 +375,9 @@ async def _async_setup_coordinator(
     entry.runtime_data = coordinator
 
     async def _on_stop(_event: Event) -> None:
+        coordinator.presence.stop()
         await coordinator.async_cancel_actuation_tasks()
+        await coordinator.learner.async_flush_presence()
         coordinator.cleanup()
         await coordinator.async_flush_persistent_state()
 
@@ -381,6 +408,7 @@ async def _async_setup_coordinator(
     if coordinator.actuation_stopped():
         return False
     # After the platforms: the learner looks up the vacation switch entity.
+    coordinator.presence.start()
     coordinator.async_setup_learning()
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     coordinator._initial_refresh_task = entry.async_create_background_task(
@@ -397,6 +425,7 @@ async def async_unload_entry(
 
     if unload_ok:
         coordinator: BatteryManagerCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator.presence.stop()
         # Cancel in-flight actuation tasks BEFORE the flush so none can mutate
         # the persisted state after the flush captures the payload (review #7).
         await coordinator.async_cancel_actuation_tasks()
@@ -405,6 +434,7 @@ async def async_unload_entry(
         # support-mode / caused-off record would otherwise be lost if the
         # reload beats the 10 s delayed write (review round 3).
         await coordinator.async_flush_persistent_state()
+        await coordinator.learner.async_flush_presence()
         coordinator.cleanup()
         hass.data[DOMAIN].pop(entry.entry_id)
         if not hass.data[DOMAIN]:
