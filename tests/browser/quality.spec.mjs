@@ -235,6 +235,13 @@ async function addCard(page, kind, language = "en", protocol = "modern") {
   return page.locator(`[data-kind="${kind}"] .quality-details`);
 }
 
+async function pressVisibleSummary(summary) {
+  // The HA frame projects its children asynchronously. An attached summary
+  // cannot receive Enter until it is visible.
+  await expect(summary).toBeVisible();
+  await summary.press("Enter");
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto("/tests/browser/harness.html");
   await page.waitForFunction(() => window.ready);
@@ -252,8 +259,8 @@ test("all five cards show the shared live quality comparison for their entry", a
       const summary = panel.locator(":scope > summary");
       await expect(summary).toHaveText("Operating qualityValid");
       await expect(page.locator("[data-quality-handover]")).toBeVisible();
-      await summary.press("Enter");
-      await panel.getByText("History", { exact: true }).press("Enter");
+      await pressVisibleSummary(summary);
+      await pressVisibleSummary(panel.getByText("History", { exact: true }));
       await expect(panel.locator("thead th")).toHaveText([
         "Metric",
         "24 h",
@@ -281,9 +288,9 @@ test("all five cards show the shared live quality comparison for their entry", a
       await expect(
         panel.locator('[data-quality-metric="validation_avg_ms"] td'),
       ).toHaveText(["—", "—", "—"]);
-      await panel
-        .locator('[data-view-key="quality-supply"] > summary')
-        .press("Enter");
+      await pressVisibleSummary(
+        panel.locator('[data-view-key="quality-supply"] > summary'),
+      );
       await expect(
         panel.getByText("Estimated 48 V supply power", { exact: true }),
       ).toBeVisible();
@@ -304,10 +311,10 @@ test("live plan rejection keeps quality and measurement evidence available witho
   page,
 }) => {
   const panel = await addCard(page, "forecast", "de");
-  await panel.locator(":scope > summary").press("Enter");
-  await panel
-    .locator('[data-view-key="quality-supply"] > summary')
-    .press("Enter");
+  await pressVisibleSummary(panel.locator(":scope > summary"));
+  await pressVisibleSummary(
+    panel.locator('[data-view-key="quality-supply"] > summary'),
+  );
   await page.evaluate(
     ({ references, t0, t1 }) => {
       const card = window.card;
@@ -364,10 +371,11 @@ test("keyboard time-window selection and focus survive an independent publicatio
 }) => {
   const panel = await addCard(page, "forecast");
   const summary = panel.locator(":scope > summary");
-  await summary.press("Enter");
+  await pressVisibleSummary(summary);
   const history = panel.locator('[data-view-key="quality-history"]');
-  await history.locator("summary").press("Enter");
+  await pressVisibleSummary(history.locator(":scope > summary"));
   const period = panel.getByLabel("Time window");
+  await expect(period).toBeVisible();
   await period.focus();
   await period.press("End");
   await expect(period).toHaveValue("168");
@@ -407,7 +415,7 @@ test("keyboard time-window selection and focus survive an independent publicatio
         window.previousChart === window.card.shadowRoot.getElementById("chart"),
     ),
   ).toBe(true);
-  await summary.press("Enter");
+  await pressVisibleSummary(summary);
   await expect(panel).not.toHaveAttribute("open", "");
 });
 
@@ -494,15 +502,20 @@ test("quality comparison fits all cards at 320, 390, 768 and 1200 px and 200 per
           document.getElementById("host").replaceChildren(),
         );
         const panel = await addCard(page, kind, "de");
-        const summary = panel.locator(":scope > summary");
-        await summary.press("Enter");
-        await panel
-          .locator('[data-view-key="quality-history"] > summary')
-          .press("Enter");
-        await panel
-          .locator('[data-view-key="quality-supply"] > summary')
-          .press("Enter");
+        const history = panel.locator('[data-view-key="quality-history"]');
+        const supply = panel.locator('[data-view-key="quality-supply"]');
+        await pressVisibleSummary(panel.locator(":scope > summary"));
+        await expect(panel).toHaveAttribute("open", "");
+        await pressVisibleSummary(history.locator(":scope > summary"));
+        await expect(history).toHaveAttribute("open", "");
+        await pressVisibleSummary(supply.locator(":scope > summary"));
+        await expect(supply).toHaveAttribute("open", "");
         await expect(panel.getByLabel("Zeitfenster")).toBeVisible();
+        await expect(
+          supply.getByText("Geschätzte Leistung des 48-V-Netzteils", {
+            exact: true,
+          }),
+        ).toBeVisible();
         expect(
           await panel.evaluate((element) => {
             const body = element.querySelector(".quality-body");
@@ -535,10 +548,10 @@ test("quality waits for the same publication and hides impossible percentages", 
   const estimate = panel.getByText("Geschätzte Leistung des 48-V-Netzteils", {
     exact: true,
   });
-  await summary.press("Enter");
-  await panel
-    .locator('[data-view-key="quality-supply"] > summary')
-    .press("Enter");
+  await pressVisibleSummary(summary);
+  await pressVisibleSummary(
+    panel.locator('[data-view-key="quality-supply"] > summary'),
+  );
   await expect(estimate).toBeVisible();
   await page.evaluate((updated) => {
     const card = window.card;
@@ -597,9 +610,9 @@ test("quality waits for the same publication and hides impossible percentages", 
   await page.evaluate(() => window.publishQuality("100"));
   await expect(estimate).toBeVisible();
   await expect(panel.locator("[data-quality-status]")).toHaveText("Gültig");
-  await panel
-    .locator('[data-view-key="quality-history"] > summary')
-    .press("Enter");
+  await pressVisibleSummary(
+    panel.locator('[data-view-key="quality-history"] > summary'),
+  );
   await expect(
     panel.locator('[data-quality-metric="availability_pct"] td'),
   ).toHaveText(["—", "—", "—"]);
