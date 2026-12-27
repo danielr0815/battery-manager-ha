@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from . import grid_settings
 from .const import (
     CONF_CASCADE_MEMBER_IDS,
     CONF_CASCADE_TERMINAL_LOAD_ID,
@@ -67,6 +68,10 @@ def actor_claims(
     for key in SUPPLY_ACTOR_KEYS:
         if actor := config.get(key):
             claims.setdefault(actor, set()).add(SUPPLY_OWNER)
+    if config.get(grid_settings.TAKEOVER) and (
+        actor := config.get(grid_settings.SWITCH)
+    ):
+        claims.setdefault(actor, set()).add("grid_charge")
     if actor := config.get(CONF_FEEDIN_SETPOINT_ENTITY):
         claims.setdefault(actor, set()).add("feedin")
     return {actor: frozenset(owners) for actor, owners in claims.items()}

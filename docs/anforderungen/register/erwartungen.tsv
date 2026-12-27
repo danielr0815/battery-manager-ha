@@ -3804,3 +3804,124 @@ TEST-03266.E01	BM-BET-006	direkt	False	Der Adapter fasst drei lückenlose Stunde
 TEST-03266.E02	BM-BET-006	direkt	True	Zwei gleich bezeichnete Grenzen 02:30 Uhr mit verschiedenen UTC-Offsets bleiben getrennt. Ab der ersten Grenze gibt es in der Lücke keinen aktuellen Wert. Am exakten Ende sind die beiden Zeiträume noch sichtbar, der Planer erhält keine Preise.	TEST-03265
 TEST-03267.E01	BM-BET-006	direkt	*	Beide Berichte unterscheiden Anfang und Ende einer Lücke von 500 Mikrosekunden, 500 Millisekunden und einer Mikrosekunde. Die Bruchteile stehen nach den Sekunden und vor dem Offset, mit deutschem Komma oder englischem Punkt.	TEST-03265
 TEST-03268.E01	BM-BET-006	direkt	*	Die Marktdiagnose bleibt auch nach 100 vorangestellten Quellen genau einmal mit Ablauf und Lücke sichtbar. Die Liste enthält insgesamt 100 Zeilen. Steht die Marktdiagnose am Anfang, bleiben dieselben 99 weiteren Quellen im Ausschnitt. Die Eingabelisten sind eingefroren.	TEST-03262
+TEST-03269.E01	BM-BET-150	direkt	*	Die drei Karten zeigen nach Veröffentlichung umbenannter Sensoren die erwartete Speicherauswahl ohne PV-Plan. Beim Entfernen der Meldungen verschwindet die Sektion.	
+TEST-03270.E01	BM-BET-152	direkt	*	Fehlertext und Zielwert bleiben nach dem fehlgeschlagenen Aufruf sichtbar. Die Wiederholung sendet denselben Zielwert, der Abbruch nur die Identität des Einzelauftrags und der Live-Sensor liefert den Status.	
+TEST-03271.E01	BM-BET-149	direkt	*	Gemessene 0,12 kWh, geplanter Bedarf von 0,25 kWh, unbekannte Kosten, Preiszeilen und Zeitband werden separat dargestellt. Messsperre und unerreichbares Ziel sind sichtbar.	
+TEST-03271.E02	BM-BET-151	direkt	*	Fehlende und doppelte Ortszeit werden beanstandet. Nach der Auswahl der Ausprägungen verwenden Vorschau und Start die erwarteten UTC-Zeitgrenzen.	
+TEST-03271.E03	BM-BET-152	direkt	*	Die Auftragsvorschau und die anschließende Beauftragung senden die erwarteten Daten. Fokus und Entwurf überstehen ein Statusupdate und die Sektion passt in 330 Pixel.	
+TEST-03272.E01	BM-ENER-356	direkt	*	Ein Uhrsprung von Sekunde 8 auf Sekunde 2 verwirft die bis dahin angesammelte positive Schwellenzeit. Die Sperre greift erst bei Sekunde 12.	
+TEST-03273.E01	BM-PLAN-105	direkt	*	Am Ende des Zeitfensters bleiben 500 Wh offen und es entsteht kein Intervall. Beim am Start bereits erreichten Ziel entfallen Bedarf und Intervalle.	
+TEST-03274.E01	BM-PLAN-110	direkt	*	Der frühere Auftrag erhält zuerst 1000 W. Danach erhält bei gleicher Frist der Hauptspeicher Vorrang und der letzte Speicher nutzt parallel nur den verbleibenden Leistungsanteil.	
+TEST-03275.E01	BM-PLAN-111	direkt	*	Der früheste Neustart und der Mindeststillstand verschieben zwei Ladeabschnitte über mehrere Preisgrenzen.	
+TEST-03276.E01	BM-PLAN-105	direkt	*	Die beiden Ausprägungen der lokalen Herbststunde ergeben den erwarteten UTC-Abschnitt und exakt 1000 Wh bei 1000 W.	
+TEST-03277.E01	BM-ENER-356	direkt	*	70 W und 0 W unterbrechen die jeweilige Schwelle. 9,999 beziehungsweise 4,999 Sekunden reichen nicht. Nach exakt 10 beziehungsweise 5 vollen Sekunden wechselt die Entscheidung.	
+TEST-03278.E01	BM-PLAN-109	direkt	*	Ein nicht regelbarer 1000-W-Lader erhält bei weniger freier Leistung kein Intervall. Sein Bedarf bleibt vollständig offen.	
+TEST-03279.E01	BM-PLAN-105	direkt	*	Die erste Buchung beginnt genau auf der einschließenden unteren Zeitgrenze.	
+TEST-03279.E02	BM-PLAN-106	direkt	*	500 Wh Speicherbedarf ergeben bei 80 Prozent Wirkungsgrad 625 Wh am Eingang. Der unmittelbare Ladeabschnitt deckt den Bedarf und kostet 0,125 EUR.	
+TEST-03280.E01	BM-PLAN-111	direkt	*	Ein zu kurzes Zeitfenster für die Mindestlaufzeit bleibt ungebucht und lässt 500 Wh offen.	
+TEST-03281.E01	BM-BET-154	teilweise	*	Der reine Planer weist unzulässigen SOC, Kapazität, Leistung, Wirkungsgrad, Laufzeiten, Durchleitungsleistung und naive beziehungsweise gleichzeitige Zeitgrenzen ab.	
+TEST-03282.E01	BM-ENER-356	direkt	*	Nach fehlender oder nicht endlicher Leistung beginnt die Freigabezeit neu. Der Wechsel erfolgt erst fünf Sekunden nach dem nächsten geeigneten Wert.	
+TEST-03283.E01	BM-PLAN-111	direkt	*	Ein Mindestlauf von 30 Minuten umfasst nacheinander zwei 15-Minuten-Preise und kostet 0,1125 EUR.	
+TEST-03284.E01	BM-PLAN-107	direkt	*	Zwei überlappende Preisintervalle lösen vor der Belegung eine Ausnahme aus.	
+TEST-03285.E01	BM-PLAN-105	direkt	*	Ein Ziel am Ende eines Fensters mit Sekundenbruchteil wird genau bis zum Ende eingeplant und bleibt erreichbar.	
+TEST-03286.E01	BM-PLAN-112	direkt	*	Der zusätzliche Durchleitungsbedarf lässt nur 500 W Ladeleistung für B2 übrig. Abgerechnet werden 500 Wh Ladung dieses Speichers.	
+TEST-03287.E01	BM-PLAN-108	direkt	*	Nach einem Abschnitt mit bekanntem Preis wird die nötige Restenergie spät in einem Abschnitt ohne Preis gebucht. Die Kostenschätzung bleibt unbekannt.	
+TEST-03288.E01	BM-PLAN-107	direkt	*	Der Bedarf von 750 Wh wird in den günstigeren Abschnitten gedeckt. Bei einem Preisgleichstand gilt der frühere Abschnitt. Die Kostensumme entspricht 0,01375 EUR.	
+TEST-03289.E01	BM-PLAN-111	direkt	*	Zwei preislich geeignete getrennte Mindestläufe decken den Bedarf zu 0,01025 EUR und lassen kein Restziel offen.	
+TEST-03290.E01	BM-PLAN-111	direkt	*	Der günstige Preisabschnitt wird um seinen Nachbarabschnitt verlängert, damit der Mindestlauf durchgehend erfüllt ist.	
+TEST-03291.E01	BM-PLAN-111	direkt	*	Zwei Mindestläufe von 45 und 30 Minuten füllen den Zielbedarf bei 15 Minuten Mindestpause. Nur bekannte Abschnitte mit Preis null werden gebucht.	
+TEST-03292.E01	BM-PLAN-111	direkt	*	Das nach der früheren Buchung verbleibende Zeitfenster reicht für die Mindestlaufzeit des zweiten Laders nicht aus und bleibt ungebucht.	
+TEST-03293.E01	BM-BET-150	direkt	*	Live-Attribute eines umbenannten Sensors und die Speicherart bestimmen die sichtbaren Einträge. Ein nicht verfügbarer Sensor und eine verschachtelte Planangabe werden verworfen.	
+TEST-03294.E01	BM-BET-151	direkt	*	Bei Bearbeitung bleiben beide bestehenden UTC-Zeitgrenzen samt Sekunden erhalten. Ein mehrdeutiger Start ohne Ausprägung wird abgewiesen.	
+TEST-03294.E02	BM-BET-154	direkt	*	Ein Ziel über dem Maximum und eine falsche Reihenfolge der Grenzen werden abgewiesen. Beim Wechsel auf Sofortladung werden die Zeitgrenzen ausgelassen und die Preiswahl deaktiviert.	
+TEST-03295.E01	BM-BET-151	direkt	*	Die Berliner Frühlingslücke hat keine Auswahl. Die Berliner Herbstwiederholung und die halbstündige Wiederholung auf Lord Howe ergeben ihre jeweils zwei erwarteten UTC-Zeiten.	
+TEST-03296.E01	BM-ENER-360	direkt	*	Beim Abbruch bleibt die Exportsperre nach dem Nullschreiben bis zur bestätigten Nullstellung gesetzt. Danach werden Exportsperre und Besitz aufgehoben.	
+TEST-03297.E01	BM-ENER-359	direkt	*	Eine gemessene Ladeleistung bestätigt den Start. Eine gleichzeitige Sollwertänderung von 600 auf 700 W löst am Ende der Bestätigungsfrist keinen neuen Startfehler aus.	
+TEST-03298.E01	BM-ANL-033	direkt	*	Start und Ende der deaktivierten Laufzeit hinterlassen weder Auftragsansicht noch Schaltbefehle.	
+TEST-03299.E01	BM-ENER-361	direkt	*	Ein bereits anliegender fremder Sollwert von 275 W bleibt nach Vorschau, Beauftragung und Abbruch unverändert. Kein Schreibdienst wird gerufen.	
+TEST-03300.E01	BM-ENER-361	direkt	*	Ein fremder bestätigter Wechsel auf null bricht den eigenen Auftrag ab, stellt die Sperre zurück und löst beim folgenden Tick keinen weiteren Bezug aus.	
+TEST-03301.E01	BM-PLAN-105	direkt	*	Genau zum Ende eines Zeitfensters wechselt der Auftrag auf abgelaufen, verschwindet aus den aktiven Aufträgen und sendet keinen Schaltbefehl.	
+TEST-03302.E01	BM-PLAN-109	direkt	*	Während die Entladesperre bestätigt wird steigt der Bezug von 450 W auf 650 W. Der verbleibende Spielraum reicht nicht aus und das Zusatz-Gate wird nicht geöffnet.	
+TEST-03303.E01	BM-ENER-363	direkt	*	Ein unbekannter SOC setzt den Auftrag auf blockiert. Ein später bestätigtes Ziel beendet ihn mit Nullbefehl und zurückgestellter Sperre. Unterhalb des Ziels bleibt er abgeschlossen.	
+TEST-03303.E02	BM-SIG-033	direkt	*	600 W bestätigte Ladeleistung über zehn Sekunden werden als 600 mal 10 geteilt durch 3600 Wh gemeldet.	
+TEST-03304.E01	BM-ENER-359	direkt	*	Nach einem Start ohne bestätigte Ladeleistung meldet der Auftrag Fehler mit Zeitüberschreitung und nimmt Sollwert und AC-Sperre zurück.	
+TEST-03305.E01	BM-ENER-364	direkt	*	Die variierten Schutz- und Besitzbedingungen liefern jeweils den erwarteten Sperrgrund und lassen die Aktoraufrufe leer.	
+TEST-03306.E01	BM-PLAN-109	direkt	*	Bei 100 W Haus- und 300 W Zusatzlast begrenzt das saldierte 800-W-Ziel den Hauptspeicher auf 400 W. Steigt der Hausbedarf auf 500 W, endet die Hauptspeicherladung.	
+TEST-03306.E02	BM-PLAN-110	direkt	*	Beide Speicher laden zunächst gleichzeitig. Bei höherem Hausbedarf bleibt der zeitlich früher fällige Zusatzspeicher in Betrieb und der Hauptspeicher wartet auf Leistung.	
+TEST-03307.E01	BM-ENER-365	direkt	*	Erst nach bestätigt null Entladeleistung wird das Gate freigegeben. Bei Netzverlust schließt es und die Sperren werden nach Rückstellung aufgehoben.	
+TEST-03307.E02	BM-SIG-033	direkt	*	300 W bestätigte Zusatzladeleistung über zehn Sekunden ergeben den beobachteten Ladezähler in Wh.	
+TEST-03308.E01	BM-BET-148	direkt	*	Die Vorschau speichert für keinen der vier variierten Sperrgründe einen Auftrag und sendet keinen Schaltbefehl.	
+TEST-03308.E02	BM-BET-149	direkt	*	Netzausfall, BMS-Sperre, Bezugslimit und unbekannter Zusatzspeicher-SOC ergeben den Status blockiert mit jeweils eigenem Sperrgrund.	
+TEST-03309.E01	BM-PLAN-107	direkt	*	Der Auftrag plant mit der gewählten Preisquelle den Abschnitt zu 50 statt 300 EUR pro MWh. Vorher findet keine Schaltung statt.	
+TEST-03309.E02	BM-ENER-357	direkt	*	Ohne PV-Prognose bleibt der Auftrag zunächst wegen des Bezugslimits aus. Bei ausreichender aktueller Leistung beginnt der freigegebene Bezug.	
+TEST-03310.E01	BM-ENER-362	direkt	*	Nach Neustart werden der alte eigene Bezug auf null gesetzt und die reguläre Sperre wiederhergestellt, bevor die Exportsperre frei wird.	
+TEST-03311.E01	BM-ENER-362	direkt	*	Mit persistiertem aktivem Auftrag und noch nicht bestätigter ESS-Nullstellung bleibt die Freigabe gesperrt. Ein Timeraufruf verursacht keinen neuen Start.	
+TEST-03312.E01	BM-ENER-362	direkt	*	Widerruf zwischen Speicherung und Versand des neuen Bezugs erhält die zuvor ausgeführten 600 W als Rückstellpflicht. Nach Neustart werden sie erkannt und mit Null und Sperre zurückgestellt.	
+TEST-03313.E01	BM-ENER-357	direkt	*	Ein Fehler während der Laufzeit widerruft die zuvor bestätigte Freigabe. Der Bezug wird auf null gesetzt und die AC-Sperre wiederhergestellt.	
+TEST-03314.E01	BM-BET-153	direkt	*	Der Sensoraufbau registriert die Auftragsentitäten beim Hauptgerät und Zusatzgerät wie erwartet.	
+TEST-03315.E01	BM-BET-146	direkt	*	Anlegen, abgelehnter Doppelstart, wirksames Ersetzen des Ziels in der Ablage und anschließender Abbruch betreffen genau einen Auftrag desselben Speichers.	
+TEST-03315.E02	BM-BET-148	direkt	*	Die Startvorschau löst keine Aktoraktion und keine Speicherung aus. Eine Änderungsvorschau zeigt das neue Ziel, während der veröffentlichte Auftrag sein altes Ziel behält.	
+TEST-03315.E03	BM-BET-153	direkt	*	Die Entität wechselt von nicht verfügbar in geplant und nach Abbruch auf abgebrochen. Ihr Attribut enthält das für den Speicher gebuchte Ziel.	
+TEST-03316.E01	BM-BET-145	direkt	*	Ein Nichtadministrator und unzulässige Aktionen für deaktivierte oder nicht vorhandene Aufträge scheitern, ohne einen Aktor zu schalten.	
+TEST-03317.E01	BM-BET-147	direkt	*	Bei geänderter Batteriebindung wird der gespeicherte Auftrag nicht übernommen. Die Ansicht bleibt inaktiv und kein Aktor wird angesprochen.	
+TEST-03318.E01	BM-BET-147	direkt	*	Der Start verwirft abgelaufene oder ungültige Einträge, übernimmt den gültigen gebundenen Auftrag und bewahrt seinen gemessenen Ladezähler. Netzsperre verhindert einen Start.	
+TEST-03318.E02	BM-ENER-357	direkt	*	Eine SOC-Meldung nach Wiederanlauf beendet den Auftrag trotz gesperrtem Netz und ohne Stellbefehl.	
+TEST-03319.E01	BM-BET-147	direkt	*	Ein Speicherfehler nimmt das Anlegen zurück und verhindert jeden Aktoraufruf. Ein späterer erfolgreicher Versuch ist möglich.	
+TEST-03320.E01	BM-ENER-359	direkt	*	Die Anforderung wird auf 0,4 kW gerundet. Bei 120 W Korrektur bestätigt die Rückmeldung von 280 W den geführten Bezug.	
+TEST-03320.E02	BM-ENER-361	direkt	*	Bei Rücknahme wird die reguläre Sperrstellung trotz noch fehlender korrigierter Nullmeldung wieder wirksam. Die eigene Übernahme endet erst nach der Nullbestätigung.	
+TEST-03321.E01	BM-SIG-032	direkt	*	Eine zu alte Beobachtung unterbricht die ausstehende Bestätigung. Nach neuer Messung muss die gesamte Schwellenzeit erneut verstreichen.	
+TEST-03322.E01	BM-ENER-361	direkt	*	Die Rückstellung wartet bei aktiver Fremdautomation und beendet die Übernahme erst bei bestätigter Übergabe.	
+TEST-03323.E01	BM-ENER-361	direkt	*	Ein unbelegter Wechsel hält den eigenen Besitz offen. Bei belegter manueller Übernahme bleibt der Wert von 500 W erhalten.	
+TEST-03324.E01	BM-ENER-362	direkt	*	Dieselben Stellglieder werden mit Null und Sperre zurückgestellt. Bei geänderten Stellgliedern entsteht weder Bezugs- noch Sperrenbesitz.	
+TEST-03325.E01	BM-ENER-358	direkt	*	Eine Öffnung der Ladesperre ohne Bestätigung verhindert jeden Sollwertbefehl. Die Wiederholung der Öffnung beginnt erst nach der Bestätigungsfrist.	
+TEST-03326.E01	BM-ENER-359	teilweise	*	Je Variante führt unsichere Stellgliedhoheit, ein unbestätigter oder nicht darstellbarer Sollwert oder eine Schutzverletzung höchstens zu einem Warte- oder Sperrzustand.	
+TEST-03326.E02	BM-ENER-360	teilweise	*	Bei ausstehendem Exportstopp wird der Bezug gesperrt. Die anderen Varianten prüfen weitere Stellwert- und Sicherheitsgrenzen.	
+TEST-03327.E01	BM-ENER-360	direkt	*	Ein nur versandter positiver Sollwert wird mit null widerrufen. Eine verspätete positive Rückmeldung führt zur erneuten Nullstellung. Erst neue Nullmeldungen von Helper und ESS geben den Besitz frei.	
+TEST-03328.E01	BM-ENER-358	direkt	*	Eine nur versandte Öffnung lässt den Bezug aus. Beim Widerruf hält der vorherige Sperrzustand die Rückstellung offen, bis eine neue bestätigte Sperrmeldung eintrifft.	
+TEST-03329.E01	BM-PLAN-112	direkt	*	Aktive Durchleitung bleibt in der Hausbasis von 420 W. Die Planung bucht nur das 500-W-Intervall für B2.	
+TEST-03330.E01	BM-PLAN-107	direkt	*	Die Preisauswertung erhält die ausgewählte Bezugspreisquelle. Der einzige belegte Abschnitt enthält deren Rate.	
+TEST-03330.E02	BM-BET-149	direkt	*	Die Vorschau weist 900 Wh Eingang, 50 Wh Restbedarf, 0,017 EUR und kein planbares Zielende aus. Ohne bekannten SOC bleibt die Kostenschätzung unbekannt.	
+TEST-03331.E01	BM-PLAN-109	direkt	*	Die Standortbasis addiert Hauptspeicherentladung und zieht eigene gemessene Ladung einmalig ab. Ohne Standortwert liefert sie keine Basis.	
+TEST-03332.E01	BM-PLAN-105	direkt	*	Ein Sofortauftrag verwendet die aktuelle UTC-Zeit. Ein explizites Zeitfenster mit zwei Herbst-Offsets ergibt 70 reale Minuten.	
+TEST-03333.E01	BM-BET-154	direkt	*	Unlesbare oder versatzlose Zeiten, fehlendes Ende, abgelaufenes Fenster und Zielwerte außerhalb des zulässigen Bereichs liefern den jeweils erwarteten Validierungsfehler.	
+TEST-03334.E01	BM-SIG-031	direkt	*	Ein gültiger Hauptspeicherwert wird übernommen. Ein SOC außerhalb des Bereichs und ein aktiver Veralterungsmerker liefern keinen SOC.	
+TEST-03335.E01	BM-PLAN-112	direkt	*	Der B2-Auftrag braucht 500 W Ladeleistung und vor bestätigter Durchleitung weitere 30 W. Ein Lastanstieg während des Aufweckens lässt diese Reserve bestehen. Nach bestätigter B1-Durchleitung entfällt der gesonderte Reservierungsbetrag.	
+TEST-03336.E01	BM-BET-149	direkt	*	Die publizierte Preisreihe schneidet echte Preisabschnitte an den Auftragsgrenzen ab und behält ihre Preiswerte.	
+TEST-03337.E01	BM-SIG-030	direkt	*	Eine echte 30 Sekunden alte Meldung ist gültig. Ältere, zukünftige, restaurierte, angenommene und fehlende Werte ergeben keinen Leistungswert.	
+TEST-03338.E01	BM-PLAN-111	teilweise	*	Der Zusatzspeicher übernimmt frühesten Neustart und die konfigurierten Mindestzeiten. Ein laufender eigener Auftrag benötigt keine neue Mindestlaufzeit.	
+TEST-03338.E02	BM-BET-154	teilweise	*	Die Gerätemapping-Daten bewahren das gesetzte Zielmaximum und verwenden die größte bekannte Ladeleistungsanforderung. Ohne Sperrenübernahme entfällt der Hauptspeicher.	
+TEST-03339.E01	BM-ANL-032	direkt	*	Eine konkurrierende Automation ohne bestätigtes AUS bewirkt den Konfliktfehler.	
+TEST-03340.E01	BM-ANL-031	teilweise	*	Das Formular bewahrt die vorhandene Aktivierung und den Leistungsvorschlag. Die Leistungs- und Entitätsauswahl zeigt die erwarteten Grenzen und Rollen.	
+TEST-03341.E01	BM-SIG-030	teilweise	*	Die Eingangswahl bevorzugt die Live-Netzsumme und verwendet andernfalls die bekannte Standortbindung.	
+TEST-03342.E01	BM-ANL-030	direkt	*	Jede der beiden aktivierten Betriebsarten lässt sich ohne die ausschließlich für die deaktivierte Betriebsart erforderlichen Angaben validieren.	
+TEST-03342.E02	BM-ANL-031	direkt	*	Fehlende, doppelte oder widersprüchliche Bindungen und ungültige Leistungsgrenzen erhalten die jeweils erwartete Fehlermeldung.	
+TEST-03343.E01	BM-PLAN-109	direkt	*	Der schaltbare Einzelakku ist erst bei vollständig zugeteilter Geräteleistung freigabefähig. Die Vorprüfung selbst schaltet das Gate nicht.	
+TEST-03344.E01	BM-LAST-097	direkt	*	Die Kaskadenroute ist nach Aktivierung erst wieder als startbar markiert. Die Prüfung allein schaltet keinen Aktor.	
+TEST-03345.E01	BM-LAST-097	direkt	*	Überschreitet die gemessene Leistung die Gerätebegrenzung, schließt das Gate und der Auftrag bleibt unterbrochen.	
+TEST-03346.E01	BM-LAST-096	direkt	*	B2 erhält sein Gate erst nach bestätigter Versorgung und Durchleitung über B1. Das Gate von B1 bleibt aus.	
+TEST-03347.E01	BM-LAST-100	direkt	*	Trotz bestätigtem Gate-AUS bleibt die Rückstellpflicht bei gemessener Ladeleistung bestehen. Erst nach beendeter Ladeleistung erlischt sie.	
+TEST-03348.E01	BM-LAST-097	direkt	*	Die variierten Ausschlussgründe der Kaskade verhindern jeden Schaltversuch und jeden Besitznachweis.	
+TEST-03349.E01	BM-LAST-100	direkt	*	Ungültige Wiederherstellungsdaten erzeugen weder Aktorbesitz noch einen gespeicherten Rückstellanspruch.	
+TEST-03350.E01	BM-LAST-099	direkt	*	Ein nach der Widerrufsentscheidung verspätet gemeldetes Gate-EIN wird geschlossen, während der fremde Durchleitungsaktor eingeschaltet bleibt.	
+TEST-03351.E01	BM-LAST-097	direkt	*	Manuelles Ausschalten beendet die Freigabe und ein weiterer Zyklus desselben Auftrags versucht keinen Neustart. Die fremde Durchleitung bleibt eingeschaltet.	
+TEST-03352.E01	BM-LAST-100	direkt	*	Nach Freigabe der Aktoren wartet der Rückstellanspruch bis zu deren tatsächlichem AUS ohne weitere Stellbefehle gegen den neuen Besitz.	
+TEST-03353.E01	BM-LAST-099	direkt	*	Widerruf während einer Gate-Bestätigung schließt das gerade geöffnete Gate und erhält die fremde Durchleitung.	
+TEST-03354.E01	BM-LAST-096	direkt	*	Der gewählte Speicher lädt über bereits aktive fremde Durchleitung. Deren Hauptaktor bleibt bei Abschluss eingeschaltet.	
+TEST-03354.E02	BM-LAST-099	direkt	*	Beim bestätigten Ziel endet die Zusatzladung und nur das eigene Gate wird geschlossen.	
+TEST-03354.E03	BM-LAST-101	direkt	*	Der Netzbezugswächter entzieht der gewöhnlichen Last die Freigabe. Das genehmigte Speicher-Gate bleibt in demselben Zyklus offen.	
+TEST-03355.E01	BM-LAST-097	direkt	*	Vor Ablauf der Mindestpause und während Kalibrierung bleibt das Gate aus. Erst danach wird es geöffnet.	
+TEST-03356.E01	BM-LAST-100	direkt	*	Wenn die Rückstellpflicht nicht dauerhaft gespeichert werden kann, schlägt der Start ohne Gerätedienst oder offene Gate-Stellung fehl.	
+TEST-03357.E01	BM-LAST-100	direkt	*	Nach Neustart bleibt die gespeicherte Rückstellpflicht bei weiterhin offenem Gate erhalten. Nach bestätigtem AUS endet sie und der fremde Aktor bleibt eingeschaltet.	
+TEST-03358.E01	BM-SIG-031	direkt	*	Ein unbelegter Zusatzspeicher-SOC liefert keinen Wert und erlaubt trotz vorhandener Versorgung keinen zusätzlichen Aktorbefehl.	
+TEST-03359.E01	BM-LAST-098	direkt	*	Ohne neue SOC-Meldung schaltet der Versuch nur die eigene Aufweckversorgung ein, stellt sie bei Zeitablauf zurück und belässt das Gate geschlossen.	
+TEST-03360.E01	BM-LAST-098	direkt	*	Erst ein nach dem Aufweckbefehl neu gemeldeter SOC öffnet das Gate. Beim Abbruch schließen Gate und eigener Eingangsaktor in Reihenfolge.	
+TEST-03361.E01	BM-LAST-097	direkt	*	Manuelles Gate-AUS entfernt den gespeicherten Zusatzauftrag mit Gerätefehler. Der Folgezyklus gibt die Entladesperre frei und versendet keinen neuen Startbefehl.	
+TEST-03362.E01	BM-ENER-365	teilweise	*	Ein Zusatzspeicher ohne steuerbares Gate erhält nur einen Wartestatus und blockiert weder Entladung noch Export des Hauptspeichers.	
+TEST-03363.E01	BM-LAST-100	direkt	*	Fehler der Speicherung oder Widerruf unmittelbar nach Buchung verwirft die unversandte Gate-Flanke. Die Folgebereinigung lässt Aktor und Journal frei.	
+TEST-03364.E01	BM-ENER-360	direkt	*	Netzausfall setzt einen offenen Auftrag in Rückstellung. Nach Netzrückkehr, neuer ESS-Nullmeldung und Timer erfolgt genau ein neuer Start für denselben Auftrag.	
+TEST-03365.E01	BM-ENER-365	teilweise	*	Ein Fehler beim Stopp des Zusatzspeichers hält die Schutzsperren gesetzt. Der ESS-Bezug des Hauptspeichers wird dennoch auf null gesetzt und sein Besitz freigegeben.	
+TEST-03366.E01	BM-ENER-361	direkt	*	Manuelles Wiedereinschalten der Sperre unterbricht einen bestätigten Bezug. Auch nach Ende der temporären Freigabe und einer regulären Prüfung bleibt die manuelle Sperre aktiv.	
+TEST-03367.E01	BM-ENER-362	direkt	*	Bei vor dem Neustart fehlender ESS-Bestätigung bleibt die Rückstellpflicht durch zwei Neustarts bestehen. Erst eine neue ESS-Nullmeldung gibt den Besitz frei.	
+TEST-03368.E01	BM-PLAN-111	direkt	*	Regelkonforme Läufe von 45 und 30 Minuten bleiben auch bei ungleich langen Preisabschnitten erhalten. Das Ziel ist ohne Kosten erreichbar.	
+TEST-03369.E01	BM-PLAN-111	direkt	*	Zwei zeitlich kompatible Läufe von 30 und 45 Minuten decken den Bedarf nach einer Viertelstunde Pause. Ein bepreister Abschnitt ergibt insgesamt 0,00125 EUR.	
+TEST-03370.E01	BM-BET-155	direkt	*	Zwei Hauptspeicherabschnitte werden an den Grenzen der SOC-Zeitachse abgeschnitten und belegen die erwartete halbe beziehungsweise viertel Plotbreite. Die SOC-Kurve behält ihre Punkte. Die Tastaturabfrage meldet 400 W und beim Wechsel auf einen Zusatzspeicher verschwindet die Spur.	

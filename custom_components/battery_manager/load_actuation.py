@@ -168,6 +168,10 @@ class LoadAction:
     availability_stop: bool = False
     calibration_confirmation: CalibrationConfirmation | None = None
     protection_shed: bool = False
+    # Permission belongs to this one start and is re-read at the service
+    # boundary. A grid wake supplies a sleeping device with its gate OFF.
+    grid_permission: Callable[[], bool] | None = None
+    grid_wake: bool = False
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -1134,6 +1138,8 @@ def revoke_guarded_starts(
             or not request.desired
             or not request.sent
             or command.bypass_guards
+            or command.grid_permission is not None
+            and command.grid_permission()
             or request.state in ("confirmed", "coordinate_changed", "service_failed")
             or request.action_generation
             != c._load_action_generation.get(command.load_id, 0)
@@ -1162,7 +1168,9 @@ def _revoke_stale_feedback(
         and request.state != "confirmed"
         and request.command is not None
         and (
-            request.requires_pv_revalidation
+            not request.command.grid_permission()
+            if request.command.grid_permission is not None
+            else request.requires_pv_revalidation
             or not request.command.bypass_guards
             and not load_sources_available(c, request.command.data)
             or not c.voltage_gate.coordinate_matches(request.command.soc_coordinate)
@@ -1255,6 +1263,13 @@ def _record_revoked_attempt(
         )
     ):
         return
+    if (
+        request.command is not None
+        and request.command.grid_permission is not None
+        and (path := c.grid_storage.paths.get(load_id)) is not None
+        and not c._entity_is_on(entity)
+    ):
+        path.pending[entity] = dt_util.as_utc(request.requested_at).isoformat()
     previous = c.live_ac.revoked_load_starts.get(load_id)
     if previous is not None and not _cleanup_marker_current(c, load_id, previous):
         previous = None
@@ -1593,6 +1608,11 @@ def reconcile_feedback(
         if (
             not path
             or active is None
+            or not active
+            and all(
+                (wake := settled[entity].command) is not None and wake.grid_wake
+                for entity in path
+            )
             or (
                 coordinator._load_charging_active.get(load_id) is active
                 and (active or load_id not in interrupted)
@@ -1720,6 +1740,8 @@ def _start_awaits_retry(c: BatteryManagerCoordinator, command: LoadAction) -> bo
 def _coordinate_action_allowed(
     c: BatteryManagerCoordinator, command: LoadAction
 ) -> bool:
+    if command.grid_permission is not None:
+        return command.grid_permission()
     if command.calibration_confirmation is not None:
         subentry = c.entry.subentries.get(command.load_id)
         return bool(
@@ -1788,6 +1810,9 @@ def _confirmation_veto(
 ) -> tuple[bool, GridStopEvidence | None]:
     from .load_safety import confirmation_grid_stop
 
+    command = _CURRENT_LOAD_ACTION.get()
+    if command is not None and command.grid_permission is not None:
+        return not coordinate_request_current(c), None
     if c._floor_guard_active or c._stale_shed_active:
         return True, None
     if (grid_stop := confirmation_grid_stop(c)) is not None:
@@ -1834,7 +1859,7 @@ async def _execute_load_switching(
 ) -> None:
     # Local import avoids a cycle: load_safety builds typed LoadAction requests.
     from . import power_calibration
-    from .load_safety import load_sources_available, start_blocked
+    from .load_safety import grid_owned, load_sources_available, start_blocked
 
     reconcile_feedback(self)
     if now is None:
@@ -1864,6 +1889,14 @@ async def _execute_load_switching(
             command.grid_stop is None and not command.report_only_changes
         )
         subentry_id, data = command.load_id, command.data
+        if (
+            command.grid_permission is None
+            and command.coordinate_cleanup is None
+            and not command.availability_stop
+            and grid_owned(self, subentry_id)
+        ):
+            # A detached PV plan may predate the grid order or its cleanup.
+            continue
         if command.coordinate_cleanup is not None:
             pending = self.live_ac.revoked_load_starts.get(subentry_id)
             if (
@@ -1902,13 +1935,14 @@ async def _execute_load_switching(
         ):
             continue
         plug = data[CONF_LOAD_CONTROL_SWITCH]
-        enable = data.get(CONF_LOAD_CHARGE_ENABLE)
+        enable = None if command.grid_wake else data.get(CONF_LOAD_CHARGE_ENABLE)
         owned_gate = (
             enable
             if not bypass_guards
             and (
                 data.get(CONF_LOAD_AVAILABILITY_ENTITY)
                 or data.get(CONF_LOAD_REQUIRE_POWER_FEEDBACK)
+                or command.grid_permission is not None
             )
             else None
         )
@@ -1923,7 +1957,7 @@ async def _execute_load_switching(
             activate
             and not bypass_guards
             and (
-                start_blocked(self)
+                (command.grid_permission is None and start_blocked(self))
                 or (
                     (safety := self._load_safety_tasks.get(subentry_id)) is not None
                     and not safety.done()
@@ -2093,9 +2127,14 @@ async def _execute_load_switching(
                                 and not load_sources_available(self, data)
                             ),
                             grid_stop=grid_stop,
+                            grid_permission=command.grid_permission,
                         )
                     ]
                 )
+                continue
+            if command.grid_wake:
+                # The input is owned, but this is not a charging edge. Keep
+                # both the dwell clock and the recommendation unchanged.
                 continue
             if subentry_id in self._load_power_calibration_release and (
                 binding is None
@@ -2256,7 +2295,9 @@ async def _execute_load_switching(
         if publish_unchanged or changed:
             self.async_update_listeners()
     if self._floor_guard_active and not any(
-        LoadAction.from_legacy(action).protection_shed for action in actions
+        LoadAction.from_legacy(action).protection_shed
+        or LoadAction.from_legacy(action).grid_permission is not None
+        for action in actions
     ):
         # An explicit shed already checks each path independently. Recursively
         # requesting a plan here would race the rejected plan's one retry.

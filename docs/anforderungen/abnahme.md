@@ -1,5 +1,11 @@
 # Fachliche Freigabe und Prüfnachweise
 
+## Fassung 1.4 für 0.81.0
+
+Der [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme) führt die prüfbaren Anforderungen des Betreiberauftrags. [Zeitplanung](03-planung.md#gezielte-netzladung) und [Schalthoheit](04-energie.md#gezielte-netzladung) werden mit virtueller Zeit, negativen Schutzfällen und simulierten Rückmeldungen geprüft. Die [Bediennachweise](06-betrieb.md#gezielte-netzladung) umfassen HA-Aktionen, Gerätezuordnung und Browserbedienung mit HA-Ortszeit. Das [Prüfregister](pruefregister.md#weitere-nachweise) führt die Testdefinitionen. Ein durchgeführter Lauf ist zusammen mit dem geprüften Quellstand zu dokumentieren.
+
+Die Standortabnahme erfordert belegte Zuordnung und Meldungszeiten für Phasen, AC-Ausgang, Batterieleistung und Standortmessung sowie die korrekte Rückmeldung der Ladesperre, des Entladelimits und des ESS-Sollwerts. Dazu gehört der gegengeprüfte Besitz der beteiligten Aktoren. Automatisierte Softwarefälle prüfen die Logik mit diesen Rückmeldungen. [Standortprüfung](offene-punkte.md#gap-0019)
+
 ## Fassung 1.3 für 0.80.0
 
 Die automatischen Nachweise für A bis C stehen je Vertrag in der [Matrix](pruefregister.md#fassung-13-für-0800). Der gemeinsame Lauf führt die vollständigen Testberichte für Kern, Home Assistant und Frontend auf demselben Quellstand zusammen. Die Prüfgrenzen für Kern, Gesamtumfang und einzelne HA-Module, gezielte Zweige, Golden-Replays, statische Prüfungen und Browser gelten für Korrekturen ebenso wie für die erste Umsetzung. Eine verlinkte Testdefinition ist eine Zuordnung. Der passende JUnit-Bericht belegt ihre Ausführung. Die unabhängige fachliche und technische Abnahme wird separat dokumentiert.

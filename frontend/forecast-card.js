@@ -1,3 +1,5 @@
+import { GridChargeDisplay } from "./grid-charge.js";
+import { gridChargeText } from "./grid-charge-translations.js";
 import {
   collection,
   bindCollections,
@@ -66,6 +68,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     this._lastState = undefined;
     this._planDisplay = new PlanDisplay();
     this._quality = new QualityDisplay();
+    this._gridCharge = new GridChargeDisplay(this);
     this._width = 0;
     this._chartMeta = null;
     this._laneCount = 0; // rendered lanes, feeds getCardSize()
@@ -133,6 +136,13 @@ export class BatteryManagerForecastCard extends HTMLElement {
       hass.language !== this._hass?.language ||
       hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
+    const previousSchedule = this._gridCharge.mainSchedule();
+    this._gridCharge.update(hass);
+    const scheduleChanged =
+      this._chartMeta &&
+      !this._quality.invalid &&
+      JSON.stringify(previousSchedule) !==
+        JSON.stringify(this._gridCharge.mainSchedule());
     const stateObj = this._config?.entity
       ? hass.states[this._config.entity]
       : undefined;
@@ -144,7 +154,8 @@ export class BatteryManagerForecastCard extends HTMLElement {
     if (
       stateObj !== this._lastState ||
       presentationChanged ||
-      validityChanged
+      validityChanged ||
+      scheduleChanged
     ) {
       this._lastState = stateObj;
       this._render();
@@ -226,6 +237,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
           detail,
         )}</span>
         ${this._quality.markup(this._hass)}
+        ${this._gridCharge.markup()}
       </ha-card>
     `,
     );
@@ -273,6 +285,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
       <ha-card>
         <div class="header"><div class="title">${esc(header ?? "")}</div></div>
         ${this._quality.markup(hass)}${stateNotice(hass, stateObj, this._quality.info.planning?.last_valid_at)}${!this._quality.invalid ? loadGridGuardReport(hass, stateObj) : ""}
+        ${this._gridCharge.markup()}
         ${this._chartMeta && !this._quality.invalid ? this._switchSummary(t) : ""}
         <div class="stats">${!this._quality.invalid ? this._statsLine(stateObj, t) : ""}</div>${body}
         ${this._quality.invalid ? "" : inverterControlReport(hass, stateObj?.attributes, stateObj?.state) + sourceHealthReport(hass, stateObj?.attributes?.source_health) + reserveReport(hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration) + feedinDecisions(hass, stateObj?.attributes?.feedin_decisions)}
@@ -403,6 +416,33 @@ export class BatteryManagerForecastCard extends HTMLElement {
     return parts.join(" · ");
   }
 
+  _gridChargeLane(t0, t1) {
+    if (this._quality.invalid) return [];
+    const schedule = this._gridCharge
+      .mainSchedule()
+      .map((period) => ({
+        start: Date.parse(period?.start),
+        end: Date.parse(period?.end),
+        power: period?.power_w,
+      }))
+      .filter(
+        ({ start, end, power }) =>
+          Number.isFinite(power) &&
+          power > 0 &&
+          Math.max(start, t0) < Math.min(end, t1),
+      );
+    return schedule.length
+      ? [
+          {
+            name: gridChargeText(this._hass, "forecast_lane"),
+            kind: "grid_charge",
+            color: "var(--bmpc-grid-charge-color, #257c89)",
+            schedule,
+          },
+        ]
+      : [];
+  }
+
   _renderChart(stateObj, t) {
     const a = stateObj.attributes;
     const lang = this._hass?.language || "en";
@@ -502,7 +542,11 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const switchLanes = this._showPowerSupplies
       ? allSwitchLanes
       : allSwitchLanes.slice(0, 1);
-    const pinned = [...switchLanes, ...feedinLanes];
+    const pinned = [
+      ...this._gridChargeLane(t0, t1),
+      ...switchLanes,
+      ...feedinLanes,
+    ];
     const candidates = ["loads", "cascades", "appliances"].flatMap((kind) =>
       (Array.isArray(a[kind]) ? a[kind] : [])
         .filter((item) => item && typeof item === "object")
@@ -732,12 +776,13 @@ export class BatteryManagerForecastCard extends HTMLElement {
         const bx = x(Math.max(start, t0));
         const bw = Math.max(
           x(Math.min(end, t1)) - bx,
-          load.kind === "switching" ? 0 : 2,
+          load.kind === "switching" || load.kind === "grid_charge" ? 0 : 2,
         );
         const off = load.kind === "switching" && !block.on;
         svg.push(
           `<rect x="${bx.toFixed(1)}" y="${laneY}" width="${bw.toFixed(1)}"
             height="${laneH}" rx="2" fill="${off ? text : load.color}" opacity="${off ? "0.18" : "0.85"}"
+            ${load.kind === "grid_charge" ? "data-grid-charge-lane" : ""}
             ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block.on ? "on" : "off"}"` : ""}/>`,
         );
       }
@@ -1165,6 +1210,8 @@ export class BatteryManagerForecastCard extends HTMLElement {
             : "";
           return `<span class="chip">${esc(lane.name)}: ${esc(state + until)}</span>`;
         }
+        if (lane.kind === "grid_charge")
+          return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(lane.name)}: ${esc(quantity(this._hass, block.power, "W", 0))}</span>`;
         if (lane.kind === "cascade") {
           const wh = num(block?.root_input_wh) ?? num(block?.wh);
           const energy =

@@ -35,6 +35,7 @@ from .load_actuation import (
 from .load_safety import (
     GridStopEvidence,
     grid_guard_diagnostic,
+    grid_owned,
     load_sources_available,
     queue_unavailable_load_stop,
 )
@@ -115,6 +116,7 @@ def collect(
         if (
             subentry.subentry_type != SUBENTRY_TYPE_LOAD
             or not coordinator.load_bm_enabled(subentry_id)
+            or grid_owned(coordinator, subentry_id)
         ):
             continue
         candidate = _candidate(

@@ -25,6 +25,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
+from . import grid_charge
 from .const import (
     CONF_AC_BALANCE_IN,
     CONF_AC_BALANCE_OUT,
@@ -215,6 +216,7 @@ async def _async_register_card_resource(
 
 def _register_services(hass: HomeAssistant) -> None:
     """Integration actions exist for the whole HA lifecycle."""
+    grid_charge.register(hass)
     export_schema = vol.Schema(
         {
             vol.Optional("entry_id"): str,
@@ -405,6 +407,8 @@ async def async_setup_entry(
 # The options form materializes these implicit defaults on the first submit.
 # Only compare known equivalents. In particular 0 W is not an absent limit.
 _FORM_DEFAULTS = {
+    "grid_charge_enabled": False,
+    "grid_charge_takeover": False,
     CONF_MARKET_ENABLED: True,
     CONF_AC_BALANCE_IN: [],
     CONF_AC_BALANCE_OUT: [],
@@ -436,6 +440,7 @@ async def _async_setup_coordinator(
     entry.runtime_data = coordinator
 
     async def _on_stop(_event: Event) -> None:
+        await coordinator.grid_charge.close()
         coordinator.quality.begin_ha_shutdown()
         coordinator.presence.stop()
         await coordinator.async_cancel_actuation_tasks()
@@ -470,6 +475,7 @@ async def _async_setup_coordinator(
     if coordinator.actuation_stopped():
         return False
     # After the platforms: the learner looks up the vacation switch entity.
+    await coordinator.grid_charge.start()
     coordinator.presence.start()
     coordinator.async_setup_learning()
     # Compare immutable loaded bindings, not the live entry which HA replaces
@@ -508,6 +514,14 @@ async def _async_setup_coordinator(
         ):
             coordinator.raw_config.update({key: effective[key] for key in changed})
             return
+        # Entry subentries already contain the new bindings. Never transfer an
+        # outstanding purchase to a replacement device or across a disable.
+        if (
+            loaded_subentries != bindings()
+            or not effective.get("grid_charge_enabled")
+            or "grid_charge_takeover" in changed
+        ):
+            coordinator.grid_charge.invalidated = True
         await hass.config_entries.async_reload(updated_entry.entry_id)
 
     entry.async_on_unload(entry.add_update_listener(updated))
@@ -524,13 +538,18 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> bool:
     """Unload a config entry."""
-    coordinator: BatteryManagerCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+    coordinator: BatteryManagerCoordinator = hass.data[DOMAIN][entry.entry_id]
+    if not await coordinator.grid_charge.close():
+        return False
+    hass.data[DOMAIN].pop(entry.entry_id)
     unload_ok = False
     try:
         unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     finally:
         if not unload_ok:
             hass.data[DOMAIN][entry.entry_id] = coordinator
+            coordinator.grid_charge.closed = False
+            await coordinator.grid_charge.start()
     if unload_ok:
         coordinator.presence.stop()
         coordinator.learner.async_unschedule()
@@ -564,6 +583,7 @@ async def async_remove_entry(
     ir.async_delete_issue(hass, DOMAIN, f"duplicate_entry_{entry.entry_id}")
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
     await Store(hass, 1, f"{DOMAIN}.quality.{entry.entry_id}").async_remove()
+    await Store(hass, 1, f"{DOMAIN}.grid_charge.{entry.entry_id}").async_remove()
     await Store(
         hass, STORAGE_VERSION, f"{DOMAIN}.{FEEDIN_BOOKING_STORE_KEY}.{entry.entry_id}"
     ).async_remove()

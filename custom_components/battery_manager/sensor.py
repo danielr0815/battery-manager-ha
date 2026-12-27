@@ -21,6 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .appliance_sensor import APPLIANCE_SENSORS, ApplianceSensor
 from .const import (
@@ -276,7 +277,55 @@ async def async_setup_entry(
                 CascadeModeSensor(coordinator, subentry_id, subentry.title),
                 CascadeSocSensor(coordinator, subentry_id, subentry.title),
             ]
+    if coordinator.grid_charge.enabled:
+        from .grid_inputs import storages
+
+        for key in storages(coordinator, dt_util.utcnow()):
+            target = entities if key == "main" else per_subentry.setdefault(key, [])
+            target.append(GridChargeSensor(coordinator, key))
     async_add_by_subentry(async_add_entities, entities, per_subentry)
+
+
+class GridChargeSensor(BatteryManagerEntity, SensorEntity):
+    """Paid orders stay visible even when the solar forecast is unavailable."""
+
+    _attr_translation_key = "grid_charge"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [
+        "idle",
+        "scheduled",
+        "waiting_price",
+        "waiting_limit",
+        "waiting_device",
+        "charging",
+        "starting",
+        "blocked",
+        "stopping",
+        "completed",
+        "expired",
+        "cancelled",
+        "fault",
+    ]
+    _attr_icon = "mdi:battery-charging"
+    _unrecorded_attributes = frozenset({"grid_charge"})
+
+    def __init__(self, coordinator: BatteryManagerCoordinator, key: str) -> None:
+        super().__init__(
+            coordinator, f"grid_charge_{key}", None if key == "main" else key
+        )
+        self.key = key
+
+    @property
+    def available(self) -> bool:
+        return self.key in self.coordinator.grid_charge.view
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.grid_charge.view.get(self.key, {}).get("status", "idle")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"grid_charge": self.coordinator.grid_charge.view.get(self.key)}
 
 
 class CascadeModeSensor(BatteryManagerEntity, SensorEntity):

@@ -136,3 +136,96 @@ revert_absence:
       default: false
       selector:
         boolean:
+
+start_grid_charge:
+  name: Start grid charging
+  description: Charge to a target once.
+  fields:
+    entry_id:
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    storage_id:
+      required: true
+      example: "main"
+      selector:
+        text:
+    target_soc:
+      required: true
+      selector:
+        number:
+          min: 0.1
+          max: 100
+          step: 0.1
+          unit_of_measurement: "%"
+    start:
+      example: "2026-12-27T22:00:00+01:00"
+      selector:
+        text:
+    end:
+      example: "2026-12-28T06:00:00+01:00"
+      selector:
+        text:
+    optimize:
+      default: false
+      selector:
+        boolean:
+    preview:
+      default: false
+      selector:
+        boolean:
+
+update_grid_charge:
+  name: Update grid charging
+  description: Replace the target and window of an active order.
+  fields:
+    entry_id:
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    storage_id:
+      required: true
+      example: "main"
+      selector:
+        text:
+    target_soc:
+      required: true
+      selector:
+        number:
+          min: 0.1
+          max: 100
+          step: 0.1
+          unit_of_measurement: "%"
+    start:
+      example: "2026-12-27T22:00:00+01:00"
+      selector:
+        text:
+    end:
+      example: "2026-12-28T06:00:00+01:00"
+      selector:
+        text:
+    optimize:
+      default: false
+      selector:
+        boolean:
+    preview:
+      default: false
+      selector:
+        boolean:
+
+cancel_grid_charge:
+  name: Cancel grid charging
+  description: End the order and release the charging path.
+  fields:
+    entry_id:
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    storage_id:
+      required: true
+      example: "main"
+      selector:
+        text:

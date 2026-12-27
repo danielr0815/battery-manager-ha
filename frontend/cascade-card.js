@@ -1,3 +1,4 @@
+import { GridChargeDisplay } from "./grid-charge.js";
 import {
   collection,
   bindCollections,
@@ -36,7 +37,7 @@ import {
 import { replaceCardHTML, bindEntityButtons } from "./dom.js";
 
 export class BatteryManagerCascadeCard extends HTMLElement {
-  constructor() {
+  constructor(gridChargeKind = "cascade") {
     super();
     this.attachShadow({ mode: "open" });
     this._config = undefined;
@@ -44,6 +45,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
     this._lastState = undefined;
     this._planDisplay = new PlanDisplay();
     this._quality = new QualityDisplay();
+    this._gridCharge = new GridChargeDisplay(this, gridChargeKind);
     this._width = 0;
     this._charts = [];
     this._resizeObserver = new ResizeObserver(() => {
@@ -92,6 +94,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       value.language !== this._hass?.language ||
       value.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value;
+    this._gridCharge.update(value);
     const state = value.states[this._entityId()];
     const validityChanged = this._quality.read(value, state, this._entityId());
     if (state !== this._lastState || presentationChanged || validityChanged) {
@@ -1424,7 +1427,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
         : planBody;
     replaceCardHTML(
       this,
-      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state, this._quality.info.planning?.last_valid_at)}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state?.attributes?.source_health) + feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}${operationReport(this._hass, state?.attributes?.operation_report)}</div></ha-card>`,
+      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state, this._quality.info.planning?.last_valid_at)}${this._gridCharge.markup()}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state?.attributes?.source_health) + feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}${operationReport(this._hass, state?.attributes?.operation_report)}</div></ha-card>`,
     );
     this._quality.bind(this);
     bindCollections(this);

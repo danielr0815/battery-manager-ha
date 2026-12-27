@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.81.0] - 2026-12-27
+
+### Added
+
+- Einmalige Netzladung mit individuellem Ziel-SOC für Hauptspeicher,
+  Zusatzspeicher und einzelne Kaskadenmitglieder. Sofort oder in einem
+  Zeitfenster mit optionaler Preisoptimierung, gemeinsamer Bezugsgrenze,
+  Vorschau, Aktionen und Status auf den bestehenden Karten.
+- Optionale Übernahme der Victron-Ladesperre mit zeitlich begrenzter
+  Freigabe für Hauptspeicheraufträge. Die [Einrichtung und Übergabe](docs/F-GRID-CHARGE.md)
+  ist vor der Nutzung erforderlich. Beide Funktionen sind anfangs ausgeschaltet.
+
 ## [0.80.2] - 2026-12-27
 
 ### Fixed

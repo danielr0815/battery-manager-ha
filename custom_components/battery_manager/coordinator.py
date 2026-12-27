@@ -39,6 +39,8 @@ from . import (
     actor_dispatch,
     feedin_actuation,
     feedin_control,
+    grid_charge,
+    grid_storage,
     load_decision,
     plan_publication,
     planning_cycle,
@@ -360,6 +362,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # everywhere; `self.config_entry` is the base-class attribute.
         self.entry = entry
         self.raw_config = effective_config(entry)
+        self.grid_storage = grid_storage.StorageControl()
+        self.grid_charge = grid_charge.GridCharge(self)
         # Single source of truth for the version, set from manifest.json in
         # async_setup_entry (the device sw_version — avoids a hard-coded
         # constant drifting from the manifest).
@@ -2790,6 +2794,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 request.state = "service_failed"
                 return False
+        if (
+            desired
+            and request.command is not None
+            and request.command.grid_permission is not None
+            and not await grid_storage.prepare_start(
+                self,
+                request.command.load_id,
+                entity_id,
+                lambda: (
+                    self._load_actor_requests.get(entity_id) is request
+                    and coordinate_request_current(self)
+                ),
+            )
+        ):
+            request.state = "service_failed"
+            return False
         request.sent = True
         if not desired and request.command is not None:
             command = request.command
@@ -2809,6 +2829,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             switched = await self._switch_entity(
                 entity_id, desired, actor_owner=actor_owner, context=context
             )
+        if (
+            desired
+            and request.command is not None
+            and request.command.grid_permission is not None
+            and (path := self.grid_storage.paths.get(request.command.load_id))
+            is not None
+            and grid_storage.reported(self, entity_id) is True
+        ):
+            path.pending.pop(entity_id, None)
         if (
             self._load_actor_requests.get(entity_id) is not request
             or request.state == "coordinate_changed"
@@ -2869,7 +2898,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def power_calibration_button_available(self, load_id: str) -> bool:
         """The active load's button remains available so a second press aborts."""
         return (
-            self.power_calibration_supported(load_id)
+            load_id not in self.grid_storage.owned
+            and self.power_calibration_supported(load_id)
             and self.load_bm_enabled(load_id)
             and self._load_power_calibration_id in (None, load_id)
             and self._load_power_calibration_restored is None
@@ -2902,6 +2932,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_toggle_load_power_calibration(self, load_id: str) -> None:
         """Start a bounded manual probe, or abort it on a second button press."""
+        if load_id in self.grid_storage.owned or self.grid_charge.block_export:
+            raise HomeAssistantError("Grid charging owns the charging path")
         await power_calibration.toggle(self, load_id)
 
     async def _run_load_power_calibration(
@@ -6053,6 +6085,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _ac_release_block_reason(self) -> str | None:
+        if self.grid_charge.block_discharge:
+            return "grid_charge"
         if not self._soc_permits_ac_release():
             return "soc_protection"
         if self.automatic_support_active_or_unknown() or (
@@ -6064,6 +6098,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return None
 
     def _effective_inverter_limit_w(self) -> int | float:
+        if self.grid_charge.block_discharge:
+            return 0.0
         if self._reserve_inverter_limit_w is None:
             return float(self.raw_config["inverter_max_power_w"])
         live = self.live_ac.refresh()
@@ -6125,6 +6161,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return False
 
     async def _write_inverter_limit(self, target: float, diag: dict) -> bool:
+        if target and self.grid_charge.block_discharge:
+            return False
         entity = self.raw_config[CONF_INVERTER_LIMIT_ENTITY]
         diag["discharge_limit_target_w"] = target
         if self._inverter_control.get("requested_limit_w") != target:
@@ -7529,6 +7567,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 subentry.subentry_type != SUBENTRY_TYPE_LOAD
                 or not plug
                 or load_id in managed
+                or load_id in self.grid_storage.owned
             ):
                 continue
             if self._charging_is_active(
@@ -7710,6 +7749,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         was down and counts as an override too — after a reboot "changed, but
         not by us" must stay distinguishable from "unchanged since our write".
         """
+        if self.grid_charge.control.owns_import:
+            return
         entities = self._feedin_entities()
         if entities is None:
             return
@@ -7879,6 +7920,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._request_feedin_stop(reason)
 
     def _request_feedin_stop(self, reason: str) -> None:
+        if self.grid_charge.control.owns_import:
+            return
         entities = self._feedin_entities()
         if entities is not None and not self._recover_feedin_startup_binding(
             dt_util.now()
@@ -8015,6 +8058,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _feedin_protection_reason(self, soc: float | None) -> str | None:
+        if self.grid_charge.block_export:
+            return "grid_charge"
         if not self.raw_config.get(CONF_FEEDIN_ENABLED):
             return "feature disabled"
         if not self._feedin_switch_on:

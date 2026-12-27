@@ -13,7 +13,19 @@ import yaml
 from homeassistant.helpers.selector import validate_selector
 
 INTEGRATION_DIR = Path(__file__).parents[2] / "custom_components" / "battery_manager"
+GRID_ORDER_FIELDS = (
+    "entry_id",
+    "storage_id",
+    "target_soc",
+    "start",
+    "end",
+    "optimize",
+    "preview",
+)
 SERVICE_FIELDS = {
+    "start_grid_charge": GRID_ORDER_FIELDS,
+    "update_grid_charge": GRID_ORDER_FIELDS,
+    "cancel_grid_charge": ("entry_id", "storage_id"),
     "correct_absence": ("entry_id", "start", "end", "preview"),
     "revert_absence": ("entry_id", "correction_id", "preview"),
     "repair_consumption_history": ("entry_id", "since"),

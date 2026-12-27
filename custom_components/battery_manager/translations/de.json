@@ -650,7 +650,13 @@
       "presence_handover_requires_manual_auto": "Für die Übergabe muss der Urlaub manuell eingeschaltet sein. Wähle Automatisch und einen Türkontakt.",
       "presence_sources_not_distinct": "Weise jeden Binärsensor nur einmal zu, einschließlich des Türkontakts.",
       "invalid_soc_unit": "Der Ladezustand muss in Prozent gemeldet werden.",
-      "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden."
+      "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden.",
+      "grid_charge_measurements": "Saldierte Netzleistung und Batterieleistung zuordnen.",
+      "grid_charge_guard": "Für die Übernahme Ladesperre, drei verschiedene Netzphasen und Live-AC-Ausgang zuordnen.",
+      "grid_charge_conflict": "Die bisherige Automation muss bestätigt ausgeschaltet sein.",
+      "grid_charge_protection": "Netzverfügbarkeit und numerisches Inverter-Entladelimit zuordnen.",
+      "grid_charge_limit": "Positive Grenzen für Netzbezug und bei Hauptspeicherbetrieb auch Ladeleistung angeben.",
+      "grid_charge_setpoint": "AC-Sollwert der Einspeisung und separate wirksame ESS-Rückmeldung zuordnen."
     },
     "step": {
       "init": {
@@ -1001,6 +1007,22 @@
               "presence_vacation_hours": "Stunden seit Abreise, ab denen der Urlaubsmodus automatisch eingeschaltet wird.",
               "presence_visit_minutes": "Beim erneuten Verlassen innerhalb dieser Minutenzahl bleibt der Urlaubsmodus bestehen, wenn die Wohnung danach wieder leer ist."
             }
+          },
+          "grid_charge": {
+            "name": "Netzladung und Victron-Ladesperre",
+            "description": "Übernahme erst nach Übergabe der bisherigen Automation aktivieren. Vorhandene Zuordnungen für Netz, Batterieleistung, ESS-Sollwert und Wechselrichter werden mitbenutzt. Die reguläre Ladesperre arbeitet unabhängig von Ladeaufträgen.",
+            "data": {
+              "grid_charge_enabled": "Einmalige Netzladeaufträge zulassen",
+              "grid_charge_takeover": "Victron-Ladesperre übernehmen",
+              "grid_charge_limit_w": "Maximaler Netzbezug des Hauses (W)",
+              "grid_charge_power_w": "Maximale AC-Ladeleistung des Hauptspeichers (W)",
+              "grid_charge_disable_switch": "Victron DisableCharge (Ein sperrt das Laden)",
+              "grid_charge_automation": "Bisherige Ladesperren-Automation (muss aus sein)",
+              "grid_charge_phases": "Netzleistung L1, L2, L3 (drei Sensoren)",
+              "grid_charge_correction": "Vom AC-Sollwert abgezogene Leistung (optional)",
+              "grid_charge_tariff": "Eigener Bezugstarif statt EPEX (optional)",
+              "grid_charge_bms": "Zusätzliche BMS-Ladefreigabe (optional, Ein erlaubt)"
+            }
           }
         }
       }
@@ -1257,6 +1279,24 @@
           "recalculating": "Neuberechnung",
           "expired": "Abgelaufen",
           "error": "Fehler"
+        }
+      },
+      "grid_charge": {
+        "name": "Netzladung",
+        "state": {
+          "idle": "Bereit",
+          "scheduled": "Geplant",
+          "waiting_price": "Wartet auf günstigen Preis",
+          "waiting_limit": "Wartet auf freie Leistung",
+          "waiting_device": "Wartet auf Gerät",
+          "charging": "Lädt",
+          "starting": "Startet",
+          "blocked": "Gesperrt",
+          "stopping": "Wird beendet",
+          "completed": "Ziel erreicht",
+          "expired": "Zeitfenster beendet",
+          "cancelled": "Abgebrochen",
+          "fault": "Störung"
         }
       }
     },
@@ -1521,6 +1561,88 @@
         "preview": {
           "name": "Vorschau",
           "description": "Betroffene Tage und Stunden vor dem Speichern anzeigen."
+        }
+      }
+    },
+    "start_grid_charge": {
+      "name": "Netzladung starten",
+      "description": "Einmalig bis zum Ziel laden.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Zugehörige Anlage."
+        },
+        "storage_id": {
+          "name": "Speicherkennung",
+          "description": "main oder die storage_id am Netzladungssensor."
+        },
+        "target_soc": {
+          "name": "Ziel-Ladestand",
+          "description": "Prozent bis zur konfigurierten Obergrenze."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "ISO-Zeit mit UTC-Versatz. Leer für sofort."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Mit UTC-Versatz. Ohne Zeitfenster endet der Auftrag spätestens nach 24 Stunden."
+        },
+        "optimize": {
+          "name": "Preisoptimierung",
+          "description": "Günstige Abschnitte im Zeitfenster bevorzugen. Bei Zeitmangel hat das Ziel Vorrang."
+        },
+        "preview": {
+          "name": "Nur Vorschau",
+          "description": "Plan berechnen, ohne einen Auftrag zu speichern oder zu schalten."
+        }
+      }
+    },
+    "update_grid_charge": {
+      "name": "Netzladung ändern",
+      "description": "Ziel und Zeitfenster eines aktiven Auftrags ersetzen.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Zugehörige Anlage."
+        },
+        "storage_id": {
+          "name": "Speicherkennung",
+          "description": "main oder die storage_id am Netzladungssensor."
+        },
+        "target_soc": {
+          "name": "Ziel-Ladestand",
+          "description": "Prozent bis zur konfigurierten Obergrenze."
+        },
+        "start": {
+          "name": "Beginn",
+          "description": "ISO-Zeit mit UTC-Versatz. Leer für sofort."
+        },
+        "end": {
+          "name": "Ende",
+          "description": "Mit UTC-Versatz. Ohne Zeitfenster endet der Auftrag spätestens nach 24 Stunden."
+        },
+        "optimize": {
+          "name": "Preisoptimierung",
+          "description": "Günstige Abschnitte im Zeitfenster bevorzugen. Bei Zeitmangel hat das Ziel Vorrang."
+        },
+        "preview": {
+          "name": "Nur Vorschau",
+          "description": "Plan berechnen, ohne einen Auftrag zu speichern oder zu schalten."
+        }
+      }
+    },
+    "cancel_grid_charge": {
+      "name": "Netzladung abbrechen",
+      "description": "Eigenen Ladeauftrag beenden und Ladeweg freigeben.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Zugehörige Anlage."
+        },
+        "storage_id": {
+          "name": "Speicherkennung",
+          "description": "main oder die storage_id am Netzladungssensor."
         }
       }
     }

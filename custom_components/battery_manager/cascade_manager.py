@@ -25,6 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
+from . import grid_storage
 from .const import (
     ACTOR_CONFIRM_TIMEOUT_S,
     ACTOR_MODE_EXCLUSIVE,
@@ -43,8 +44,12 @@ from .const import (
     CONF_LOAD_HANDOVER_TIMEOUT_S,
     CONF_LOAD_INPUT_ACTOR_MODE,
     CONF_LOAD_INPUT_POWER_ENTITY,
+    CONF_LOAD_MAX_CHARGE_POWER_W,
+    CONF_LOAD_MAX_OUTPUT_POWER_W,
+    CONF_LOAD_MAX_PASSTHROUGH_POWER_W,
     CONF_LOAD_MIN_OFF_MIN,
     CONF_LOAD_OUTPUT_ACTOR_MODE,
+    CONF_LOAD_OUTPUT_OVERHEAD_W,
     CONF_LOAD_OUTPUT_POWER_ENTITY,
     CONF_LOAD_OUTPUT_SWITCH,
     CONF_LOAD_POWER_ENTITY,
@@ -202,6 +207,16 @@ _PV_PLAN: ContextVar[tuple[SystemConfig, PlanInputs] | None] = ContextVar(
 _ROOT_ACTOR_TARGETS: ContextVar[dict[str, bool] | None] = ContextVar(
     "cascade_root_actor_targets", default=None
 )
+_GRID_PERMISSION: ContextVar[Callable[[str], bool] | None] = ContextVar(
+    "cascade_grid_permission", default=None
+)
+
+
+@dataclass(frozen=True)
+class _GridRoot:
+    """A live root request has no forecast energy or auxiliary discharge."""
+
+    members: frozenset[str]
 
 
 def _control_sequence[ControlMethod: Callable[..., Any]](
@@ -1184,6 +1199,7 @@ class CascadeManager:
         state = self._state(cascade_id)
         return (
             cascade_id not in self._unconfirmed_disables
+            and not self._grid_owned(cascade_id)
             and not self.member_control_released(cascade_id)
             and self._topology(cascade_id) is not None
             and not state.get("fault")
@@ -2271,9 +2287,23 @@ class CascadeManager:
         self, topology: dict[str, Any], plan: Any
     ) -> dict[str, bool]:
         """Return the final actor vector for the fresh Root-fed slot."""
-        member_flows, terminal_root, output_count, _wake_count = self._root_targets(
-            topology, plan
-        )
+        if isinstance(plan, _GridRoot):
+            charging = plan.members
+            terminal_root = False
+            output_count = max(
+                i
+                for i, (load_id, _) in enumerate(topology["members"])
+                if load_id in charging
+            )
+        else:
+            member_flows, terminal_root, output_count, _wake_count = self._root_targets(
+                topology, plan
+            )
+            charging = frozenset(
+                key
+                for key, flow in member_flows.items()
+                if flow.own_charge_input_wh > 0
+            )
         targets: dict[str, bool] = {}
         root = topology["members"][0][1]
         self._set_actor_target(targets, root.get(CONF_LOAD_CONTROL_SWITCH), True)
@@ -2281,10 +2311,7 @@ class CascadeManager:
             self._set_actor_target(
                 targets,
                 data.get(CONF_LOAD_CHARGE_ENABLE),
-                bool(
-                    member_flows.get(load_id)
-                    and member_flows[load_id].own_charge_input_wh > 0
-                ),
+                load_id in charging,
             )
             self._set_actor_target(
                 targets, data.get(CONF_LOAD_OUTPUT_SWITCH), index < output_count
@@ -2453,6 +2480,13 @@ class CascadeManager:
     ) -> None:
         if turn_on and cascade_id in self._unconfirmed_disables:
             raise _AutomationDisabled
+        if (
+            turn_on
+            and entity_id
+            and (permitted := _GRID_PERMISSION.get()) is not None
+            and not permitted(entity_id)
+        ):
+            raise _CoordinatePermissionPending
         captured = _COORDINATE_SNAPSHOT.get()
         root_targets = _ROOT_ACTOR_TARGETS.get()
         if not turn_on or not entity_id or captured is None and root_targets is None:
@@ -2602,6 +2636,16 @@ class CascadeManager:
                 await self._stop_revoked_actor(key, intent, confirmed=confirmed)
             raise
         finally:
+            if (
+                turn_on
+                and key is not None
+                and _GRID_PERMISSION.get() is not None
+                and (pending := self._actor_starts.get(key)) is not None
+                and not confirmed
+                and not self.coordinator._entity_is_on(key[1])
+            ):
+                path = self.coordinator.grid_storage.paths[cascade_id]
+                path.pending[key[1]] = pending.sent_at.isoformat()
             if (
                 turn_on
                 and key is not None
@@ -2986,9 +3030,14 @@ class CascadeManager:
                     key = (cascade_id, entity_id)
                     self._actor_starts.pop(key, None)
                     if (
-                        _COORDINATE_SNAPSHOT.get() is not None
-                        and getattr(self.coordinator, "voltage_gate", None) is not None
-                    ) or "prepared_states" in (_TERMINAL_TEST_SNAPSHOT.get() or {}):
+                        (
+                            _COORDINATE_SNAPSHOT.get() is not None
+                            and getattr(self.coordinator, "voltage_gate", None)
+                            is not None
+                        )
+                        or _GRID_PERMISSION.get() is not None
+                        or "prepared_states" in (_TERMINAL_TEST_SNAPSHOT.get() or {})
+                    ):
                         topology = self._topology(cascade_id)
                         intent = self._actor_starts[key] = _ActorStart(
                             generation,
@@ -3005,6 +3054,16 @@ class CascadeManager:
                             state["claims"].get(entity_id),
                         )
                 if intent is not None:
+                    if (permitted := _GRID_PERMISSION.get()) is not None:
+                        if not await grid_storage.prepare_start(
+                            self.coordinator,
+                            cascade_id,
+                            entity_id,
+                            lambda: permitted(entity_id),
+                        ):
+                            self._actor_starts.pop((cascade_id, entity_id), None)
+                            raise _CoordinatePermissionPending
+                        self._check_control_generation(cascade_id)
                     ok = await self.coordinator._switch_entity(
                         entity_id,
                         turn_on,
@@ -3012,6 +3071,13 @@ class CascadeManager:
                         context=intent.context,
                     )
                     intent.accepted = ok
+                    if (
+                        _GRID_PERMISSION.get() is not None
+                        and grid_storage.reported(self.coordinator, entity_id) is True
+                    ):
+                        self.coordinator.grid_storage.paths[cascade_id].pending.pop(
+                            entity_id, None
+                        )
                 else:
                     ok = await self.coordinator._switch_entity(
                         entity_id, turn_on, actor_owner=cascade_id
@@ -3387,6 +3453,11 @@ class CascadeManager:
                     if (test := tests.get(cid)) is not None:
                         await asyncio.wait({test})
                     async with owned:
+                        if self._grid_owned(cid) and reason in (
+                            "G4 floor guard",
+                            "stale-data load shed",
+                        ):
+                            return
                         await self.async_safety_off(cid, reason, now)
                 finally:
                     self._safety_stops.discard(cid)
@@ -3707,6 +3778,240 @@ class CascadeManager:
             self.coordinator._save_persistent_state()
         return True
 
+    def _grid_owned(self, cascade_id: str) -> bool:
+        control = getattr(self.coordinator, "grid_storage", None)
+        return control is not None and cascade_id in control.paths
+
+    def grid_ready(self, cascade_id: str) -> bool:
+        """A blocked or occupied route must not disable house discharge."""
+        topology = self._topology(cascade_id)
+        state = self._state(cascade_id)
+        if (
+            topology is None
+            or self._stopping()
+            or not state["enabled"]
+            or state.get("hands_off")
+            or state.get("fault")
+            or state.get("terminal_test_restore")
+            or state.get("terminal_test_safety_pending")
+            or cascade_id in self._terminal_test_tasks
+            or self.member_control_released(cascade_id)
+        ):
+            return False
+        return self._grid_owned(cascade_id) or (
+            state["phase"] in ("idle", "complete", "recovering", "root")
+            and not state.get("restart_safe_off_pending")
+            and all(
+                grid_storage.reported(self.coordinator, actor) is False
+                for actor in self._off_order(topology)
+            )
+        )
+
+    def _grid_capacity(
+        self,
+        topology: dict[str, Any],
+        order: _GridRoot,
+    ) -> bool:
+        """A binary gate cannot throttle an oversized downstream consumer."""
+        demand = 0.0
+        for load_id, data in reversed(topology["members"]):
+            if demand:
+                demand += float(data.get(CONF_LOAD_OUTPUT_OVERHEAD_W) or 0)
+                for key in (
+                    CONF_LOAD_MAX_OUTPUT_POWER_W,
+                    CONF_LOAD_MAX_PASSTHROUGH_POWER_W,
+                ):
+                    limit = data.get(key)
+                    if limit is not None and demand > limit:
+                        return False
+            if load_id in order.members:
+                power = effective_start_power_w(self.coordinator, load_id, data)
+                limit = data.get(CONF_LOAD_MAX_CHARGE_POWER_W)
+                if power is None:
+                    return False
+                power = max(power, grid_storage.power(self.coordinator, load_id) or 0)
+                if limit is not None and power > limit:
+                    return False
+                demand += power
+        return True
+
+    @_control_sequence
+    async def async_grid_charge(
+        self,
+        cascade_id: str,
+        selected: dict[str, float],
+        authorized: Callable[[str], bool],
+    ) -> None:
+        """Apply one selective root vector under the normal cascade actor lock."""
+        c = self.coordinator
+        async with self._locks.setdefault(cascade_id, asyncio.Lock()):
+            self._check_control_generation(cascade_id)
+            state = self._state(cascade_id)
+            paths = c.grid_storage.paths
+            path = paths.get(cascade_id)
+            topology = self._topology(cascade_id)
+            if (
+                path
+                and (path.stopping or not selected or not state["enabled"])
+                and not path.awaiting_feedback(c)
+                and all(grid_storage.reported(c, a) is False for a in path.actors)
+            ):
+                paths.pop(cascade_id)
+                return
+            if (
+                path
+                and not self._stopping()
+                and not state.get("hands_off")
+                and (
+                    self.member_control_released(cascade_id)
+                    or state.get("fault")
+                    and not state.get("fault_safe_off_complete")
+                )
+            ):
+                path.stopping = True
+                await self.async_safety_off(cascade_id, "grid charge interrupted")
+                return
+            if (
+                topology is None
+                or self._stopping()
+                or not state["enabled"]
+                or state.get("hands_off")
+                or state.get("fault")
+                or state.get("terminal_test_restore")
+                or state.get("terminal_test_safety_pending")
+                or cascade_id in self._terminal_test_tasks
+                or self.member_control_released(cascade_id)
+            ):
+                return
+            actors = tuple(self._off_order(topology))
+            members = topology["members"]
+            if path and actors != path.actors:
+                return
+            root = members[0][1].get(CONF_LOAD_CONTROL_SWITCH)
+            if not root or any(
+                not data.get(CONF_LOAD_CHARGE_ENABLE)
+                or not data.get(CONF_LOAD_OUTPUT_SWITCH)
+                for _, data in members
+            ):
+                return
+            if path is None and (
+                not selected
+                or state["phase"] not in ("idle", "complete", "recovering", "root")
+                or any(grid_storage.reported(c, a) is not False for a in actors)
+                or state.get("restart_safe_off_pending")
+            ):
+                # A terminal load, passthrough or preceding Aux episode keeps
+                # its supply. A paid order cannot take over an alien vector.
+                return
+            if (
+                path
+                and not path.stopping
+                and (foreign := self._foreign_override(cascade_id, topology))
+            ):
+                await self._handle_foreign_override(cascade_id, foreign)
+                return
+            order = _GridRoot(frozenset(selected))
+            if selected and (
+                not path or not path.stopping and not path.awaiting_feedback(c)
+            ):
+                targets = self._root_actor_targets(topology, order)
+                if (
+                    self._grid_capacity(topology, order)
+                    and self._load_sources_available(topology, targets)
+                    and not self._minimum_off_blockers(cascade_id, targets)
+                ):
+                    if path is None or set(path.members) != order.members:
+                        new_path = path is None
+                        path = grid_storage.GridPath(tuple(selected), actors, False)
+                        await grid_storage.book(c, cascade_id, path)
+                        if new_path and any(
+                            grid_storage.reported(c, a) is not False for a in actors
+                        ):
+                            paths.pop(cascade_id)
+                            return
+                    self._check_control_generation(cascade_id)
+                    if await self._grid_root(cascade_id, topology, order, authorized):
+                        c._save_persistent_state()
+                        return
+            if (
+                path
+                and not state.get("hands_off")
+                and cascade_id not in self._unconfirmed_disables
+            ):
+                path.stopping = True
+                stopped = await self.async_safety_off(cascade_id, "grid charge ended")
+                if (
+                    stopped
+                    and not path.awaiting_feedback(c)
+                    and all(grid_storage.reported(c, a) is False for a in path.actors)
+                ):
+                    paths.pop(cascade_id)
+
+    async def _grid_root(
+        self,
+        cascade_id: str,
+        topology: dict[str, Any],
+        order: _GridRoot,
+        authorized: Callable[[str], bool],
+    ) -> bool:
+        c = self.coordinator
+        state = self._state(cascade_id)
+        members = topology["members"]
+        root = members[0][1][CONF_LOAD_CONTROL_SWITCH]
+        targets = self._root_actor_targets(topology, order)
+
+        def permitted(actor: str) -> bool:
+            if (
+                not state["enabled"]
+                or state.get("fault")
+                or state.get("hands_off")
+                or self._topology(cascade_id) != topology
+                or not all(authorized(key) for key in order.members)
+                or not self._load_sources_available(topology, targets)
+                or any(grid_storage.reported(c, a) is None for a in targets)
+            ):
+                return False
+            # The terminal is never a paid consumer. Every newly enabled
+            # gate needs a live SOC and the complete upstream supply.
+            supplied = grid_storage.reported(c, root) is True
+            for key, data in members:
+                gate = data[CONF_LOAD_CHARGE_ENABLE]
+                output = data[CONF_LOAD_OUTPUT_SWITCH]
+                if actor == gate:
+                    return (
+                        supplied
+                        and key in order.members
+                        and grid_storage.soc(c, key) is not None
+                    )
+                if actor == output:
+                    return supplied and targets[output]
+                supplied = supplied and grid_storage.reported(c, output) is True
+            return actor == root
+
+        token = _GRID_PERMISSION.set(permitted)
+        try:
+            if not permitted(root):
+                return False
+            now = dt_util.now()
+            if state["phase"] == "waking_members":
+                if state.get("wake_mode") != "root":
+                    return False
+                if not await self._turn_off_unneeded(cascade_id, topology, targets):
+                    return False
+                return await self._continue_member_wake(
+                    cascade_id, topology, order, now
+                )
+            return await self._apply_root(cascade_id, order, now)
+        except _MinimumOffPending, _CoordinatePermissionPending, _AutomationDisabled:
+            return False
+        except _ForeignActorOn as err:
+            await self._handle_foreign_override(
+                cascade_id, self._actor_mode(topology, err.entity_id)
+            )
+            return False
+        finally:
+            _GRID_PERMISSION.reset(token)
+
     async def _finish_root(
         self, cascade_id: str, topology: dict[str, Any], plan: Any
     ) -> bool:
@@ -3749,7 +4054,7 @@ class CascadeManager:
         """Reconcile a Root plan without cycling its retained supply or gates."""
         self._begin_actor_sequence(cascade_id)
         topology = self._topology(cascade_id)
-        if topology is None or not plan.flows:
+        if topology is None or not isinstance(plan, _GridRoot) and not plan.flows:
             return False
         targets = self._permitted_root_targets(cascade_id, topology, plan)
         if not self._load_sources_available(topology, targets):
@@ -3817,7 +4122,15 @@ class CascadeManager:
             deadline = datetime.fromisoformat(deadline_value or "")
         except TypeError, ValueError:
             deadline = now
-        if not self._member_woke(cascade_id, topology):
+        awake = self._member_woke(cascade_id, topology)
+        if awake and isinstance(plan, _GridRoot):
+            member = topology["members"][index][0]
+            if (
+                member in plan.members
+                and grid_storage.soc(self.coordinator, member) is None
+            ):
+                awake = False
+        if not awake:
             if now < deadline:
                 return True
             _load_id, data = topology["members"][index]
@@ -3834,7 +4147,11 @@ class CascadeManager:
             return False
 
         mode = state.get("wake_mode")
-        if mode == "root" and not (plan.flows and plan.flows[0].root_input_wh > 0.0):
+        if (
+            mode == "root"
+            and not isinstance(plan, _GridRoot)
+            and not (plan.flows and plan.flows[0].root_input_wh > 0.0)
+        ):
             # A Root wake already paid and started its bounded transition
             # window.  A rolling plan can temporarily lose the current slot
             # while the sleeping station has not published yet (live Bad
@@ -4614,6 +4931,8 @@ class CascadeManager:
                 try:
                     async with owned:
                         self._check_control_generation(cid)
+                        if self._grid_owned(cid):
+                            return
                         cleanup_pending = self._state(cid).get(
                             "terminal_test_cleanup_pending"
                         )

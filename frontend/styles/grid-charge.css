@@ -1,0 +1,277 @@
+.grid-charge {
+  --grid-charge-surface: var(--secondary-background-color, #f3f6f7);
+  --grid-charge-border: var(--divider-color, #d6dfe3);
+  --grid-charge-accent: var(--primary-color, #176b9b);
+  --grid-charge-on-accent: var(--text-primary-color, #fff);
+  --grid-charge-muted: var(--secondary-text-color, #51616a);
+  --grid-charge-warning: var(--error-color, #983126);
+  display: grid;
+  gap: 12px;
+  margin-block: 12px;
+  color: var(--primary-text-color, #172329);
+}
+.grid-charge[hidden] {
+  display: none;
+}
+.grid-charge h2,
+.grid-charge h3,
+.grid-charge p,
+.grid-charge dl,
+.grid-charge dd,
+.grid-charge figure {
+  margin: 0;
+}
+.grid-charge h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.grid-charge h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.grid-charge-storage {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: clamp(10px, 2.5%, 18px);
+  border: 1px solid var(--grid-charge-border);
+  border-radius: 12px;
+}
+.grid-charge-header,
+.grid-charge-condition,
+.grid-charge-soc-label,
+.grid-charge-actions,
+.grid-charge-price figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.grid-charge-header {
+  justify-content: space-between;
+}
+.grid-charge-tariff,
+.grid-charge-muted,
+.grid-charge-reason,
+.grid-charge-soc-label,
+.grid-charge dt,
+.grid-charge-axis-caption {
+  color: var(--grid-charge-muted);
+  font-size: 0.875rem;
+}
+.grid-charge-status {
+  border-radius: 1em;
+  background: var(--grid-charge-surface);
+  font-size: 0.85rem;
+  font-weight: 650;
+  padding: 3px 9px;
+}
+.grid-charge-status[data-status="charging"],
+.grid-charge-status[data-status="starting"] {
+  background: var(--grid-charge-accent);
+  color: var(--grid-charge-on-accent);
+}
+.grid-charge-status[data-status="fault"],
+.grid-charge-status[data-status="blocked"],
+.grid-charge-warning {
+  color: var(--grid-charge-warning);
+}
+.grid-charge-reading,
+.grid-charge-plan,
+.grid-charge-editor,
+.grid-charge-preview {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+.grid-charge-soc-label strong {
+  color: var(--primary-text-color, #172329);
+}
+.grid-charge-soc {
+  position: relative;
+  height: 8px;
+  border-radius: 6px;
+  background: var(--grid-charge-surface);
+  border: 1px solid var(--grid-charge-border);
+}
+.grid-charge-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--grid-charge-accent);
+}
+.grid-charge-target {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-left: 2px solid var(--primary-text-color, #172329);
+}
+.grid-charge-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 8px 14px;
+}
+.grid-charge dd {
+  font-weight: 620;
+  line-height: 1.35;
+}
+.grid-charge-plan,
+.grid-charge-preview,
+.grid-charge-editor {
+  border-top: 1px solid var(--grid-charge-border);
+  padding-top: 10px;
+}
+.grid-charge-preview .grid-charge-plan {
+  border-top: 0;
+  padding-top: 0;
+}
+.grid-charge-subtitle {
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+.grid-charge-price {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--grid-charge-surface);
+  border-radius: 8px;
+}
+.grid-charge-price figcaption {
+  font-size: 0.8rem;
+}
+.grid-charge-price-key::before,
+.grid-charge-band-key::before {
+  display: inline-block;
+  content: "";
+  margin-inline-end: 0.45em;
+  width: 0.9em;
+  vertical-align: middle;
+}
+.grid-charge-price-key::before {
+  border-top: 2px solid var(--grid-charge-muted);
+}
+.grid-charge-band-key::before {
+  height: 0.5em;
+  background: var(--grid-charge-accent);
+}
+.grid-charge-price svg {
+  display: block;
+  width: 100%;
+  height: 69px;
+}
+.grid-charge-price-line,
+.grid-charge-axis {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.grid-charge-price-line {
+  stroke: var(--grid-charge-muted);
+  stroke-width: 2;
+}
+.grid-charge-axis {
+  stroke: var(--grid-charge-border);
+  stroke-dasharray: 4 3;
+}
+.grid-charge-time-band {
+  fill: var(--grid-charge-accent);
+}
+.grid-charge summary {
+  cursor: pointer;
+  padding-block: 5px;
+}
+.grid-charge ul {
+  padding: 0;
+  margin: 5px 0 0;
+  list-style: none;
+}
+.grid-charge li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  border-top: 1px solid var(--grid-charge-border);
+  padding-block: 5px;
+  font-size: 0.85rem;
+}
+.grid-charge-controls {
+  display: grid;
+  gap: 8px;
+}
+.grid-charge-actions:empty,
+.grid-charge [data-grid-feedback]:empty,
+.grid-charge [data-grid-plan]:empty,
+.grid-charge [data-grid-preview]:empty {
+  display: none;
+}
+.grid-charge button,
+.grid-charge input,
+.grid-charge select {
+  box-sizing: border-box;
+  min-height: 42px;
+  border: 1px solid var(--grid-charge-border);
+  border-radius: 7px;
+  background: var(--card-background-color, #fff);
+  color: var(--primary-text-color, #172329);
+  font: inherit;
+}
+.grid-charge button {
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.grid-charge button.grid-charge-primary {
+  background: var(--grid-charge-accent);
+  color: var(--grid-charge-on-accent);
+  border-color: transparent;
+  font-weight: 650;
+}
+.grid-charge button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
+}
+.grid-charge :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--grid-charge-accent);
+  outline-offset: 2px;
+}
+.grid-charge-editor fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.grid-charge-fields {
+  display: grid;
+  gap: 8px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+}
+.grid-charge-field {
+  display: grid;
+  gap: 4px;
+  font-size: 0.875rem;
+}
+.grid-charge-field input,
+.grid-charge-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+}
+.grid-charge-field input[type="datetime-local"] {
+  appearance: none;
+}
+.grid-charge [data-grid-occurrence]:not(:empty) {
+  margin-top: 8px;
+}
+.grid-charge-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+}
+.grid-charge-check input {
+  min-height: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--grid-charge-accent);
+}

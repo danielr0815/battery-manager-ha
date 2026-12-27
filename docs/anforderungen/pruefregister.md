@@ -523,7 +523,50 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | Regel | Prüfsuite | Testdefinitionen |
 |---|---|---:|
 | [BM-ANL-029 · Löschung der Laufzeit- und Lernprofilspeicher](01-anlage.md#bm-anl-029) | HA | 2 |
+| [BM-ANL-030 · Separate Freigaben](01-anlage.md#bm-anl-030) | HA | 1 |
+| [BM-ANL-031 · Bindungen vor Aktivierung prüfen](01-anlage.md#bm-anl-031) | HA | 2 |
+| [BM-ANL-032 · Bestätigte Übergabe der regulären Sperre](01-anlage.md#bm-anl-032) | HA | 1 |
+| [BM-ANL-033 · Bestandsbetrieb ohne Freigabe](01-anlage.md#bm-anl-033) | HA | 1 |
 | [BM-BET-141 · Bedingte SOC-Kurve als Hauptanzeige](06-betrieb.md#bm-bet-141) | HA und Browser | 8 |
 | [BM-BET-142 · Fremde Aktualisierungen gezielt verarbeiten](06-betrieb.md#bm-bet-142) | Browser und Node | 3 |
 | [BM-BET-143 · Offenen Geräteverlauf erhalten](06-betrieb.md#bm-bet-143) | Browser | 1 |
 | [BM-BET-144 · Verspätete Planquelle erkennen](06-betrieb.md#bm-bet-144) | Browser | 3 |
+| [BM-BET-145 · Autorisierte speicherbezogene Aktionen](06-betrieb.md#bm-bet-145) | HA | 1 |
+| [BM-BET-146 · Ein Auftrag pro Speicher](06-betrieb.md#bm-bet-146) | HA | 1 |
+| [BM-BET-147 · Betriebssichere Auftragsdaten](06-betrieb.md#bm-bet-147) | HA | 3 |
+| [BM-BET-148 · Änderungsfreie Vorschau](06-betrieb.md#bm-bet-148) | HA | 2 |
+| [BM-BET-149 · Getrennte Plan- und Ist-Anzeige](06-betrieb.md#bm-bet-149) | HA und Browser | 4 |
+| [BM-BET-150 · Karten folgen den Speicherentitäten](06-betrieb.md#bm-bet-150) | Browser und Node | 2 |
+| [BM-BET-151 · Zeitauswahl in HA-Ortszeit](06-betrieb.md#bm-bet-151) | Browser und Node | 3 |
+| [BM-BET-152 · Aufträge in den Karten bedienen](06-betrieb.md#bm-bet-152) | Browser | 2 |
+| [BM-BET-153 · Auftragsdaten am Speichergerät](06-betrieb.md#bm-bet-153) | HA | 2 |
+| [BM-BET-154 · Ziel und Zeitgrenzen validieren](06-betrieb.md#bm-bet-154) | Kern und HA und Node | 4 |
+| [BM-BET-155 · Netzladespur in der SOC-Prognose](06-betrieb.md#bm-bet-155) | Browser | 1 |
+| [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
+| [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |
+| [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |
+| [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 4 |
+| [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 4 |
+| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 6 |
+| [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 5 |
+| [BM-ENER-363 · Einmaliges Ziel am bestätigten SOC](04-energie.md#bm-ener-363) | HA | 1 |
+| [BM-ENER-364 · Vorrang bestehender Hauptspeicherschutzregeln](04-energie.md#bm-ener-364) | HA | 1 |
+| [BM-ENER-365 · Bestätigte Entladesperre beim Zusatzspeicher](04-energie.md#bm-ener-365) | HA | 3 |
+| [BM-LAST-096 · Nur ausgewählten Speicher laden](05-verbraucher.md#bm-last-096) | HA | 2 |
+| [BM-LAST-097 · Schutz vorhandener Lastpfade](05-verbraucher.md#bm-last-097) | HA | 6 |
+| [BM-LAST-098 · Aufwecken mit neuer SOC-Meldung](05-verbraucher.md#bm-last-098) | HA | 2 |
+| [BM-LAST-099 · Zusatzladung bei Ziel oder Widerruf beenden](05-verbraucher.md#bm-last-099) | HA | 3 |
+| [BM-LAST-100 · Rückstellpflicht im Zusatzladepfad](05-verbraucher.md#bm-last-100) | HA | 6 |
+| [BM-LAST-101 · Keine Freigabe gewöhnlicher Lasten](05-verbraucher.md#bm-last-101) | HA | 1 |
+| [BM-PLAN-105 · Reale Auftragsgrenzen](03-planung.md#bm-plan-105) | Kern und HA | 6 |
+| [BM-PLAN-106 · Sofortbedarf mit Ladeverlusten](03-planung.md#bm-plan-106) | Kern | 1 |
+| [BM-PLAN-107 · Preiswahl im Zeitfenster](03-planung.md#bm-plan-107) | Kern und HA | 4 |
+| [BM-PLAN-108 · Frist bei Preislücken](03-planung.md#bm-plan-108) | Kern | 1 |
+| [BM-PLAN-109 · Hausbedarf vor Zusatzladung](03-planung.md#bm-plan-109) | Kern und HA | 5 |
+| [BM-PLAN-110 · Parallelität und Reihenfolge](03-planung.md#bm-plan-110) | Kern und HA | 2 |
+| [BM-PLAN-111 · Gerätezeiten im Zeitplan](03-planung.md#bm-plan-111) | Kern und HA | 10 |
+| [BM-PLAN-112 · Durchleitungsbedarf einplanen](03-planung.md#bm-plan-112) | Kern und HA | 3 |
+| [BM-SIG-030 · Aktuelle Standortmessung](02-signale.md#bm-sig-030) | HA | 2 |
+| [BM-SIG-031 · Bestätigter Ladezustand](02-signale.md#bm-sig-031) | HA | 2 |
+| [BM-SIG-032 · Messgrundlage der regulären Sperre](02-signale.md#bm-sig-032) | HA | 1 |
+| [BM-SIG-033 · Zugeordnete Ladeenergie](02-signale.md#bm-sig-033) | HA | 2 |

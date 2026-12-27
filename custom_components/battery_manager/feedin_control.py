@@ -407,6 +407,8 @@ async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
         )
 
     async with self._feedin_lock:
+        if self.grid_charge.control.owns_import:
+            return
         if await self._settle_feedin_stop():
             return
         entities = self._feedin_entities()

@@ -12,6 +12,11 @@ objective hierarchy — surplus loads **never** cause grid import, the battery
 SOC is kept **as high as possible**, and remaining surplus is absorbed **as
 late as possible**, just early enough to prevent export.
 
+An optional [one-shot grid charge](docs/F-GRID-CHARGE.md) lets an operator
+request a target state of charge for an individual battery, immediately or
+within a price-aware window. Both grid orders and control of the Victron
+charge interlock are disabled by default.
+
 New to the code base? Start with **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
 — the code map, the update cycle, and the glossary of the shorthand used in the
 comments and design docs.

@@ -650,7 +650,13 @@
       "presence_handover_requires_manual_auto": "To hand over, switch vacation mode on manually and select Automatic and a door contact.",
       "presence_sources_not_distinct": "Assign each binary sensor only once, including the door contact.",
       "invalid_soc_unit": "The state of charge must be reported as a percentage.",
-      "invalid_export_unit": "The export helper must use watts or kilowatts."
+      "invalid_export_unit": "The export helper must use watts or kilowatts.",
+      "grid_charge_measurements": "Assign site grid power and battery power.",
+      "grid_charge_guard": "Assign charge inhibit, three distinct grid phases and live AC output.",
+      "grid_charge_conflict": "The previous automation must be confirmed off.",
+      "grid_charge_protection": "Assign grid availability and a numeric inverter discharge limit.",
+      "grid_charge_limit": "Set positive limits for site import and, when applicable, main battery charging power.",
+      "grid_charge_setpoint": "Assign the feed-in AC setpoint and separate effective ESS readback."
     },
     "step": {
       "init": {
@@ -1001,6 +1007,22 @@
               "presence_vacation_hours": "Hours since departure at which vacation mode is activated automatically.",
               "presence_visit_minutes": "A departure within this many minutes of returning can preserve vacation mode if the home is then empty again."
             }
+          },
+          "grid_charge": {
+            "name": "Grid charging and Victron charge inhibit",
+            "description": "Only take control after handing over the previous automation. Uses existing grid, battery power, ESS setpoint and inverter assignments. The charge inhibit runs independently of charging orders.",
+            "data": {
+              "grid_charge_enabled": "Allow one-time grid charging orders",
+              "grid_charge_takeover": "Take control of Victron charge inhibit",
+              "grid_charge_limit_w": "Maximum site import (W)",
+              "grid_charge_power_w": "Maximum main battery AC charging power (W)",
+              "grid_charge_disable_switch": "Victron DisableCharge (on blocks charging)",
+              "grid_charge_automation": "Previous charge inhibit automation (must be off)",
+              "grid_charge_phases": "Grid power L1, L2, L3 (three sensors)",
+              "grid_charge_correction": "Power subtracted from the AC setpoint (optional)",
+              "grid_charge_tariff": "Import tariff instead of EPEX (optional)",
+              "grid_charge_bms": "Additional BMS charge permission (optional, on permits)"
+            }
           }
         }
       }
@@ -1257,6 +1279,24 @@
           "recalculating": "Recalculating",
           "expired": "Expired",
           "error": "Error"
+        }
+      },
+      "grid_charge": {
+        "name": "Grid charging",
+        "state": {
+          "idle": "Ready",
+          "scheduled": "Scheduled",
+          "waiting_price": "Waiting for price",
+          "waiting_limit": "Waiting for headroom",
+          "waiting_device": "Waiting for device",
+          "charging": "Charging",
+          "starting": "Starting",
+          "blocked": "Blocked",
+          "stopping": "Stopping",
+          "completed": "Target reached",
+          "expired": "Window expired",
+          "cancelled": "Cancelled",
+          "fault": "Fault"
         }
       }
     },
@@ -1521,6 +1561,88 @@
         "preview": {
           "name": "Preview",
           "description": "Show affected days and hours before saving."
+        }
+      }
+    },
+    "start_grid_charge": {
+      "name": "Start grid charging",
+      "description": "Charge to a target once.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry",
+          "description": "Target installation."
+        },
+        "storage_id": {
+          "name": "Storage ID",
+          "description": "main or the storage_id on the grid charging sensor."
+        },
+        "target_soc": {
+          "name": "Target state of charge",
+          "description": "Percentage up to the configured upper limit."
+        },
+        "start": {
+          "name": "Start",
+          "description": "ISO timestamp with UTC offset. Omit for now."
+        },
+        "end": {
+          "name": "End",
+          "description": "Include a UTC offset. Immediate orders expire after 24 hours at the latest."
+        },
+        "optimize": {
+          "name": "Optimize price",
+          "description": "Prefer cheaper periods within the window. Prioritize the target if time runs short."
+        },
+        "preview": {
+          "name": "Preview only",
+          "description": "Return the plan without saving or switching."
+        }
+      }
+    },
+    "update_grid_charge": {
+      "name": "Update grid charging",
+      "description": "Replace the target and window of an active order.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry",
+          "description": "Target installation."
+        },
+        "storage_id": {
+          "name": "Storage ID",
+          "description": "main or the storage_id on the grid charging sensor."
+        },
+        "target_soc": {
+          "name": "Target state of charge",
+          "description": "Percentage up to the configured upper limit."
+        },
+        "start": {
+          "name": "Start",
+          "description": "ISO timestamp with UTC offset. Omit for now."
+        },
+        "end": {
+          "name": "End",
+          "description": "Include a UTC offset. Immediate orders expire after 24 hours at the latest."
+        },
+        "optimize": {
+          "name": "Optimize price",
+          "description": "Prefer cheaper periods within the window. Prioritize the target if time runs short."
+        },
+        "preview": {
+          "name": "Preview only",
+          "description": "Return the plan without saving or switching."
+        }
+      }
+    },
+    "cancel_grid_charge": {
+      "name": "Cancel grid charging",
+      "description": "End the order and release the charging path.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry",
+          "description": "Target installation."
+        },
+        "storage_id": {
+          "name": "Storage ID",
+          "description": "main or the storage_id on the grid charging sensor."
         }
       }
     }

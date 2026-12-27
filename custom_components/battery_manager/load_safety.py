@@ -239,6 +239,11 @@ def start_blocked(c: BatteryManagerCoordinator) -> bool:
     )
 
 
+def grid_owned(c: BatteryManagerCoordinator, load_id: str) -> bool:
+    """Include the cleanup interval, during which no new start is allowed."""
+    return load_id in getattr(getattr(c, "grid_storage", None), "owned", ())
+
+
 async def stop_unsafe_loads(c: BatteryManagerCoordinator) -> tuple[Task[None], ...]:
     """Stop only; the fast timer can neither allocate energy nor start a load.
 
@@ -291,6 +296,8 @@ async def stop_unsafe_loads(c: BatteryManagerCoordinator) -> tuple[Task[None], .
         owned = c._load_plug_owned.get(load_id, False)
         gate = data.get(CONF_LOAD_CHARGE_ENABLE)
         revoked_start = coordinate_cleanup_pending(c, load_id)
+        if not revoked_start and grid_owned(c, load_id):
+            continue
         unfinished_stop = (
             owned
             and gate

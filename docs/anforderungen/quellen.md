@@ -2,6 +2,8 @@
 
 **24-V-Zusatzverträge.** Die [freigegebene Quellenwahl](../F-DC24-LIVE-STABILITY.md) mit der [Präzisierung ab 0.77.9](../F-DC24-LIVE-STABILITY.md#plan-und-messwerte-je-zweig) begründet die Ergänzung in [Kapitel 04](04-energie.md#live-prüfung-der-24-v-quellenwahl). Die [Entwurfsunterlagen zur Stabilisierung](../DESIGN-DC24-LIVE-STABILITY.md) und zum [ESS-Ladepfad](../DESIGN-DC24-ESS-CHARGE-PATH.md) dokumentieren die Umsetzung.
 
+**Fassung 1.4 für 0.81.0.** Der [Betreiberauftrag zur gezielten Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme) begründet die neuen Fachregeln. [Zuordnung nach Fachkapitel](zuordnung.md#fassung-14-für-0810) · [Abnahme](abnahme.md#fassung-14-für-0810)
+
 **Fassung 1.3 für 0.80.0.** Die Ergänzungen mit Stand 80 folgen der [Spezifikation und dem Design für 0.80.0](../F-080.md). Das [Prüfregister](pruefregister.md) führt die Fassungen zusammen. Die Prüfung der Software und die getrennten Standortnachweise stehen in der [Abnahme](abnahme.md).
 
 **Fassung 1.2 vom 26. Dezember 2026.** Auf 0.78.0 (`ce49da4`) folgten die [73 Änderungen für 0.79.0](../F-079.md) und die [Anwesenheitsregeln](../F-PRESENCE.md). Der Stand 79 bezeichnet die damals neuen und ersetzten Verträge. Die Tabelle zum älteren Bezugsstand erklärt die übernommenen Kennzeichen R und L.

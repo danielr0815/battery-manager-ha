@@ -1,0 +1,393 @@
+"""Grid charging controls confirmed ESS requests and the regular AC interlock."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from custom_components.battery_manager import grid_settings as gs
+from custom_components.battery_manager.const import ACTOR_CONFIRM_TIMEOUT_S
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+from custom_components.battery_manager.grid_control import ChargeControl
+
+NOW = datetime(2026, 12, 27, 21, tzinfo=UTC)
+INHIBIT = "switch.ac_charge_disable"
+AUTOMATION = "automation.ac_charge_disable"
+GRID = "sensor.grid_w"
+AC = "sensor.ac_output_w"
+BATTERY = "sensor.battery_w"
+CORRECTION = "sensor.external_ac_correction"
+READBACK = "sensor.ess_setpoint"
+ACTOR = "number.ess_setpoint"
+PHASES = ("sensor.l1", "sensor.l2", "sensor.l3")
+REQUIRED = (GRID, AC, BATTERY, *PHASES, INHIBIT)
+
+
+class DeviceReports(dict):
+    def is_state(self, entity, expected):
+        return entity in self and self[entity].state == expected
+
+
+class ControlRig:
+    def __init__(self):
+        self.now = NOW
+        self.states = DeviceReports()
+        self.c = SimpleNamespace(
+            raw_config={
+                gs.TAKEOVER: True,
+                gs.SWITCH: INHIBIT,
+                gs.AUTOMATION: AUTOMATION,
+                gs.PHASES: PHASES,
+                gs.LIMIT: 600,
+                gs.ACTOR: ACTOR,
+                gs.READBACK: READBACK,
+                gs.BATTERY: BATTERY,
+                gs.AC_OUT: AC,
+                "live_ac_grid_power_entity": GRID,
+            },
+            hass=SimpleNamespace(states=self.states),
+            grid_charge=SimpleNamespace(
+                save=AsyncMock(), authorized=Mock(return_value=True)
+            ),
+            _feedin_lock=asyncio.Lock(),
+            _feedin_last_written_w=0,
+            _feedin_manual_owns=Mock(return_value=False),
+            _pending_feedin_stops=Mock(return_value=False),
+            _switch_entity=AsyncMock(side_effect=self.switch),
+            _set_number_value=AsyncMock(side_effect=self.set_number),
+            _feedin_setpoint_factor=BatteryManagerCoordinator._feedin_setpoint_factor,
+            _read_float=self.read_number,
+            _reserve_power=self.read_number,
+            _entity_tristate=self.read_switch,
+        )
+        self.c._feedin_actual_power_w = lambda state: (
+            BatteryManagerCoordinator._feedin_actual_power_w(self.c, state)
+        )
+        for entity in REQUIRED:
+            self.report(entity, 100 if entity == GRID else 0)
+        self.report(INHIBIT, "on")
+        self.report(AUTOMATION, "off")
+        self.report(ACTOR, 0, unit_of_measurement="kW", max=1, step=0.1)
+        self.report(READBACK, 0)
+        self.control = ChargeControl(self.c)
+
+    def report(self, entity, value, **attributes):
+        self.states[entity] = SimpleNamespace(
+            entity_id=entity,
+            last_reported=self.now,
+            state=str(value),
+            attributes=attributes,
+        )
+
+    def advance(self, seconds, *, without=()):
+        self.now = NOW + timedelta(seconds=seconds)
+        for entity in REQUIRED:
+            if entity not in without and entity in self.states:
+                self.report(entity, self.states[entity].state)
+
+    def read_number(self, entity):
+        try:
+            return float(self.states[entity].state)
+        except KeyError, ValueError:
+            return None
+
+    def read_switch(self, entity):
+        value = self.states[entity].state
+        return {"on": True, "off": False}.get(value)
+
+    async def switch(self, entity, blocked, *, actor_owner, may_dispatch):
+        assert actor_owner == "grid_charge"
+        if not may_dispatch():
+            return False
+        self.report(entity, "on" if blocked else "off")
+        return True
+
+    async def set_number(self, entity, value, *, actor_owner):
+        assert actor_owner == "feedin"
+        self.report(entity, value, **self.states[entity].attributes)
+        return True
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    fixture = ControlRig()
+    monkeypatch.setattr(
+        "custom_components.battery_manager.grid_control.dt_util.utcnow",
+        lambda: fixture.now,
+    )
+    return fixture
+
+
+async def test_regular_guard_requires_fresh_observations_and_unbroken_thresholds(rig):
+    control = rig.control
+    rig.report(INHIBIT, "off")
+    rig.report(GRID, 71)
+    await control.regular()
+    rig.advance(9)
+    await control.regular()
+    assert rig.c._switch_entity.await_count == 0
+    rig.advance(10)
+    await control.regular()
+    assert rig.states.is_state(INHIBIT, "on")
+
+    rig.advance(31, without=(PHASES[0],))
+    rig.report(GRID, -1)
+    await control.regular()
+    rig.advance(42, without=(PHASES[0],))
+    assert not control.observe(rig.now)
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.advance(43)
+    await control.regular()
+    rig.advance(47)
+    await control.regular()
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.advance(48)
+    await control.regular()
+    assert rig.states.is_state(INHIBIT, "off")
+    assert rig.c._switch_entity.await_count == 2
+
+
+async def test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback(
+    rig,
+):
+    c = rig.c
+    control = rig.control
+    c.raw_config[gs.CORRECTION] = CORRECTION
+    rig.report(CORRECTION, 120)
+    rig.report(READBACK, -120)
+    assert await control.drive(460) == "starting"
+    assert rig.states.is_state(INHIBIT, "off")
+    # Requests cross the helper in kW and get rounded down to its step.
+    c._set_number_value.assert_awaited_once_with(ACTOR, 0.4, actor_owner="feedin")
+    assert control.owns_import
+    assert control.snapshot() == {
+        "regular": True,
+        "override": True,
+        "helper": ACTOR,
+        "request_w": 400,
+        "awaiting_ess": True,
+        "switch": INHIBIT,
+    }
+
+    assert await control.drive(460) == "starting"
+    rig.report(READBACK, 280)
+    assert await control.drive(460) is None
+    assert c._set_number_value.await_count == 1
+
+    assert not await control.stop()
+    assert control.owns_import and control.override
+    c._set_number_value.assert_awaited_with(ACTOR, 0, actor_owner="feedin")
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.report(READBACK, -120)
+    assert await control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    assert not control.owns_import and not control.override
+
+
+async def test_restart_recovers_stop_obligation_only_for_same_actors(rig):
+    snapshot = {
+        "regular": True,
+        "override": True,
+        "helper": ACTOR,
+        "request_w": 350,
+        "switch": INHIBIT,
+    }
+    rig.control.restore(snapshot)
+    rig.report(ACTOR, 0.35, unit_of_measurement="kW")
+    rig.report(INHIBIT, "off")
+    rig.report(READBACK, 0)
+    assert await rig.control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.c._set_number_value.assert_awaited_once_with(ACTOR, 0, actor_owner="feedin")
+
+    rig.c.raw_config[gs.ACTOR] = "number.other_actor"
+    rig.c.raw_config[gs.SWITCH] = "switch.other_inhibit"
+    changed = ChargeControl(rig.c)
+    changed.restore(snapshot)
+    assert not changed.owns_import and not changed.override
+    assert changed.snapshot()["regular"] is None
+
+
+async def test_unconfirmed_interlock_never_dispatches_charge_and_limits_retry(rig):
+    c = rig.c
+    c._switch_entity.side_effect = None
+    c._switch_entity.return_value = False
+    assert await rig.control.drive(300) == "starting"
+    assert await rig.control.drive(300) == "starting"
+    assert c._switch_entity.await_count == 1
+    c._set_number_value.assert_not_awaited()
+    rig.advance(ACTOR_CONFIRM_TIMEOUT_S)
+    rig.report(READBACK, 0)
+    assert await rig.control.drive(300) == "starting"
+    assert c._switch_entity.await_count == 2
+    c._set_number_value.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("other_automation", "manual"),
+        ("manual_helper", "manual"),
+        ("manual_setpoint", "manual"),
+        ("outstanding_export_stop", "setpoint"),
+        ("unknown_readback", "setpoint"),
+        ("stale_interlock_source", "protection"),
+        ("revoked", "protection"),
+        ("bad_helper_step", "setpoint"),
+        ("below_helper_step", "limit"),
+        ("failed_write", "setpoint"),
+    ],
+)
+async def test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running(
+    rig, reason, expected
+):
+    c = rig.c
+    demand = 300
+    if reason == "other_automation":
+        rig.report(AUTOMATION, "on")
+    elif reason == "manual_helper":
+        c._feedin_manual_owns.return_value = True
+    elif reason == "manual_setpoint":
+        rig.report(ACTOR, 100)
+    elif reason == "outstanding_export_stop":
+        c._pending_feedin_stops.return_value = True
+    elif reason == "unknown_readback":
+        rig.report(READBACK, "unavailable")
+    elif reason == "stale_interlock_source":
+        rig.advance(31, without=(PHASES[0],))
+    elif reason == "revoked":
+        c.grid_charge.authorized.return_value = False
+    elif reason == "bad_helper_step":
+        rig.report(ACTOR, 0, step=float("nan"), max=1000)
+    elif reason == "below_helper_step":
+        demand = 50
+    elif reason == "failed_write":
+        c._set_number_value.side_effect = None
+        c._set_number_value.return_value = False
+    assert await rig.control.drive(demand) == expected
+    if reason == "failed_write":
+        c._set_number_value.assert_awaited_once()
+        assert rig.control.owns_import
+    else:
+        c._set_number_value.assert_not_awaited()
+
+
+async def test_release_preserves_manual_owner_but_waits_on_unattributed_changes(rig):
+    c = rig.c
+    assert await rig.control.drive(300) == "starting"
+    assert rig.control.owns_import
+    rig.report(ACTOR, 500)
+    assert not await rig.control.stop()
+    assert rig.control.owns_import
+    c._feedin_manual_owns.return_value = True
+    assert await rig.control.stop()
+    c._set_number_value.assert_awaited_once()
+    assert rig.read_number(ACTOR) == 500
+    assert not rig.control.owns_import
+
+
+async def test_regular_restoration_respects_an_external_automation(rig):
+    control = rig.control
+    rig.report(INHIBIT, "off")
+    control.restore({"override": True, "regular": True, "switch": INHIBIT})
+    rig.report(AUTOMATION, "on")
+    assert not await control.stop()
+    assert control.override
+    rig.c._switch_entity.assert_not_awaited()
+    rig.report(AUTOMATION, "off")
+    assert await control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    assert not control.override
+
+
+async def test_unseen_import_is_countermanded_with_new_zero_reports(rig):
+    c = rig.c
+    control = rig.control
+    # The service accepts the write, but neither the helper nor ESS publishes
+    # until after the cancellation. Their existing zero belongs to the past.
+    c._set_number_value.side_effect = None
+    c._set_number_value.return_value = True
+    assert await control.drive(300) == "starting"
+    assert control.snapshot()["unseen_import"] is True
+    assert rig.read_number(ACTOR) == 0
+    assert not await control.stop()
+    assert c._set_number_value.await_args_list == [
+        ((ACTOR, 0.3), {"actor_owner": "feedin"}),
+        ((ACTOR, 0), {"actor_owner": "feedin"}),
+    ]
+    assert control.owns_import and control.snapshot()["request_w"] == 300
+    assert rig.states.is_state(INHIBIT, "on")
+
+    rig.report(ACTOR, 0.3, unit_of_measurement="kW")
+    rig.report(READBACK, 300)
+    assert not await control.stop()
+    c._set_number_value.assert_awaited_with(ACTOR, 0, actor_owner="feedin")
+    assert c._set_number_value.await_count == 3
+    assert control.owns_import and control.override
+    rig.report(ACTOR, 0, unit_of_measurement="kW")
+    assert not await control.stop()
+    rig.report(READBACK, 0)
+    assert await control.stop()
+    assert not control.owns_import and not control.override
+
+
+async def test_unseen_interlock_release_requires_a_new_blocked_report(rig):
+    c = rig.c
+    control = rig.control
+    c._switch_entity.side_effect = None
+    c._switch_entity.return_value = True
+    assert await control.drive(300) == "starting"
+    assert rig.states.is_state(INHIBIT, "on")
+    assert control.snapshot()["unseen_release"] is True
+    c._set_number_value.assert_not_awaited()
+
+    assert not await control.stop()
+    assert control.override
+    assert [call.args for call in c._switch_entity.await_args_list] == [
+        (INHIBIT, False),
+        (INHIBIT, True),
+    ]
+    rig.report(INHIBIT, "on")
+    assert await control.stop()
+    assert not control.override and "unseen_release" not in control.snapshot()
+
+
+async def test_manual_interlock_block_survives_end_of_grid_override(rig):
+    control = rig.control
+    rig.report(INHIBIT, "off")
+    rig.report(GRID, 0)
+    assert await control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await control.drive(300) is None
+
+    rig.report(INHIBIT, "on")
+    assert await control.drive(300) == "manual"
+    rig.report(READBACK, 0)
+    assert await control.stop()
+    await control.regular()
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.c._switch_entity.assert_not_awaited()
+
+
+async def test_restart_preserves_unconfirmed_ess_zero_across_successive_restarts(rig):
+    assert await rig.control.drive(300) == "starting"
+    assert rig.read_number(ACTOR) == 0.3
+    assert rig.read_number(READBACK) == 0
+
+    snapshot = rig.control.snapshot()
+    assert snapshot["awaiting_ess"] is True
+    restarted = ChargeControl(rig.c)
+    restarted.restore(snapshot)
+    assert not await restarted.stop()
+    assert restarted.owns_import and rig.read_number(ACTOR) == 0
+    assert rig.states.is_state(INHIBIT, "on")
+
+    restarted_again = ChargeControl(rig.c)
+    restarted_again.restore(restarted.snapshot())
+    assert not await restarted_again.stop()
+    assert restarted_again.owns_import
+    rig.report(READBACK, 0)
+    assert await restarted_again.stop()
+    assert not restarted_again.owns_import

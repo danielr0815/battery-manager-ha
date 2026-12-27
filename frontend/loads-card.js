@@ -13,6 +13,10 @@ import { localize } from "./translations.js";
 import { inputControlReport, storageReport } from "./reports.js";
 
 export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
+  constructor() {
+    super("load");
+  }
+
   _cardTitle() {
     return localize(this._hass, "card_battery_manager_loads");
   }

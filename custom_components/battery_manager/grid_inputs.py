@@ -1,0 +1,289 @@
+"""HA measurements and immutable, dated requests for one-shot grid charging."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util import dt as dt_util
+
+from . import grid_settings as gs
+from . import grid_storage, market, system_config
+from .const import (
+    CONF_CASCADE_MEMBER_IDS,
+    CONF_LOAD_OUTPUT_OVERHEAD_W,
+    CONF_LOAD_OUTPUT_SWITCH,
+)
+from .core.grid_charge import ChargePlan, ChargeRequest, schedule
+from .core.model import MarketPrice
+from .source_health import soc_unit_valid
+
+if TYPE_CHECKING:
+    from .coordinator import BatteryManagerCoordinator
+
+# An immediate action must not become an indefinite charger after a sensor failure.
+IMMEDIATE_LIMIT = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Order:
+    storage_id: str
+    target_soc: float
+    start: datetime
+    end: datetime
+    optimize: bool
+
+    def dump(self) -> dict[str, Any]:
+        return {
+            **asdict(self),
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+        }
+
+
+def parse_order(data: dict[str, Any], maximum: float, now: datetime) -> Order:
+    times = []
+    for key in ("start", "end"):
+        value = data.get(key)
+        if isinstance(value, str):
+            value = dt_util.parse_datetime(value)
+        if key in data and (
+            not isinstance(value, datetime) or value.utcoffset() is None
+        ):
+            raise ServiceValidationError(
+                "Grid charging requires a timestamp with UTC offset"
+            )
+        times.append(dt_util.as_utc(value) if value else None)
+    start, end = times
+    optimize = data.get("optimize", False)
+    if (start or optimize) and end is None:
+        raise ServiceValidationError("A charging window requires an end time")
+    start = start or now
+    end = end or start + IMMEDIATE_LIMIT
+    if end <= max(start, now) or not 0 < float(data["target_soc"]) <= maximum:
+        raise ServiceValidationError("Invalid charging window or target SOC")
+    return Order(data["storage_id"], float(data["target_soc"]), start, end, optimize)
+
+
+def fresh(c: BatteryManagerCoordinator, entity: str | None, seconds: int = 30) -> bool:
+    state = c.hass.states.get(entity) if entity else None
+    return bool(
+        state
+        and not state.attributes.get("restored")
+        and not state.attributes.get("assumed_state")
+        and 0 <= (dt_util.utcnow() - state.last_reported).total_seconds() <= seconds
+    )
+
+
+def watts(c: BatteryManagerCoordinator, entity: str | None) -> float | None:
+    if entity and fresh(c, entity):
+        return c._reserve_power(entity)
+    return None
+
+
+def main_soc(c: BatteryManagerCoordinator) -> float | None:
+    entity = c.raw_config["soc_entity"]
+    value = c._read_float(entity)
+    if (
+        value is not None
+        and 0 <= value <= 100
+        and fresh(c, entity)
+        and soc_unit_valid(c.hass.states.get(entity))
+        and c._house_soc_stale is None
+    ):
+        return value
+    return None
+
+
+@dataclass(frozen=True)
+class Storage:
+    name: str
+    maximum: float
+    capacity: float
+    power: float
+    efficiency: float
+    soc: float | None
+    measured_w: float | None
+    not_before: datetime | None = None
+    min_off_s: float = 0
+    min_on_s: float = 0
+
+
+def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
+    cfg = c.raw_config
+    result = {}
+    if cfg.get(gs.TAKEOVER):
+        result[gs.MAIN] = Storage(
+            c.entry.title,
+            cfg["battery_max_soc_percent"],
+            cfg["battery_capacity_wh"],
+            min(cfg[gs.POWER], cfg["charger_max_power_w"]),
+            cfg["battery_charge_efficiency"] * cfg["charger_efficiency"],
+            main_soc(c),
+            watts(c, cfg.get(gs.BATTERY)),
+        )
+    for load in system_config._loads(c.entry):
+        if (
+            not load.energy_limited
+            or load.capacity_wh <= 0
+            or load.nominal_power_w <= 0
+        ):
+            continue
+        key = load.load_id
+        body = dict(c.entry.subentries[key].data)
+        measured = grid_storage.power(c, key)
+        # A plug is binary. Never book only a fraction of its actual AC demand.
+        estimate = c.load_planning_power_diagnostics(key)["planning_power_w"]
+        demand = max(load.nominal_power_w, estimate or 0, measured or 0)
+        result[key] = Storage(
+            load.name,
+            load.target_soc_percent,
+            load.capacity_wh,
+            demand,
+            load.eta_charge,
+            grid_storage.soc(c, key),
+            measured,
+            c._load_not_before(key, body, now),
+            load.min_off_min * 60,
+            0
+            if load.gate_stop_capable or key in c.grid_storage.owned
+            else load.min_runtime_min * 60,
+        )
+    return result
+
+
+def site_base(c: BatteryManagerCoordinator, units: dict[str, Storage]) -> float | None:
+    """Subtract measured own demand once. Never count future PV as guaranteed."""
+    cfg = c.raw_config
+    grid = watts(c, gs.grid_meter(cfg))
+    battery = watts(c, cfg.get(gs.BATTERY))
+    if grid is None or battery is None:
+        return None
+    # When discharge is locked, the grid may also have to pick up the AC load.
+    base = grid + max(0.0, -battery)
+    if c.grid_charge.control.owns_import:
+        base -= min(max(0.0, battery), c.grid_charge.control.request_w)
+    for key in c.grid_storage.owned:
+        if key in units:
+            base -= max(0.0, units[key].measured_w or 0.0)
+    return base
+
+
+def route_power(c: BatteryManagerCoordinator, key: str) -> float:
+    """Reserve upstream electronics for a new path until the site meter sees it."""
+    for sub in c.entry.subentries.values():
+        members = sub.data.get(CONF_CASCADE_MEMBER_IDS, ())
+        if key in members:
+            reserve = 0.0
+            source = gs.grid_meter(c.raw_config)
+            meter = c.hass.states.get(source) if source else None
+            for member in members[: members.index(key)]:
+                data = c.entry.subentries[member].data
+                output = data.get(CONF_LOAD_OUTPUT_SWITCH)
+                state = c.hass.states.get(output) if output else None
+                if (
+                    state is not None
+                    and grid_storage.reported(c, output) is True
+                    and meter
+                    and meter.last_reported > state.last_changed
+                ):
+                    continue
+                reserve += float(data.get(CONF_LOAD_OUTPUT_OVERHEAD_W) or 0)
+            return reserve
+    return 0.0
+
+
+def allocation(
+    c: BatteryManagerCoordinator,
+    units: dict[str, Storage],
+    orders: dict[str, Order],
+    now: datetime,
+    rates: tuple[MarketPrice, ...] | None = None,
+) -> dict[str, ChargePlan]:
+    cfg = c.raw_config
+    base = site_base(c, units)
+    available = max(0.0, cfg[gs.LIMIT] - max(0.0, base or 0.0))
+    prices = price_series(c, now) if rates is None else rates
+    reqs = []
+    for key, unit in units.items():
+        order = orders.get(key)
+        if not order or now >= order.end:
+            continue
+        # A sleeping station can reserve wake time, never an unconditional ON.
+        reqs.append(
+            ChargeRequest(
+                key,
+                order.target_soc,
+                unit.soc or 0,
+                unit.capacity,
+                unit.power,
+                unit.efficiency,
+                order.start,
+                order.end,
+                order.optimize,
+                adjustable=key == gs.MAIN,
+                min_on_s=unit.min_on_s,
+                min_off_s=unit.min_off_s,
+                not_before=unit.not_before,
+                passthrough_w=route_power(c, key),
+            )
+        )
+    return {p.storage_id: p for p in schedule(now, tuple(reqs), prices, available)}
+
+
+def describe(unit: Storage, order: Order, plan: ChargePlan) -> dict[str, Any]:
+    periods = [
+        {
+            "start": i.start.isoformat(),
+            "end": i.end.isoformat(),
+            "power_w": i.power_w,
+            "eur_per_mwh": i.eur_per_mwh,
+        }
+        for i in plan.intervals
+    ]
+    covered = math.isclose(plan.remaining_wh, 0, abs_tol=1e-6) and unit.soc is not None
+    return {
+        **order.dump(),
+        "intervals": periods,
+        "planned_start": periods[0]["start"] if periods else None,
+        "planned_end": periods[-1]["end"] if periods and covered else None,
+        "need_wh": plan.need_wh if unit.soc is not None else None,
+        "remaining_wh": plan.remaining_wh if unit.soc is not None else None,
+        "cost_eur": plan.cost_eur if unit.soc is not None else None,
+    }
+
+
+def price_series(
+    c: BatteryManagerCoordinator, now: datetime
+) -> tuple[MarketPrice, ...]:
+    cfg = c.raw_config
+    prices, _ = market.read_prices(
+        c.hass,
+        {
+            market.CONF_MARKET_ENABLED: True,
+            market.CONF_MARKET_ENTITY: cfg.get(gs.TARIFF)
+            or cfg.get(market.CONF_MARKET_ENTITY),
+        },
+        now,
+    )
+    return prices
+
+
+def series(
+    c: BatteryManagerCoordinator,
+    order: Order,
+    now: datetime,
+    rates: tuple[MarketPrice, ...] | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "start": p.start.isoformat(),
+            "end": p.end.isoformat(),
+            "eur_per_mwh": p.eur_per_mwh,
+        }
+        for p in (price_series(c, now) if rates is None else rates)
+        if p.start < order.end and p.end > order.start
+    ]

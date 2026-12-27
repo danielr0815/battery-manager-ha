@@ -12,8 +12,16 @@
 
 Battery Manager plans hourly energy flows for an AC-coupled PV + battery system
 and turns the plan into switching recommendations (and, for the grid-support
-PSUs, direct switching). Everything runs locally on the ~5-minute Home Assistant
+PSUs, direct switching). The solar plan runs locally on the ~5-minute Home Assistant
 update cycle.
+
+[One-shot grid charging](F-GRID-CHARGE.md) has an independent HA clock and
+state listeners. `grid_charge.GridCharge` serializes service changes and
+recovery. `grid_inputs` supplies measured headroom and prices to
+`core.grid_charge.schedule`. `grid_control.ChargeControl` uses the existing
+feed-in lock for the ESS helper. `grid_storage` keeps a durable stop journal
+and delegates physical dispatch to the load and cascade owners. Neither a
+saved order nor a price forecast constitutes permission to switch.
 
 Aktuelle Erweiterung: [Hausversorgung, Rückladepflichten und Speicherziele](F-HOUSE-RECHARGE-STORAGE.md)
 (0.63.0). Sie beschreibt die zusätzliche Budgetzertifizierung, allgemeine

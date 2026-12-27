@@ -2,6 +2,10 @@
 
 [Aktive Architekturentscheidungen](anforderungen/entscheidungen.md) · [Regeln, Code und Tests](anforderungen/nachweise.md) · [Prüfung des Stands 0.80.0](REVIEW_0.80.0.md)
 
+## Einmalige Netzladeaufträge ab 0.81.0
+
+Die [gezielte Netzladung](F-GRID-CHARGE.md) ist eine ausdrückliche Bestellung je Speicher. Sie hat einen eigenen Zeitplan, ein begrenztes Leistungsbudget und eine getrennte Freigabe. Die bisherigen Markt- und Überschussregeln gelten weiterhin für die automatische Optimierung. Ein günstiger Preis allein erzeugt keinen Auftrag.
+
 ## Zielstand 0.79.0 · 26. Dezember 2026
 
 [Anforderungen](anforderungen/README.md) · [Architektur](ARCHITECTURE.md) · [Betrieb](BATTERY_MANAGER_GUIDE.md) · [Befunde](F-079.md)

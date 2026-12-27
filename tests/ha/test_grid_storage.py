@@ -1,0 +1,511 @@
+"""Grid charging preserves unrelated power paths and leaves stop obligations."""
+
+from asyncio import gather
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import ATTR_ASSUMED_STATE, ATTR_RESTORED
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.battery_manager import grid_storage, load_decision, load_safety
+from custom_components.battery_manager.const import (
+    CONF_CASCADE_MEMBER_IDS,
+    CONF_CASCADE_TERMINAL_LOAD_ID,
+    CONF_LOAD_CAPACITY_WH,
+    CONF_LOAD_CHARGE_ENABLE,
+    CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
+    CONF_LOAD_CONTROL_SWITCH,
+    CONF_LOAD_ENERGY_LIMITED,
+    CONF_LOAD_MAX_CHARGE_POWER_W,
+    CONF_LOAD_MIN_OFF_MIN,
+    CONF_LOAD_MIN_RUNTIME_MIN,
+    CONF_LOAD_OUTPUT_POWER_ENTITY,
+    CONF_LOAD_OUTPUT_SWITCH,
+    CONF_LOAD_POWER_ENTITY,
+    CONF_LOAD_POWER_W,
+    CONF_LOAD_SOC_ENTITY,
+    CONF_LOAD_WAKE_TIMEOUT_S,
+    DOMAIN,
+    SUBENTRY_TYPE_CASCADE,
+    SUBENTRY_TYPE_LOAD,
+)
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+
+NOW = datetime(2026, 12, 27, 21, tzinfo=UTC)
+ROOT = "switch.grid_input"
+B1_GATE = "switch.grid_b1_charge"
+B2_GATE = "switch.grid_b2_charge"
+B1_OUTPUT = "switch.grid_b1_output"
+B2_OUTPUT = "switch.grid_b2_output"
+ORDINARY = "switch.ordinary_load"
+
+
+@dataclass
+class Rig:
+    hass: object
+    coordinator: BatteryManagerCoordinator
+    calls: list[tuple[str, bool]] = field(default_factory=list)
+    denied: set[str] = field(default_factory=set)
+    failed: set[tuple[str, bool]] = field(default_factory=set)
+    revoke_on: str | None = None
+
+    async def apply(self, **targets):
+        return await grid_storage.apply(
+            self.coordinator, targets, lambda load_id: load_id not in self.denied
+        )
+
+    async def switch(self, entity_id, turn_on, **_kwargs):
+        self.calls.append((entity_id, turn_on))
+        if (entity_id, turn_on) in self.failed:
+            return False
+        self.hass.states.async_set(entity_id, "on" if turn_on else "off")
+        if turn_on and self.revoke_on == entity_id:
+            self.denied.update(("b1", "b2"))
+        return True
+
+    def state(self, entity_id):
+        return self.hass.states.get(entity_id).state
+
+
+@pytest.fixture
+def make_grid_rig(hass, monkeypatch, freezer, request):
+    freezer.move_to(NOW)
+
+    def make(*, cascade=False, ordinary=False, **settings):
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={"live_ac_grid_power_entity": "sensor.grid_w"},
+            title="Grid charge tests",
+        )
+        entry.add_to_hass(hass)
+
+        def add(load_id, data, subentry_type=SUBENTRY_TYPE_LOAD):
+            assert hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(
+                    subentry_id=load_id,
+                    subentry_type=subentry_type,
+                    title=load_id,
+                    data=data,
+                    unique_id=None,
+                ),
+            )
+
+        def battery(load_id, gate, output):
+            return {
+                CONF_LOAD_ENERGY_LIMITED: True,
+                CONF_LOAD_CAPACITY_WH: 1000,
+                CONF_LOAD_POWER_W: 300,
+                CONF_LOAD_MIN_RUNTIME_MIN: 0,
+                CONF_LOAD_SOC_ENTITY: f"sensor.{load_id}_soc",
+                CONF_LOAD_POWER_ENTITY: f"sensor.{load_id}_input_w",
+                CONF_LOAD_OUTPUT_POWER_ENTITY: f"sensor.{load_id}_output_w",
+                CONF_LOAD_CHARGE_ENABLE: gate,
+                CONF_LOAD_OUTPUT_SWITCH: output,
+                CONF_LOAD_WAKE_TIMEOUT_S: 60,
+            }
+
+        add(
+            "b1",
+            {
+                **battery("b1", B1_GATE, B1_OUTPUT),
+                CONF_LOAD_CONTROL_SWITCH: ROOT,
+                **settings,
+            },
+        )
+        if cascade:
+            add("b2", battery("b2", B2_GATE, B2_OUTPUT))
+            add("leaf", {})
+            add(
+                "chain",
+                {
+                    CONF_CASCADE_MEMBER_IDS: ["b1", "b2"],
+                    CONF_CASCADE_TERMINAL_LOAD_ID: "leaf",
+                },
+                SUBENTRY_TYPE_CASCADE,
+            )
+        if ordinary:
+            add(
+                "ordinary", {CONF_LOAD_POWER_W: 300, CONF_LOAD_CONTROL_SWITCH: ORDINARY}
+            )
+            hass.states.async_set(ORDINARY, "on")
+        for switch in (ROOT, B1_GATE, B2_GATE, B1_OUTPUT, B2_OUTPUT):
+            hass.states.async_set(switch, "off")
+        for load_id in ("b1", "b2"):
+            hass.states.async_set(f"sensor.{load_id}_soc", "45")
+            hass.states.async_set(f"sensor.{load_id}_output_w", "0")
+            hass.states.async_set(f"sensor.{load_id}_input_w", "300")
+        hass.states.async_set("sensor.grid_w", "300", {"unit_of_measurement": "W"})
+        c = BatteryManagerCoordinator(hass, entry)
+        request.addfinalizer(c.cleanup)
+        monkeypatch.setattr(c.grid_charge, "save", AsyncMock())
+        monkeypatch.setattr(c, "_save_persistent_state", lambda: None)
+        rig = Rig(hass, c)
+        monkeypatch.setattr(c, "_switch_entity", rig.switch)
+        return rig
+
+    return make
+
+
+async def test_selected_storage_charges_on_foreign_passthrough_and_stops_at_target(
+    make_grid_rig, hass
+):
+    rig = make_grid_rig(ordinary=True)
+    c = rig.coordinator
+    hass.states.async_set(ROOT, "on")
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(B1_GATE, True)]
+    c.grid_charge.save.assert_awaited()
+    assert grid_storage.power(c, "b1") == 300
+    hass.states.async_set(B1_OUTPUT, "on")
+    assert grid_storage.power(c, "b1") is None
+    hass.states.async_set(B1_OUTPUT, "off")
+
+    # Both ordinary paths continue to enforce measured import. Only the
+    # authorized charging gate is excluded from that stop.
+    assert load_safety.grid_guard_diagnostic(c)["active"]
+    actions = load_decision.collect(
+        c, SimpleNamespace(load_plans=()), NOW, (), 0, {}, None
+    )
+    assert [(action.load_id, action.activate) for action in actions] == [
+        ("ordinary", False)
+    ]
+    await gather(*(await load_safety.stop_unsafe_loads(c)))
+    assert rig.calls == [(B1_GATE, True), (ORDINARY, False)]
+    assert rig.state(B1_GATE) == "on"
+
+    hass.states.async_set("sensor.b1_soc", "60")
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == [(B1_GATE, True), (ORDINARY, False), (B1_GATE, False)]
+    assert rig.state(ROOT) == "on"
+    assert grid_storage.power(c, "b1") is None
+
+
+async def test_revocation_during_gate_confirmation_immediately_closes_it(
+    make_grid_rig, hass
+):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    rig.revoke_on = B1_GATE
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == [(B1_GATE, True), (B1_GATE, False)]
+    assert rig.state(ROOT) == "on"
+
+
+async def test_stop_obligation_survives_restart_and_waits_for_confirmed_off(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig()
+    c = rig.coordinator
+    hass.states.async_set(ROOT, "on")
+    assert await rig.apply(b1=60) == {"b1"}
+    rig.failed.add((B1_GATE, False))
+    assert await rig.apply() == {"b1"}
+    snapshot = c.grid_storage.snapshot()
+    assert snapshot
+    assert rig.state(B1_GATE) == "on"
+
+    c.grid_storage = grid_storage.StorageControl()
+    c.grid_storage.restore(snapshot)
+    freezer.move_to(NOW + timedelta(seconds=61))
+    assert await rig.apply() == {"b1"}
+    assert rig.state(B1_GATE) == "on"
+
+    rig.failed.clear()
+    freezer.move_to(NOW + timedelta(seconds=122))
+    assert await rig.apply() == set()
+    assert rig.calls == [
+        (B1_GATE, True),
+        (B1_GATE, False),
+        (B1_GATE, False),
+        (B1_GATE, False),
+    ]
+    assert rig.state(ROOT) == "on"
+    assert not c.grid_storage.snapshot()
+
+
+@pytest.mark.parametrize(
+    ("soc", "attributes"),
+    [
+        ("unavailable", {}),
+        ("nan", {}),
+        ("-1", {}),
+        ("101", {}),
+        ("45", {ATTR_ASSUMED_STATE: True}),
+        ("45", {"unit_of_measurement": "V"}),
+        ("45", {ATTR_RESTORED: True}),
+    ],
+)
+async def test_unsafe_soc_does_not_authorize_an_existing_input(
+    make_grid_rig, hass, soc, attributes
+):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    hass.states.async_set("sensor.b1_soc", soc, attributes)
+    assert grid_storage.soc(rig.coordinator, "b1") is None
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == []
+
+
+async def test_wake_requires_new_soc_and_times_out_with_the_gate_closed(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig()
+    hass.states.async_set("sensor.b1_soc", "unavailable")
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(ROOT, True)]
+
+    freezer.move_to(NOW + timedelta(seconds=59))
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(ROOT, True)]
+    freezer.move_to(NOW + timedelta(seconds=60))
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == [(ROOT, True), (ROOT, False)]
+    assert rig.state(B1_GATE) == "off"
+    assert rig.coordinator.grid_storage.interrupted == {"b1"}
+    freezer.move_to(NOW + timedelta(seconds=61))
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == [(ROOT, True), (ROOT, False)]
+
+
+async def test_wake_starts_charging_only_after_a_post_command_soc_report(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig()
+    hass.states.async_set("sensor.b1_soc", "unavailable")
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(ROOT, True)]
+    freezer.move_to(NOW + timedelta(seconds=1))
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(ROOT, True)]
+    hass.states.async_set("sensor.b1_soc", "46")
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(ROOT, True), (B1_GATE, True)]
+    assert await rig.apply() == set()
+    assert rig.calls[-2:] == [(B1_GATE, False), (ROOT, False)]
+
+
+async def test_single_charge_respects_minimum_off_and_calibration(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig(**{CONF_LOAD_MIN_OFF_MIN: 2})
+    hass.states.async_set(ROOT, "on")
+    c = rig.coordinator
+    c._last_load_switch["b1"] = NOW
+    assert await rig.apply(b1=60) == set()
+    freezer.move_to(NOW + timedelta(minutes=2))
+    hass.states.async_set("sensor.b1_soc", "46")
+    c._load_power_calibration_id = "b1"
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == []
+    c._load_power_calibration_id = None
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(B1_GATE, True)]
+
+
+async def test_downstream_grid_charge_requires_real_feedback_at_each_stage(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig(cascade=True)
+    rig.coordinator.cascade_manager._state("chain")["enabled"] = True
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True)]
+    freezer.move_to(NOW + timedelta(seconds=1))
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True)]
+    hass.states.async_set("sensor.b1_soc", "46")
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True), (B1_OUTPUT, True)]
+    freezer.move_to(NOW + timedelta(seconds=2))
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True), (B1_OUTPUT, True)]
+    hass.states.async_set("sensor.b2_soc", "46")
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True), (B1_OUTPUT, True), (B2_GATE, True)]
+
+    assert await rig.apply() == set()
+    assert rig.calls == [
+        (ROOT, True),
+        (B1_OUTPUT, True),
+        (B2_GATE, True),
+        (B2_GATE, False),
+        (B1_OUTPUT, False),
+        (ROOT, False),
+    ]
+    assert rig.state(B1_GATE) == "off"
+
+
+async def test_start_requires_a_durable_stop_obligation(make_grid_rig, hass):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    rig.coordinator.grid_charge.save.side_effect = OSError("store unavailable")
+    with pytest.raises(OSError, match="store unavailable"):
+        await rig.apply(b1=60)
+    assert rig.calls == []
+    assert rig.state(B1_GATE) == "off"
+    assert not rig.coordinator.grid_storage.snapshot()
+
+
+async def test_gate_off_does_not_clear_still_active_charging_feedback(
+    make_grid_rig, hass
+):
+    feedback = "binary_sensor.actual_charge"
+    rig = make_grid_rig(**{CONF_LOAD_CHARGING_FEEDBACK_ENTITY: feedback})
+    hass.states.async_set(ROOT, "on")
+    hass.states.async_set(feedback, "on")
+    assert await rig.apply(b1=60) == {"b1"}
+    assert await rig.apply() == {"b1"}
+    assert rig.state(B1_GATE) == "off"
+    assert rig.state(ROOT) == "on"
+    assert rig.coordinator.grid_storage.snapshot()
+    hass.states.async_set(feedback, "off")
+    assert await rig.apply() == set()
+
+
+@pytest.mark.parametrize("reason", ["disabled", "fault", "hands_off", "running"])
+async def test_grid_charge_cannot_take_over_a_protected_cascade(make_grid_rig, reason):
+    rig = make_grid_rig(cascade=True)
+    state = rig.coordinator.cascade_manager._state("chain")
+    state["enabled"] = reason != "disabled"
+    if reason in ("fault", "hands_off"):
+        state[reason] = True
+    if reason == "running":
+        state["phase"] = reason
+    assert await rig.apply(b2=60) == set()
+    assert rig.calls == []
+    assert not rig.coordinator.grid_storage.snapshot()
+
+
+async def test_late_gate_feedback_is_stopped_after_authorization_is_withdrawn(
+    make_grid_rig, hass, freezer
+):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    rig.failed.add((B1_GATE, True))
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(B1_GATE, True)]
+    assert rig.state(B1_GATE) == "off"
+    assert await rig.apply() == {"b1"}
+    freezer.move_to(NOW + timedelta(seconds=1))
+    hass.states.async_set(B1_GATE, "on")
+
+    assert await rig.apply() == set()
+    assert rig.calls == [(B1_GATE, True), (B1_GATE, False)]
+    assert rig.state(B1_GATE) == "off"
+    assert rig.state(ROOT) == "on"
+
+
+async def test_manual_gate_off_during_charge_interrupts_the_order(make_grid_rig, hass):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    assert await rig.apply(b1=60) == {"b1"}
+    hass.states.async_set(B1_GATE, "off")
+    assert await rig.apply(b1=60) == set()
+    assert rig.coordinator.grid_storage.interrupted == {"b1"}
+    assert not grid_storage.can_start(rig.coordinator, "b1", 60)
+    assert await rig.apply(b1=60) == set()
+    assert rig.calls == [(B1_GATE, True)]
+    assert rig.state(ROOT) == "on"
+
+
+async def test_released_input_keeps_cleanup_obligation_until_both_actors_report_off(
+    make_grid_rig, hass
+):
+    rig = make_grid_rig()
+    assert await rig.apply(b1=60) == {"b1"}
+    assert rig.calls == [(B1_GATE, True), (ROOT, True)]
+    rig.coordinator._load_bm_enabled["b1"] = False
+    hass.states.async_set(B1_GATE, "off")
+    assert await rig.apply() == {"b1"}
+    assert rig.state(ROOT) == "on"
+    hass.states.async_set(ROOT, "off")
+    assert await rig.apply() == set()
+    assert rig.calls == [(B1_GATE, True), (ROOT, True)]
+
+
+def test_invalid_storage_journal_never_creates_a_cleanup_claim():
+    control = grid_storage.StorageControl()
+    control.restore(None)
+    assert control.owned == set()
+    control.restore(
+        {
+            "malformed": {"members": ["b1"], "actors": [None], "input_was_on": False},
+            "wrong_flag": {
+                "members": ["b1"],
+                "actors": [B1_GATE],
+                "input_was_on": "on",
+            },
+        }
+    )
+    assert control.snapshot() == {}
+
+
+@pytest.mark.parametrize(("cap", "allowed"), [(299, False), (300, True)])
+async def test_binary_single_charger_requires_full_device_capacity(
+    make_grid_rig, hass, cap, allowed
+):
+    rig = make_grid_rig(**{CONF_LOAD_MAX_CHARGE_POWER_W: cap})
+    hass.states.async_set(ROOT, "on")
+    assert grid_storage.can_start(rig.coordinator, "b1", 60) is allowed
+    assert rig.calls == []
+    rig.coordinator.grid_charge.save.assert_not_awaited()
+    assert await rig.apply(b1=60) == ({"b1"} if allowed else set())
+    assert rig.calls == ([(B1_GATE, True)] if allowed else [])
+
+
+async def test_detected_draw_above_device_capacity_interrupts_active_grid_charge(
+    make_grid_rig, hass
+):
+    rig = make_grid_rig(**{CONF_LOAD_MAX_CHARGE_POWER_W: 350})
+    hass.states.async_set(ROOT, "on")
+    assert await rig.apply(b1=60) == {"b1"}
+    hass.states.async_set("sensor.b1_input_w", "399", {"unit_of_measurement": "W"})
+    assert await rig.apply(b1=60) == set()
+    assert rig.coordinator.grid_storage.interrupted == {"b1"}
+    assert rig.calls == [(B1_GATE, True), (B1_GATE, False)]
+
+
+async def test_cascade_readiness_distinguishes_disabled_route_from_enabled_route(
+    make_grid_rig,
+):
+    rig = make_grid_rig(cascade=True)
+    assert not grid_storage.can_start(rig.coordinator, "b2", 60)
+    rig.coordinator.cascade_manager._state("chain")["enabled"] = True
+    assert grid_storage.can_start(rig.coordinator, "b2", 60)
+    assert rig.calls == []
+    rig.coordinator.grid_charge.save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fail_save", [False, True])
+async def test_undispatched_gate_is_removed_from_pending_edges_if_receipt_fails(
+    make_grid_rig, hass, fail_save
+):
+    rig = make_grid_rig()
+    hass.states.async_set(ROOT, "on")
+    c = rig.coordinator
+    prepared = []
+
+    async def save():
+        pending = c.grid_storage.snapshot()["b1"]["pending"]
+        if B1_GATE in pending:
+            prepared.append(pending[B1_GATE])
+            if fail_save:
+                raise OSError("edge journal unavailable")
+            rig.denied.add("b1")
+
+    c.grid_charge.save.side_effect = save
+    if fail_save:
+        with pytest.raises(OSError, match="edge journal unavailable"):
+            await rig.apply(b1=60)
+        assert c.grid_storage.snapshot()["b1"]["pending"] == {}
+    else:
+        assert await rig.apply(b1=60) == set()
+    assert len(prepared) == 1
+    assert rig.calls == []
+    assert rig.state(B1_GATE) == "off"
+    assert await rig.apply() == set()
+    assert not c.grid_storage.snapshot()

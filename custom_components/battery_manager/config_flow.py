@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
+from . import grid_settings
 from .actor_ownership import (
     LOAD_ACTOR_KEYS,
     SUPPLY_ACTOR_KEYS,
@@ -202,6 +203,7 @@ SECTION_SURPLUS_ACCOUNTING = "surplus_accounting"
 SECTION_DEVICES = "dc_devices"
 SECTION_NOTIFY = "notifications"
 _OPTION_SECTIONS = (
+    grid_settings.SECTION,
     SECTION_BATTERY,
     SECTION_PV,
     SECTION_POWER,
@@ -1394,6 +1396,17 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             data = _flatten_sections(user_input)
             current = {**self.config_entry.data, **self.config_entry.options}
             data.pop(HANDOVER_REQUEST, None)
+            if grid_settings.SECTION in user_input:
+                for key in grid_settings.OPTIONAL:
+                    data.setdefault(key, None)
+            else:
+                for key in (
+                    *grid_settings.OPTIONAL,
+                    grid_settings.ENABLE,
+                    grid_settings.TAKEOVER,
+                ):
+                    if key in current:
+                        data[key] = current[key]
             has_presence_input = SECTION_PRESENCE in user_input
             if has_presence_input:
                 data.setdefault("presence_door", None)
@@ -1444,13 +1457,23 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 ):
                     errors.setdefault("base", "invalid_export_unit")
                     errors[CONF_FEEDIN_SETPOINT_ENTITY] = "invalid_export_unit"
+            if issue := grid_settings.error(data, self.hass):
+                errors.setdefault("base", issue)
             proposed = {**self.config_entry.data, **self.config_entry.options, **data}
-            for key in (*SUPPLY_ACTOR_KEYS, CONF_FEEDIN_SETPOINT_ENTITY):
+            for key in (
+                *SUPPLY_ACTOR_KEYS,
+                CONF_FEEDIN_SETPOINT_ENTITY,
+                grid_settings.SWITCH,
+            ):
                 proposed[key] = data.get(key)
             conflicts = actor_conflicts(
                 actor_claims(proposed, self.config_entry.subentries)
             )
-            for key in (*SUPPLY_ACTOR_KEYS, CONF_FEEDIN_SETPOINT_ENTITY):
+            for key in (
+                *SUPPLY_ACTOR_KEYS,
+                CONF_FEEDIN_SETPOINT_ENTITY,
+                grid_settings.SWITCH,
+            ):
                 if proposed.get(key) in conflicts:
                     errors.setdefault("base", "actor_in_use")
                     errors.setdefault(key, "actor_in_use")
@@ -1645,6 +1668,9 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             ),
             vol.Required(SECTION_SUPPORT): section(
                 vol.Schema(support), {"collapsed": True}
+            ),
+            vol.Optional(grid_settings.SECTION): section(
+                vol.Schema(grid_settings.fields(current)), {"collapsed": True}
             ),
             vol.Required(SECTION_FEEDIN): section(
                 vol.Schema(_feedin_schema_fields(current)), {"collapsed": True}
