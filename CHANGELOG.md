@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.81.1] - 2026-12-27
+
+### Changed
+
+- Für die Victron-Ladesperre genügt die saldierte Netzleistung. Die Auswahl
+  der drei Phasen entfällt. Der Saldo muss gültig und höchstens 30 Sekunden
+  alt sein. Bei berechneten Summen muss der Sensor Ausfälle seiner Quellen
+  selbst melden.
+- Die bisherige Ladesperren-Automation wird weder abgefragt noch konfiguriert.
+  Beenden Sie andere Steuerungen dieses Schalters vor der
+  [Übergabe](docs/F-GRID-CHARGE.md#einrichtung-und-übergabe) in Home Assistant.
+  Bei bereits aktiver Übernahme prüfen Sie das **vor dem Update**.
+  Die externe Übertragung des AC-Sollwerts bleibt erforderlich.
+
+### Fixed
+
+- Eine Messlücke von mehr als 30 Sekunden unterbricht die Haltezeit auch
+  dann, wenn der Sensor noch vor der nächsten Prüfung wieder meldet.
+- Eine manuelle Ladesperre bleibt bei direktem Abbruch erhalten. Nach einem
+  Neustart bearbeitet der Manager offene eigene Abschaltungen auch dann,
+  wenn beide Freigaben inzwischen ausgeschaltet sind.
+- Neu gespeicherte Aufträge berücksichtigen beim Wiederanlauf zusätzlich
+  die Zuordnung des AC-Ausgangs, des Leistungssensors am Zusatzspeicher
+  und der Endlast einer Kaskade. Eine offene Abschaltung einer gestörten
+  Kaskade darf nur die ursprünglich zugeordneten Aktoren betreffen.
+
 ## [0.81.0] - 2026-12-27
 
 ### Added

@@ -20,7 +20,12 @@ from homeassistant.util import dt as dt_util
 
 from . import grid_settings as gs
 from . import grid_storage
-from .const import ACTOR_CONFIRM_TIMEOUT_S, DOMAIN
+from .const import (
+    ACTOR_CONFIRM_TIMEOUT_S,
+    CONF_CASCADE_TERMINAL_LOAD_ID,
+    CONF_LOAD_POWER_ENTITY,
+    DOMAIN,
+)
 from .grid_control import ChargeControl
 from .grid_inputs import (
     Order,
@@ -104,6 +109,7 @@ class GridCharge:
         self.recovering = False
         self.previous: dict[str, Any] = {}
         self._callbacks: list[Any] = []
+        self._journal_loaded = False
         self._last_save: datetime | None = None
         self._scheduled = False
         self._meter: dict[str, tuple[datetime, float]] = {}
@@ -114,6 +120,10 @@ class GridCharge:
     @property
     def enabled(self) -> bool:
         return bool(self.cfg.get(gs.ENABLE))
+
+    @property
+    def configured(self) -> bool:
+        return self.enabled or bool(self.cfg.get(gs.TAKEOVER))
 
     def binding(self) -> dict[str, Any]:
         """Do not transfer an old purchase to a newly assigned physical battery."""
@@ -128,7 +138,6 @@ class GridCharge:
                     "soc_entity",
                     "inverter_discharge_limit_entity",
                     gs.CORRECTION,
-                    gs.AUTOMATION,
                     gs.BATTERY,
                     gs.BMS,
                     gs.ENABLE,
@@ -153,7 +162,28 @@ class GridCharge:
                 ]
                 for k, sub in self.c.entry.subentries.items()
             },
+            "additional": {
+                "ac_output": cfg.get(gs.AC_OUT),
+                "loads": {
+                    k: [
+                        sub.data.get(CONF_LOAD_POWER_ENTITY),
+                        sub.data.get(CONF_CASCADE_TERMINAL_LOAD_ID),
+                    ]
+                    for k, sub in self.c.entry.subentries.items()
+                },
+            },
         }
+
+    def _matches_binding(self, stored: Any) -> bool:
+        current = self.binding()
+        if isinstance(stored, dict) and "additional" not in stored:
+            actors = stored.get("actors")
+            # The original Store v1 schema included an administrative role
+            # at index 6. Every remaining role must still match exactly.
+            if isinstance(actors, list) and len(actors) == 15:
+                stored = {**stored, "actors": actors[:6] + actors[7:]}
+                del current["additional"]
+        return stored == current
 
     async def save(self) -> None:
         payload = {
@@ -167,7 +197,7 @@ class GridCharge:
         if self.previous != payload:
             # Intent, actuator obligations and terminal transitions are durable
             # immediately. Meter integration alone needs at most one write per
-            # reconciliation interval, even with multiple phase publications.
+            # reconciliation interval.
             now = dt_util.utcnow()
             if (
                 not self.closed
@@ -180,19 +210,34 @@ class GridCharge:
             self._last_save = now
             self.previous = payload
 
-    async def start(self) -> None:
-        if not (self.enabled or self.cfg.get(gs.TAKEOVER)):
-            return
-        c = self.c
-        now = dt_util.utcnow()
+    async def _restore_journal(self) -> dict[str, Any]:
         raw = await self.store.async_load() or {}
-        self.control.restore(raw.get("control", {}))
-        c.grid_storage.restore(raw.get("storage"))
-        self.block_discharge = bool(c.grid_storage.owned)
+        control = raw.get("control") or {}
+        binding = raw.get("binding")
+        # Older control records kept the ESS sensor only in the order binding.
+        if "readback" not in control and isinstance(binding, dict):
+            actors = binding.get("actors")
+            if isinstance(actors, list) and len(actors) in (14, 15):
+                control = {**control, "readback": actors[2]}
+        self.control.restore(control)
+        self.c.grid_storage.restore(raw.get("storage"))
+        self.block_discharge = bool(self.c.grid_storage.owned)
         self.block_export = (
             self.block_discharge or self.control.override or self.control.owns_import
         )
-        if self.enabled and raw.get("binding") == self.binding():
+        if not self.configured and raw.get("orders"):
+            # Keep outstanding stops, but never reactivate a purchase after
+            # a restart with both permissions withdrawn.
+            self.orders.clear()
+            await self.save()
+        self._journal_loaded = True
+        return raw
+
+    async def start(self) -> None:
+        c = self.c
+        raw = await self._restore_journal()
+        if self.enabled and self._matches_binding(raw.get("binding")):
+            now = dt_util.utcnow()
             units = storages(c, now)
             self.last.update(raw.get("last", {}))
             self.charged.update(raw.get("charged", {}))
@@ -202,23 +247,24 @@ class GridCharge:
                     self.orders[key] = parse_order(item, units[key].maximum, now)
                 except KeyError, ValueError, TypeError, ServiceValidationError:
                     _LOGGER.warning("Ignored expired or invalid grid charge order")
-        if self.block_export:
+        if self.configured and self.block_export:
             await self._release()
         await self.tick()
+        if not self.configured and not self.block_export:
+            return
         watch = {
             v
             for v in (
                 gs.grid_meter(self.cfg),
                 self.cfg.get("reserve_grid_available_entity"),
                 self.cfg.get("soc_entity"),
-                self.cfg.get(gs.AUTOMATION),
                 self.cfg.get(gs.BMS),
                 self.cfg.get(gs.SWITCH),
+                self.cfg.get(gs.ACTOR),
                 self.cfg.get(gs.TARIFF),
                 self.cfg.get(gs.READBACK),
                 self.cfg.get(gs.BATTERY),
                 self.cfg.get(gs.AC_OUT),
-                *(self.cfg.get(gs.PHASES) or []),
             )
             if v
         }
@@ -231,6 +277,11 @@ class GridCharge:
             async_track_time_interval(c.hass, self._timer, timedelta(seconds=1)),
             async_track_state_change_event(c.hass, list(watch), self._changed),
         ]
+
+    def _unsubscribe(self) -> None:
+        for remove in self._callbacks:
+            remove()
+        self._callbacks.clear()
 
     @callback
     def _changed(self, event: Any) -> None:
@@ -250,10 +301,13 @@ class GridCharge:
             await self.tick()
 
     async def close(self) -> bool:
-        if not (self.enabled or self.cfg.get(gs.TAKEOVER)):
-            return True
         self.closed = True
         async with self.lock:
+            if not self.configured:
+                if not self._journal_loaded:
+                    await self._restore_journal()
+                if not self.block_export:
+                    return True
             if self.invalidated:
                 self.last.update(dict.fromkeys(self.orders, "cancelled"))
                 self.orders.clear()
@@ -262,9 +316,7 @@ class GridCharge:
             if self.block_export:
                 self.closed = False
                 return False
-            for remove in self._callbacks:
-                remove()
-            self._callbacks.clear()
+            self._unsubscribe()
             return True
 
     async def action(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -364,7 +416,7 @@ class GridCharge:
             or c._reserve_grid_available() is not True
         ):
             return "grid"
-        if not self.control.sole_owner() or c._load_power_calibration_id:
+        if c._load_power_calibration_id:
             return "conflict"
         if (
             main_soc(c) is None
@@ -421,7 +473,7 @@ class GridCharge:
             return self._bms_allows() and (main_soc(self.c) or 0) < order.target_soc
         return self.c._inverter_limit_confirmed(True)
 
-    async def _release(self) -> None:
+    async def _release(self) -> bool:
         self.allowed.clear()
         self._starting.clear()
 
@@ -432,7 +484,7 @@ class GridCharge:
 
         async def stop_main() -> None:
             nonlocal stopped
-            stopped = await self.control.stop()
+            stopped = await self._stop_main()
 
         try:
             if self.c.grid_storage.owned:
@@ -443,6 +495,7 @@ class GridCharge:
             self.block_discharge = bool(self.c.grid_storage.owned)
             self.block_export = not stopped or self.block_discharge
             self.recovering = self.block_export
+        return not self.block_export
 
     async def tick(self) -> None:
         async with self.lock:
@@ -450,11 +503,22 @@ class GridCharge:
             if self.closed:
                 return
             try:
-                await self._cycle()
+                if self.configured:
+                    await self._cycle()
+                elif self.block_export:
+                    previous_block = self.block_discharge
+                    stopped = await self._release()
+                    await self.save()
+                    if previous_block and not self.block_discharge:
+                        self.c.hass.async_create_task(self.c.async_request_refresh())
+                    if stopped:
+                        self._unsubscribe()
             except Exception:
                 _LOGGER.exception("Grid charging failed, withdrawing permission")
-                await self._release()
+                stopped = await self._release()
                 await self.save()
+                if stopped and not self.configured:
+                    self._unsubscribe()
 
     def _measure(self, key: str, unit: Storage, now: datetime) -> None:
         # Integrate only contiguous positive readings from the selected battery.
@@ -523,7 +587,7 @@ class GridCharge:
             and gs.MAIN in self.orders
             and self.c._feedin_manual_owns(self.cfg[gs.ACTOR])
         ):
-            self._manual_stop(rows[gs.MAIN])
+            await self._manual_stop(rows[gs.MAIN])
             active.pop(gs.MAIN, None)
         problem = "cleanup" if self.recovering else self.denied() if active else None
         if active and not problem:
@@ -533,6 +597,14 @@ class GridCharge:
             for key in active:
                 rows[key].update(status="blocked", reason=problem)
         await self.control.regular()
+        main = rows.get(gs.MAIN)
+        if (
+            main
+            and main["active"]
+            and gs.MAIN not in self.orders
+            and self.last.get(gs.MAIN) == "cancelled"
+        ):
+            main.update(status="cancelled", active=False, reason="manual")
         if self.block_export:
             for key in (
                 c.grid_storage.owned | ({gs.MAIN} if self.control.override else set())
@@ -546,11 +618,18 @@ class GridCharge:
             self.view = rows
             c.async_update_listeners()
 
-    def _manual_stop(self, row: dict[str, Any]) -> None:
-        self.orders.pop(gs.MAIN, None)
-        self.allowed.pop(gs.MAIN, None)
-        self.last[gs.MAIN] = "cancelled"
+    async def _cancel_main_order(self) -> None:
+        if self.orders.pop(gs.MAIN, None) is not None:
+            self.allowed.pop(gs.MAIN, None)
+            self.last[gs.MAIN] = "cancelled"
+            await self.save()
+
+    async def _manual_stop(self, row: dict[str, Any]) -> None:
+        await self._cancel_main_order()
         row.update(status="cancelled", active=False, reason="manual")
+
+    async def _stop_main(self) -> bool:
+        return await self.control.stop(on_manual=self._cancel_main_order)
 
     async def _dispatch(
         self,
@@ -590,7 +669,7 @@ class GridCharge:
             gs.MAIN not in active or not self.authorized(gs.MAIN)
         ):
             # A waiting downstream relay must not defer an ESS withdrawal.
-            self.recovering = not await self.control.stop()
+            self.recovering = not await self._stop_main()
             if self.recovering:
                 await self._release()
                 for key in active:
@@ -626,7 +705,7 @@ class GridCharge:
             c.grid_storage.interrupted.discard(key)
         if gs.MAIN not in active:
             self._starting.clear()
-            self.recovering = not await self.control.stop()
+            self.recovering = not await self._stop_main()
             self.block_export = self.block_discharge or self.recovering
             return
         row = rows[gs.MAIN]
@@ -643,8 +722,8 @@ class GridCharge:
             was_importing = self.control.owns_import
             problem = await self.control.drive(demand)
             if problem == "manual" and was_importing:
-                self._manual_stop(row)
-                self.recovering = not await self.control.stop()
+                await self._manual_stop(row)
+                self.recovering = not await self._stop_main()
                 return
             # Modulating a live, proven charge is not a fresh startup. Keep
             # the watchdog for initial enable and absent physical progress.
@@ -658,7 +737,7 @@ class GridCharge:
                 problem = None
         if problem and problem != "starting":
             self._starting.clear()
-            self.recovering = not await self.control.stop()
+            self.recovering = not await self._stop_main()
             row.update(status="blocked", reason=problem)
         elif problem or (units[gs.MAIN].measured_w or 0) <= 0:
             row.update(status="starting")
@@ -667,7 +746,7 @@ class GridCharge:
                 self.orders.pop(gs.MAIN)
                 self.last[gs.MAIN] = "fault"
                 row.update(status="fault", active=False, reason="timeout")
-                self.recovering = not await self.control.stop()
+                self.recovering = not await self._stop_main()
         else:
             self._starting.clear()
             row.update(status="charging")

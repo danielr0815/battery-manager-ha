@@ -1,12 +1,15 @@
 """Opt-in validation for grid charging and its independent interlock."""
 
-from types import SimpleNamespace
-from unittest.mock import Mock
-
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from test_config_flow import _no_change_options_payload
 
 from custom_components.battery_manager import grid_settings as gs
+from custom_components.battery_manager.const import DOMAIN
 
+LEGACY_KEY = "grid_charge_automation"
+LEGACY_PHASES = "grid_charge_phases"
+AUTOMATION = "automation.charge_disable"
 SETTINGS = {
     gs.ENABLE: True,
     gs.TAKEOVER: True,
@@ -15,8 +18,6 @@ SETTINGS = {
     gs.BATTERY: "sensor.battery_w",
     gs.AC_OUT: "sensor.ac_output_w",
     gs.SWITCH: "switch.ac_charge_disable",
-    gs.AUTOMATION: "automation.charge_disable",
-    gs.PHASES: ["sensor.phase_1", "sensor.phase_2", "sensor.phase_3"],
     gs.ACTOR: "number.grid_setpoint",
     gs.READBACK: "sensor.grid_setpoint",
     "live_ac_grid_power_entity": "sensor.grid_w",
@@ -33,7 +34,7 @@ SETTINGS = {
         ({gs.TAKEOVER: False, gs.POWER: None, gs.SWITCH: None}, None),
         ({"live_ac_grid_power_entity": None}, "grid_charge_measurements"),
         ({gs.BATTERY: None}, "grid_charge_measurements"),
-        ({gs.PHASES: ["sensor.phase_1"] * 3}, "grid_charge_guard"),
+        ({gs.AC_OUT: None}, "grid_charge_guard"),
         ({gs.SWITCH: None}, "grid_charge_guard"),
         ({"reserve_grid_available_entity": None}, "grid_charge_protection"),
         ({"inverter_discharge_limit_entity": None}, "grid_charge_protection"),
@@ -43,14 +44,31 @@ SETTINGS = {
     ],
 )
 def test_independent_opt_ins_validate_each_required_binding(updates, expected):
-    hass = SimpleNamespace(states=SimpleNamespace(is_state=Mock(return_value=True)))
-    assert gs.error(SETTINGS | updates, hass) == expected
+    assert gs.error(SETTINGS | updates) == expected
 
 
-def test_conflicting_automation_requires_confirmed_off():
-    hass = SimpleNamespace(states=SimpleNamespace(is_state=Mock(return_value=False)))
-    assert gs.error(SETTINGS, hass) == "grid_charge_conflict"
-    hass.states.is_state.assert_called_once_with(SETTINGS[gs.AUTOMATION], "off")
+async def test_confirmed_handover_ignores_legacy_automation_state(hass):
+    hass.states.async_set(AUTOMATION, "on")
+    assert gs.error(SETTINGS | {LEGACY_KEY: AUTOMATION}) is None
+
+
+async def test_grid_charge_options_drop_legacy_automation(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        options={LEGACY_KEY: AUTOMATION, LEGACY_PHASES: ["sensor.phase_1"]},
+    )
+    entry.add_to_hass(hass)
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    schema = form["data_schema"].schema
+    assert LEGACY_KEY not in schema[gs.SECTION].schema.schema
+    assert LEGACY_PHASES not in schema[gs.SECTION].schema.schema
+    result = await options.async_configure(
+        form["flow_id"], _no_change_options_payload(schema)
+    )
+    assert result["type"] == "create_entry"
+    assert LEGACY_KEY not in entry.options
+    assert LEGACY_PHASES not in entry.options
 
 
 def test_grid_meter_prefers_live_sum_then_reuses_existing_site_binding():
@@ -72,8 +90,5 @@ def test_form_preserves_settings_and_constrains_power_and_switch_selection():
     assert power_selector.config["min"] == 1
     assert power_selector.config["unit_of_measurement"] == "W"
     switch_selector = by_name[gs.SWITCH][1]
-    phase_selector = by_name[gs.PHASES][1]
     assert switch_selector.config["domain"] == ["switch"]
     assert switch_selector.config["multiple"] is False
-    assert phase_selector.config["domain"] == ["sensor"]
-    assert phase_selector.config["multiple"] is True

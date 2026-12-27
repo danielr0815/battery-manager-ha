@@ -1,1 +1,3 @@
 Test	Alte Datei	Alter Name	Neue Datei	Neuer Name	Grund
+TEST-03322	tests/ha/test_grid_control.py	test_regular_restoration_respects_an_external_automation	tests/ha/test_grid_control.py	test_regular_restoration_ignores_legacy_automation_state	Prüft die unabhängige Rückstellung anhand neuer Aktorrückmeldungen.
+TEST-03339	tests/ha/test_grid_settings.py	test_conflicting_automation_requires_confirmed_off	tests/ha/test_grid_settings.py	test_confirmed_handover_ignores_legacy_automation_state	Prüft die Übernahmeoption unabhängig vom früheren Automationszustand.

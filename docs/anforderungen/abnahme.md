@@ -1,10 +1,10 @@
 # Fachliche Freigabe und Prüfnachweise
 
-## Fassung 1.4 für 0.81.0
+## Fassung 1.5 für 0.81.1
 
 Der [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme) führt die prüfbaren Anforderungen des Betreiberauftrags. [Zeitplanung](03-planung.md#gezielte-netzladung) und [Schalthoheit](04-energie.md#gezielte-netzladung) werden mit virtueller Zeit, negativen Schutzfällen und simulierten Rückmeldungen geprüft. Die [Bediennachweise](06-betrieb.md#gezielte-netzladung) umfassen HA-Aktionen, Gerätezuordnung und Browserbedienung mit HA-Ortszeit. Das [Prüfregister](pruefregister.md#weitere-nachweise) führt die Testdefinitionen. Ein durchgeführter Lauf ist zusammen mit dem geprüften Quellstand zu dokumentieren.
 
-Die Standortabnahme erfordert belegte Zuordnung und Meldungszeiten für Phasen, AC-Ausgang, Batterieleistung und Standortmessung sowie die korrekte Rückmeldung der Ladesperre, des Entladelimits und des ESS-Sollwerts. Dazu gehört der gegengeprüfte Besitz der beteiligten Aktoren. Automatisierte Softwarefälle prüfen die Logik mit diesen Rückmeldungen. [Standortprüfung](offene-punkte.md#gap-0019)
+Die Standortabnahme erfordert belegte Zuordnung und Meldungszeiten für saldierte Netzleistung, AC-Ausgang und Batterieleistung sowie die korrekte Rückmeldung der Ladesperre, des Entladelimits und des ESS-Sollwerts. Vor Bestätigung der Übernahme beendet der Betreiber die bisherige konkurrierende Regelung außerhalb der Integration. Bei bereits bestätigter Übernahme muss die ausschließliche Zuständigkeit vor dem Update feststehen. Automatisierte Fälle prüfen die Übernahmebestätigung, die Unabhängigkeit von früheren Automationszuständen und die Rückstellung anhand tatsächlicher Aktorrückmeldungen. Dazu gehören Neustart mit gesperrten Freigaben, geänderte Bindungen, Meldelücken knapp über 30 Sekunden und der Abbruch des Hauptauftrags bei erkannter manueller Sperre während des Wiederanlaufs. Der Standortnachweis umfasst die Zuständigkeit und die realen Rückmeldungen. [Standortprüfung](offene-punkte.md#gap-0019)
 
 ## Fassung 1.3 für 0.80.0
 

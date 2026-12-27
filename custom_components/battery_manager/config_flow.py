@@ -1457,7 +1457,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 ):
                     errors.setdefault("base", "invalid_export_unit")
                     errors[CONF_FEEDIN_SETPOINT_ENTITY] = "invalid_export_unit"
-            if issue := grid_settings.error(data, self.hass):
+            if issue := grid_settings.error(data):
                 errors.setdefault("base", issue)
             proposed = {**self.config_entry.data, **self.config_entry.options, **data}
             for key in (

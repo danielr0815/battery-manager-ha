@@ -339,6 +339,74 @@ async def test_downstream_grid_charge_requires_real_feedback_at_each_stage(
     assert rig.state(B1_GATE) == "off"
 
 
+@pytest.fixture
+async def restored_faulted_cascade(make_grid_rig):
+    rig = make_grid_rig(cascade=True)
+    c = rig.coordinator
+    state = c.cascade_manager._state("chain")
+    state["enabled"] = True
+    assert await rig.apply(b2=60) == {"b2"}
+    assert rig.calls == [(ROOT, True)]
+
+    snapshot = c.grid_storage.snapshot()
+    c.grid_storage = grid_storage.StorageControl()
+    c.grid_storage.restore(snapshot)
+    state.update(
+        enabled=False,
+        phase="fault",
+        fault="root_transition_failed",
+        fault_safe_off_complete=False,
+    )
+    rig.calls.clear()
+    return rig
+
+
+@pytest.mark.parametrize("changed", ["current", "retained"])
+async def test_restored_cascade_shutdown_keeps_changed_actors_untouched(
+    restored_faulted_cascade, hass, changed
+):
+    rig = restored_faulted_cascade
+    c = rig.coordinator
+    replacement = "switch.replacement_input"
+    hass.states.async_set(replacement, "on")
+    original = c.entry.subentries["b1"].data
+    assert hass.config_entries.async_update_subentry(
+        c.entry,
+        c.entry.subentries["b1"],
+        data={**original, CONF_LOAD_CONTROL_SWITCH: replacement},
+    )
+    if changed == "retained":
+        manager = c.cascade_manager
+        manager._state("chain")["actor_topology"] = manager._topology("chain")
+        assert hass.config_entries.async_update_subentry(
+            c.entry, c.entry.subentries["b1"], data=original
+        )
+
+    assert await rig.apply() == {"b2"}
+    assert rig.calls == []
+    assert rig.state(replacement) == "on"
+    assert rig.state(ROOT) == "on"
+    assert "chain" in c.grid_storage.snapshot()
+
+    hass.states.async_set(ROOT, "off")
+    assert await rig.apply() == set()
+    assert rig.calls == []
+    assert rig.state(replacement) == "on"
+    assert c.grid_storage.snapshot() == {}
+
+
+async def test_restored_cascade_shutdown_retries_matching_actors(
+    restored_faulted_cascade,
+):
+    rig = restored_faulted_cascade
+    assert await rig.apply() == {"b2"}
+    assert rig.calls == [(ROOT, False)]
+    assert rig.state(ROOT) == "off"
+    assert await rig.apply() == set()
+    assert rig.calls == [(ROOT, False)]
+    assert rig.coordinator.grid_storage.snapshot() == {}
+
+
 async def test_start_requires_a_durable_stop_obligation(make_grid_rig, hass):
     rig = make_grid_rig()
     hass.states.async_set(ROOT, "on")

@@ -652,8 +652,7 @@
       "invalid_soc_unit": "The state of charge must be reported as a percentage.",
       "invalid_export_unit": "The export helper must use watts or kilowatts.",
       "grid_charge_measurements": "Assign site grid power and battery power.",
-      "grid_charge_guard": "Assign charge inhibit, three distinct grid phases and live AC output.",
-      "grid_charge_conflict": "The previous automation must be confirmed off.",
+      "grid_charge_guard": "Assign the charge inhibit switch and live AC output power for the handover.",
       "grid_charge_protection": "Assign grid availability and a numeric inverter discharge limit.",
       "grid_charge_limit": "Set positive limits for site import and, when applicable, main battery charging power.",
       "grid_charge_setpoint": "Assign the feed-in AC setpoint and separate effective ESS readback."
@@ -1010,15 +1009,13 @@
           },
           "grid_charge": {
             "name": "Grid charging and Victron charge inhibit",
-            "description": "Only take control after handing over the previous automation. Uses existing grid, battery power, ESS setpoint and inverter assignments. The charge inhibit runs independently of charging orders.",
+            "description": "Disable the previous Victron charge inhibit controller outside Battery Manager before confirming the handover. Battery Manager then becomes the sole controller of this switch. Uses existing net grid power, battery power, ESS setpoint and inverter assignments. The charge inhibit runs independently of charging orders.",
             "data": {
               "grid_charge_enabled": "Allow one-time grid charging orders",
-              "grid_charge_takeover": "Take control of Victron charge inhibit",
+              "grid_charge_takeover": "Confirm sole control of the Victron charge inhibit",
               "grid_charge_limit_w": "Maximum site import (W)",
               "grid_charge_power_w": "Maximum main battery AC charging power (W)",
               "grid_charge_disable_switch": "Victron DisableCharge (on blocks charging)",
-              "grid_charge_automation": "Previous charge inhibit automation (must be off)",
-              "grid_charge_phases": "Grid power L1, L2, L3 (three sensors)",
               "grid_charge_correction": "Power subtracted from the AC setpoint (optional)",
               "grid_charge_tariff": "Import tariff instead of EPEX (optional)",
               "grid_charge_bms": "Additional BMS charge permission (optional, on permits)"

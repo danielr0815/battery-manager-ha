@@ -652,8 +652,7 @@
       "invalid_soc_unit": "Der Ladezustand muss in Prozent gemeldet werden.",
       "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden.",
       "grid_charge_measurements": "Saldierte Netzleistung und Batterieleistung zuordnen.",
-      "grid_charge_guard": "Für die Übernahme Ladesperre, drei verschiedene Netzphasen und Live-AC-Ausgang zuordnen.",
-      "grid_charge_conflict": "Die bisherige Automation muss bestätigt ausgeschaltet sein.",
+      "grid_charge_guard": "Für die Übernahme die Ladesperre und die aktuelle AC-Ausgangsleistung zuordnen.",
       "grid_charge_protection": "Netzverfügbarkeit und numerisches Inverter-Entladelimit zuordnen.",
       "grid_charge_limit": "Positive Grenzen für Netzbezug und bei Hauptspeicherbetrieb auch Ladeleistung angeben.",
       "grid_charge_setpoint": "AC-Sollwert der Einspeisung und separate wirksame ESS-Rückmeldung zuordnen."
@@ -1010,15 +1009,13 @@
           },
           "grid_charge": {
             "name": "Netzladung und Victron-Ladesperre",
-            "description": "Übernahme erst nach Übergabe der bisherigen Automation aktivieren. Vorhandene Zuordnungen für Netz, Batterieleistung, ESS-Sollwert und Wechselrichter werden mitbenutzt. Die reguläre Ladesperre arbeitet unabhängig von Ladeaufträgen.",
+            "description": "Deaktiviere die bisherige Steuerung der Victron-Ladesperre außerhalb des Battery Managers, bevor du die Übernahme bestätigst. Ab dann steuert nur der Battery Manager diesen Schalter. Vorhandene Zuordnungen für saldierte Netzleistung, Batterieleistung, ESS-Sollwert und Wechselrichter werden mitbenutzt. Die reguläre Ladesperre arbeitet unabhängig von Ladeaufträgen.",
             "data": {
               "grid_charge_enabled": "Einmalige Netzladeaufträge zulassen",
-              "grid_charge_takeover": "Victron-Ladesperre übernehmen",
+              "grid_charge_takeover": "Alleinige Steuerung der Victron-Ladesperre bestätigen",
               "grid_charge_limit_w": "Maximaler Netzbezug des Hauses (W)",
               "grid_charge_power_w": "Maximale AC-Ladeleistung des Hauptspeichers (W)",
               "grid_charge_disable_switch": "Victron DisableCharge (Ein sperrt das Laden)",
-              "grid_charge_automation": "Bisherige Ladesperren-Automation (muss aus sein)",
-              "grid_charge_phases": "Netzleistung L1, L2, L3 (drei Sensoren)",
               "grid_charge_correction": "Vom AC-Sollwert abgezogene Leistung (optional)",
               "grid_charge_tariff": "Eigener Bezugstarif statt EPEX (optional)",
               "grid_charge_bms": "Zusätzliche BMS-Ladefreigabe (optional, Ein erlaubt)"

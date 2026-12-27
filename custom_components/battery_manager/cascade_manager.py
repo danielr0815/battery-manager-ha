@@ -3858,6 +3858,20 @@ class CascadeManager:
             ):
                 paths.pop(cascade_id)
                 return
+            if topology is None:
+                return
+            actors = tuple(self._off_order(topology))
+            retained_topology = state.get("actor_topology")
+            # Safe-OFF prefers the retained topology. Neither binding may
+            # introduce actors outside the journaled charging path.
+            if path and (
+                actors != path.actors
+                or (
+                    retained_topology
+                    and tuple(self._off_order(retained_topology)) != path.actors
+                )
+            ):
+                return
             if (
                 path
                 and not self._stopping()
@@ -3872,8 +3886,7 @@ class CascadeManager:
                 await self.async_safety_off(cascade_id, "grid charge interrupted")
                 return
             if (
-                topology is None
-                or self._stopping()
+                self._stopping()
                 or not state["enabled"]
                 or state.get("hands_off")
                 or state.get("fault")
@@ -3883,10 +3896,7 @@ class CascadeManager:
                 or self.member_control_released(cascade_id)
             ):
                 return
-            actors = tuple(self._off_order(topology))
             members = topology["members"]
-            if path and actors != path.actors:
-                return
             root = members[0][1].get(CONF_LOAD_CONTROL_SWITCH)
             if not root or any(
                 not data.get(CONF_LOAD_CHARGE_ENABLE)

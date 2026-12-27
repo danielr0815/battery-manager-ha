@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from homeassistant.core import Context
 
 from custom_components.battery_manager import grid_settings as gs
 from custom_components.battery_manager.const import ACTOR_CONFIRM_TIMEOUT_S
@@ -21,8 +22,7 @@ BATTERY = "sensor.battery_w"
 CORRECTION = "sensor.external_ac_correction"
 READBACK = "sensor.ess_setpoint"
 ACTOR = "number.ess_setpoint"
-PHASES = ("sensor.l1", "sensor.l2", "sensor.l3")
-REQUIRED = (GRID, AC, BATTERY, *PHASES, INHIBIT)
+REQUIRED = (GRID, AC, BATTERY, INHIBIT)
 
 
 class DeviceReports(dict):
@@ -38,8 +38,6 @@ class ControlRig:
             raw_config={
                 gs.TAKEOVER: True,
                 gs.SWITCH: INHIBIT,
-                gs.AUTOMATION: AUTOMATION,
-                gs.PHASES: PHASES,
                 gs.LIMIT: 600,
                 gs.ACTOR: ACTOR,
                 gs.READBACK: READBACK,
@@ -68,17 +66,17 @@ class ControlRig:
         for entity in REQUIRED:
             self.report(entity, 100 if entity == GRID else 0)
         self.report(INHIBIT, "on")
-        self.report(AUTOMATION, "off")
         self.report(ACTOR, 0, unit_of_measurement="kW", max=1, step=0.1)
         self.report(READBACK, 0)
         self.control = ChargeControl(self.c)
 
-    def report(self, entity, value, **attributes):
+    def report(self, entity, value, *, context=None, **attributes):
         self.states[entity] = SimpleNamespace(
             entity_id=entity,
             last_reported=self.now,
             state=str(value),
             attributes=attributes,
+            context=context or Context(),
         )
 
     def advance(self, seconds, *, without=()):
@@ -97,11 +95,11 @@ class ControlRig:
         value = self.states[entity].state
         return {"on": True, "off": False}.get(value)
 
-    async def switch(self, entity, blocked, *, actor_owner, may_dispatch):
+    async def switch(self, entity, blocked, *, actor_owner, context, may_dispatch):
         assert actor_owner == "grid_charge"
         if not may_dispatch():
             return False
-        self.report(entity, "on" if blocked else "off")
+        self.report(entity, "on" if blocked else "off", context=context)
         return True
 
     async def set_number(self, entity, value, *, actor_owner):
@@ -132,10 +130,10 @@ async def test_regular_guard_requires_fresh_observations_and_unbroken_thresholds
     await control.regular()
     assert rig.states.is_state(INHIBIT, "on")
 
-    rig.advance(31, without=(PHASES[0],))
+    rig.advance(11)
     rig.report(GRID, -1)
     await control.regular()
-    rig.advance(42, without=(PHASES[0],))
+    rig.advance(42, without=(GRID,))
     assert not control.observe(rig.now)
     assert rig.states.is_state(INHIBIT, "on")
     rig.advance(43)
@@ -147,6 +145,48 @@ async def test_regular_guard_requires_fresh_observations_and_unbroken_thresholds
     await control.regular()
     assert rig.states.is_state(INHIBIT, "off")
     assert rig.c._switch_entity.await_count == 2
+
+
+@pytest.mark.parametrize("observation", ["missing", "unavailable", "stale"])
+async def test_regular_guard_holds_inhibit_without_valid_net_grid_power(
+    rig, observation
+):
+    rig.report(GRID, -100)
+    await rig.control.regular()
+    if observation == "missing":
+        rig.states.pop(GRID)
+    elif observation == "unavailable":
+        rig.report(GRID, "unavailable")
+    else:
+        rig.advance(31, without=(GRID,))
+    await rig.control.regular()
+
+    assert not rig.control.observe(rig.now)
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.c._switch_entity.assert_not_awaited()
+
+
+@pytest.mark.parametrize("gap", [30, 30.5])
+async def test_regular_guard_restarts_dwell_after_report_gap(rig, gap):
+    rig.report(GRID, -100)
+    rig.advance(26, without=(GRID,))
+    await rig.control.regular()
+    rig.advance(30, without=(GRID,))
+    await rig.control.regular()
+    rig.advance(gap, without=(GRID,))
+    rig.report(GRID, -101)
+    # The next publication arrives without a tick seeing the old report stale.
+    rig.control.observe(rig.now)
+    rig.advance(31, without=(GRID,))
+    await rig.control.regular()
+    assert rig.states.is_state(INHIBIT, "on") is (gap > 30)
+    if gap > 30:
+        rig.advance(35.4, without=(GRID,))
+        await rig.control.regular()
+        assert rig.states.is_state(INHIBIT, "on")
+        rig.advance(35.5, without=(GRID,))
+        await rig.control.regular()
+        assert rig.states.is_state(INHIBIT, "off")
 
 
 async def test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback(
@@ -166,6 +206,7 @@ async def test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readb
         "regular": True,
         "override": True,
         "helper": ACTOR,
+        "readback": READBACK,
         "request_w": 400,
         "awaiting_ess": True,
         "switch": INHIBIT,
@@ -184,6 +225,16 @@ async def test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readb
     assert await control.stop()
     assert rig.states.is_state(INHIBIT, "on")
     assert not control.owns_import and not control.override
+
+
+async def test_regular_guard_does_not_dispatch_without_confirmed_handover(rig):
+    rig.c.raw_config[gs.TAKEOVER] = False
+    rig.report(INHIBIT, "off")
+    rig.report(GRID, 71)
+    await rig.control.regular()
+    rig.advance(30)
+    await rig.control.regular()
+    rig.c._switch_entity.assert_not_awaited()
 
 
 async def test_restart_recovers_stop_obligation_only_for_same_actors(rig):
@@ -228,7 +279,6 @@ async def test_unconfirmed_interlock_never_dispatches_charge_and_limits_retry(ri
 @pytest.mark.parametrize(
     ("reason", "expected"),
     [
-        ("other_automation", "manual"),
         ("manual_helper", "manual"),
         ("manual_setpoint", "manual"),
         ("outstanding_export_stop", "setpoint"),
@@ -245,9 +295,7 @@ async def test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running(
 ):
     c = rig.c
     demand = 300
-    if reason == "other_automation":
-        rig.report(AUTOMATION, "on")
-    elif reason == "manual_helper":
+    if reason == "manual_helper":
         c._feedin_manual_owns.return_value = True
     elif reason == "manual_setpoint":
         rig.report(ACTOR, 100)
@@ -256,7 +304,7 @@ async def test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running(
     elif reason == "unknown_readback":
         rig.report(READBACK, "unavailable")
     elif reason == "stale_interlock_source":
-        rig.advance(31, without=(PHASES[0],))
+        rig.advance(31, without=(GRID,))
     elif reason == "revoked":
         c.grid_charge.authorized.return_value = False
     elif reason == "bad_helper_step":
@@ -288,15 +336,12 @@ async def test_release_preserves_manual_owner_but_waits_on_unattributed_changes(
     assert not rig.control.owns_import
 
 
-async def test_regular_restoration_respects_an_external_automation(rig):
+async def test_regular_restoration_ignores_legacy_automation_state(rig):
     control = rig.control
+    rig.c.raw_config["grid_charge_automation"] = AUTOMATION
     rig.report(INHIBIT, "off")
     control.restore({"override": True, "regular": True, "switch": INHIBIT})
     rig.report(AUTOMATION, "on")
-    assert not await control.stop()
-    assert control.override
-    rig.c._switch_entity.assert_not_awaited()
-    rig.report(AUTOMATION, "off")
     assert await control.stop()
     assert rig.states.is_state(INHIBIT, "on")
     assert not control.override
@@ -354,7 +399,8 @@ async def test_unseen_interlock_release_requires_a_new_blocked_report(rig):
     assert not control.override and "unseen_release" not in control.snapshot()
 
 
-async def test_manual_interlock_block_survives_end_of_grid_override(rig):
+@pytest.mark.parametrize("handover", ["direct", "restart", "next_drive"])
+async def test_manual_interlock_block_survives_end_of_grid_override(rig, handover):
     control = rig.control
     rig.report(INHIBIT, "off")
     rig.report(GRID, 0)
@@ -363,12 +409,40 @@ async def test_manual_interlock_block_survives_end_of_grid_override(rig):
     assert await control.drive(300) is None
 
     rig.report(INHIBIT, "on")
-    assert await control.drive(300) == "manual"
+    if handover == "next_drive":
+        assert await control.drive(300) == "manual"
+    elif handover == "restart":
+        restarted = ChargeControl(rig.c)
+        restarted.restore(control.snapshot())
+        control = restarted
     rig.report(READBACK, 0)
     assert await control.stop()
     await control.regular()
     assert rig.states.is_state(INHIBIT, "on")
     rig.c._switch_entity.assert_not_awaited()
+
+
+async def test_own_protection_block_allows_regular_release_after_restart(rig):
+    control = rig.control
+    rig.report(INHIBIT, "off")
+    rig.report(GRID, 0)
+    assert await control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await control.drive(300) is None
+
+    assert not await control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    restarted = ChargeControl(rig.c)
+    restarted.restore(control.snapshot())
+    rig.report(READBACK, 0)
+    assert await restarted.stop()
+
+    assert rig.states.is_state(INHIBIT, "off")
+    assert not restarted.override
+    assert [call.args for call in rig.c._switch_entity.await_args_list] == [
+        (INHIBIT, True),
+        (INHIBIT, False),
+    ]
 
 
 async def test_restart_preserves_unconfirmed_ess_zero_across_successive_restarts(rig):

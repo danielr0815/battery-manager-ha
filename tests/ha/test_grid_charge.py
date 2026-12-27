@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.config_entries import ConfigSubentry
@@ -14,6 +14,7 @@ from custom_components.battery_manager import grid_charge as gc
 from custom_components.battery_manager import grid_settings as gs
 from custom_components.battery_manager.const import (
     ACTOR_CONFIRM_TIMEOUT_S,
+    CONF_CASCADE_TERMINAL_LOAD_ID,
     CONF_INVERTER_BLOCK_SWITCH,
     CONF_INVERTER_LIMIT_ENTITY,
     CONF_LOAD_CAPACITY_WH,
@@ -27,6 +28,7 @@ from custom_components.battery_manager.const import (
     CONF_RESERVE_GRID_ENTITY,
     CONF_SOC_ENTITY,
     DOMAIN,
+    SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
 )
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
@@ -43,7 +45,6 @@ GRID_AVAILABLE = "binary_sensor.grid_up"
 SOC = "sensor.main_soc"
 BATTERY = "sensor.battery_w"
 AC = "sensor.ac_output_w"
-PHASES = ("sensor.l1", "sensor.l2", "sensor.l3")
 INHIBIT = "switch.ac_charge_disable"
 ACTOR = "number.ess_setpoint"
 READBACK = "sensor.ess_setpoint"
@@ -51,6 +52,7 @@ LIMIT = "number.inverter_limit"
 LIMIT_FEEDBACK = "switch.discharge_disabled"
 BMS = "binary_sensor.bms_charge_allowed"
 AUTOMATION = "automation.ac_charge_disable"
+LEGACY_KEY = "grid_charge_automation"
 PLUG = "switch.portable_input"
 GATE = "switch.portable_charge"
 PORTABLE_SOC = "sensor.portable_soc"
@@ -84,7 +86,6 @@ class GridRig:
             SOC,
             BATTERY,
             AC,
-            *PHASES,
             INHIBIT,
             ACTOR,
             READBACK,
@@ -145,6 +146,22 @@ class GridRig:
             context=Context(user_id=self.admin),
         )
 
+    async def store_main_order(self, binding, *, control=None):
+        await self.grid.store.async_save(
+            {
+                "binding": binding,
+                "control": control or {},
+                "orders": [
+                    {
+                        "storage_id": gs.MAIN,
+                        "target_soc": 75,
+                        "start": NOW.isoformat(),
+                        "end": (NOW + timedelta(hours=1)).isoformat(),
+                    }
+                ],
+            }
+        )
+
 
 @pytest.fixture
 async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
@@ -156,8 +173,6 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
             gs.ENABLE: enabled,
             gs.TAKEOVER: takeover,
             gs.SWITCH: INHIBIT,
-            gs.AUTOMATION: AUTOMATION,
-            gs.PHASES: PHASES,
             gs.POWER: 600,
             gs.LIMIT: 800,
             gs.ACTOR: ACTOR,
@@ -203,7 +218,6 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
         for entity, state in (
             (GRID_AVAILABLE, "on"),
             (INHIBIT, "on"),
-            (AUTOMATION, "off"),
             (LIMIT_FEEDBACK, "off"),
             (BMS, "on"),
             (PLUG, "on"),
@@ -216,7 +230,7 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
         entry.runtime_data = c
         rig = GridRig(hass, freezer, c, hass_admin_user.id)
         rigs.append(rig)
-        for entity in (GRID, BATTERY, AC, READBACK, PORTABLE_WATTS, *PHASES):
+        for entity in (GRID, BATTERY, AC, READBACK, PORTABLE_WATTS):
             rig.watts(entity, 0)
         hass.states.async_set(
             ACTOR,
@@ -250,7 +264,6 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
         if not rig.grid.closed:
             rig.defer_feedback = False
             rig.current_readback = True
-            rig.hass.states.async_set(AUTOMATION, "off")
             rig.watts(READBACK, 0)
             await rig.grid.close()
         await rig.c.async_cancel_actuation_tasks()
@@ -502,21 +515,68 @@ async def test_start_does_not_transfer_order_when_battery_binding_changes(
     rig = await make_grid_charge()
     old_binding = rig.grid.binding()
     old_binding["actors"][3] = "sensor.different_soc"
-    await rig.grid.store.async_save(
-        {
-            "binding": old_binding,
-            "orders": [
-                {
-                    "storage_id": gs.MAIN,
-                    "target_soc": 75,
-                    "start": NOW.isoformat(),
-                    "end": (NOW + timedelta(hours=1)).isoformat(),
-                }
-            ],
-        }
-    )
+    await rig.store_main_order(old_binding)
     await rig.grid.start()
     assert rig.grid.view[gs.MAIN]["status"] == "idle"
+    assert not rig.grid.orders and rig.calls == []
+
+
+async def test_restored_order_accepts_legacy_automation_binding(make_grid_charge, hass):
+    rig = await make_grid_charge()
+    legacy = rig.grid.binding()
+    del legacy["additional"]
+    legacy["actors"].insert(6, AUTOMATION)
+    await rig.store_main_order(legacy)
+    hass.states.async_set(GRID_AVAILABLE, "off")
+
+    await rig.grid.start()
+
+    assert rig.grid.orders[gs.MAIN].target_soc == 75
+    assert rig.grid.view[gs.MAIN]["reason"] == "grid"
+    assert rig.calls == []
+    assert (await rig.grid.store.async_load())["binding"] == rig.grid.binding()
+
+
+async def test_restored_order_rejects_changed_legacy_device_binding(make_grid_charge):
+    rig = await make_grid_charge()
+    legacy = rig.grid.binding()
+    del legacy["additional"]
+    legacy["actors"].insert(6, AUTOMATION)
+    legacy["actors"][7] = "sensor.different_battery_power"
+    await rig.store_main_order(legacy)
+
+    await rig.grid.start()
+
+    assert rig.grid.view[gs.MAIN]["status"] == "idle"
+    assert not rig.grid.orders and rig.calls == []
+
+
+@pytest.mark.parametrize("role", ["ac-output", "load-power", "cascade-terminal"])
+async def test_start_rejects_order_when_additional_binding_changes(
+    make_grid_charge, hass, role
+):
+    rig = await make_grid_charge()
+    assert hass.config_entries.async_add_subentry(
+        rig.c.entry,
+        ConfigSubentry(
+            subentry_id="cascade",
+            subentry_type=SUBENTRY_TYPE_CASCADE,
+            title="Cascade",
+            unique_id=None,
+            data={CONF_CASCADE_TERMINAL_LOAD_ID: PORTABLE},
+        ),
+    )
+    prior = rig.grid.binding()
+    if role == "ac-output":
+        prior["additional"]["ac_output"] = "sensor.different_ac_output"
+    elif role == "load-power":
+        prior["additional"]["loads"][PORTABLE][0] = "sensor.different_load_power"
+    else:
+        prior["additional"]["loads"]["cascade"][1] = "different_terminal"
+    await rig.store_main_order(prior)
+
+    await rig.grid.start()
+
     assert not rig.grid.orders and rig.calls == []
 
 
@@ -559,6 +619,78 @@ async def test_restart_pays_down_prior_import_before_new_permission(make_grid_ch
     assert not rig.grid.block_export and not rig.grid.control.owns_import
 
 
+async def test_restart_cancels_active_main_order_after_manual_interlock_block(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge()
+    await rig.store_main_order(
+        rig.grid.binding(),
+        control={
+            "regular": False,
+            "override": True,
+            "helper": ACTOR,
+            "request_w": 300,
+            "switch": INHIBIT,
+        },
+    )
+    saved = await rig.grid.store.async_load()
+    saved["orders"].append(
+        {
+            "storage_id": PORTABLE,
+            "target_soc": 65,
+            "start": (NOW + timedelta(minutes=30)).isoformat(),
+            "end": (NOW + timedelta(hours=2)).isoformat(),
+        }
+    )
+    await rig.grid.store.async_save(saved)
+    hass.states.async_set(ACTOR, "300", dict(hass.states.get(ACTOR).attributes))
+    rig.watts(READBACK, 300)
+    hass.states.async_set(INHIBIT, "off")
+    hass.states.async_set(INHIBIT, "on", context=Context(user_id=rig.admin))
+
+    await rig.grid.start()
+    await rig.grid.tick()
+
+    assert rig.calls == [(ACTOR, 0)]
+    assert hass.states.is_state(INHIBIT, "on")
+    assert rig.grid.view[gs.MAIN]["status"] == "cancelled"
+    assert set(rig.grid.orders) == {PORTABLE}
+    saved = await rig.grid.store.async_load()
+    assert saved["last"][gs.MAIN] == "cancelled"
+    assert [order["storage_id"] for order in saved["orders"]] == [PORTABLE]
+    assert not saved["control"]["override"]
+
+
+async def test_restart_keeps_active_main_order_after_own_protection_block(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge()
+    context = Context()
+    await rig.store_main_order(
+        rig.grid.binding(),
+        control={
+            "regular": False,
+            "override": True,
+            "helper": ACTOR,
+            "request_w": 300,
+            "switch": INHIBIT,
+            "protective_context": context.id,
+        },
+    )
+    hass.states.async_set(ACTOR, "300", dict(hass.states.get(ACTOR).attributes))
+    rig.watts(READBACK, 300)
+    hass.states.async_set(INHIBIT, "off")
+    hass.states.async_set(INHIBIT, "on", context=context)
+
+    await rig.grid.start()
+
+    assert rig.calls == [(ACTOR, 0), (INHIBIT, False), (ACTOR, 600)]
+    assert rig.grid.view[gs.MAIN]["status"] == "starting"
+    saved = await rig.grid.store.async_load()
+    assert [order["storage_id"] for order in saved["orders"]] == [gs.MAIN]
+    assert await rig.grid.close()
+
+
 async def test_start_store_failure_rolls_back_order_without_actuation(
     make_grid_charge, monkeypatch
 ):
@@ -594,7 +726,7 @@ async def test_runtime_failure_withdraws_active_permission_and_clears_ess_reques
 @pytest.mark.parametrize(
     ("blocker", "reason"),
     [
-        ("automation", "conflict"),
+        ("calibration", "conflict"),
         ("bms", "protection"),
         ("manual", "manual"),
         ("pending_export", "setpoint"),
@@ -604,8 +736,8 @@ async def test_main_order_respects_existing_safety_and_actor_ownership(
     make_grid_charge, hass, blocker, reason
 ):
     rig = await make_grid_charge()
-    if blocker == "automation":
-        hass.states.async_set(AUTOMATION, "on")
+    if blocker == "calibration":
+        rig.c._load_power_calibration_id = PORTABLE
     elif blocker == "bms":
         hass.states.async_set(BMS, "off")
     elif blocker == "manual":
@@ -618,12 +750,195 @@ async def test_main_order_respects_existing_safety_and_actor_ownership(
     assert rig.calls == []
 
 
+async def test_main_order_ignores_legacy_automation_state(
+    make_grid_charge, hass, monkeypatch
+):
+    rig = await make_grid_charge(data={LEGACY_KEY: AUTOMATION})
+    hass.states.async_set(AUTOMATION, "off")
+    await rig.grid.start()
+    observe = Mock(wraps=rig.grid.control.observe)
+    monkeypatch.setattr(rig.grid.control, "observe", observe)
+    hass.states.async_set(AUTOMATION, "on")
+    await hass.async_block_till_done()
+    observe.assert_not_called()
+
+    row = await rig.action(gc.START, target_soc=65)
+
+    assert row["status"] == "starting"
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 600)]
+    assert hass.states.is_state(AUTOMATION, "on")
+    assert await rig.grid.close()
+
+
+async def test_main_order_ignores_legacy_phase_bindings(
+    make_grid_charge, hass, monkeypatch
+):
+    phases = ["sensor.l1", "sensor.l2", "sensor.l3"]
+    rig = await make_grid_charge(data={"grid_charge_phases": phases})
+    await rig.grid.start()
+    observe = Mock(wraps=rig.grid.control.observe)
+    monkeypatch.setattr(rig.grid.control, "observe", observe)
+    hass.states.async_set(phases[0], "unavailable")
+    await hass.async_block_till_done()
+    observe.assert_not_called()
+
+    row = await rig.action(gc.START, target_soc=65)
+
+    assert row["status"] == "starting"
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 600)]
+    assert await rig.grid.close()
+
+
+async def test_start_restores_only_owned_interlock_without_takeover(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(takeover=False)
+    hass.states.async_set(INHIBIT, "off")
+    await rig.grid.store.async_save(
+        {"control": {"regular": True, "override": True, "switch": INHIBIT}}
+    )
+
+    await rig.grid.start()
+
+    assert rig.calls == [(INHIBIT, True)]
+    assert not rig.grid.control.override
+    assert gs.MAIN not in rig.grid.view
+    rig.watts(GRID, -100)
+    await hass.async_block_till_done()
+    rig.time(6)
+    await rig.grid.tick()
+    assert rig.calls == [(INHIBIT, True)]
+
+
 async def test_disabled_runtime_keeps_no_timer_or_actions(make_grid_charge):
     rig = await make_grid_charge(enabled=False, takeover=False)
     await rig.grid.start()
     assert await rig.grid.close()
     assert not rig.grid.view
     assert rig.calls == []
+    assert await rig.grid.store.async_load() is None
+
+
+async def test_disabled_runtime_discards_order_without_open_stop(make_grid_charge):
+    rig = await make_grid_charge(enabled=False, takeover=False)
+    old_binding = rig.grid.binding()
+    old_binding["actors"][8:10] = [True, True]
+    await rig.store_main_order(old_binding)
+
+    await rig.grid.start()
+
+    assert not rig.grid._callbacks and rig.calls == []
+    assert (await rig.grid.store.async_load())["orders"] == []
+
+    rig.c.raw_config[gs.ENABLE] = rig.c.raw_config[gs.TAKEOVER] = True
+    await rig.grid.start()
+    assert not rig.grid.orders and rig.calls == []
+    assert await rig.grid.close()
+
+
+async def test_disabled_runtime_recovers_journal_until_ess_confirms_zero(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(enabled=False, takeover=False)
+    rig.current_readback = False
+    rig.watts(ACTOR, 300)
+    rig.watts(READBACK, 300)
+    hass.states.async_set(INHIBIT, "off")
+    await rig.grid.store.async_save(
+        {
+            "binding": rig.grid.binding(),
+            "control": {
+                "override": True,
+                "switch": INHIBIT,
+                "helper": ACTOR,
+                "request_w": 300,
+                "awaiting_ess": True,
+            },
+        }
+    )
+
+    await rig.grid.start()
+
+    assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+    assert rig.grid.block_export and rig.grid.control.owns_import
+    assert rig.grid._callbacks
+    assert not await rig.grid.close()
+    with pytest.raises(ServiceValidationError, match="Unknown storage"):
+        await rig.action(gc.START, target_soc=65)
+
+    rig.watts(READBACK, 0)
+    await hass.async_block_till_done()
+
+    assert not rig.grid.block_export and not rig.grid.control.owns_import
+    assert not rig.grid._callbacks
+    assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+    assert (await rig.grid.store.async_load())["control"]["helper"] is None
+    assert await rig.grid.close()
+
+
+@pytest.mark.parametrize("replacement", ["new", "missing"])
+async def test_disabled_runtime_does_not_restore_journal_to_changed_actors(
+    make_grid_charge, replacement
+):
+    switch = "switch.replacement" if replacement == "new" else None
+    rig = await make_grid_charge(
+        enabled=False,
+        takeover=False,
+        data={gs.SWITCH: switch, gs.ACTOR: "number.replacement"},
+    )
+    await rig.grid.store.async_save(
+        {
+            "control": {
+                "override": True,
+                "switch": INHIBIT if switch else None,
+                "helper": ACTOR,
+                "request_w": 300,
+            },
+        }
+    )
+
+    await rig.grid.start()
+
+    assert not rig.grid.block_export and not rig.grid._callbacks
+    assert rig.calls == []
+
+
+async def test_disabled_runtime_retains_protective_stop_with_missing_readback(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(
+        enabled=False, takeover=False, data={gs.READBACK: None}
+    )
+    rig.current_readback = False
+    rig.watts(ACTOR, 300)
+    hass.states.async_set(INHIBIT, "off")
+    await rig.grid.store.async_save(
+        {
+            "control": {
+                "override": True,
+                "switch": INHIBIT,
+                "helper": ACTOR,
+                "readback": READBACK,
+                "request_w": 300,
+                "awaiting_ess": True,
+            },
+        }
+    )
+
+    await rig.grid.start()
+
+    assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+    assert rig.grid.block_export and await rig.grid.close() is False
+    assert (await rig.grid.store.async_load())["control"]["awaiting_ess"] is True
+    rig.watts("sensor.replacement", 0)
+    rig.c.raw_config[gs.READBACK] = "sensor.replacement"
+    assert not await rig.grid.close()
+    assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+
+    rig.c.raw_config[gs.READBACK] = READBACK
+    rig.time(1, without=(READBACK,))
+    rig.watts(READBACK, 0)
+    assert await rig.grid.close()
 
 
 @pytest.mark.parametrize(
