@@ -173,15 +173,15 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
         ? `${t("plan_active")} ${this._time(next.end, true)} · ${quantity(this._hass, (next.end - at) / 60000, "min")} ${t("presence_remaining")}`
         : `${t("next_run")} · ${timeRange(this._hass, next.start, next.end)} · ${quantity(this._hass, (next.end - next.start) / 60000, "min")}`
       : t("plan_unassigned");
-    return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2><span class="badge">${esc(state)}</span></header>
+    return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(state)}</span>`}</header>
       ${load.available === false ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
       ${load.power_warning ? `<p class="fault">${esc(localize(this._hass, "card_power_draw_differs_from_expectation"))}</p>` : ""}
       ${load.soc_stale ? `<p class="fault">${esc(localize(this._hass, "card_stale_telemetry_blocks_execution"))}</p>` : ""}
       ${load.target_soc_percent != null && num(load.soc_percent) === undefined ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
-      <p class="next-action">${esc(action)}</p>
+      ${this._quality.invalid ? "" : `<p class="next-action">${esc(action)}</p>`}
       <p class="comparison-energy">${esc(t("period_energy"))} · ${esc(t(view.period === "all" ? "card_full_plan" : view.period === "tomorrow" ? "card_tomorrow" : "card_today_from_now"))} · ${this._energyText(this._total(blocks, "root"))}</p>
       ${reason ? `<p>${esc(t("plan_reason"))} · ${esc(t(reason))}</p>` : ""}
-      ${load.target_soc_percent != null ? this._socObservation(load) : ""}
+      ${!this._quality.invalid && load.target_soc_percent != null ? this._socObservation(load) : ""}
       ${this._decisions(load)}
       ${inputControlReport(this._hass, load.input_control)}
       ${storageReport(this._hass, load.storage)}

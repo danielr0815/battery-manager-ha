@@ -3,6 +3,11 @@ import { esc, num, DOCS_URL } from "./shared.js";
 import { dateTimeFormat } from "./time.js";
 import { replaceCardHTML } from "./dom.js";
 import { applianceText } from "./appliances-translations.js";
+import {
+  hasQualityContract,
+  QualityDisplay,
+  qualityEntityEntry,
+} from "./quality.js";
 import { localize } from "./translations.js";
 
 export const APPLIANCES_CARD_TYPE = "battery-manager-appliances-card";
@@ -48,6 +53,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     this._scheduled = false;
     this._payload = null;
     this._error = false;
+    this._quality = new QualityDisplay();
   }
   connectedCallback() {
     this._connected = true;
@@ -65,7 +71,12 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     this._payload = null;
     this._error = false;
     this._signal = undefined;
+    this._quality = new QualityDisplay();
+    this._recommendationsCurrent = false;
     this._watched = undefined;
+    this._qualityCandidates = undefined;
+    this._discoverUnregisteredQuality = false;
+    this._readQuality();
     this._render();
     this._refresh();
   }
@@ -88,20 +99,63 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     // state. Remember those candidates, too, including during an HA reload.
     // Without a registry there is no addition signal. Inspect the snapshot
     // instead, including in-place additions in legacy dashboard adapters.
-    if (!this._watched || !hass.entities || hass.entities !== this._registry) {
+    if (
+      !this._watched ||
+      !hass.entities ||
+      hass.entities !== this._registry ||
+      hass.devices !== this._registryDevices
+    ) {
       this._registry = hass.entities;
-      const candidates = new Set(Object.keys(states).filter(matches));
+      this._registryDevices = hass.devices;
+      const stateIds = Object.keys(states);
+      const candidates = new Set(stateIds.filter(matches));
+      const quality = new Set(
+        stateIds.filter((id) => {
+          const { state, attributes } = states[id] ?? {};
+          const registered = hass.entities?.[id];
+          // A state that precedes its registry entry may still be a
+          // placeholder. Keep its ID so added plan attributes are seen.
+          if (
+            hass.entities &&
+            !registered &&
+            id.startsWith("sensor.") &&
+            (state === "unavailable" || state === "unknown")
+          )
+            return true;
+          if (!hasQualityContract(attributes)) return false;
+          const assigned = qualityEntityEntry(
+            hass,
+            id,
+            attributes.quality_entry_id,
+          );
+          return (
+            !assigned.blocked && assigned.entryId === this._config?.entry_id
+          );
+        }),
+      );
+      let hasEntry = false;
+      let hasUnassignedSensor = false;
       for (const [id, entry] of Object.entries(hass.entities || {})) {
-        if (
-          id.startsWith("sensor.") &&
-          entry?.platform === "battery_manager" &&
-          (!entry.config_entry_id ||
-            entry.config_entry_id === this._config?.entry_id)
-        )
+        if (!id.startsWith("sensor.") || entry?.platform !== "battery_manager")
+          continue;
+        const assigned = qualityEntityEntry(hass, id);
+        const unassigned = !assigned.entryId || assigned.blocked;
+        const belongs = assigned.entryId === this._config?.entry_id;
+        if (unassigned) hasUnassignedSensor = true;
+        else if (belongs) hasEntry = true;
+        if (unassigned || belongs) {
           candidates.add(id);
+          quality.add(id);
+        }
       }
       this._watched = [...candidates].sort();
+      this._qualityCandidates = [...quality];
+      // Older display registries omit entry IDs. A state can then arrive
+      // without a matching registry record or any earlier state under its ID.
+      this._discoverUnregisteredQuality =
+        Boolean(hass.entities) && (!hasEntry || hasUnassignedSensor);
     }
+    const { validityChanged, planChanged } = this._readQuality();
     const signal = this._watched
       .filter(matches)
       .map((id) => [
@@ -111,6 +165,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
         states[id].state,
       ]);
     if (
+      planChanged ||
       signal.length !== this._signal?.length ||
       signal.some((row, i) =>
         row.some((value, j) => value !== this._signal[i][j]),
@@ -122,7 +177,26 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       this._generation++;
       this._refresh();
     }
-    if (presentationChanged) this._render();
+    if (presentationChanged || validityChanged || planChanged) this._render();
+    else this._quality.update(this);
+  }
+  _readQuality() {
+    const previousPublication = this._quality.publication;
+    const previousSource = this._quality.applianceSourceId;
+    const source = this._quality.applianceSource(
+      this._hass,
+      this._config?.entry_id,
+      this._qualityCandidates,
+      this._discoverUnregisteredQuality,
+    );
+    const validityChanged = this._quality.read(this._hass, source);
+    const planChanged =
+      this._quality.applianceSourceId &&
+      (validityChanged ||
+        this._quality.publication !== previousPublication ||
+        this._quality.applianceSourceId !== previousSource);
+    if (planChanged) this._recommendationsCurrent = false;
+    return { validityChanged, planChanged };
   }
   getCardSize() {
     return 4;
@@ -158,6 +232,8 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
   async _fetch() {
     this._inFlight = true;
     this._pending = false;
+    const { validityChanged, planChanged } = this._readQuality();
+    if (validityChanged || planChanged) this._render();
     const generation = this._generation;
     const signal = this._signal;
     const request = { type: WS_TYPE, entry_id: this._config.entry_id };
@@ -166,29 +242,21 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     try {
       const value = await this._hass.callWS(request);
       if (
-        !this._connected ||
-        generation !== this._generation ||
-        signal !== this._signal
-      )
-        return;
-      if (
         value?.entry_id !== request.entry_id ||
         !Array.isArray(value.appliances) ||
         num(value.revision) === undefined
       )
         throw new Error("Invalid appliance response");
+      if (!this._acceptsResponse(generation, signal)) return;
       // Revisions restart when an integration entry reloads. Request identity
       // and the captured sensor signal, rather than numerical ordering across
       // process lifetimes, decide whether a response still belongs here.
       this._payload = value;
+      this._recommendationsCurrent = !this._quality.invalid;
       this._error = false;
       this._render();
     } catch (_err) {
-      if (
-        this._connected &&
-        generation === this._generation &&
-        signal === this._signal
-      ) {
+      if (this._acceptsResponse(generation, signal)) {
         this._error = true;
         this._render();
       }
@@ -196,6 +264,21 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       this._inFlight = false;
       if (this._pending) this._refresh();
     }
+  }
+  _acceptsResponse(generation, signal) {
+    if (
+      !this._connected ||
+      generation !== this._generation ||
+      signal !== this._signal
+    )
+      return false;
+    // A snapshot can acquire its first plan while the request is in flight.
+    // Bind the response to the source before rendering or accepting its advice.
+    if (!this._readQuality().planChanged) return true;
+    this._generation++;
+    this._refresh();
+    this._render();
+    return false;
   }
   _t(key) {
     return applianceText(this._hass, key);
@@ -275,7 +358,11 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     const observation = appliance.observation || {};
     const planning = appliance.planning || {};
     const learning = appliance.learning || {};
-    const recommendation = appliance.recommendation || {};
+    const recommendation =
+      (!this._quality.invalid &&
+        (!this._quality.applianceSourceId || this._recommendationsCurrent) &&
+        appliance.recommendation) ||
+      {};
     const profiles = list(learning.profiles);
     const status = [
       "idle",
@@ -314,8 +401,9 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       body = `<p class="muted">${esc(this._t(!this._config.entry_id ? "choose" : this._payload ? "empty" : this._error ? "no_data" : "loading"))}</p>`;
     replaceCardHTML(
       this,
-      `${STYLE}<ha-card><div class="wrap"><h2>${esc(this._config.title ?? this._t("title"))}</h2>${this._error ? `<p class="warning" role="status">${esc(this._t("error"))}${this._payload ? ` ${esc(this._t("stale"))}` : ""}</p><button data-focus-key="retry" id="retry">${esc(this._t("retry"))}</button>` : ""}${body}</div></ha-card>`,
+      `${STYLE}<ha-card><div class="wrap"><h2>${esc(this._config.title ?? this._t("title"))}</h2>${this._quality.markup(this._hass)}${this._error ? `<p class="warning" role="status">${esc(this._t("error"))}${this._payload ? ` ${esc(this._t("stale"))}` : ""}</p><button data-focus-key="retry" id="retry">${esc(this._t("retry"))}</button>` : ""}${body}</div></ha-card>`,
     );
+    this._quality.bind(this);
     this.shadowRoot
       .getElementById("retry")
       ?.addEventListener("click", () => this._refresh());

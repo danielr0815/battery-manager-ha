@@ -5,6 +5,7 @@ import {
 } from "./collection.js";
 import { quantity, dailyEnergy, timeRange, timeAxis } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
+import { QualityDisplay } from "./quality.js";
 import { switchingLanes, switchingDetails } from "./switching.js";
 import { dateTimeFormat, selectionTime } from "./time.js";
 import { forecast_card_style_0, forecast_card_style_1 } from "./styles.js";
@@ -64,6 +65,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     this._hass = undefined;
     this._lastState = undefined;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._chartMeta = null;
     this._laneCount = 0; // rendered lanes, feeds getCardSize()
@@ -134,10 +136,15 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const stateObj = this._config?.entity
       ? hass.states[this._config.entity]
       : undefined;
-    if (stateObj !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(hass, stateObj);
+    if (
+      stateObj !== this._lastState ||
+      presentationChanged ||
+      validityChanged
+    ) {
       this._lastState = stateObj;
       this._render();
-    }
+    } else this._quality.update(this);
   }
 
   getCardSize() {
@@ -214,9 +221,11 @@ export class BatteryManagerForecastCard extends HTMLElement {
         <span class="error">${esc(localize(this._hass, "render_error"))} ${esc(
           detail,
         )}</span>
+        ${this._quality.markup(this._hass)}
       </ha-card>
     `,
     );
+    this._quality.bind(this);
   }
 
   _renderInner() {
@@ -232,10 +241,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
 
     let body;
     let header = this._config.title;
-    const stateObj = this._planDisplay.read(
-      this._config.entity,
-      this._config.entity ? hass?.states?.[this._config.entity] : undefined,
-      isForecastEntity,
+    const liveState = hass?.states?.[this._config.entity];
+    this._quality.read(hass, liveState);
+    const stateObj = this._quality.plan(
+      this._planDisplay.read(this._config.entity, liveState, isForecastEntity),
     );
 
     if (!this._config.entity) {
@@ -259,14 +268,15 @@ export class BatteryManagerForecastCard extends HTMLElement {
       ${forecast_card_style_1}
       <ha-card>
         <div class="header"><div class="title">${esc(header ?? "")}</div></div>
-        ${stateNotice(hass, stateObj)}${loadGridGuardReport(hass, stateObj)}
-        ${this._chartMeta ? this._switchSummary(t) : ""}
-        <div class="stats">${this._statsLine(stateObj, t)}</div>${body}
-        ${inverterControlReport(hass, stateObj?.attributes, stateObj?.state)}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
-        ${reserveReport(this._hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration)}${operationReport(this._hass, stateObj?.attributes?.operation_report)}${feedinDecisions(this._hass, stateObj?.attributes?.feedin_decisions)}
+        ${this._quality.markup(hass)}${stateNotice(hass, stateObj, this._quality.info.planning?.last_valid_at)}${!this._quality.invalid ? loadGridGuardReport(hass, stateObj) : ""}
+        ${this._chartMeta && !this._quality.invalid ? this._switchSummary(t) : ""}
+        <div class="stats">${!this._quality.invalid ? this._statsLine(stateObj, t) : ""}</div>${body}
+        ${this._quality.invalid ? "" : inverterControlReport(hass, stateObj?.attributes, stateObj?.state) + sourceHealthReport(hass, stateObj?.attributes?.source_health) + reserveReport(hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration) + feedinDecisions(hass, stateObj?.attributes?.feedin_decisions)}
+        ${operationReport(hass, stateObj?.attributes?.operation_report)}
       </ha-card>
     `,
     );
+    this._quality.bind(this);
     bindCollections(this);
     this._attachChartHandlers();
     bindEntityButtons(this);
@@ -419,6 +429,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     }
     const expectation = a.soc_expectation;
     const operating =
+      !this._quality.invalid &&
       expectation?.status === "available" &&
       expectation.operating_forecast === true;
     const supply = estimated ? outlook : operating ? expectation : undefined;
@@ -768,17 +779,20 @@ export class BatteryManagerForecastCard extends HTMLElement {
       if (p.soc < minP.soc) minP = p;
       if (p.soc > maxP.soc) maxP = p;
     }
-    const summary =
-      `${timeRange(this._hass, t0, t1)} · ${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ` +
-      `${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
-        minP.time,
-      )}), ` +
-      `${t("sr_max")} ${Math.round(maxP.soc)} % (${whenFmt.format(
-        maxP.time,
-      )})` +
-      (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") +
-      `. ${lanes.map((lane) => lane.name).join(", ")}.`;
-    const statsText = this._statsLine(stateObj, t);
+    const summary = this._quality.invalid
+      ? `${t("forecast_retained_chart")} · ${timeRange(this._hass, t0, t1)}`
+      : `${timeRange(this._hass, t0, t1)} · ${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ` +
+        `${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
+          minP.time,
+        )}), ` +
+        `${t("sr_max")} ${Math.round(maxP.soc)} % (${whenFmt.format(
+          maxP.time,
+        )})` +
+        (showThreshold
+          ? `, ${t("threshold")} ${Math.round(threshold)} %`
+          : "") +
+        `. ${lanes.map((lane) => lane.name).join(", ")}.`;
+    const statsText = this._quality.invalid ? "" : this._statsLine(stateObj, t);
 
     const legend = loads
       .map((load) => {
@@ -907,19 +921,21 @@ export class BatteryManagerForecastCard extends HTMLElement {
       })
       .join("");
 
-    const curveExplanation = estimated
-      ? outlookExplanation(this._hass, outlook)
-      : [
-          !operating && outlook?.status === "unavailable"
-            ? t("outlook_fallback")
-            : "",
-          socExpectationExplanation(this._hass, expectation),
-          outlook?.status === "unavailable"
-            ? outlookExplanation(this._hass, outlook)
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
+    const curveExplanation = this._quality.invalid
+      ? ""
+      : estimated
+        ? outlookExplanation(this._hass, outlook)
+        : [
+            !operating && outlook?.status === "unavailable"
+              ? t("outlook_fallback")
+              : "",
+            socExpectationExplanation(this._hass, expectation),
+            outlook?.status === "unavailable"
+              ? outlookExplanation(this._hass, outlook)
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
 
     return `
       ${curveExplanation ? `<div class="forecast-note" id="soc-curve-explanation" data-soc-curve-explanation>${esc(curveExplanation)}</div>` : ""}
@@ -928,7 +944,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
         candidates.map((row) => row.item),
         a.load_decisions,
       )}
-      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
+      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${this._quality.invalid ? 'aria-describedby="plan-state-warning"' : curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
       </svg>
@@ -1181,7 +1197,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
         )}${energy}</span>`;
       })
       .join("");
-    readout.innerHTML = chips ? `${when} · ${chips}` : when;
+    const retained = this._quality.invalid
+      ? esc(t("forecast_retained_chart"))
+      : "";
+    readout.innerHTML = [retained, when, chips].filter(Boolean).join(" · ");
   }
 
   _clearSlot() {

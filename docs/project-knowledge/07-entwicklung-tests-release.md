@@ -1,5 +1,36 @@
 # Entwicklung, Tests, Release
 
+## Abnahmestand 0.80.0
+
+Die [Matrix](../anforderungen/pruefregister.md#fassung-13-für-0800) verknüpft
+Anforderungen mit benannten Tests. Verweiszeilen über
+`python scripts/update_test_references.py --check` prüfen. Die drei
+JUnit-Berichte von pytest, Node und Playwright müssen zum selben
+Quellstand gehören. Mit `python -m scripts.check_test_execution --pytest
+all.xml --node frontend.xml --browser browser.xml --csv abnahme.csv`
+werden ausgeführte Nachweise je Anforderung zusammengeführt. Logs,
+Quellhashes und private Messdaten verbleiben in den vorgesehenen lokalen
+Arbeitsnachweisen. Bekannte Standortgrenzen erscheinen separat in der
+[Abnahme](../anforderungen/abnahme.md).
+
+Planner-Vergleiche laufen je Stand mit identischen Eingaben und mindestens
+20 warmen Durchläufen. Der Archivvergleich verwendet dasselbe archivierte
+Eingangsmaterial und prüft Snapshot, Ereignisse und Referenzen. In beiden
+Fällen CPU- und Wandzeit ausweisen und den Speicher separat messen. Die
+Browsermatrix prüft alle Kartentypen sowie Deutsch, Englisch, Tastatur,
+die vorgegebenen Breiten und 200 % Zoom. Unabhängige Prüfung und alle
+bestehenden Qualitätsgrenzen gelten auf dem abschließenden Stand.
+[Spezifikation und Abnahmedesign](../F-080.md#d--spezifikation-für-die-abnahme-und-inbetriebnahme)
+
+Tag und Release beziehen sich auf den exakt geprüften Commit. Den Tag erst
+nach erfolgreicher Release-Vorbereitung für diesen Commit und `v0.80.0`
+setzen. Nach der Veröffentlichung prüft der Workflow denselben Commit über
+den Tag. Versionsangaben müssen vorab stimmen. Eine nachträgliche
+automatische Versionskorrektur entfällt. Vor der Installation über den
+Marketplace die verschlüsselte Sicherung einschließlich Datenbank
+verifizieren. [Releasefolge in CONTRIBUTING](../../CONTRIBUTING.md#versioning--releases)
+und [Release-Workflow](../../.github/workflows/release.yml).
+
 ### Nachtrag 0.62.1: mehrere physische Marktvarianten
 
 Die gemeinsame Suche trennt reine DC- von AC/DC-Empfängern und prüft passende

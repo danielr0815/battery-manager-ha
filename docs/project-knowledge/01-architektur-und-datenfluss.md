@@ -1,5 +1,24 @@
 # Architektur & Datenfluss
 
+## Aktualisierung 0.80.0
+
+Der Coordinator validiert die aktuelle Aufnahme an den Übergängen zur
+Schaltfreigabe, zur Ausführung und zur Veröffentlichung. Beim Verlust der
+Freigabe gibt `PlanHealth` den Grund, die betroffene Eingabe und die Phase
+weiter. Der Coordinator widerruft auch abgeleitete wartende Aufträge für
+dieselbe Aufnahme. Ein bereits bevorstehender HA-Grenzlauf kann den
+unmittelbaren Folgeversuch übernehmen. Schutzpfade bleiben im Coordinator.
+
+`OperatingQuality` verarbeitet veröffentlichte und beobachtete Ereignisse.
+Der Vergleichsstand wechselt zum tatsächlichen Zeitpunkt der Publikation.
+Zwischen Messberichten endet die beobachtete Leistung spätestens an der
+Frischegrenze. Ein eigener Store enthält UTC-Minuten für die drei
+Zeitfenster. Der Hintergrundstart des Betriebsarchivs hat weiterhin seine
+eigene Zugriffs- und Validierungsgrenze. Nach bestätigtem Commit übermittelt
+der Archivwriter die genau entfernten Sequenzen an den Recorder und
+überträgt die Löschmenge auf die wartende Momentaufnahme. Neuere
+Ereignisse bleiben im RAM. [Codegrenzen](../ARCHITECTURE.md#boundaries-introduced-in-0800)
+
 ## Aktualisierung 0.79.0
 
 Der Coordinator koordiniert Erfassung, Planung, Freigabe und Veröffentlichung.

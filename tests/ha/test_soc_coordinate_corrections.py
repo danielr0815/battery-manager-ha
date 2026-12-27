@@ -1,16 +1,22 @@
 """Critical review regressions: covered settling and legacy source authority."""
 
+from asyncio import sleep as yield_to_loop
 from datetime import timedelta
 from itertools import permutations
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from homeassistant.core import Context
 from homeassistant.util import dt as dt_util
 from test_coordinated_actuation import DCDC, PSU24, PSU48
 from test_coordinated_actuation import rig as rig
+from test_legacy_supply_protection import _publish_switch_report
 from test_soc_coordinate_runtime import transition
 from test_voltage_gate_runtime import fresh
 from test_voltage_gate_runtime import gate as gate
+
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 
 
 @pytest.mark.parametrize("order", list(permutations(("soc", "power", "voltage"))))
@@ -232,21 +238,34 @@ async def test_legacy_revoked_psu_off_ack_requires_new_confirmed_overlap(
     legacy(c)
     c.raw_config["support_switch_delay_s"] = 7
     c._support_state["dc24"] = True
+    feedback = {
+        PSU24: "binary_sensor.coordinate_psu24",
+        DCDC: "binary_sensor.coordinate_dcdc",
+    }
+    c.raw_config.update(
+        support_dc24_feedback=feedback[PSU24], support_dcdc_feedback=feedback[DCDC]
+    )
     hass.states.async_set(PSU24, "on")
     hass.states.async_set(DCDC, "off")
-    original = c._switch_entity.side_effect
+    hass.states.async_set(feedback[PSU24], "on")
+    hass.states.async_set(feedback[DCDC], "off")
     events = []
     start = dt_util.utcnow()
     restored = False
 
-    async def switching(entity, on, **kwargs):
+    async def switching(call):
         nonlocal restored
+        entity = call.data["entity_id"]
+        on = call.service == "turn_on"
+        calls.append((entity, on))
         events.append((entity, on, (dt_util.utcnow() - start).total_seconds()))
         if entity == PSU24 and on:
             restored = True
             if interruption == "unconfirmed":
-                return True
-        result = await original(entity, on, **kwargs)
+                return
+        await _publish_switch_report(
+            hass, feedback, entity, "on" if on else "off", call.context
+        )
         if entity == PSU24 and not on:
             hold(c)  # Revocation arrives only inside the destructive OFF ACK.
         if restored and entity == PSU24 and on:
@@ -254,7 +273,6 @@ async def test_legacy_revoked_psu_off_ack_requires_new_confirmed_overlap(
                 c._support_manual["dc24"] = True
             if interruption == "binding_on_ack":
                 c.raw_config["support_dc24_switch_entity"] = "switch.reassigned_psu"
-        return result
 
     async def overlap(seconds):
         events.append(("overlap", seconds, (dt_util.utcnow() - start).total_seconds()))
@@ -267,13 +285,20 @@ async def test_legacy_revoked_psu_off_ack_requires_new_confirmed_overlap(
             if interruption == "mode_overlap":
                 c.raw_config["inverter_discharge_limit_entity"] = "number.new_control"
             if interruption == "lost_psu_overlap":
-                hass.states.async_set(PSU24, "off")
+                await _publish_switch_report(hass, feedback, PSU24, "off", Context())
 
-    c._switch_entity.side_effect = switching
-    # Nest within the rig's sleep patch; monkeypatch's later fixture teardown
-    # would otherwise restore the rig AsyncMock after its context had ended.
-    with patch(
-        "custom_components.battery_manager.coordinator.asyncio.sleep", new=overlap
+    for domain in ("homeassistant", "switch"):
+        for service in ("turn_on", "turn_off"):
+            hass.services.async_register(domain, service, switching)
+    with (
+        patch.object(
+            c, "_switch_entity", BatteryManagerCoordinator._switch_entity.__get__(c)
+        ),
+        patch("asyncio.sleep", new=yield_to_loop),
+        patch(
+            "custom_components.battery_manager.rail_transfer.asyncio",
+            new=SimpleNamespace(sleep=overlap),
+        ),
     ):
         await c._execute_support_switching({"dc24": False, "dc48": False})
     assert events[:4] == [

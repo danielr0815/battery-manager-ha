@@ -647,6 +647,7 @@
       "actor_in_use": "Dieser Aktor wird bereits von einer Last, Kaskade oder Versorgung verwendet.",
       "presence_invalid_delay": "Gib für jede Anwesenheitsfrist eine positive ganze Zahl ein.",
       "presence_sources_required": "Wähle einen Türkontakt und mindestens einen Melder mit hoher oder normaler Verlässlichkeit.",
+      "presence_handover_requires_manual_auto": "Für die Übergabe muss der Urlaub manuell eingeschaltet sein. Wähle Automatisch und einen Türkontakt.",
       "presence_sources_not_distinct": "Weise jeden Binärsensor nur einmal zu, einschließlich des Türkontakts.",
       "invalid_soc_unit": "Der Ladezustand muss in Prozent gemeldet werden.",
       "invalid_export_unit": "Der Einspeisehelfer muss Watt oder Kilowatt verwenden."
@@ -978,6 +979,7 @@
             "description": "Erkennt Abwesenheit anhand eines Türkontakts und mehrerer Aktivitätsmelder.",
             "data": {
               "presence_mode": "Betriebsart",
+              "presence_handover_action": "Manuellen Urlaub übergeben",
               "presence_door": "Türkontakt",
               "presence_high": "Melder mit hoher Verlässlichkeit",
               "presence_normal": "Normale Melder",
@@ -989,6 +991,7 @@
             },
             "data_description": {
               "presence_mode": "Beobachten bleibt bis zur Umstellung aktiv und schaltet den Urlaub nicht. Automatisch entscheidet erst nach einem neuen Türzyklus. Beim Verlassen der Automatik bleibt ein aktiver Urlaub manuell eingeschaltet. Jeden Melder nur einmal zuordnen.",
+              "presence_handover_action": "Der Urlaub bleibt bis zur nächsten tatsächlichen Öffnung unter manueller Kontrolle. Danach prüft die Automatik, ob ein Kurzbesuch oder eine Rückkehr vorliegt. Eine manuelle Betätigung beendet die Übergabe.",
               "presence_door": "Binärsensor für das Betreten und Verlassen. Ein bedeutet offen.",
               "presence_high": "Aktivität zählt sofort.",
               "presence_normal": "Aktivität zählt nach mehr als drei Minuten oder wenn ein zweiter regulärer Melder sie bestätigt.",
@@ -1036,6 +1039,13 @@
         "off": "Aus",
         "observe": "Beobachten",
         "auto": "Automatisch"
+      }
+    },
+    "presence_handover_action": {
+      "options": {
+        "keep": "Aktuelle Einstellung beibehalten",
+        "arm": "Bei der nächsten Türöffnung übergeben",
+        "cancel": "Vorgemerkte Übergabe widerrufen"
       }
     }
   },
@@ -1200,6 +1210,53 @@
           "visit_exit": "Tür nach einem Kurzbesuch geschlossen",
           "missing": "Daten benötigter Melder fehlen",
           "returned": "Rückkehr bestätigt"
+        }
+      },
+      "quality": {
+        "name": "Prognoseverfügbarkeit (24 h)"
+      },
+      "soc_error": {
+        "name": "Mittlerer absoluter SOC-Fehler (24 h)"
+      },
+      "consumption_error": {
+        "name": "Mittlerer absoluter AC-Verbrauchsfehler (24 h)"
+      },
+      "import_error": {
+        "name": "Mittlerer absoluter Bezugsfehler (24 h)"
+      },
+      "measurement_coverage": {
+        "name": "Vollständige Versorgungsmessungen (24 h)"
+      },
+      "planning_duration": {
+        "name": "Letzte Planungsdauer"
+      },
+      "plan_rejections": {
+        "name": "Verworfene Pläne (24 h)"
+      },
+      "last_valid_plan": {
+        "name": "Letzter gültiger Plan"
+      },
+      "archive_duration": {
+        "name": "Dauer der Archivwiederherstellung"
+      },
+      "archive_status": {
+        "name": "Archivzustand",
+        "state": {
+          "idle": "Wartet",
+          "pending": "Wird geladen",
+          "ready": "Bereit",
+          "failed": "Fehlgeschlagen",
+          "cancelled": "Abgebrochen"
+        }
+      },
+      "planning_status": {
+        "name": "Planungszustand",
+        "state": {
+          "valid": "Gültig",
+          "waiting": "Warte auf Messwerte",
+          "recalculating": "Neuberechnung",
+          "expired": "Abgelaufen",
+          "error": "Fehler"
         }
       }
     },

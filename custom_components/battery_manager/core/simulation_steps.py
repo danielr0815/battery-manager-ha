@@ -160,11 +160,14 @@ _ENERGY_FIELDS = tuple(f.name for f in fields(HourFlows) if f.name.endswith("_wh
 
 
 def aggregate_flows(
-    slot: HourSlot, parts: list[HourFlows], *, coordinated: bool = True
+    slot: HourSlot,
+    parts: list[HourFlows],
+    steps: tuple[tuple[HourSlot, float], ...],
+    *,
+    coordinated: bool = True,
 ) -> HourFlows:
     """Aggregate physical intervals without erasing a failed booked prefix."""
     first = parts[0]
-    steps = split_slot(slot, coordinated=coordinated)
     energies: dict[str, Any] = {
         name: sum(float(getattr(part, name) or 0.0) for part in parts)
         for name in _ENERGY_FIELDS

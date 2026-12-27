@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable
 from copy import deepcopy
@@ -14,7 +13,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from .archive_storage import ArchiveStorage, async_finish_job
+from .archive_storage import ArchiveStorage
 from .const import (
     CONF_DCDC_SWITCH,
     CONF_FEEDIN_SETPOINT_ENTITY,
@@ -32,7 +31,7 @@ from .const import (
     SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
 )
-from .operation_archive import OperationArchive
+from .operation_archive import OperationArchive, _RecorderSnapshot
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,8 +41,11 @@ class OperationRecorder:
 
     def __init__(self, coordinator) -> None:
         self.coordinator = coordinator
-        self.history = OperationArchive(coordinator.hass.config.time_zone)
+        self.history = OperationArchive(
+            coordinator.hass.config.time_zone, recorder_owned=True
+        )
         self._cancel: Callable[[], None] | None = None
+        self._switch_ids: set[str] = set()
         self._saved_at = None
         self.last_error: str | None = None
         self._decisions: dict[str, tuple] = {}
@@ -54,6 +56,7 @@ class OperationRecorder:
         # being loaded (OOM recovery incident, 2026-10-08).
         self._restore_task: asyncio.Task[None] | None = None
         self._restore_status = "idle"
+        self._restore_ms: float | None = None
         self._read_ms: float | None = None
         self._validate_ms: float | None = None
         self._startup_sequence = self._startup_offset = 0
@@ -91,6 +94,7 @@ class OperationRecorder:
     async def async_restore(self, data) -> None:
         """Publish the complete journal only after the last startup row is owned."""
         self._restore_status = "pending"
+        started = perf_counter()
         try:
             restored = await self._async_load(data)
             if restored is not None and restored is not self.history:
@@ -112,9 +116,16 @@ class OperationRecorder:
             # No yield between the final sequence check and adoption.
             self.history = restored
             self._restore_status = "ready"
+            if restored.legacy_unexplained_missing:
+                _LOGGER.warning(
+                    "Operating history includes %s unexplained legacy event gaps",
+                    restored.legacy_unexplained_missing,
+                )
             # A startup save may already have passed while persistence was gated.
             if self._cancel:
                 self._safe(self.schedule_storage)
+        self._restore_ms = (perf_counter() - started) * 1000
+        self._observe("archive")
         self._safe(self.coordinator.async_update_listeners)
 
     async def _async_load(self, data: dict | None) -> OperationArchive | None:
@@ -138,12 +149,18 @@ class OperationRecorder:
         else:
             self.storage.legacy_backup = data
 
-        restored = OperationArchive(self.history.timezone)
+        restored = OperationArchive(self.history.timezone, recorder_owned=True)
+
+        def verify() -> None:
+            with self.storage.restore_timing.measure("verify_ms"):
+                if stored is not None:
+                    self.storage._restore_recorded(restored, stored)
+                else:
+                    restored.restore(data)
+
         start = perf_counter()
         try:
-            await async_finish_job(
-                self.coordinator.hass.async_add_executor_job(restored.restore, data)
-            )
+            await self.storage.async_restore_job(verify)
         finally:
             self._validate_ms = (perf_counter() - start) * 1000
         if self.coordinator._actuation_shutdown:
@@ -165,13 +182,10 @@ class OperationRecorder:
         baseline = deepcopy(restored.daily)
         consumed = self.history.sequence
         with self.history.capture_handoff_plans() as plans:
-            job = self.coordinator.hass.async_add_executor_job(
-                restored.append_startup,
-                self.history.startup_delta(0),
-                offset,
-                baseline,
+            startup = self.history.startup_delta(0)
+            await self.storage.async_restore_job(
+                lambda: restored.append_startup(startup, offset, baseline)
             )
-            await async_finish_job(job)
             # A further worker round would require a quiet interval on a busy
             # installation. Only the new suffix remains, with live plan models.
             if self.history.sequence > consumed:
@@ -217,8 +231,8 @@ class OperationRecorder:
 
     def start(self):
         self.stop()
-        ids = set(self._sources().values()) | self._actor_ids()
-        ids.update(
+        self._switch_ids = self._actor_ids()
+        self._switch_ids.update(
             self.coordinator.raw_config.get(key)
             for key in (
                 CONF_SUPPORT_DC24_SWITCH,
@@ -229,6 +243,8 @@ class OperationRecorder:
                 CONF_INVERTER_BLOCK_SWITCH,
             )
         )
+        self._switch_ids.discard(None)
+        ids = set(self._sources().values()) | self._switch_ids
         ids.discard(None)
         if ids:
             self._cancel = async_track_state_change_event(
@@ -268,6 +284,10 @@ class OperationRecorder:
         )
         self.sample()
 
+    def _observe(self, kind, *args):
+        if quality := getattr(self.coordinator, "quality", None):
+            quality.observe(kind, *args)
+
     def event(self, kind, data):
         # A dispatch can straddle adoption. New requests are strictly above
         # the entire startup range, even when the previous segment was empty.
@@ -278,6 +298,16 @@ class OperationRecorder:
         ):
             data = {**data, "request": request + self._startup_offset}
         number = self._safe(self.history.event, dt_util.utcnow(), kind, data)
+        if number is None:
+            return None
+        if kind.startswith("command_"):
+            self._observe(kind, data)
+        elif (
+            kind == "state_changed"
+            and {data.get("old"), data.get("new")} == {"on", "off"}
+            and data.get("entity_id") in self._switch_ids
+        ):
+            self._observe("switch")
         self._schedule_save()
         return number
 
@@ -287,8 +317,7 @@ class OperationRecorder:
         signature = tuple(diagnostic.get(key) for key in keys)
         if self._decisions.get(source) == signature:
             return
-        self._decisions[source] = signature
-        self.event(
+        number = self.event(
             "controller_decision",
             {
                 "source": source,
@@ -296,6 +325,8 @@ class OperationRecorder:
                 "plan_metadata": dict(self.coordinator._plan_metadata),
             },
         )
+        if number is not None:
+            self._decisions[source] = signature
 
     def command_context(self) -> dict:
         c = self.coordinator
@@ -359,6 +390,7 @@ class OperationRecorder:
                 if values and all(value == "on" for value in values)
                 else None
             )
+        self._observe("sample", measurements)
         self._safe(self.history.sample, dt_util.utcnow(), measurements, actors)
         self._schedule_save()
 
@@ -393,17 +425,31 @@ class OperationRecorder:
         )
         self._schedule_save()
 
-    def summary(self):
+    def restore_diagnostics(self):
+        timing = self.storage.restore_timing
         return {
-            "schema_version": 1,
-            "days": deepcopy(self.history.reports()),
-            "dropped_events": self.history.dropped_events,
+            "restore_total_ms": self._restore_ms,
             "last_error": self.last_error or self.storage.last_error,
             "archive_generation": self.storage.generation,
             "persistence_ready": self._restore_status == "ready",
             "restore_status": self._restore_status,
             "restore_read_ms": self._read_ms,
             "restore_validate_ms": self._validate_ms,
+            "restore_queue_ms": timing.queue_ms,
+            "restore_io_ms": timing.io_ms,
+            "restore_decode_ms": timing.decode_ms,
+            "restore_reconstruct_ms": timing.reconstruct_ms,
+            "restore_verify_ms": timing.verify_ms,
+            "restore_cpu_ms": timing.cpu_ms,
+            "legacy_unexplained_missing": self.history.legacy_unexplained_missing,
+        }
+
+    def summary(self):
+        return {
+            **self.restore_diagnostics(),
+            "schema_version": 1,
+            "days": deepcopy(self.history.reports()),
+            "dropped_events": self.history.dropped_events,
             "sources": self._sources(),
             "retention": self.history.retention(),
             "load_names": {
@@ -419,39 +465,42 @@ class OperationRecorder:
         return self.history.export()
 
     def apply_storage_retention(self, manifest: dict) -> None:
-        """Retire only the persisted prefix, preserving newly observed rows."""
+        """Retire evicted rows from the committed snapshot only."""
+        released = 0
         histories = dict(self.history._past)
         histories[self.history.segment_id] = self.history
         self.legacy_backup = None
-        for segment in manifest["segments"]:
-            history = histories.get(segment["segment_id"])
-            if history is None:
-                continue
-            cutoff = min(
-                (chunk["first"] for chunk in segment["chunks"]),
-                default=segment["sequence"] + 1,
-            )
-            while history.events and history.events[0]["sequence"] < cutoff:
-                row = history.events.pop(0)
-                history._bytes -= len(json.dumps(row, separators=(",", ":"))) + 1
-                history.dropped += 1
-                history._plan_refs[row["plan_id"]] -= 1
-                history._release_plan(row["plan_id"])
+        for segment, sequences in manifest.get("evicted_sequences", {}).items():
+            if history := histories.get(segment):
+                released += history.drop_events(sequences)
+        if released:
+            self._observe("released", released)
+
+    def _storage_write_error(self) -> None:
+        self._observe("archive_write_error")
 
     def schedule_storage(self) -> None:
         if self._restore_status != "ready":
             return
-        self.storage.schedule(self.history.snapshot(), self.apply_storage_retention)
+        self.storage.schedule(
+            self.history._storage_snapshot(),
+            self.apply_storage_retention,
+            self._storage_write_error,
+        )
 
     async def async_flush(self) -> None:
         if self._restore_status != "ready":
             return
         await self.storage.async_flush(
-            self.history.snapshot(), self.apply_storage_retention
+            self.history._storage_snapshot(),
+            self.apply_storage_retention,
+            self._storage_write_error,
         )
 
     async def async_export(self) -> dict:
         if self._restore_status not in ("idle", "ready"):
             return {"restore_status": self._restore_status}
-        snapshot = self.history.snapshot()
+        snapshot = self.history._storage_snapshot()
+        if isinstance(snapshot, _RecorderSnapshot):
+            return await self.coordinator.hass.async_add_executor_job(snapshot.export)
         return await self.coordinator.hass.async_add_executor_job(deepcopy, snapshot)

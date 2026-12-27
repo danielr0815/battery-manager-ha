@@ -219,6 +219,7 @@ var STRINGS = {
     gate_configured_fallback: "Insufficient recent observations; configured SOC fallback, no assured power",
     dc_service: "additional DC supply deficit",
     forecast_last_plan: "Last plan captured",
+    forecast_retained_chart: "Chart from the last known plan",
     forecast_stale: "Forecast entity is unavailable. The last known plan is shown; current execution cannot be confirmed.",
     forecast_unavailable: "Forecast entity is unavailable. No last known plan is available.",
     selection_removed: "The selected time is no longer in this forecast.",
@@ -802,6 +803,7 @@ var STRINGS = {
     gate_configured_fallback: "Zu wenig aktuelle Beobachtungen; konfigurierte SOC-Ersatzschwelle, keine gesicherte Leistung",
     dc_service: "zus\xE4tzliches DC-Versorgungsdefizit",
     forecast_last_plan: "Letzter Plan erfasst",
+    forecast_retained_chart: "Diagramm aus dem letzten bekannten Plan",
     forecast_stale: "Prognose-Entity ist nicht verf\xFCgbar. Der letzte bekannte Plan wird angezeigt; die aktuelle Ausf\xFChrung ist unbest\xE4tigt.",
     forecast_unavailable: "Prognose-Entity ist nicht verf\xFCgbar. Es liegt noch kein letzter bekannter Plan vor.",
     selection_removed: "Die gew\xE4hlte Zeit ist nicht mehr in dieser Prognose enthalten.",
@@ -1713,9 +1715,9 @@ function collection(card, key, items, limit, pinned = 0) {
   if (page !== state.page) card._filters.set(key, { ...state, page });
   const shown = matches.slice(page * limit, (page + 1) * limit);
   if (items.length <= limit && !query) return { shown, controls: "" };
-  const attrs = `data-filter="${esc(key)}"`;
-  const step = (delta, label) => `<button type="button" ${attrs} data-step="${delta}" data-focus-key="step-${esc(key)}-${delta}" ${page + delta < 0 || page + delta >= pages ? "disabled" : ""}>${esc(t(label))}</button>`;
-  const controls = `<div class="collection"><label>${esc(t("filter_name"))}<input type="search" ${attrs} data-focus-key="filter-${esc(key)}" value="${esc(state.query)}"></label>
+  const attrs2 = `data-filter="${esc(key)}"`;
+  const step = (delta, label) => `<button type="button" ${attrs2} data-step="${delta}" data-focus-key="step-${esc(key)}-${delta}" ${page + delta < 0 || page + delta >= pages ? "disabled" : ""}>${esc(t(label))}</button>`;
+  const controls = `<div class="collection"><label>${esc(t("filter_name"))}<input type="search" ${attrs2} data-focus-key="filter-${esc(key)}" value="${esc(state.query)}"></label>
     <span role="status">${query && !matches.length ? esc(t("filter_empty")) + " \xB7 " : ""}${items.length + pinned} ${esc(t("filter_total"))} \xB7 ${items.length - shown.length} ${esc(t("filter_hidden"))}</span>
     ${pages > 1 ? `${step(-1, "filter_previous")}<span>${page + 1} / ${pages}</span>${step(1, "filter_next")}` : ""}</div>`;
   return {
@@ -1862,6 +1864,938 @@ var PlanDisplay = class {
   }
 };
 
+// frontend/dom.js
+function preserveControls(root) {
+  const key = (node) => node.dataset.viewKey || node.id;
+  const details = [...root.querySelectorAll("details[data-view-key]")];
+  const opened = new Map(details.map((node) => [key(node), node.open]));
+  const active = root.getRootNode?.().activeElement;
+  const focused = root.activeElement ?? (root.contains?.(active) ? active : null);
+  const focusKey = focused?.tagName === "SUMMARY" ? key(focused.parentElement) : null;
+  const controlKey = focused?.dataset?.focusKey;
+  const selection = controlKey && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
+  return () => {
+    for (const node of root.querySelectorAll("details[data-view-key]")) {
+      if (opened.has(key(node))) node.open = opened.get(key(node));
+      if (key(node) === focusKey)
+        node.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    if (controlKey) {
+      const controls = [...root.querySelectorAll("[data-focus-key]")];
+      const control = controls.find((node) => node.dataset.focusKey === controlKey) ?? controls.find(
+        (node) => node.dataset.focusKey === focused.dataset.focusFallback
+      );
+      control?.focus({ preventScroll: true });
+      if (selection && control?.setSelectionRange)
+        control.setSelectionRange(...selection);
+    }
+  };
+}
+function replaceCardHTML(card, html) {
+  const root = card.shadowRoot;
+  const restoreControls = preserveControls(root);
+  const scrolls = [];
+  for (let node = card; node; node = node.assignedSlot || node.parentNode || node.host) {
+    if (typeof node.scrollTop === "number")
+      scrolls.push([node, node.scrollTop, node.scrollLeft]);
+  }
+  const localScrolls = new Map(
+    [...root.querySelectorAll("[data-scroll-key]")].map((node) => [
+      node.dataset.scrollKey,
+      [node.scrollTop, node.scrollLeft]
+    ])
+  );
+  const candidates = [
+    ...root.querySelectorAll("[data-view-key], [data-scroll-key]")
+  ];
+  const visible = candidates.filter((node) => {
+    const rect = node.getBoundingClientRect?.();
+    return rect && rect.bottom > 0 && rect.top < (window.innerHeight || Infinity);
+  });
+  const anchor = visible.find((node) => node.getBoundingClientRect().top >= 0) || visible.at(-1);
+  const anchorKey = anchor && (anchor.dataset.viewKey || anchor.dataset.scrollKey);
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  const frame = root.querySelector?.("ha-card");
+  if (frame) {
+    const template = card.ownerDocument.createElement("template");
+    template.innerHTML = html;
+    const nextFrame = template.content.querySelector("ha-card");
+    const previous = new Map(
+      [...frame.attributes].map((attr) => [attr.name, attr.value])
+    );
+    for (const { name, value } of nextFrame.attributes) {
+      if (previous.get(name) !== value) frame.setAttribute(name, value);
+      previous.delete(name);
+    }
+    for (const name of previous.keys()) frame.removeAttribute(name);
+    const style2 = root.querySelector(":scope > style") ?? root.firstElementChild;
+    const nextStyle = template.content.querySelector("style");
+    if (style2?.tagName === "STYLE" && nextStyle && style2.textContent !== nextStyle.textContent)
+      style2.textContent = nextStyle.textContent;
+    const chart = frame.querySelector?.("svg#chart");
+    const replacement = nextFrame.querySelector?.("svg#chart");
+    if (chart && replacement) {
+      const marker = chart.querySelector("#hover-marker");
+      if (marker?.hasChildNodes()) marker.replaceChildren();
+      if (chart.isEqualNode(replacement)) replacement.replaceWith(chart);
+    }
+    frame.replaceChildren(...nextFrame.childNodes);
+  } else {
+    root.innerHTML = html;
+  }
+  restoreControls();
+  for (const node of root.querySelectorAll("[data-scroll-key]")) {
+    const position = localScrolls.get(node.dataset.scrollKey);
+    if (position) [node.scrollTop, node.scrollLeft] = position;
+  }
+  for (const [node, top, left] of scrolls) {
+    if (node.scrollTop !== top) node.scrollTop = top;
+    if (node.scrollLeft !== left) node.scrollLeft = left;
+  }
+  if (anchorKey) {
+    const replacement = [
+      ...root.querySelectorAll("[data-view-key], [data-scroll-key]")
+    ].find(
+      (node) => (node.dataset.viewKey || node.dataset.scrollKey) === anchorKey
+    );
+    const delta = replacement ? replacement.getBoundingClientRect().top - anchorTop : 0;
+    const host = scrolls.find(
+      ([node]) => node.scrollHeight > node.clientHeight
+    );
+    if (host) host[0].scrollTop += delta;
+  }
+}
+function restoreChartSelection(card) {
+  if (card._selectedTime == null) return;
+  const index = card._chartMeta?.points.findIndex((p) => p.time === card._selectedTime) ?? -1;
+  if (index >= 0) card._showSlot(index);
+  else {
+    card._selectedTime = null;
+    const readout = card.shadowRoot.getElementById("readout");
+    if (readout)
+      readout.textContent = localize(card._hass, "selection_removed");
+  }
+}
+function bindEntityButtons(card) {
+  for (const button of card.shadowRoot.querySelectorAll("[data-entity-id]")) {
+    button.addEventListener(
+      "click",
+      () => card.dispatchEvent(
+        new CustomEvent("hass-more-info", {
+          detail: { entityId: button.dataset.entityId },
+          bubbles: true,
+          composed: true
+        })
+      )
+    );
+  }
+}
+function updateDisclosure(region, html) {
+  const restoreControls = preserveControls(region);
+  region.innerHTML = html;
+  restoreControls();
+}
+
+// frontend/quality-translations.js
+var text = {
+  title: ["Operating quality", "Betriebsqualit\xE4t"],
+  unknown: ["Unknown", "Unbekannt"],
+  missing: [
+    "Live quality diagnostics are unavailable.",
+    "Live-Diagnosen zur Betriebsqualit\xE4t sind nicht verf\xFCgbar."
+  ],
+  as_of: ["Diagnostics as of", "Diagnosestand"],
+  waiting_handover: [
+    "Vacation handover is waiting for a door opening",
+    "Urlaubs\xFCbergabe wartet auf eine T\xFCr\xF6ffnung"
+  ],
+  planning: ["Planning", "Planung"],
+  status: ["Status", "Zustand"],
+  reason: ["Reason", "Ursache"],
+  input: ["Affected input", "Betroffene Eingabe"],
+  phase: ["Phase", "Phase"],
+  captured_at: ["Inputs captured", "Eingaben aufgenommen"],
+  rejected_at: ["Last rejection", "Letzte Verwerfung"],
+  boundary: ["Validity limit", "G\xFCltigkeitsgrenze"],
+  last_valid_at: ["Last active plan", "Letzter aktiver Plan"],
+  recovered_at: ["Recovered at", "Wieder verf\xFCgbar seit"],
+  duration_ms: ["Calculation time", "Rechenzeit"],
+  recovery_s: ["Recovery time", "Erholungsdauer"],
+  supply: ["Supply", "Versorgung"],
+  measurements: ["Power measurements", "Leistungsmessungen"],
+  feedback: ["Physical source feedback", "Physische Quellenr\xFCckmeldung"],
+  reported_at: ["Reported at", "Gemeldet um"],
+  name: ["Entity", "Entit\xE4t"],
+  age: ["Report age", "Alter der Meldung"],
+  unit: ["Reported unit", "Gemeldete Einheit"],
+  power: ["Power", "Leistung"],
+  power_state: ["Reported state", "Gemeldeter Zustand"],
+  pv_qualification: ["PV takeover eligibility", "Eignung zur PV-\xDCbernahme"],
+  psu48_qualification: [
+    "48 V supply eligibility",
+    "Eignung der 48-V-Versorgung"
+  ],
+  estimate: [
+    "Estimated 48 V supply power",
+    "Gesch\xE4tzte Leistung des 48-V-Netzteils"
+  ],
+  estimate_note: [
+    "Conditional calculation from the active plan.",
+    "Bedingte Berechnung aus dem aktiven Plan."
+  ],
+  deficit: [
+    "Forecast DC energy shortfall",
+    "Prognostiziertes DC-Energiedefizit"
+  ],
+  deficit_note: [
+    "Simulated shortfall in the active plan. A real outage would require separate evidence.",
+    "Simuliertes Defizit im aktiven Plan. Ein tats\xE4chlicher Ausfall erfordert einen gesonderten Nachweis."
+  ],
+  period: ["Period", "Zeitraum"],
+  basis: ["Basis", "Grundlage"],
+  archive: ["Archive", "Archiv"],
+  restore_total_ms: ["Restore time", "Wiederherstellungsdauer"],
+  restore_validate_ms: ["Validation time", "Validierungsdauer"],
+  last_error: ["Last archive error", "Letzter Archivfehler"],
+  storage_error: [
+    "Quality history storage error",
+    "Speicherfehler im Qualit\xE4tsverlauf"
+  ],
+  observation_error: [
+    "Quality observation error",
+    "Fehler bei der Qualit\xE4tsbeobachtung"
+  ],
+  history: ["History", "Verlauf"],
+  window: ["Time window", "Zeitfenster"],
+  compare: ["Compare all windows", "Alle Zeitfenster vergleichen"],
+  metric: ["Metric", "Messgr\xF6\xDFe"],
+  unknown_note: [
+    "A dash indicates missing evidence. Signed errors are forecast minus measurement.",
+    "Ein Strich kennzeichnet fehlende Nachweise. Abweichungen mit Vorzeichen sind Prognose minus Messwert."
+  ],
+  availability_pct: [
+    "Forecast availability during observation",
+    "Prognoseverf\xFCgbarkeit w\xE4hrend der Beobachtung"
+  ],
+  observed_s: ["Observed time", "Beobachtete Zeit"],
+  gap_s: ["Time without observation", "Zeit ohne Beobachtung"],
+  unavailable_s: ["Observed forecast downtime", "Beobachteter Prognoseausfall"],
+  attempts: ["Planning attempts", "Planungsversuche"],
+  rejections: ["Rejected plans", "Verworfene Pl\xE4ne"],
+  retries: ["Retries", "Wiederholungen"],
+  interruptions: ["Interruptions", "Unterbrechungen"],
+  recoveries: ["Recoveries", "Erholungen"],
+  planning_avg_ms: ["Mean calculation time", "Mittlere Rechenzeit"],
+  recovery_avg_s: ["Mean recovery time", "Mittlere Erholungsdauer"],
+  soc_samples: [
+    "SOC readings with a prior forecast",
+    "SOC-Messungen mit vorheriger Prognose"
+  ],
+  soc_mae_pp: ["SOC \xB7 mean absolute error", "SOC \xB7 mittlerer absoluter Fehler"],
+  soc_bias_pp: ["SOC \xB7 signed error", "SOC \xB7 Abweichung mit Vorzeichen"],
+  ac_mae_w: [
+    "AC consumption \xB7 mean absolute error",
+    "AC-Verbrauch \xB7 mittlerer absoluter Fehler"
+  ],
+  ac_bias_w: [
+    "AC consumption \xB7 signed error",
+    "AC-Verbrauch \xB7 Abweichung mit Vorzeichen"
+  ],
+  ac_coverage_pct: [
+    "AC consumption \xB7 compared share",
+    "AC-Verbrauch \xB7 verglichener Anteil"
+  ],
+  grid_mae_w: [
+    "Grid import \xB7 mean absolute error",
+    "Netzbezug \xB7 mittlerer absoluter Fehler"
+  ],
+  grid_bias_w: [
+    "Grid import \xB7 signed error",
+    "Netzbezug \xB7 Abweichung mit Vorzeichen"
+  ],
+  grid_coverage_pct: [
+    "Grid import \xB7 compared share",
+    "Netzbezug \xB7 verglichener Anteil"
+  ],
+  measurement_pct: [
+    "Complete supply measurements",
+    "Vollst\xE4ndige Versorgungsmessungen"
+  ],
+  confirmation_pct: [
+    "Confirmed 48 V source feedback",
+    "Best\xE4tigte 48-V-Quellenr\xFCckmeldungen"
+  ],
+  estimate_avg_w: [
+    "Mean estimated 48 V supply power",
+    "Mittlere gesch\xE4tzte 48-V-Netzteilleistung"
+  ],
+  deficit_avg_wh: [
+    "Mean forecast DC shortfall",
+    "Mittleres prognostiziertes DC-Defizit"
+  ],
+  requests: ["Actuator requests", "Aktorauftr\xE4ge"],
+  switches: ["Observed switching events", "Beobachtete Schaltvorg\xE4nge"],
+  failures: ["Actuator failures", "Fehlgeschlagene Aktorauftr\xE4ge"],
+  cancellations: ["Cancelled actuator requests", "Abgebrochene Aktorauftr\xE4ge"],
+  presence: ["Presence", "Anwesenheit"],
+  absences: ["Absences", "Abwesenheiten"],
+  visits: ["Visits", "Besuche"],
+  returns: ["Returns", "R\xFCckkehr"],
+  ignored: ["Ignored signals", "Ignorierte Meldungen"],
+  learning: [
+    "Learning from published profiles",
+    "Lernen aus ver\xF6ffentlichten Profilen"
+  ],
+  samples: ["Samples", "Stichproben"],
+  coverage_pct: ["Time coverage", "Zeitabdeckung"],
+  mae_w: ["Mean absolute error", "Mittlerer absoluter Fehler"],
+  bias_w: ["Signed error", "Abweichung mit Vorzeichen"],
+  archive_errors: ["Archive errors", "Archivfehler"],
+  archive_write_errors: ["Archive write errors", "Archivschreibfehler"],
+  released_events: ["Archive events released", "Freigegebene Archivereignisse"],
+  restore_avg_ms: ["Mean restore time", "Mittlere Wiederherstellungsdauer"],
+  validation_avg_ms: ["Mean validation time", "Mittlere Validierungsdauer"],
+  actuators: ["Actuators", "Aktoren"],
+  accuracy: [
+    "Published forecasts versus measurements",
+    "Ver\xF6ffentlichte Prognosen im Messvergleich"
+  ]
+};
+var codes = {
+  load_shadow: [
+    "Reference plan without the additional load",
+    "Vergleichsplan ohne die Zusatzlast"
+  ],
+  baseline: ["Baseline plan", "Basisplan"],
+  standard: ["Standard planning", "Standardplanung"],
+  reserve: ["Reserve planning", "Reserveplanung"],
+  ess_import_target: [
+    "ESS grid import target",
+    "ESS-Sollwert f\xFCr den Netzbezug"
+  ],
+  net_grid_topology_unavailable: [
+    "Grid meter configuration is unavailable or conflicting",
+    "Netzmessung ist nicht verf\xFCgbar oder widerspr\xFCchlich zugeordnet"
+  ],
+  conditional: [
+    "With conditional supply estimate",
+    "Mit bedingter Versorgungssch\xE4tzung"
+  ],
+  conservative: ["Conservative forecast", "Konservative Prognose"],
+  valid: ["Valid", "G\xFCltig"],
+  waiting: ["Waiting for inputs", "Wartet auf Eingaben"],
+  recalculating: ["Recalculating", "Neuberechnung"],
+  expired: ["Expired", "Abgelaufen"],
+  error: ["Error", "Fehler"],
+  startup: ["Startup", "Start"],
+  capture: ["Input capture", "Datenerfassung"],
+  calculate: ["Calculation", "Berechnung"],
+  authority: ["Validation before control", "Pr\xFCfung vor Steuerung"],
+  actuation: ["Actuation", "Steuerung"],
+  publication: ["Publication", "Ver\xF6ffentlichung"],
+  published: ["Published", "Ver\xF6ffentlicht"],
+  source_change: ["Supply source changed", "Versorgungsquelle hat gewechselt"],
+  soc_missing: [
+    "Battery charge reading unavailable",
+    "Batterieladezustand nicht verf\xFCgbar"
+  ],
+  soc_threshold: [
+    "Battery charge crossed a protection threshold",
+    "Ladezustand hat eine Schutzschwelle \xFCberschritten"
+  ],
+  soc_drift: [
+    "Battery charge changed during calculation",
+    "Ladezustand \xE4nderte sich w\xE4hrend der Berechnung"
+  ],
+  soc_coordinate: [
+    "Battery charge reference changed",
+    "Bezug des Ladezustands hat sich ge\xE4ndert"
+  ],
+  pv_missing: ["PV forecast unavailable", "PV-Prognose nicht verf\xFCgbar"],
+  pv_evidence: ["PV evidence changed", "PV-Nachweis hat sich ge\xE4ndert"],
+  pv_evidence_lost: [
+    "PV evidence no longer valid",
+    "PV-Nachweis ist nicht mehr g\xFCltig"
+  ],
+  price_boundary: [
+    "Electricity price interval changed",
+    "Strompreisintervall hat gewechselt"
+  ],
+  price_evidence: [
+    "Electricity price data changed or became unavailable during calculation",
+    "Strompreisdaten haben sich w\xE4hrend der Berechnung ge\xE4ndert oder sind nicht mehr verf\xFCgbar"
+  ],
+  profile_evidence: [
+    "The consumption profile changed during calculation",
+    "Das Verbrauchsprofil hat w\xE4hrend der Berechnung gewechselt"
+  ],
+  time_boundary: [
+    "Planning interval changed",
+    "Planungsintervall hat gewechselt"
+  ],
+  plan_expired: [
+    "Plan exceeded its validity period",
+    "G\xFCltigkeitsdauer des Plans \xFCberschritten"
+  ],
+  unexpected: ["Unexpected planning error", "Unerwarteter Planungsfehler"],
+  soc: ["Battery charge", "Batterieladezustand"],
+  pv_forecast: ["PV forecast", "PV-Prognose"],
+  pv_date: ["PV forecast dates", "Datumsbezug der PV-Prognose"],
+  pv_daily_credit: ["Daily PV evidence", "Tagesnachweis f\xFCr PV"],
+  pv_hourly: ["Hourly PV evidence", "Stundennachweis f\xFCr PV"],
+  market_price: ["Electricity price", "Strompreis"],
+  consumption_profile: ["Consumption profile", "Verbrauchsprofil"],
+  slot: ["Planning interval", "Planungsintervall"],
+  plan_age: ["Plan age", "Alter des Plans"],
+  supply: ["Supply", "Versorgung"],
+  ready: ["Ready", "Bereit"],
+  pending: ["Restoring", "Wiederherstellung l\xE4uft"],
+  idle: ["Idle", "Inaktiv"],
+  failed: ["Failed", "Fehlgeschlagen"],
+  cancelled: ["Cancelled", "Abgebrochen"],
+  pv: ["PV generation", "PV-Erzeugung"],
+  battery: ["Battery terminal power", "Leistung an der Batterie"],
+  grid_import: ["Grid import", "Netzbezug"],
+  ac_in: ["AC input L1", "AC-Eingang L1"],
+  ac_out: ["AC output L1", "AC-Ausgang L1"],
+  grid_setpoint: ["Grid import setpoint", "Sollwert Netzbezug"],
+  ess_override: ["ESS grid import override", "ESS-Vorgabe f\xFCr Netzbezug"],
+  psu24: ["24 V power supply", "24-V-Netzteil"],
+  psu48: ["48 V power supply", "48-V-Netzteil"],
+  dcdc: ["DC/DC converter", "DC/DC-Wandler"],
+  confirmed: ["Confirmed", "Best\xE4tigt"],
+  unconfirmed: ["Unconfirmed", "Unbest\xE4tigt"],
+  missing: ["Missing", "Fehlt"],
+  invalid: ["Invalid", "Ung\xFCltig"],
+  stale: ["Stale", "Veraltet"],
+  contradictory: ["Conflicting", "Widerspr\xFCchlich"],
+  on: ["On", "Ein"],
+  off: ["Off", "Aus"],
+  not_configured: ["Not configured", "Nicht konfiguriert"],
+  shared_binding: [
+    "Sensor assigned to several inputs",
+    "Sensor mehreren Eing\xE4ngen zugewiesen"
+  ],
+  state_missing: ["Entity has no state", "Entit\xE4t hat keinen Zustand"],
+  unknown: ["State is unknown", "Zustand ist unbekannt"],
+  unavailable: ["Entity is unavailable", "Entit\xE4t ist nicht verf\xFCgbar"],
+  assumed_state: ["State is assumed", "Zustand wird angenommen"],
+  restored: ["Restored state", "Wiederhergestellter Zustand"],
+  stale_report: ["Report is too old", "Meldung ist zu alt"],
+  future_report: [
+    "Report is dated in the future",
+    "Meldung liegt in der Zukunft"
+  ],
+  negative_generation: ["Negative PV generation", "Negative PV-Erzeugung"],
+  no_accepted_report: ["No accepted report", "Keine akzeptierte Meldung"],
+  invalid_unit: ["Unsupported unit", "Nicht unterst\xFCtzte Einheit"],
+  invalid_value: ["Invalid reading", "Ung\xFCltiger Messwert"],
+  feedback_not_configured: [
+    "Feedback is not configured",
+    "R\xFCckmeldung ist nicht konfiguriert"
+  ],
+  feedback_ineligible: [
+    "Feedback channel is ineligible",
+    "R\xFCckmeldekanal ist ungeeignet"
+  ],
+  feedback_unconfirmed: [
+    "Feedback is unconfirmed",
+    "R\xFCckmeldung ist unbest\xE4tigt"
+  ],
+  command_unconfirmed: [
+    "Command is unconfirmed",
+    "Schaltauftrag ist unbest\xE4tigt"
+  ],
+  actor_unconfirmed: [
+    "Actuator state is unconfirmed",
+    "Aktorzustand ist unbest\xE4tigt"
+  ],
+  actor_disagrees: [
+    "Feedback differs from actuator state",
+    "R\xFCckmeldung widerspricht dem Aktorzustand"
+  ],
+  report_predates_transition: [
+    "Report predates the last transition",
+    "Meldung stammt von vor dem letzten Wechsel"
+  ],
+  qualified: ["Qualified", "Geeignet"],
+  source_unconfirmed: [
+    "Source state is unconfirmed",
+    "Quellenzustand ist unbest\xE4tigt"
+  ],
+  source_recovered: ["Source recovered", "Quelle wieder verf\xFCgbar"],
+  missing_measurement: ["Measurement missing", "Messung fehlt"],
+  measurement_gap: ["Measurement gap", "Messl\xFCcke"],
+  converter_capacity: [
+    "Converter capacity is insufficient",
+    "Wandlerkapazit\xE4t reicht nicht aus"
+  ],
+  pv_below_threshold: [
+    "PV generation below threshold",
+    "PV-Erzeugung unter der Schwelle"
+  ],
+  plan_margin: [
+    "Insufficient reserve in plan",
+    "Reserve im Plan reicht nicht aus"
+  ],
+  battery_margin: [
+    "Battery reserve is insufficient",
+    "Batteriereserve reicht nicht aus"
+  ],
+  plan_evidence_missing: ["Missing plan evidence", "Planungsnachweis fehlt"],
+  grid_load_deviation: [
+    "Grid power deviated from load",
+    "Netzleistung wich von Last ab"
+  ],
+  ess_measurement_binding: [
+    "ESS measurement binding is invalid",
+    "ESS-Messzuordnung ist ung\xFCltig"
+  ],
+  ess_measurement_missing: ["ESS measurement missing", "ESS-Messwert fehlt"],
+  ess_solar_path_unproven: [
+    "ESS solar path is unconfirmed",
+    "ESS-Solarpfad ist unbest\xE4tigt"
+  ],
+  ess_48v_off_unproven: [
+    "48 V supply off state is unconfirmed",
+    "AUS-Zustand des 48-V-Netzteils ist unbest\xE4tigt"
+  ],
+  "48v_off_unproven": [
+    "48 V supply off state is unconfirmed",
+    "AUS-Zustand des 48-V-Netzteils ist unbest\xE4tigt"
+  ],
+  dc_shortfall_at_storage_floor: [
+    "Battery at minimum charge",
+    "Batterie am Mindestladestand"
+  ],
+  dc_shortfall: [
+    "Available DC power is insufficient",
+    "Verf\xFCgbare DC-Leistung reicht nicht aus"
+  ],
+  supply_window_ended: [
+    "Supply estimate has expired",
+    "Versorgungssch\xE4tzung ist abgelaufen"
+  ],
+  operating: ["Operating forecast", "Betriebsprognose"],
+  supply_evidence_changed: [
+    "Supply evidence changed",
+    "Versorgungsnachweis hat sich ge\xE4ndert"
+  ],
+  unit_missing: ["Unit missing", "Einheit fehlt"],
+  not_numeric: ["Reading is not numeric", "Messwert ist nicht numerisch"],
+  nonfinite: ["Reading is not finite", "Messwert ist nicht endlich"]
+};
+function qualityLocale(hass) {
+  const index = hass?.language?.toLowerCase().startsWith("de") ? 1 : 0;
+  const code = (key) => {
+    if (typeof key !== "string" || !key) return "\u2014";
+    const direct = codes[key]?.[index];
+    if (direct) return direct;
+    for (const prefix of [
+      "soc_supply_stop_",
+      "soc_expected_reason_",
+      "outlook_"
+    ]) {
+      const label = prefix + key;
+      const localized = localize(hass, label);
+      if (localized !== label) return localized;
+    }
+    return key;
+  };
+  return {
+    text: (key) => text[key]?.[index],
+    code
+  };
+}
+
+// frontend/quality.js
+var PERIODS = ["24", "72", "168"];
+var PLAN_STATES = ["valid", "waiting", "recalculating", "expired", "error"];
+var absentState = (state) => ["unknown", "unavailable"].includes(state);
+var attrs = (entity) => entity?.state !== "unavailable" ? entity?.attributes : void 0;
+var disagree = (values) => values.some((value) => value !== values[0]);
+var knownTimes = (...values) => values.map(Date.parse).filter(Number.isFinite);
+var percent = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
+var QUALITY_KEYS = [
+  "quality_entry_id",
+  "quality_entity",
+  "planning_status_entity"
+];
+function hasQualityContract(attributes) {
+  return Boolean(
+    attributes && QUALITY_KEYS.some((key) => Object.hasOwn(attributes, key))
+  );
+}
+function qualityEntityEntry(hass, entityId, ...reportedEntries) {
+  const entity = hass?.entities?.[entityId];
+  const entries = hass?.devices?.[entity?.device_id]?.config_entries;
+  const deviceEntries = Array.isArray(entries) && entries.length && entries.every((id) => typeof id === "string" && id) ? entries : [];
+  const candidates = [entity?.config_entry_id, ...reportedEntries].filter(
+    Boolean
+  );
+  const entryId = candidates[0] ?? (disagree(deviceEntries) ? void 0 : deviceEntries[0]);
+  const blocked = disagree(candidates) || deviceEntries.length > 0 && !deviceEntries.includes(entryId);
+  return { entryId, blocked };
+}
+function publication(plan, planning, quality) {
+  const metadata = plan?.attributes?.plan_metadata;
+  const activations = knownTimes(
+    metadata?.activated_at,
+    planning?.last_valid_at,
+    quality.planning?.last_valid_at
+  );
+  const captures = knownTimes(
+    metadata?.captured_at,
+    planning?.phase === "published" ? planning.captured_at : void 0,
+    quality.planning?.phase === "published" ? quality.planning.captured_at : void 0
+  );
+  const [asOf] = knownTimes(quality.as_of);
+  const id = activations[0] ?? captures[0];
+  return {
+    id,
+    mismatch: disagree(activations) || disagree(captures) || asOf < id
+  };
+}
+function planSource(hass, entryId, previousId, candidates, discoverUnregistered) {
+  if (!entryId) return void 0;
+  const states = hass?.states ?? {};
+  const matches = (id, entity) => {
+    const attributes = entity?.attributes;
+    if (!hasQualityContract(attributes)) return false;
+    const assigned = qualityEntityEntry(hass, id, attributes.quality_entry_id);
+    return !assigned.blocked && assigned.entryId === entryId;
+  };
+  if (matches(previousId, states[previousId])) return previousId;
+  const isMatch = (id) => matches(id, states[id]);
+  const candidate = candidates?.find(isMatch);
+  if (candidate) return candidate;
+  if (!candidates) return Object.keys(states).find(isMatch);
+  if (discoverUnregistered) {
+    return Object.keys(states).find(
+      (id) => id.startsWith("sensor.") && !Object.hasOwn(hass.entities, id) && isMatch(id)
+    );
+  }
+}
+var QualityDisplay = class {
+  period = "all";
+  applianceSource(hass, entryId, candidates, discoverUnregistered) {
+    if (entryId !== this.applianceEntryId) {
+      this.applianceEntryId = entryId;
+      this.applianceSourceId = void 0;
+    }
+    const sourceId = planSource(
+      hass,
+      entryId,
+      this.applianceSourceId,
+      candidates,
+      discoverUnregistered
+    );
+    if (sourceId) this.applianceSourceId = sourceId;
+    return hass?.states?.[sourceId];
+  }
+  read(hass, plan) {
+    const references = plan?.attributes;
+    const state = (key) => {
+      const id = references?.[key];
+      return typeof id === "string" && id ? hass?.states?.[id] : void 0;
+    };
+    const quality = state("quality_entity");
+    const planning = state("planning_status_entity");
+    const presence = state("presence_entity");
+    const input = [
+      hass?.language,
+      hass?.config?.time_zone,
+      plan,
+      quality,
+      planning,
+      presence
+    ];
+    this.changed = input.some((value, i) => value !== this.input?.[i]);
+    this.input = input;
+    const qualityAttributes = attrs(quality);
+    const modern = hasQualityContract(references);
+    const planningKnown = PLAN_STATES.includes(planning?.state);
+    const qualityKnown = percent(num(quality?.state)) || quality?.state === "unknown" && Object.keys(qualityAttributes ?? {}).length > 0;
+    const assignments = [
+      qualityEntityEntry(
+        hass,
+        plan?.entity_id ?? this.applianceSourceId,
+        references?.quality_entry_id
+      ),
+      ...[
+        ["planning_status_entity", planning],
+        ["quality_entity", quality]
+      ].map(
+        ([key, entity]) => qualityEntityEntry(
+          hass,
+          references?.[key],
+          entity?.attributes?.entry_id,
+          entity?.attributes?.quality_entry_id
+        )
+      )
+    ];
+    const entryIds = assignments.map(({ entryId }) => entryId).filter(Boolean);
+    const wrongEntry = modern && (assignments.some(({ blocked }) => blocked) || disagree(entryIds));
+    const details = wrongEntry ? {} : qualityAttributes ?? {};
+    const currentPlanning = planningKnown && !wrongEntry ? attrs(planning) : void 0;
+    const qualityPlanning = details.planning;
+    const qualityStatus = qualityPlanning?.status;
+    const goByQuality = !currentPlanning || planning.state === "valid" && PLAN_STATES.includes(qualityStatus) && qualityStatus !== "valid";
+    const status = goByQuality ? qualityStatus : planning.state;
+    const published = publication(plan, currentPlanning, details);
+    this.publication = modern ? published.id : void 0;
+    const invalid = Boolean(this.applianceSourceId && !plan) || absentState(plan?.state) || wrongEntry || modern && (planning?.state !== "valid" || !qualityKnown || qualityStatus !== "valid" || published.mismatch);
+    const validityChanged = invalid !== this.invalid;
+    this.invalid = invalid;
+    this.info = {
+      ...details,
+      planning: goByQuality ? qualityPlanning : currentPlanning,
+      status: invalid && status === "valid" ? void 0 : status,
+      presence: attrs(presence)?.presence
+    };
+    return validityChanged;
+  }
+  plan(state) {
+    if (!state || !this.invalid || absentState(state.state)) return state;
+    return { ...state, state: "unavailable" };
+  }
+  markup(hass) {
+    return `<div id="live-quality">${this.content(hass)}</div>`;
+  }
+  content(hass) {
+    return renderQuality(hass, this.info ?? {}, this.invalid, this.period);
+  }
+  update(card) {
+    if (this.changed) this.refresh(card);
+  }
+  refresh(card) {
+    const region = card.shadowRoot.getElementById("live-quality");
+    if (!region) return;
+    updateDisclosure(region, this.content(card._hass));
+    this.bind(card);
+  }
+  bind(card) {
+    card.shadowRoot.getElementById("quality-period")?.addEventListener("change", (event) => {
+      this.period = event.target.value;
+      this.refresh(card);
+    });
+  }
+};
+function renderQuality(hass, info, invalid, period) {
+  const { text: text2, code } = qualityLocale(hass);
+  const t = (key) => esc(text2(key));
+  const clock = dateTimeFormat(hass, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "shortOffset"
+  });
+  const at = (value) => {
+    const date = typeof value === "number" ? value * 1e3 : Date.parse(value);
+    return Number.isFinite(date) ? clock.format(date) : "\u2014";
+  };
+  const number = (value, unit, signed = false) => {
+    if (!Number.isFinite(value) || unit === "%" && !percent(value))
+      return "\u2014";
+    return `${signed && value > 0 ? "+" : ""}${quantity(hass, value, unit, 2)}`;
+  };
+  const rows = (items) => `<dl>${items.map(([label, value]) => `<dt>${t(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>`;
+  const section = (title, body) => `<section class="quality-section"><h3>${t(title)}</h3>${body}</section>`;
+  const disclosure = (title, body) => `<details class="quality-section" data-view-key="quality-${title}"><summary>${t(title)}</summary>${body}</details>`;
+  const p = info.planning;
+  const s = info.supply;
+  const a = info.archive;
+  const handover = info.presence?.handover === "waiting";
+  const status = info.status ? code(info.status) : text2("unknown");
+  const reason = p?.reason === "pv_forecast" ? "pv_evidence" : p?.reason;
+  const current = p || info.status ? section(
+    "planning",
+    rows([
+      ["status", status],
+      ...invalid ? [
+        ["reason", code(reason)],
+        ["input", code(p?.input)]
+      ] : [],
+      ...p?.phase ? [["phase", code(p.phase)]] : [],
+      ...p?.captured_at ? [["captured_at", at(p.captured_at)]] : [],
+      ...p?.rejected_at ? [["rejected_at", at(p.rejected_at)]] : [],
+      ...p?.last_rejection?.boundary ? [["boundary", at(p.last_rejection.boundary)]] : [],
+      ["last_valid_at", at(p?.last_valid_at)],
+      ["duration_ms", number(p?.duration_ms, "ms")],
+      ...p?.recovered_at ? [
+        ["recovered_at", at(p.recovered_at)],
+        ["recovery_s", number(p.recovery_s, "s")]
+      ] : []
+    ])
+  ) : "";
+  const entityName = (id) => hass?.states?.[id]?.attributes?.friendly_name ?? id ?? "\u2014";
+  const channels = (data, kind, describe) => {
+    const values = Object.entries(data ?? {}).filter(
+      ([, row]) => row && typeof row === "object"
+    );
+    if (!values.length) return "";
+    return `<h4>${t(kind)}</h4><ul class="quality-channels">${values.map(
+      ([key, row]) => `<li><strong>${esc(code(key))}</strong>${rows([
+        ...describe(row),
+        ["status", code(row.status)],
+        ...row.reason ? [["reason", code(row.reason)]] : [],
+        ["age", number(row.age_seconds, "s")],
+        ["reported_at", at(row.reported_at)]
+      ])}</li>`
+    ).join("")}</ul>`;
+  };
+  const measurement = channels(s?.measurements, "measurements", (row) => [
+    ["name", entityName(row.entity_id)],
+    ["unit", row.unit || "\u2014"],
+    ["power", number(row.status === "valid" ? row.power_w : null, "W")]
+  ]);
+  const physical = channels(s?.feedback, "feedback", (row) => [
+    ["name", entityName(row.binding || row.entity_id)],
+    [
+      "power_state",
+      typeof row.state === "boolean" ? code(row.state ? "on" : "off") : "\u2014"
+    ]
+  ]);
+  const stability = !invalid && s?.stability?.enabled ? rows([
+    ["pv_qualification", code(s.stability.pv_qualification)],
+    ["psu48_qualification", code(s.stability.psu48_qualification)]
+  ]) : "";
+  const estimate = !invalid && s?.psu48_power_source === "estimate" ? `<h4>${t("estimate")}</h4><p>${esc(number(s.estimated_power_w, "W"))} \xB7 ${t("estimate_note")}</p>` : "";
+  const intervals = Array.isArray(s?.deficit_intervals) ? s.deficit_intervals.filter(Boolean) : [];
+  const deficit = !invalid && (Number.isFinite(s?.deficit_total_wh) || intervals.length) ? `<h4>${t("deficit")} \xB7 ${esc(number(s.deficit_total_wh, "Wh"))}</h4><p>${t("deficit_note")}</p>${intervals.length ? `<ul class="quality-channels" data-deficit-intervals>${intervals.map(
+    (row) => `<li><strong>${esc(number(row.unserved_dc_wh, "Wh"))}</strong>${rows(
+      [
+        ["period", `${at(row.start)} \u2013 ${at(row.end)}`],
+        ["reason", code(row.reason)],
+        ["basis", code(row.basis)]
+      ]
+    )}</li>`
+  ).join("")}</ul>` : ""}` : "";
+  const supply = [estimate, deficit, measurement, physical, stability].join("");
+  const archive = a ? section(
+    "archive",
+    rows([
+      ["status", code(a.restore_status)],
+      ["restore_total_ms", number(a.restore_total_ms, "ms")],
+      ["restore_validate_ms", number(a.restore_validate_ms, "ms")],
+      ...a.last_error ? [["last_error", a.last_error]] : []
+    ])
+  ) : "";
+  const stamp = info.as_of ? `<p>${t("as_of")} \xB7 ${esc(at(info.as_of))}</p>` : "";
+  const warnings = ["storage_error", "observation_error"].map((key) => info[key] ? `<p>${t(key)} \xB7 ${esc(info[key])}</p>` : "").join("");
+  const history = info.windows ? disclosure("history", renderHistory(info, period, t, number)) : "";
+  return `<details class="quality-details" data-view-key="operating-quality">
+    <summary><span>${t("title")}</span><span class="quality-status" data-quality-status>${esc(status)}</span></summary>
+    <div class="quality-body">${stamp}${warnings}${current}${history}${supply ? disclosure("supply", supply) : ""}${archive}${current || supply || archive || history ? "" : `<p>${t("missing")}</p>`}</div>
+  </details>${handover ? `<p class="quality-handover" data-quality-handover>${t("waiting_handover")}</p>` : ""}`;
+}
+var HISTORY_GROUPS = [
+  [
+    "planning",
+    [
+      ["availability_pct", "%"],
+      ["observed_s", "h"],
+      ["gap_s", "h"],
+      ["unavailable_s", "h"],
+      ["attempts"],
+      ["rejections"],
+      ["retries"],
+      ["interruptions"],
+      ["recoveries"],
+      ["planning_avg_ms", "ms"],
+      ["recovery_avg_s", "s"]
+    ]
+  ],
+  [
+    "accuracy",
+    [
+      ["soc_samples"],
+      ["soc_mae_pp", "pp"],
+      ["soc_bias_pp", "pp", true],
+      ["ac_mae_w", "W"],
+      ["ac_bias_w", "W", true],
+      ["ac_coverage_pct", "%"],
+      ["grid_mae_w", "W"],
+      ["grid_bias_w", "W", true],
+      ["grid_coverage_pct", "%"]
+    ]
+  ],
+  [
+    "supply",
+    [
+      ["measurement_pct", "%"],
+      ["confirmation_pct", "%"],
+      ["estimate_avg_w", "W"],
+      ["deficit_avg_wh", "Wh"]
+    ]
+  ],
+  ["actuators", [["requests"], ["switches"], ["failures"], ["cancellations"]]],
+  ["presence", [["absences"], ["visits"], ["returns"], ["ignored"]]],
+  [
+    "archive",
+    [
+      ["restore_avg_ms", "ms"],
+      ["validation_avg_ms", "ms"],
+      ["archive_errors"],
+      ["archive_write_errors"],
+      ["released_events"]
+    ]
+  ]
+];
+function renderHistory(info, selected, t, number) {
+  const periods = PERIODS.includes(selected) ? [selected] : PERIODS;
+  const row = (key, label, values) => `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value) => `<td>${esc(value)}</td>`).join("")}</tr>`;
+  const group = (title, content) => `<tbody><tr class="quality-group"><th scope="rowgroup" colspan="${periods.length + 1}">${title}</th></tr>${content}</tbody>`;
+  const totals = (period, key, unit, signed) => {
+    const window2 = info.windows?.[period];
+    const value = window2?.[key];
+    if (unit !== "h") return number(value, unit, signed);
+    if (key === "gap_s" && Number.isFinite(window2?.observed_s)) {
+      return number(
+        Math.max(0, Number(period) - window2.observed_s / 3600),
+        "h"
+      );
+    }
+    return number(Number.isFinite(value) ? value / 3600 : null, "h");
+  };
+  const compare = HISTORY_GROUPS.map(
+    ([title, metrics]) => group(
+      t(title),
+      metrics.map(
+        ([key, unit, signed]) => row(
+          key,
+          t(key),
+          periods.map((period) => totals(period, key, unit, signed))
+        )
+      ).join("")
+    )
+  ).join("");
+  const learning = ["ac", "dc"].map(
+    (path) => group(
+      `${t("learning")} \xB7 ${path.toUpperCase()}`,
+      [
+        ["samples"],
+        ["coverage_pct", "%"],
+        ["mae_w", "W"],
+        ["bias_w", "W", true]
+      ].map(
+        ([key, unit, signed]) => row(
+          `learning_${path}_${key}`,
+          t(key),
+          periods.map(
+            (period) => number(info.learning?.[period]?.[path]?.[key], unit, signed)
+          )
+        )
+      ).join("")
+    )
+  ).join("");
+  return `<label class="quality-period" for="quality-period">${t("window")}<select id="quality-period" data-focus-key="quality-period"><option value="all" ${selected === "all" ? "selected" : ""}>${t("compare")}</option>${PERIODS.map((period) => `<option value="${period}" ${selected === period ? "selected" : ""}>${period} h</option>`).join("")}</select></label>
+    <p>${t("unknown_note")}</p><table aria-label="${t("history")}" data-quality-windows><thead><tr><th scope="col">${t("metric")}</th>${periods.map((period) => `<th scope="col">${period} h</th>`).join("")}</tr></thead>${compare}${learning}</table>`;
+}
+
 // frontend/switching.js
 function switchingLanes(attributes, t0, t1, showSupplies, t) {
   const source = Array.isArray(attributes.switching_schedule) ? attributes.switching_schedule.slice(0, 4096) : [];
@@ -1935,144 +2869,17 @@ var cascade_default = ":host {\n  display: block;\n  min-width: 0;\n}\n* {\n  bo
 // frontend/styles/appliances.css
 var appliances_default = ":host {\n  display: block;\n  color: var(--primary-text-color);\n}\nha-card {\n  overflow: hidden;\n}\n.wrap {\n  padding: 16px;\n}\nh2 {\n  font-size: 20px;\n  margin: 0 0 16px;\n}\nh3 {\n  font-size: 17px;\n  margin: 0;\n}\nh4 {\n  font-size: 14px;\n  margin: 12px 0 6px;\n}\n.appliance {\n  border-top: 1px solid var(--divider-color, #ddd);\n  padding: 16px 0;\n}\n.appliance:first-of-type {\n  border-top: 0;\n}\n.heading {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 12px;\n}\n.status {\n  font-size: 13px;\n  border: 1px solid var(--divider-color, #ddd);\n  border-radius: 12px;\n  padding: 2px 9px;\n}\n.muted,\n.source {\n  color: var(--secondary-text-color);\n  font-size: 13px;\n}\n.metrics {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));\n  gap: 12px;\n  margin: 14px 0;\n}\n.metric {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.metric span {\n  font-size: 13px;\n  color: var(--secondary-text-color);\n}\n.metric strong {\n  font-size: 16px;\n  font-weight: 500;\n}\ndetails {\n  margin: 8px 0;\n}\nsummary {\n  cursor: pointer;\n  padding: 9px 0;\n  font-weight: 500;\n}\nbutton,\nselect,\ninput {\n  font: inherit;\n  color: inherit;\n}\nbutton {\n  cursor: pointer;\n  border: 1px solid var(--divider-color, #aaa);\n  border-radius: 5px;\n  padding: 6px 10px;\n  background: var(--card-background-color, #fff);\n}\n.entity {\n  border: 0;\n  background: none;\n  padding: 5px 0;\n  color: var(--primary-color, #1976d2);\n  text-align: left;\n  overflow-wrap: anywhere;\n}\nbutton:focus-visible,\nsummary:focus-visible,\nselect:focus-visible,\ninput:focus-visible {\n  outline: 2px solid var(--primary-color, #1976d2);\n  outline-offset: 3px;\n}\n.table-scroll {\n  overflow: auto;\n  max-height: 360px;\n}\ntable {\n  border-collapse: collapse;\n  width: 100%;\n  font-size: 13px;\n}\nth,\ntd {\n  text-align: left;\n  padding: 8px;\n  vertical-align: top;\n  border-bottom: 1px solid var(--divider-color, #ddd);\n}\nth {\n  font-weight: 600;\n}\ntd {\n  min-width: 90px;\n}\np {\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.warning {\n  color: var(--error-color, #b3261e);\n}\n.profile {\n  padding: 4px 0 12px;\n}\n.editor {\n  display: grid;\n  gap: 16px;\n  padding: 12px;\n}\n.editor label {\n  display: grid;\n  gap: 6px;\n}\n.editor input,\n.editor select {\n  width: 100%;\n  box-sizing: border-box;\n  padding: 8px;\n  background: var(--card-background-color, #fff);\n  border: 1px solid var(--divider-color, #888);\n  border-radius: 4px;\n}\n.editor select[multiple] {\n  min-height: 120px;\n}\n.editor small {\n  color: var(--secondary-text-color);\n}\n";
 
+// frontend/styles/quality.css
+var quality_default = '.quality-details {\n  border-block: 1px solid var(--divider-color, #b5b5b5);\n  margin-block: 0.75rem;\n  color: var(--primary-text-color, inherit);\n  font-size: 0.9375rem;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.quality-details > summary {\n  padding: 0.6875rem 0.125rem;\n  cursor: pointer;\n  font-weight: 600;\n}\n.quality-status {\n  display: inline-block;\n  margin-inline-start: 0.75rem;\n  font-weight: 400;\n}\n.quality-details > summary:focus-visible,\n.quality-details select:focus-visible {\n  outline: 2px solid var(--primary-color, #005a9e);\n  outline-offset: 2px;\n}\n.quality-handover {\n  border-inline-start: 2px solid var(--primary-color, #005a9e);\n  padding-inline-start: 0.625rem;\n  margin-block: 0.5rem 0.875rem;\n}\n.quality-body {\n  padding-block: 0 0.75rem;\n  min-width: 0;\n}\n.quality-body p {\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-section {\n  margin-block-start: 1rem;\n}\n.quality-details details.quality-section {\n  border-block-start: 1px solid var(--bm-divider);\n  margin-block-start: 0.375rem;\n}\n.quality-details details.quality-section > summary {\n  font-weight: 600;\n}\n.quality-section h3,\n.quality-section h4 {\n  font-size: 1em;\n  font-weight: 650;\n  margin-block: 0 0.375rem;\n}\n.quality-section h4 {\n  margin-block-start: 0.875rem;\n}\n.quality-details dl {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.2rem 0.75rem;\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-details dt,\n.quality-details dd {\n  margin: 0;\n  min-width: 0;\n}\n.quality-details dd,\n.quality-details td {\n  font-variant-numeric: tabular-nums;\n}\n.quality-channels {\n  display: grid;\n  gap: 0.5rem 1rem;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));\n  list-style: none;\n  margin: 0;\n  padding: 0;\n}\n.quality-channels > li {\n  min-width: 0;\n  border-block-start: 1px solid var(--divider-color, #b5b5b5);\n  padding-block-start: 0.5rem;\n}\n.quality-period {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.375rem 0.75rem;\n  margin-block: 0.5rem;\n}\n.quality-period select {\n  max-width: 100%;\n  min-height: 2.75rem;\n  min-width: 0;\n  font: inherit;\n  font-size: 1rem;\n  color: var(--primary-text-color, inherit);\n  background: var(--card-background-color, Canvas);\n  border: 1px solid var(--divider-color, #888);\n  padding: 0.375rem 0.5rem;\n}\n.quality-details table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  font-size: 0.875rem;\n}\n.quality-details th,\n.quality-details td {\n  padding: 0.375rem 0.2rem;\n  text-align: end;\n  vertical-align: top;\n  white-space: normal;\n  border-block-end: 1px solid var(--divider-color, #b5b5b5);\n}\n.quality-details th:first-child {\n  width: 43%;\n  text-align: start;\n}\n.quality-details th[scope="row"] {\n  font-weight: 400;\n}\n.quality-group th {\n  border: 0;\n  padding-block-start: 0.875rem;\n}\n';
+
 // frontend/styles.js
-var style = (...rules) => `<style>${[...rules, shared_default].join("\n")}</style>`;
+var style = (...rules) => `<style>${[...rules, shared_default, quality_default].join("\n")}</style>`;
 var forecast_card_style_0 = style("ha-card {padding: 12px 16px}");
 var consumption_card_style_0 = forecast_card_style_0;
 var forecast_card_style_1 = style(chart_default, forecast_default);
 var consumption_card_style_1 = style(chart_default, consumption_default);
 var cascade_card_style_0 = style(cascade_default);
 var applianceStyle = style(appliances_default);
-
-// frontend/dom.js
-function replaceCardHTML(card, html) {
-  const root = card.shadowRoot;
-  const key = (node) => node.dataset.viewKey || node.id;
-  const details = [...root.querySelectorAll("details[data-view-key]")];
-  const opened = new Map(details.map((node) => [key(node), node.open]));
-  const focused = root.activeElement;
-  const focusKey = focused?.tagName === "SUMMARY" ? key(focused.parentElement) : null;
-  const controlKey = focused?.dataset?.focusKey;
-  const selection = controlKey && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
-  const scrolls = [];
-  for (let node = card; node; node = node.assignedSlot || node.parentNode || node.host) {
-    if (typeof node.scrollTop === "number")
-      scrolls.push([node, node.scrollTop, node.scrollLeft]);
-  }
-  const localScrolls = new Map(
-    [...root.querySelectorAll("[data-scroll-key]")].map((node) => [
-      node.dataset.scrollKey,
-      [node.scrollTop, node.scrollLeft]
-    ])
-  );
-  const candidates = [
-    ...root.querySelectorAll("[data-view-key], [data-scroll-key]")
-  ];
-  const visible = candidates.filter((node) => {
-    const rect = node.getBoundingClientRect?.();
-    return rect && rect.bottom > 0 && rect.top < (window.innerHeight || Infinity);
-  });
-  const anchor = visible.find((node) => node.getBoundingClientRect().top >= 0) || visible.at(-1);
-  const anchorKey = anchor && (anchor.dataset.viewKey || anchor.dataset.scrollKey);
-  const anchorTop = anchor?.getBoundingClientRect().top;
-  const frame = root.querySelector?.("ha-card");
-  if (frame) {
-    const template = card.ownerDocument.createElement("template");
-    template.innerHTML = html;
-    const nextFrame = template.content.querySelector("ha-card");
-    const previous = new Map(
-      [...frame.attributes].map((attr) => [attr.name, attr.value])
-    );
-    for (const { name, value } of nextFrame.attributes) {
-      if (previous.get(name) !== value) frame.setAttribute(name, value);
-      previous.delete(name);
-    }
-    for (const name of previous.keys()) frame.removeAttribute(name);
-    const style2 = root.querySelector(":scope > style") ?? root.firstElementChild;
-    const nextStyle = template.content.querySelector("style");
-    if (style2?.tagName === "STYLE" && nextStyle && style2.textContent !== nextStyle.textContent)
-      style2.textContent = nextStyle.textContent;
-    const chart = frame.querySelector?.("svg#chart");
-    const replacement = nextFrame.querySelector?.("svg#chart");
-    if (chart && replacement) {
-      const marker = chart.querySelector("#hover-marker");
-      if (marker?.hasChildNodes()) marker.replaceChildren();
-      if (chart.isEqualNode(replacement)) replacement.replaceWith(chart);
-    }
-    frame.replaceChildren(...nextFrame.childNodes);
-  } else {
-    root.innerHTML = html;
-  }
-  for (const node of root.querySelectorAll("details[data-view-key]")) {
-    if (opened.has(key(node))) node.open = opened.get(key(node));
-    if (key(node) === focusKey)
-      node.querySelector("summary")?.focus({ preventScroll: true });
-  }
-  if (controlKey) {
-    const controls = [...root.querySelectorAll("[data-focus-key]")];
-    const control = controls.find((node) => node.dataset.focusKey === controlKey) ?? controls.find(
-      (node) => node.dataset.focusKey === focused.dataset.focusFallback
-    );
-    control?.focus({ preventScroll: true });
-    if (selection && control?.setSelectionRange)
-      control.setSelectionRange(...selection);
-  }
-  for (const node of root.querySelectorAll("[data-scroll-key]")) {
-    const position = localScrolls.get(node.dataset.scrollKey);
-    if (position) [node.scrollTop, node.scrollLeft] = position;
-  }
-  for (const [node, top, left] of scrolls) {
-    if (node.scrollTop !== top) node.scrollTop = top;
-    if (node.scrollLeft !== left) node.scrollLeft = left;
-  }
-  if (anchorKey) {
-    const replacement = [
-      ...root.querySelectorAll("[data-view-key], [data-scroll-key]")
-    ].find(
-      (node) => (node.dataset.viewKey || node.dataset.scrollKey) === anchorKey
-    );
-    const delta = replacement ? replacement.getBoundingClientRect().top - anchorTop : 0;
-    const host = scrolls.find(
-      ([node]) => node.scrollHeight > node.clientHeight
-    );
-    if (host) host[0].scrollTop += delta;
-  }
-}
-function restoreChartSelection(card) {
-  if (card._selectedTime == null) return;
-  const index = card._chartMeta?.points.findIndex((p) => p.time === card._selectedTime) ?? -1;
-  if (index >= 0) card._showSlot(index);
-  else {
-    card._selectedTime = null;
-    const readout = card.shadowRoot.getElementById("readout");
-    if (readout)
-      readout.textContent = localize(card._hass, "selection_removed");
-  }
-}
-function bindEntityButtons(card) {
-  for (const button of card.shadowRoot.querySelectorAll("[data-entity-id]")) {
-    button.addEventListener(
-      "click",
-      () => card.dispatchEvent(
-        new CustomEvent("hass-more-info", {
-          detail: { entityId: button.dataset.entityId },
-          bubbles: true,
-          composed: true
-        })
-      )
-    );
-  }
-}
-function updateDisclosure(region, html) {
-  const details = region.querySelector("details");
-  const open = details?.open;
-  const focused = details && details.querySelector("summary") === region.getRootNode().activeElement;
-  region.innerHTML = html;
-  const next = region.querySelector("details");
-  if (next && open) next.open = true;
-  if (next && focused)
-    next.querySelector("summary").focus({ preventScroll: true });
-}
 
 // frontend/reports.js
 var reportTime = (hass, value) => {
@@ -2262,7 +3069,7 @@ function rechargeReport(hass, recharge) {
   ];
   return `<section data-recharge><h4>${esc(t("recharge_title"))}</h4><p>${esc(t("recharge_explanation"))}</p><dl>${rows.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>${commitments.length ? `<ol>${commitments.map((item) => `<li>${esc(reportTime(hass, item.anchor))} \xB7 ${esc(reportNumber(hass, item.battery_draw_wh))} Wh</li>`).join("")}</ol>` : ""}${rejections.length ? `<details data-recharge-rejections><summary>${esc(t("report_joint_rejections"))}</summary><ul>${rejections.map((reason) => `<li>${esc(rejectionText(reason))}</li>`).join("")}</ul></details>` : ""}</section>`;
 }
-function stateNotice(hass, state) {
+function stateNotice(hass, state, lastValid) {
   if (!state || !["unknown", "unavailable"].includes(state.state)) return "";
   const hasPlan = [
     "forecast",
@@ -2273,8 +3080,9 @@ function stateNotice(hass, state) {
     (key) => Array.isArray(state.attributes?.[key]) && state.attributes[key].length > 0
   );
   const captured = state.attributes?.plan_metadata?.captured_at;
-  const time = hasPlan && captured ? ` ${localize(hass, "forecast_last_plan")}: ${reportTime(hass, captured)}` : "";
-  return `<p class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
+  const date = captured ?? lastValid;
+  const time = date ? ` ${localize(hass, captured ? "forecast_last_plan" : "report_plan_activated")}: ${reportTime(hass, date)}` : "";
+  return `<p id="plan-state-warning" class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
 }
 function inverterControlReport(hass, attributes, state) {
   const a = attributes || {};
@@ -2444,8 +3252,8 @@ function socCoordinateReport(hass, learned) {
   const t = (key) => localize(hass, key);
   const translated = (prefix, value) => {
     const key = `${prefix}_${value}`;
-    const text = t(key);
-    return text === key ? t("soc_observation_unknown") : text;
+    const text2 = t(key);
+    return text2 === key ? t("soc_observation_unknown") : text2;
   };
   const coordinate = learned.coordinate;
   const qualification = learned.qualification;
@@ -2546,10 +3354,10 @@ function psuObservationReport(hass, observations) {
       const reason = item.channel_reasons?.[channel];
       if (!reason) continue;
       const reasonKey = `psu_channel_${reason}`;
-      const text = t(reasonKey);
+      const text2 = t(reasonKey);
       rows.push([
         channel === "ac_input" ? t("report_psu_ac_input_status") : t("report_psu_dc_output_status"),
-        text === reasonKey ? t("soc_observation_unknown") : text
+        text2 === reasonKey ? t("soc_observation_unknown") : text2
       ]);
     }
     return `<section data-psu-observation="${esc(item.source_id)}"><h4>${esc(item.source_id === "dc24" ? t("report_psu_24") : t("report_psu_48"))}</h4>
@@ -2702,15 +3510,15 @@ function reserveReport(hass, reserve, support, calibration) {
 }
 function operationReport(hass, report) {
   if (!report || !Array.isArray(report.days) && !report.last_error) return "";
-  const text = (key) => localize(hass, key);
+  const text2 = (key) => localize(hass, key);
   const fmt = (value, digits = 2) => typeof value === "number" && Number.isFinite(value) ? new Intl.NumberFormat(hass.language || "en", {
     maximumFractionDigits: digits
   }).format(value) : "\u2014";
   const labels = {
     pv: "PV",
-    ac: text("report_house_consumption"),
-    grid_import: text("report_grid_import"),
-    grid_export: text("report_grid_export")
+    ac: text2("report_house_consumption"),
+    grid_import: text2("report_grid_import"),
+    grid_export: text2("report_grid_export")
   };
   const days = (Array.isArray(report.days) ? report.days : []).filter((day) => day && typeof day === "object").slice(-30).sort((a, b) => String(b.day).localeCompare(String(a.day)));
   const content = days.map((day) => {
@@ -2720,24 +3528,24 @@ function operationReport(hass, report) {
     ];
     const rows = keys.map((key) => {
       const m = metrics[key];
-      const name = labels[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
+      const name = labels[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text2("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
       const missing = m?.coverage_hours === 0;
       return `<tr><th scope="row">${esc(name)}</th><td>${fmt(missing || m?.planned_wh == null ? null : m.planned_wh / 1e3)}</td><td>${fmt(missing || m?.actual_wh == null ? null : m.actual_wh / 1e3)}</td><td>${fmt(missing || m?.error_wh == null ? null : m.error_wh / 1e3)}</td><td>${fmt(m?.coverage_hours)} h</td></tr>`;
     }).join("");
     const loads = Object.entries(day.loads || {}).map(
-      ([id, l]) => `<li>${esc(report.load_names?.[id] || id)}: ${text("report_actor_time_actual_planned")} ${fmt(l.actual_run_hours)} / ${fmt(l.planned_run_hours)} h \xB7 ${text("report_runtime_power_component")} ${fmt(l.execution_error_wh)} / ${fmt(l.power_error_wh)} Wh \xB7 ${text("report_coverage_actor_time_energy")} ${fmt(l.runtime_coverage_hours)} / ${fmt(l.coverage_hours)} h</li>`
+      ([id, l]) => `<li>${esc(report.load_names?.[id] || id)}: ${text2("report_actor_time_actual_planned")} ${fmt(l.actual_run_hours)} / ${fmt(l.planned_run_hours)} h \xB7 ${text2("report_runtime_power_component")} ${fmt(l.execution_error_wh)} / ${fmt(l.power_error_wh)} Wh \xB7 ${text2("report_coverage_actor_time_energy")} ${fmt(l.runtime_coverage_hours)} / ${fmt(l.coverage_hours)} h</li>`
     ).join("");
     const storageSoc = Object.entries(day.storage_soc || {}).map(
       ([id, v]) => `<li>${esc(report.load_names?.[id] || id)} \xB7 SOC Min/Max: ${fmt(v.soc_min_percent)} / ${fmt(v.soc_max_percent)} %</li>`
     ).join("");
-    return `<details data-view-key="operation-day-${esc(day.segment_id || "legacy")}-${esc(day.day)}"><summary>${esc(day.day)}${day.timezone ? ` (${esc(day.timezone)})` : ""} \xB7 ${text("report_switch_requests")}: ${fmt(day.switch_requests, 0)} \xB7 ${text("report_state_changes")}: ${fmt(day.state_changes, 0)}</summary>
-      <div data-scroll-key="operation-table-${esc(day.segment_id || "legacy")}-${esc(day.day)}" style="overflow-x:auto"><table><thead><tr><th>${text("report_metric")}</th><th>${text("report_planned")} kWh</th><th>${text("report_actual")} kWh</th><th>\u0394 kWh</th><th>${text("report_coverage")}</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p>SOC ${text("report_observed_min_max")}: ${fmt(day.soc_min_percent)} / ${fmt(day.soc_max_percent)} % \xB7 ${text("report_observation_gap")}: ${fmt(day.gap_hours)} h \xB7 ${text("report_service_failures")}: ${fmt(day.service_failures, 0)}</p>${loads || storageSoc ? `<ul>${loads}${storageSoc}</ul>` : ""}</details>`;
+    return `<details data-view-key="operation-day-${esc(day.segment_id || "legacy")}-${esc(day.day)}"><summary>${esc(day.day)}${day.timezone ? ` (${esc(day.timezone)})` : ""} \xB7 ${text2("report_switch_requests")}: ${fmt(day.switch_requests, 0)} \xB7 ${text2("report_state_changes")}: ${fmt(day.state_changes, 0)}</summary>
+      <div data-scroll-key="operation-table-${esc(day.segment_id || "legacy")}-${esc(day.day)}" style="overflow-x:auto"><table><thead><tr><th>${text2("report_metric")}</th><th>${text2("report_planned")} kWh</th><th>${text2("report_actual")} kWh</th><th>\u0394 kWh</th><th>${text2("report_coverage")}</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p>SOC ${text2("report_observed_min_max")}: ${fmt(day.soc_min_percent)} / ${fmt(day.soc_max_percent)} % \xB7 ${text2("report_observation_gap")}: ${fmt(day.gap_hours)} h \xB7 ${text2("report_service_failures")}: ${fmt(day.service_failures, 0)}</p>${loads || storageSoc ? `<ul>${loads}${storageSoc}</ul>` : ""}</details>`;
   }).join("");
-  return `<details data-view-key="operation-report" style="padding:12px"><summary>${text("report_daily_comparison_plan_and_operation")}</summary>
-    <p>${text("report_planned_and_actual_values_cover_the_same_measured_intervals_only_means_m")}</p>
-    ${report.dropped_events ? `<p>${text("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
-    ${report.last_error ? `<p role="status" data-history-error>${text("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text("report_history_empty"))}</p>`}</details>`;
+  return `<details data-view-key="operation-report" style="padding:12px"><summary>${text2("report_daily_comparison_plan_and_operation")}</summary>
+    <p>${text2("report_planned_and_actual_values_cover_the_same_measured_intervals_only_means_m")}</p>
+    ${report.dropped_events ? `<p>${text2("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
+    ${report.last_error ? `<p role="status" data-history-error>${text2("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text2("report_history_empty"))}</p>`}</details>`;
 }
 function outlookExplanation(hass, outlook) {
   const t = (key) => localize(hass, key);
@@ -2818,6 +3626,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     this._hass = void 0;
     this._lastState = void 0;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._chartMeta = null;
     this._laneCount = 0;
@@ -2872,10 +3681,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const presentationChanged = hass.language !== this._hass?.language || hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
     const stateObj = this._config?.entity ? hass.states[this._config.entity] : void 0;
-    if (stateObj !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(hass, stateObj);
+    if (stateObj !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = stateObj;
       this._render();
-    }
+    } else this._quality.update(this);
   }
   getCardSize() {
     return 4 + Math.ceil(this._laneCount / 3);
@@ -2912,8 +3722,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
   // ------------------------------------------------------------------
   // Rendering
   // ------------------------------------------------------------------
-  _message(text) {
-    return `<div class="msg">${text}</div>`;
+  _message(text2) {
+    return `<div class="msg">${text2}</div>`;
   }
   _render() {
     try {
@@ -2936,9 +3746,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         <span class="error">${esc(localize(this._hass, "render_error"))} ${esc(
         detail
       )}</span>
+        ${this._quality.markup(this._hass)}
       </ha-card>
     `
     );
+    this._quality.bind(this);
   }
   _renderInner() {
     if (!this.shadowRoot || !this._config) {
@@ -2952,10 +3764,10 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const t = (key) => localize(hass, key);
     let body;
     let header = this._config.title;
-    const stateObj = this._planDisplay.read(
-      this._config.entity,
-      this._config.entity ? hass?.states?.[this._config.entity] : void 0,
-      isForecastEntity
+    const liveState = hass?.states?.[this._config.entity];
+    this._quality.read(hass, liveState);
+    const stateObj = this._quality.plan(
+      this._planDisplay.read(this._config.entity, liveState, isForecastEntity)
     );
     if (!this._config.entity) {
       body = this._message(t("no_entity"));
@@ -2973,14 +3785,15 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       ${forecast_card_style_1}
       <ha-card>
         <div class="header"><div class="title">${esc(header ?? "")}</div></div>
-        ${stateNotice(hass, stateObj)}${loadGridGuardReport(hass, stateObj)}
-        ${this._chartMeta ? this._switchSummary(t) : ""}
-        <div class="stats">${this._statsLine(stateObj, t)}</div>${body}
-        ${inverterControlReport(hass, stateObj?.attributes, stateObj?.state)}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
-        ${reserveReport(this._hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration)}${operationReport(this._hass, stateObj?.attributes?.operation_report)}${feedinDecisions(this._hass, stateObj?.attributes?.feedin_decisions)}
+        ${this._quality.markup(hass)}${stateNotice(hass, stateObj, this._quality.info.planning?.last_valid_at)}${!this._quality.invalid ? loadGridGuardReport(hass, stateObj) : ""}
+        ${this._chartMeta && !this._quality.invalid ? this._switchSummary(t) : ""}
+        <div class="stats">${!this._quality.invalid ? this._statsLine(stateObj, t) : ""}</div>${body}
+        ${this._quality.invalid ? "" : inverterControlReport(hass, stateObj?.attributes, stateObj?.state) + sourceHealthReport(hass, stateObj?.attributes?.source_health) + reserveReport(hass, stateObj?.attributes?.reserve, stateObj?.attributes?.coordinated_support, stateObj?.attributes?.gate_calibration) + feedinDecisions(hass, stateObj?.attributes?.feedin_decisions)}
+        ${operationReport(hass, stateObj?.attributes?.operation_report)}
       </ha-card>
     `
     );
+    this._quality.bind(this);
     bindCollections(this);
     this._attachChartHandlers();
     bindEntityButtons(this);
@@ -3087,7 +3900,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       points = points.map((point, i) => ({ ...point, soc: outlook.soc[i] }));
     }
     const expectation = a.soc_expectation;
-    const operating = expectation?.status === "available" && expectation.operating_forecast === true;
+    const operating = !this._quality.invalid && expectation?.status === "available" && expectation.operating_forecast === true;
     const supply = estimated ? outlook : operating ? expectation : void 0;
     const supplyEnd = Number.isFinite(supply?.end_at) ? supply.end_at * 1e3 : Date.parse(supply?.end_at);
     const fullHorizonEnd = points.at(-1).time;
@@ -3202,7 +4015,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * (width - margin.left - margin.right);
     const y = (soc) => margin.top + (1 - soc / 100) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
-    const text = "var(--secondary-text-color, #727272)";
+    const text2 = "var(--secondary-text-color, #727272)";
     const accent = "var(--primary-color, #03a9f4)";
     const expectationColor = "var(--bmpc-soc-expected-color, #388e3c)";
     const warn = "var(--warning-color, #ff9800)";
@@ -3226,7 +4039,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (socMax < 100 && socMax >= 0) {
       svg.push(
         `<rect x="${margin.left}" y="${y(100)}" width="${plotW}"
-          height="${y(socMax) - y(100)}" fill="${text}" opacity="0.07"/>`
+          height="${y(socMax) - y(100)}" fill="${text2}" opacity="0.07"/>`
       );
     }
     for (const pct of [0, 20, 40, 60, 80, 100]) {
@@ -3234,7 +4047,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(pct)}" x2="${width - margin.right}"
           y2="${y(pct)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(pct) + 3}" text-anchor="end"
-          font-size="13" fill="${text}">${pct}</text>`
+          font-size="13" fill="${text2}">${pct}</text>`
       );
     }
     svg.push(timeAxis(this._hass, t0, t1, x, height));
@@ -3275,7 +4088,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
       `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
-        fill="${text}">${t("now")} ${Math.round(points[0].soc)} %</text>`
+        fill="${text2}">${t("now")} ${Math.round(points[0].soc)} %</text>`
     );
     lanes.forEach((load, i) => {
       const laneY = margin.top + plotH + laneGap + i * (laneH + laneGap);
@@ -3299,7 +4112,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         const off = load.kind === "switching" && !block.on;
         svg.push(
           `<rect x="${bx.toFixed(1)}" y="${laneY}" width="${bw.toFixed(1)}"
-            height="${laneH}" rx="2" fill="${off ? text : load.color}" opacity="${off ? "0.18" : "0.85"}"
+            height="${laneH}" rx="2" fill="${off ? text2 : load.color}" opacity="${off ? "0.18" : "0.85"}"
             ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block.on ? "on" : "off"}"` : ""}/>`
         );
       }
@@ -3343,12 +4156,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       if (p.soc < minP.soc) minP = p;
       if (p.soc > maxP.soc) maxP = p;
     }
-    const summary = `${timeRange(this._hass, t0, t1)} \xB7 ${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
+    const summary = this._quality.invalid ? `${t("forecast_retained_chart")} \xB7 ${timeRange(this._hass, t0, t1)}` : `${timeRange(this._hass, t0, t1)} \xB7 ${t("chart_label")}: ${t("now")} ${Math.round(points[0].soc)} %, ${t("sr_min")} ${Math.round(minP.soc)} % (${whenFmt.format(
       minP.time
     )}), ${t("sr_max")} ${Math.round(maxP.soc)} % (${whenFmt.format(
       maxP.time
     )})` + (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") + `. ${lanes.map((lane) => lane.name).join(", ")}.`;
-    const statsText = this._statsLine(stateObj, t);
+    const statsText = this._quality.invalid ? "" : this._statsLine(stateObj, t);
     const legend = loads.map((load) => {
       const planned = num(load.planned_energy_kwh);
       const today = load.today_kwh;
@@ -3377,7 +4190,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       )} (${detail}${powerDetail})${active}${offWindow}${wait}${release}${rejection}${executionLines(
         this._hass,
         load.execution
-      ).map((text2) => ` \xB7 ${text2}`).join("")}</span>`;
+      ).map((text3) => ` \xB7 ${text3}`).join("")}</span>`;
     }).join("");
     const dailyArr = Array.isArray(a.daily) ? a.daily : null;
     const laneDetail = (key) => {
@@ -3412,7 +4225,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         cascade.name
       )} (${t("root")} ${root})</span>`;
     }).join("");
-    const curveExplanation = estimated ? outlookExplanation(this._hass, outlook) : [
+    const curveExplanation = this._quality.invalid ? "" : estimated ? outlookExplanation(this._hass, outlook) : [
       !operating && outlook?.status === "unavailable" ? t("outlook_fallback") : "",
       socExpectationExplanation(this._hass, expectation),
       outlook?.status === "unavailable" ? outlookExplanation(this._hass, outlook) : ""
@@ -3424,7 +4237,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       candidates.map((row) => row.item),
       a.load_decisions
     )}
-      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
+      <svg id="chart" role="img" tabindex="0" data-focus-key="forecast-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${this._quality.invalid ? 'aria-describedby="plan-state-warning"' : curveExplanation ? 'aria-describedby="soc-curve-explanation"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
       </svg>
@@ -3619,7 +4432,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         lane.name ?? "?"
       )}${energy}</span>`;
     }).join("");
-    readout.innerHTML = chips ? `${when} \xB7 ${chips}` : when;
+    const retained = this._quality.invalid ? esc(t("forecast_retained_chart")) : "";
+    readout.innerHTML = [retained, when, chips].filter(Boolean).join(" \xB7 ");
   }
   _clearSlot() {
     this._selectedTime = null;
@@ -3721,6 +4535,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     this._hass = void 0;
     this._lastState = void 0;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._chartMeta = null;
     this._kbIndex = null;
@@ -3769,16 +4584,20 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     this._hass = hass;
     const stateObj = this._config?.entity ? hass.states[this._config.entity] : void 0;
     const presenceState = hass.states[stateObj?.attributes?.presence_entity];
-    if (stateObj !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(hass, stateObj);
+    if (stateObj !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = stateObj;
       this._lastPresenceState = presenceState;
       this._render();
-    } else if (presenceState !== this._lastPresenceState) {
+      return;
+    }
+    if (presenceState !== this._lastPresenceState) {
       this._lastPresenceState = presenceState;
       const region = this.shadowRoot.getElementById("live-presence");
       if (region) updateDisclosure(region, this._presenceHTML(stateObj));
       else this._render();
     }
+    this._quality.update(this);
   }
   _presenceHTML(plan) {
     const linked = plan?.attributes?.presence_entity;
@@ -3815,8 +4634,8 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       ]
     };
   }
-  _message(text) {
-    return `<div class="msg">${text}</div>`;
+  _message(text2) {
+    return `<div class="msg">${text2}</div>`;
   }
   _render() {
     try {
@@ -3839,9 +4658,11 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         <span class="error">${esc(localize(this._hass, "render_error"))} ${esc(
         detail
       )}</span>
+        ${this._quality.markup(this._hass)}
       </ha-card>
     `
     );
+    this._quality.bind(this);
   }
   _renderInner() {
     if (!this.shadowRoot || !this._config) {
@@ -3856,11 +4677,14 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
+    this._quality.read(hass, liveState);
     const presence = this._presenceHTML(liveState);
-    const stateObj = this._planDisplay.read(
-      this._config.entity,
-      liveState,
-      isConsumptionEntity
+    const stateObj = this._quality.plan(
+      this._planDisplay.read(
+        this._config.entity,
+        liveState,
+        isConsumptionEntity
+      )
     );
     if (!this._config.entity) {
       body = this._message(t("no_entity"));
@@ -3871,7 +4695,12 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       if (presence) header ??= t("chart_label_consumption");
     } else {
       header = this._config.title ?? t("chart_label_consumption");
-      body = this._renderChart(stateObj, t) + this._renderSupplyLearning(stateObj.attributes.consumption_profile, t) + this._renderLearning(stateObj.attributes.consumption_profile, t);
+      body = this._renderChart(stateObj, t);
+      if (!this._quality.invalid)
+        body += this._renderSupplyLearning(
+          stateObj.attributes.consumption_profile,
+          t
+        ) + this._renderLearning(stateObj.attributes.consumption_profile, t);
     }
     replaceCardHTML(
       this,
@@ -3880,12 +4709,13 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       <ha-card>
         <div class="header">
           <div class="title">${esc(header ?? "")}</div>
-          <div class="stats">${this._statsText || ""}</div>
+          <div class="stats">${this._quality.invalid ? "" : this._statsText || ""}</div>
         </div>
-        ${stateNotice(hass, stateObj)}<div id="live-presence">${presence}</div>${body}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
+        ${this._quality.markup(hass)}${stateNotice(hass, stateObj, this._quality.info.planning?.last_valid_at)}<div id="live-presence">${presence}</div>${body}${this._quality.invalid ? "" : sourceHealthReport(hass, stateObj?.attributes?.source_health)}
       </ha-card>
     `
     );
+    this._quality.bind(this);
     this._attachChartHandlers();
     for (const button of this.shadowRoot.querySelectorAll(
       "[data-consumption-view]"
@@ -3984,7 +4814,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * plotW;
     const y = (w) => margin.top + (1 - w / yMax) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
-    const text = "var(--secondary-text-color, #727272)";
+    const text2 = "var(--secondary-text-color, #727272)";
     const svg = [];
     for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
       const w = Math.round(yMax * frac);
@@ -3992,12 +4822,12 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(w)}" x2="${width - margin.right}"
           y2="${y(w)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(w) + 3}" text-anchor="end"
-          font-size="13" fill="${text}">${w}</text>`
+          font-size="13" fill="${text2}">${w}</text>`
       );
     }
     svg.push(
       `<text x="${margin.left - 5}" y="${margin.top - 16}" text-anchor="end"
-        font-size="13" fill="${text}">W</text>`
+        font-size="13" fill="${text2}">W</text>`
     );
     const timeZone = this._hass?.config?.time_zone;
     svg.push(timeAxis(this._hass, t0, t1, x, height));
@@ -4042,10 +4872,10 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     }
     svg.push(
       `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
-        y2="${margin.top + plotH}" stroke="${text}" stroke-width="1"
+        y2="${margin.top + plotH}" stroke="${text2}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
       `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
-        fill="${text}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
+        fill="${text2}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
     );
     svg.push(
       `<rect id="hover-target" x="${margin.left}" y="${margin.top}"
@@ -4129,7 +4959,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         maxP = p;
       }
     });
-    const summary = `${timeRange(this._hass, t0, t1)} \xB7 ${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}, ${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
+    const summary = this._quality.invalid ? `${t("forecast_retained_chart")} \xB7 ${timeRange(this._hass, t0, t1)}` : `${timeRange(this._hass, t0, t1)} \xB7 ${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}, ${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
       maxP.time
     )}).` + (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}).` : "");
     return `
@@ -4137,13 +4967,13 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         <button type="button" data-consumption-view="end" data-focus-key="consumption-end" aria-pressed="${!acView}">${esc(t("consumption_view_end"))}</button>
         <button type="button" data-consumption-view="ac" data-focus-key="consumption-ac" aria-pressed="${acView}">${esc(t("consumption_view_ac"))}</button>
       </div>` : ""}
-      <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}"
+      <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${this._quality.invalid ? 'aria-describedby="plan-state-warning"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
       </svg>
       <div class="readout" id="readout" aria-live="polite">&nbsp;</div>
       <div class="visually-hidden">${esc(summary)} ${esc(
-      this._statsText
+      this._quality.invalid ? "" : this._statsText
     )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
@@ -4454,6 +5284,10 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         meta.points.map((point) => point.time)
       )
     );
+    if (this._quality.invalid) {
+      readout.innerHTML = [esc(t("forecast_retained_chart")), when, chips].filter(Boolean).join(" \xB7 ");
+      return;
+    }
     const details = [
       `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")}`
     ];
@@ -4525,6 +5359,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     this._hass = void 0;
     this._lastState = void 0;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._charts = [];
     this._resizeObserver = new ResizeObserver(() => {
@@ -4532,6 +5367,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       if (width && Math.abs(width - this._width) > 4) {
         this._width = width;
         this._render();
+        this._sizeAxes();
       }
     });
   }
@@ -4564,10 +5400,11 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const presentationChanged = value.language !== this._hass?.language || value.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value;
     const state = value.states[this._entityId()];
-    if (state !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(value, state);
+    if (state !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = state;
       this._render();
-    }
+    } else this._quality.update(this);
   }
   getCardSize() {
     const rows = this._cascades().reduce(
@@ -4612,10 +5449,12 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
   }
   _displayState() {
     const entityId = this._entityId();
-    return this._planDisplay.read(
-      entityId,
-      this._hass?.states?.[entityId],
-      (state) => Array.isArray(state.attributes?.cascades) || Array.isArray(state.attributes?.loads)
+    return this._quality.plan(
+      this._planDisplay.read(
+        entityId,
+        this._hass?.states?.[entityId],
+        (state) => Array.isArray(state.attributes?.cascades) || Array.isArray(state.attributes?.loads)
+      )
     );
   }
   _cascades() {
@@ -4999,7 +5838,8 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     }
     ticks.push(t1);
     const target = series.target == null ? "" : `<line x1="${left}" x2="${width - right}" y1="${y(series.target)}" y2="${y(series.target)}" class="soc-target"/>`;
-    return `<div class="plot"><svg id="chart-${index}" data-focus-key="${esc(`${series.focusKey}-${compact ? "overview" : "detail"}`)}" viewBox="0 0 ${width} ${height}" tabindex="0" role="img" aria-label="${esc(`${owner}: ${series.label} (${series.unit}) \xB7 ${timeRange(this._hass, t0, t1)} \xB7 ${series.historyEntity ? localize(this._hass, "card_enter_open_history") : ""}${localize(this._hass, "card_forecast_arrow_keys_to_select_time")}`)}">
+    const retained = this._quality.invalid ? `${localize(this._hass, "forecast_retained_chart")} \xB7 ` : "";
+    return `<div class="plot"><svg id="chart-${index}" data-focus-key="${esc(`${series.focusKey}-${compact ? "overview" : "detail"}`)}" viewBox="0 0 ${width} ${height}" tabindex="0" role="img" ${retained ? 'aria-describedby="plan-state-warning"' : ""} aria-label="${esc(`${retained}${owner}: ${series.label} (${series.unit}) \xB7 ${timeRange(this._hass, t0, t1)} \xB7 ${series.historyEntity ? localize(this._hass, "card_enter_open_history") : ""}${localize(this._hass, "card_forecast_arrow_keys_to_select_time")}`)}">
       <text x="2" y="${top + 4}" class="axis">${this._number(maximum, series.unit === "kWh" ? 1 : 0)}</text><text x="6" y="${bottom}" class="axis">0</text>
       <line x1="${left}" x2="${width - right}" y1="${bottom}" y2="${bottom}" class="grid"/>${target}
       <polyline points="${points.map((p) => `${x(p.time)},${y(p.value)}`).join(" ")}" fill="none" stroke="${color}" class="forecast-line"/>
@@ -5328,10 +6168,10 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         "tomorrow"
       ]
     ];
-    return `<section class="cascade"><header class="section-heading"><h2>${esc(cascade.name || localize(this._hass, "cascade"))}</h2><span class="badge">${esc(localize(this._hass, STRINGS.en[`cascade_phase_${phase}`] ? `cascade_phase_${phase}` : "cascade_phase_unknown"))}</span></header>
+    return `<section class="cascade"><header class="section-heading"><h2>${esc(cascade.name || localize(this._hass, "cascade"))}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(localize(this._hass, STRINGS.en[`cascade_phase_${phase}`] ? `cascade_phase_${phase}` : "cascade_phase_unknown"))}</span>`}</header>
       ${cascade.source_name ? `<p>${esc(localize(this._hass, "source"))}: ${esc(cascade.source_name)}</p>` : ""}
       ${cascade.fault ? `<p class="fault">\u26A0 ${esc(localize(this._hass, STRINGS.en[`fault_${String(cascade.fault).split(":")[0]}`] ? `fault_${String(cascade.fault).split(":")[0]}` : "fault_unknown"))}${cascade.fault_detail ? ` \xB7 ${esc(cascade.fault_detail.entity_id || "")} \xB7 ${esc(cascade.fault_detail.observed_state || "?")}` : ""}</p>` : ""}
-      <p class="next-action">${esc(next)}</p>
+      ${this._quality.invalid ? "" : `<p class="next-action">${esc(next)}</p>`}
       <p class="topology">${esc([localize(this._hass, "root"), ...allMembers.map((m) => m.name || m.load_id), cascade.terminal_name || cascade.terminal_load_id || "?"].join(" \u2192 "))}</p>
       ${this._decisions(cascade)}
       <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} \u2197</button></div>`).join("")}</div>
@@ -5531,14 +6371,18 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     this._charts = [];
     this._tracks = [];
     const entityId = this._entityId();
+    this._quality.read(this._hass, this._hass.states[entityId]);
     const state = this._displayState();
     const { shown: cascades, controls, hidden } = this._page();
     this._renderedItems = cascades;
     const body = !entityId ? esc(localize(this._hass, "no_entity")) : !state ? esc(`${localize(this._hass, "not_found")} ${entityId}`) : cascades.length ? cascades.map((c, i) => this._renderCascade(c, i)).join("") : controls ? "" : esc(this._emptyText());
+    const planBody = `${controls}${protectionNotices(this._hass, hidden, state?.attributes?.load_decisions)}${this._comparisonControls?.() ?? ""}${body}`;
+    const historical = this._quality.invalid && state ? `<div role="group" aria-label="${esc(localize(this._hass, "forecast_retained_chart"))}" aria-describedby="plan-state-warning">${planBody}</div>` : planBody;
     replaceCardHTML(
       this,
-      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${stateNotice(this._hass, state)}${controls}${protectionNotices(this._hass, hidden, state?.attributes?.load_decisions)}${this._comparisonControls?.() ?? ""}${body}${sourceHealthReport(this._hass, state?.attributes?.source_health)}${operationReport(this._hass, state?.attributes?.operation_report)}${feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}</div></ha-card>`
+      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state, this._quality.info.planning?.last_valid_at)}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state?.attributes?.source_health) + feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}${operationReport(this._hass, state?.attributes?.operation_report)}</div></ha-card>`
     );
+    this._quality.bind(this);
     bindCollections(this);
     this._bindCharts();
     for (const details of this.shadowRoot.querySelectorAll(".measurements")) {
@@ -5590,9 +6434,9 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     return collection(this, "loads", this._allCascades(), 50);
   }
   _allCascades() {
-    const attrs = this._displayState()?.attributes || {};
+    const attrs2 = this._displayState()?.attributes || {};
     const managed = new Set(
-      (Array.isArray(attrs.cascades) ? attrs.cascades : []).flatMap(
+      (Array.isArray(attrs2.cascades) ? attrs2.cascades : []).flatMap(
         (c) => c ? [
           ...Array.isArray(c.members) ? c.members : [],
           ...Array.isArray(c.member_details) ? c.member_details.map((m) => m?.load_id) : [],
@@ -5600,7 +6444,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
         ] : []
       )
     );
-    return (Array.isArray(attrs.loads) ? attrs.loads : []).filter(
+    return (Array.isArray(attrs2.loads) ? attrs2.loads : []).filter(
       (load) => load && typeof load === "object" && !load.managed_by_cascade && (!load.load_id || !managed.has(load.load_id))
     ).map((load, index) => ({
       ...load,
@@ -5683,15 +6527,15 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     const reason = next?.why || decision?.rejected_candidates?.[0]?.reason || load.rejected_candidates?.[0]?.reason;
     const at = Date.now();
     const action = next ? next.start <= at ? `${t("plan_active")} ${this._time(next.end, true)} \xB7 ${quantity(this._hass, (next.end - at) / 6e4, "min")} ${t("presence_remaining")}` : `${t("next_run")} \xB7 ${timeRange(this._hass, next.start, next.end)} \xB7 ${quantity(this._hass, (next.end - next.start) / 6e4, "min")}` : t("plan_unassigned");
-    return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2><span class="badge">${esc(state)}</span></header>
+    return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(state)}</span>`}</header>
       ${load.available === false ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
       ${load.power_warning ? `<p class="fault">${esc(localize(this._hass, "card_power_draw_differs_from_expectation"))}</p>` : ""}
       ${load.soc_stale ? `<p class="fault">${esc(localize(this._hass, "card_stale_telemetry_blocks_execution"))}</p>` : ""}
       ${load.target_soc_percent != null && num(load.soc_percent) === void 0 ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
-      <p class="next-action">${esc(action)}</p>
+      ${this._quality.invalid ? "" : `<p class="next-action">${esc(action)}</p>`}
       <p class="comparison-energy">${esc(t("period_energy"))} \xB7 ${esc(t(view.period === "all" ? "card_full_plan" : view.period === "tomorrow" ? "card_tomorrow" : "card_today_from_now"))} \xB7 ${this._energyText(this._total(blocks, "root"))}</p>
       ${reason ? `<p>${esc(t("plan_reason"))} \xB7 ${esc(t(reason))}</p>` : ""}
-      ${load.target_soc_percent != null ? this._socObservation(load) : ""}
+      ${!this._quality.invalid && load.target_soc_percent != null ? this._socObservation(load) : ""}
       ${this._decisions(load)}
       ${inputControlReport(this._hass, load.input_control)}
       ${storageReport(this._hass, load.storage)}
@@ -6020,6 +6864,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     this._scheduled = false;
     this._payload = null;
     this._error = false;
+    this._quality = new QualityDisplay();
   }
   connectedCallback() {
     this._connected = true;
@@ -6037,7 +6882,12 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     this._payload = null;
     this._error = false;
     this._signal = void 0;
+    this._quality = new QualityDisplay();
+    this._recommendationsCurrent = false;
     this._watched = void 0;
+    this._qualityCandidates = void 0;
+    this._discoverUnregisteredQuality = false;
+    this._readQuality();
     this._render();
     this._refresh();
   }
@@ -6047,32 +6897,78 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     const states = hass.states ?? {};
     const ids = this._config?.appliance_ids;
     const matches = (id) => {
-      const attrs = states[id]?.attributes;
-      return attrs?.entry_id === this._config?.entry_id && attrs?.appliance_id && (!ids || ids.includes(attrs.appliance_id));
+      const attrs2 = states[id]?.attributes;
+      return attrs2?.entry_id === this._config?.entry_id && attrs2?.appliance_id && (!ids || ids.includes(attrs2.appliance_id));
     };
-    if (!this._watched || !hass.entities || hass.entities !== this._registry) {
+    if (!this._watched || !hass.entities || hass.entities !== this._registry || hass.devices !== this._registryDevices) {
       this._registry = hass.entities;
-      const candidates = new Set(Object.keys(states).filter(matches));
+      this._registryDevices = hass.devices;
+      const stateIds = Object.keys(states);
+      const candidates = new Set(stateIds.filter(matches));
+      const quality = new Set(
+        stateIds.filter((id) => {
+          const { state, attributes } = states[id] ?? {};
+          const registered = hass.entities?.[id];
+          if (hass.entities && !registered && id.startsWith("sensor.") && (state === "unavailable" || state === "unknown"))
+            return true;
+          if (!hasQualityContract(attributes)) return false;
+          const assigned = qualityEntityEntry(
+            hass,
+            id,
+            attributes.quality_entry_id
+          );
+          return !assigned.blocked && assigned.entryId === this._config?.entry_id;
+        })
+      );
+      let hasEntry = false;
+      let hasUnassignedSensor = false;
       for (const [id, entry] of Object.entries(hass.entities || {})) {
-        if (id.startsWith("sensor.") && entry?.platform === "battery_manager" && (!entry.config_entry_id || entry.config_entry_id === this._config?.entry_id))
+        if (!id.startsWith("sensor.") || entry?.platform !== "battery_manager")
+          continue;
+        const assigned = qualityEntityEntry(hass, id);
+        const unassigned = !assigned.entryId || assigned.blocked;
+        const belongs = assigned.entryId === this._config?.entry_id;
+        if (unassigned) hasUnassignedSensor = true;
+        else if (belongs) hasEntry = true;
+        if (unassigned || belongs) {
           candidates.add(id);
+          quality.add(id);
+        }
       }
       this._watched = [...candidates].sort();
+      this._qualityCandidates = [...quality];
+      this._discoverUnregisteredQuality = Boolean(hass.entities) && (!hasEntry || hasUnassignedSensor);
     }
+    const { validityChanged, planChanged } = this._readQuality();
     const signal = this._watched.filter(matches).map((id) => [
       id,
       states[id].attributes.appliance_id,
       states[id].attributes.revision,
       states[id].state
     ]);
-    if (signal.length !== this._signal?.length || signal.some(
+    if (planChanged || signal.length !== this._signal?.length || signal.some(
       (row, i) => row.some((value, j) => value !== this._signal[i][j])
     )) {
       this._signal = signal;
       this._generation++;
       this._refresh();
     }
-    if (presentationChanged) this._render();
+    if (presentationChanged || validityChanged || planChanged) this._render();
+    else this._quality.update(this);
+  }
+  _readQuality() {
+    const previousPublication = this._quality.publication;
+    const previousSource = this._quality.applianceSourceId;
+    const source = this._quality.applianceSource(
+      this._hass,
+      this._config?.entry_id,
+      this._qualityCandidates,
+      this._discoverUnregisteredQuality
+    );
+    const validityChanged = this._quality.read(this._hass, source);
+    const planChanged = this._quality.applianceSourceId && (validityChanged || this._quality.publication !== previousPublication || this._quality.applianceSourceId !== previousSource);
+    if (planChanged) this._recommendationsCurrent = false;
+    return { validityChanged, planChanged };
   }
   getCardSize() {
     return 4;
@@ -6106,6 +7002,8 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
   async _fetch() {
     this._inFlight = true;
     this._pending = false;
+    const { validityChanged, planChanged } = this._readQuality();
+    if (validityChanged || planChanged) this._render();
     const generation = this._generation;
     const signal = this._signal;
     const request = { type: WS_TYPE, entry_id: this._config.entry_id };
@@ -6113,15 +7011,15 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
       request.appliance_ids = this._config.appliance_ids;
     try {
       const value = await this._hass.callWS(request);
-      if (!this._connected || generation !== this._generation || signal !== this._signal)
-        return;
       if (value?.entry_id !== request.entry_id || !Array.isArray(value.appliances) || num(value.revision) === void 0)
         throw new Error("Invalid appliance response");
+      if (!this._acceptsResponse(generation, signal)) return;
       this._payload = value;
+      this._recommendationsCurrent = !this._quality.invalid;
       this._error = false;
       this._render();
     } catch (_err) {
-      if (this._connected && generation === this._generation && signal === this._signal) {
+      if (this._acceptsResponse(generation, signal)) {
         this._error = true;
         this._render();
       }
@@ -6129,6 +7027,15 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
       this._inFlight = false;
       if (this._pending) this._refresh();
     }
+  }
+  _acceptsResponse(generation, signal) {
+    if (!this._connected || generation !== this._generation || signal !== this._signal)
+      return false;
+    if (!this._readQuality().planChanged) return true;
+    this._generation++;
+    this._refresh();
+    this._render();
+    return false;
   }
   _t(key) {
     return applianceText(this._hass, key);
@@ -6185,7 +7092,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     const observation = appliance.observation || {};
     const planning = appliance.planning || {};
     const learning = appliance.learning || {};
-    const recommendation = appliance.recommendation || {};
+    const recommendation = !this._quality.invalid && (!this._quality.applianceSourceId || this._recommendationsCurrent) && appliance.recommendation || {};
     const profiles = list(learning.profiles);
     const status = [
       "idle",
@@ -6217,8 +7124,9 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
       body = `<p class="muted">${esc(this._t(!this._config.entry_id ? "choose" : this._payload ? "empty" : this._error ? "no_data" : "loading"))}</p>`;
     replaceCardHTML(
       this,
-      `${applianceStyle}<ha-card><div class="wrap"><h2>${esc(this._config.title ?? this._t("title"))}</h2>${this._error ? `<p class="warning" role="status">${esc(this._t("error"))}${this._payload ? ` ${esc(this._t("stale"))}` : ""}</p><button data-focus-key="retry" id="retry">${esc(this._t("retry"))}</button>` : ""}${body}</div></ha-card>`
+      `${applianceStyle}<ha-card><div class="wrap"><h2>${esc(this._config.title ?? this._t("title"))}</h2>${this._quality.markup(this._hass)}${this._error ? `<p class="warning" role="status">${esc(this._t("error"))}${this._payload ? ` ${esc(this._t("stale"))}` : ""}</p><button data-focus-key="retry" id="retry">${esc(this._t("retry"))}</button>` : ""}${body}</div></ha-card>`
     );
+    this._quality.bind(this);
     this.shadowRoot.getElementById("retry")?.addEventListener("click", () => this._refresh());
     for (const button of this.shadowRoot.querySelectorAll("[data-entity-id]"))
       button.addEventListener(

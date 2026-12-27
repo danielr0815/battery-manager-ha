@@ -244,7 +244,7 @@ export function rechargeReport(hass, recharge) {
   return `<section data-recharge><h4>${esc(t("recharge_title"))}</h4><p>${esc(t("recharge_explanation"))}</p><dl>${rows.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>${commitments.length ? `<ol>${commitments.map((item) => `<li>${esc(reportTime(hass, item.anchor))} · ${esc(reportNumber(hass, item.battery_draw_wh))} Wh</li>`).join("")}</ol>` : ""}${rejections.length ? `<details data-recharge-rejections><summary>${esc(t("report_joint_rejections"))}</summary><ul>${rejections.map((reason) => `<li>${esc(rejectionText(reason))}</li>`).join("")}</ul></details>` : ""}</section>`;
 }
 
-export function stateNotice(hass, state) {
+export function stateNotice(hass, state, lastValid) {
   if (!state || !["unknown", "unavailable"].includes(state.state)) return "";
   const hasPlan = [
     "forecast",
@@ -257,11 +257,11 @@ export function stateNotice(hass, state) {
       state.attributes[key].length > 0,
   );
   const captured = state.attributes?.plan_metadata?.captured_at;
-  const time =
-    hasPlan && captured
-      ? ` ${localize(hass, "forecast_last_plan")}: ${reportTime(hass, captured)}`
-      : "";
-  return `<p class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
+  const date = captured ?? lastValid;
+  const time = date
+    ? ` ${localize(hass, captured ? "forecast_last_plan" : "report_plan_activated")}: ${reportTime(hass, date)}`
+    : "";
+  return `<p id="plan-state-warning" class="warning" role="status" data-state-warning="${esc(state.state)}" style="padding:12px">${esc(localize(hass, hasPlan ? "forecast_stale" : "forecast_unavailable") + time)}</p>`;
 }
 
 export function inverterControlReport(hass, attributes, state) {

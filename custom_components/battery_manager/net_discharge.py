@@ -36,6 +36,7 @@ from .const import (
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
     LIVE_AC_POWER_KEYS,
 )
+from .core.model import MAX_MEASURED_POWER_W
 from .core.psu_expectation import (
     GRID_IMPORT_MARGIN_W,
     MAX_PROJECTION_SECONDS,
@@ -299,6 +300,54 @@ def _grid_topology(
         return "net_grid_power_unavailable"
     if not setpoint:
         return "net_grid_setpoint_unavailable"
+    if _grid_binding_conflicts(
+        cfg,
+        power,
+        setpoint,
+        actors,
+        inputs,
+        other_roles,
+        load_entities,
+        balance_entities,
+    ):
+        return "net_grid_topology_unavailable"
+    return _GridTopology(
+        power,
+        setpoint,
+        tuple((key, entity) for key, entity in inputs if key in _GRID_SHARED_INPUTS),
+    )
+
+
+def _grid_binding_conflicts(
+    cfg: dict[str, Any],
+    power: str,
+    setpoint: str | None,
+    actors: tuple[tuple[str, str], ...],
+    inputs: tuple[tuple[str, str], ...],
+    other_roles: dict[str, str],
+    load_entities: set[str],
+    balance_entities: dict[str, set[str]],
+) -> bool:
+    reserved = _grid_reserved_entities(
+        cfg, actors, inputs, load_entities, balance_entities
+    )
+    return (
+        _grid_candidate_conflicts(
+            power, setpoint, reserved, other_roles, balance_entities
+        )
+        or setpoint in reserved
+        or setpoint in other_roles.values()
+        or any(setpoint in entities for entities in balance_entities.values())
+    )
+
+
+def _grid_reserved_entities(
+    cfg: dict[str, Any],
+    actors: tuple[tuple[str, str], ...],
+    inputs: tuple[tuple[str, str], ...],
+    load_entities: set[str],
+    balance_entities: dict[str, set[str]],
+) -> set[str]:
     reserved = (
         {entity for entity, _ in actors}
         | {entity for _, entity in inputs}
@@ -308,6 +357,16 @@ def _grid_topology(
     )
     if feedin_setpoint := cfg.get(CONF_FEEDIN_SETPOINT_ENTITY):
         reserved.add(feedin_setpoint.lower())
+    return reserved
+
+
+def _grid_candidate_conflicts(
+    power: str,
+    setpoint: str | None,
+    reserved: set[str],
+    other_roles: dict[str, str],
+    balance_entities: dict[str, set[str]],
+) -> bool:
     # A converter port may also be the site meter on a single-feed system.
     # If the configured site boundary is elsewhere, the port's import can
     # coincide with site export and cannot establish grid-import evidence.
@@ -316,10 +375,10 @@ def _grid_topology(
     if power in port_meters and (
         port_meters.count(power) > 1 or site_meter not in (None, power)
     ):
-        return "net_grid_topology_unavailable"
+        return True
     # The same physical AC grid point can supply other import/balance views.
     # A setting cannot double as any physical power measurement.
-    if (
+    return (
         power == setpoint
         or power in reserved
         or power in balance_entities[CONF_AC_BALANCE_IN]
@@ -329,15 +388,48 @@ def _grid_topology(
             and key not in (*LIVE_AC_POWER_KEYS, "operation_import_power_entity")
             for key, entity in other_roles.items()
         )
-        or setpoint in reserved
-        or setpoint in other_roles.values()
-        or any(setpoint in entities for entities in balance_entities.values())
-    ):
-        return "net_grid_topology_unavailable"
-    return _GridTopology(
-        power,
-        setpoint,
-        tuple((key, entity) for key, entity in inputs if key in _GRID_SHARED_INPUTS),
+    )
+
+
+def quality_grid_binding(owner: BatteryManagerCoordinator) -> str | None:
+    """Use the same physical site boundary with or without a regulation target."""
+    cfg = owner.raw_config
+    power = (
+        cfg.get("operation_import_power_entity")
+        or cfg.get(_GRID_POWER)
+        or cfg.get(_AC_GRID)
+    )
+    actors = _observation_actors(cfg)
+    if not power or actors is None:
+        return None
+    _, setpoint = _grid_bindings(cfg)
+    inputs = tuple(
+        (key, entity.lower())
+        for key in (*BATTERY_COORDINATE_KEYS, *_OPTIONAL_INPUTS)
+        if (entity := cfg.get(key))
+    )
+    other_roles = {
+        key: entity.lower()
+        for key in _OTHER_POWER_ROLES
+        if key not in (CONF_FEEDIN_BATTERY_POWER_ENTITY, *_OPTIONAL_INPUTS)
+        and (entity := cfg.get(key))
+    }
+    balance = {
+        key: {entity.lower() for entity in (cfg.get(key) or ())}
+        for key in _BALANCE_KEYS
+    }
+    power = power.lower()
+    reserved = _grid_reserved_entities(
+        cfg, actors, inputs, _load_meter_entities(owner), balance
+    )
+    if output := cfg.get(CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY):
+        reserved.add(output.lower())
+    # An unrelated bad regulation target invalidates the controller topology,
+    # but does not disprove this independent measurement at the site boundary.
+    return (
+        None
+        if _grid_candidate_conflicts(power, setpoint, reserved, other_roles, balance)
+        else power
     )
 
 
@@ -367,7 +459,7 @@ def _reading(key: str, state: State | None, at: float) -> _Reading | None:
         valid = (
             unit in ("W", "kW")
             or (key == _GRID_SETPOINT and unit is None and state.domain == "number")
-        ) and abs(value) <= 100_000
+        ) and abs(value) <= MAX_MEASURED_POWER_W
     return _Reading(at, value) if valid else None
 
 

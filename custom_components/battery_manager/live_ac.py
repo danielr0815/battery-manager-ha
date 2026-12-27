@@ -27,7 +27,6 @@ from .coordinated_supply import execute_coordinated_support, protection_targets
 from .core.live_ac import (
     LIVE_AC_INTERVAL_S,
     LIVE_AC_MARKET_START_RATIO,
-    LIVE_AC_PLAN_MAX_AGE_S,
     LIVE_AC_SAMPLE_MAX_AGE_S,
     LiveACState,
     live_ac_decision,
@@ -37,7 +36,7 @@ from .core.model import PlanInputs, PlanResult, SocCoordinateSnapshot, SystemCon
 from .dc24_stability import PV_REASON, DcPowerPlan
 from .load_actuation import RevokedLoadStart
 from .load_safety import effective_start_power_w, stop_unsafe_loads
-from .planning import planning_boundary
+from .planning import source_plan_expiry
 from .voltage_gate import requested_dc48
 
 if TYPE_CHECKING:
@@ -136,14 +135,10 @@ class LiveACRuntime:
     ) -> None:
         self.plan_revision += 1
         decision = result.trajectory.reserve_decision
-        boundary = planning_boundary(inputs)
-        age_limit = dt_util.as_utc(inputs.now) + timedelta(
-            seconds=LIVE_AC_PLAN_MAX_AGE_S
-        )
         self.envelope = (
             LiveACEnvelope(
                 config,
-                min(boundary, age_limit) if boundary is not None else age_limit,
+                source_plan_expiry(inputs, result),
                 decision.live_ac_floor_percent,
                 result.support_dc24_now or requested_dc48(result),
                 inputs.start_soc_percent
@@ -167,7 +162,7 @@ class LiveACRuntime:
                 if result.trajectory.flows
                 else None,
             )
-            if config.reserve.enabled and decision is not None
+            if config.reserve.enabled and decision is not None and inputs.slots
             else None
         )
         self.refresh()
@@ -444,7 +439,14 @@ class LiveACRuntime:
                     surplus = pv - house
         dc = c._reserve_power(c.raw_config.get(CONF_DC_LOAD_ENTITY))
         if dc is None:
-            if not self.coordinate_permission():
+            inputs = envelope.plan_inputs
+            if not self.coordinate_permission() or (
+                inputs is not None
+                and (
+                    c.authority_revoked(inputs, load_start=False)
+                    or c.plan_evidence_lost(inputs, profile_only=True)
+                )
+            ):
                 self.pv_active = False
                 return False
             dc = envelope.dc_forecast_w
@@ -499,6 +501,10 @@ class LiveACRuntime:
             envelope.config, inputs, now
         )
 
+    def _discharge_evidence_lost(self, envelope: LiveACEnvelope) -> bool:
+        inputs = envelope.plan_inputs
+        return inputs is not None and self.owner.plan_evidence_lost(inputs)
+
     def refresh(self) -> int:
         c, envelope = self.owner, self.envelope
         now = dt_util.utcnow()
@@ -513,6 +519,8 @@ class LiveACRuntime:
             # Measured demand proves a consumer is present. The envelope still
             # funds its discharge from the forecast-derived battery budget.
             reason = "pv_forecast_evidence_lost"
+        elif self._discharge_evidence_lost(envelope):
+            reason = "reserve_budget"
         elif not self.coordinate_permission():
             reason = "soc_coordinate_hold"
         else:
@@ -616,6 +624,7 @@ class LiveACRuntime:
             or envelope is None
             or now >= envelope.expires
             or not self._forecast_evidence_valid(envelope, now)
+            or self._discharge_evidence_lost(envelope)
         ):
             return 0
         soc = c._read_float(c.raw_config[CONF_SOC_ENTITY])

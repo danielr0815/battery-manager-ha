@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -16,10 +17,10 @@ from .const import (
     CONF_SUPPORT_DC48_SWITCH,
 )
 from .core import SystemConfig
-from .core.live_ac import LIVE_AC_PLAN_MAX_AGE_S
-from .core.model import PlanInputs, SocCoordinateSnapshot
+from .core.model import SocCoordinateSnapshot
 from .core.support import support_state
 from .dc24_stability import HOLD_REASON, PV_REASON, Dc24Stability, DcPowerPlan
+from .planning import source_plan_expiry
 from .voltage_gate import requested_dc48
 
 if TYPE_CHECKING:
@@ -148,15 +149,8 @@ def _awaiting_first_publication(self: BatteryManagerCoordinator) -> bool:
     )
 
 
-def _record_expiry(inputs: PlanInputs) -> datetime:
-    """Legacy source plans also end at their first slot or the freshness limit."""
-    return min(
-        dt_util.as_utc(inputs.now) + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S),
-        dt_util.as_utc(inputs.slots[0].start)
-        + timedelta(hours=inputs.slots[0].duration)
-        if inputs.slots
-        else dt_util.as_utc(inputs.now),
-    )
+def _legacy_record_current(self: BatteryManagerCoordinator) -> bool:
+    return self._last_planner_recording_revision in (None, self.live_ac.plan_revision)
 
 
 def protection_targets(
@@ -190,7 +184,9 @@ def protection_targets(
                 planned = envelope.dc_sources
         elif (record := self._last_planner_recording) is not None:
             _, inputs, result = record
-            if dt_util.as_utc(now) < _record_expiry(inputs):
+            if _legacy_record_current(self) and dt_util.as_utc(
+                now
+            ) < source_plan_expiry(inputs, result):
                 planned = result.support_dc24_now, requested_dc48(result)
     return {
         key: safety or economic
@@ -221,7 +217,7 @@ def capture_supply_request(
         else self._support_handover_revision,
         envelope.expires
         if envelope is not None
-        else _record_expiry(record[1])
+        else source_plan_expiry(record[1], record[2])
         if record is not None
         else None,
         soc_coordinate=envelope.soc_coordinate
@@ -310,19 +306,18 @@ def _refresh_request(
     envelope: LiveACEnvelope | None,
 ) -> tuple[SystemConfig, SupplyRequest, bool]:
     """Resolve stale queued intent under the lock against the latest published plan."""
-    forecast_valid = self.published_pv_authority_valid()
+    now = dt_util.utcnow()
+    forecast_valid = self.published_pv_authority_valid() and (
+        envelope is not None or _legacy_record_current(self)
+    )
     expired_fallback = False
     if (
         not forecast_valid
         or request.plan_revision != self.live_ac.plan_revision
-        or (request.expires is not None and dt_util.utcnow() >= request.expires)
+        or (request.expires is not None and now >= request.expires)
         or (request.initial_protection and not _awaiting_first_publication(self))
     ):
-        valid = (
-            forecast_valid
-            and envelope is not None
-            and dt_util.utcnow() < envelope.expires
-        )
+        valid = forecast_valid and envelope is not None and now < envelope.expires
         desired = dict(
             zip(
                 ("dc24", "dc48"),
@@ -335,17 +330,14 @@ def _refresh_request(
         inverter = bool(valid and self.live_ac.planned_limit() > 0)
         if envelope is not None:
             config = envelope.config if valid else self.build_system_config()
-            expired_fallback = dt_util.utcnow() >= envelope.expires
+            expired_fallback = now >= envelope.expires
         expires = envelope.expires if envelope is not None and valid else None
         record = self._last_planner_recording
         if envelope is None and record is not None and not record[0].reserve.enabled:
             config, recorded_inputs, recorded_result = record
-            expires = _record_expiry(recorded_inputs)
-            valid = (
-                forecast_valid
-                and not self._actuation_shutdown
-                and dt_util.utcnow() < expires
-            )
+            expires = source_plan_expiry(recorded_inputs, recorded_result)
+            valid = forecast_valid and not self._actuation_shutdown and now < expires
+            expired_fallback = now >= expires
             desired = {
                 "dc24": valid and recorded_result.support_dc24_now,
                 "dc48": valid and requested_dc48(recorded_result),
@@ -355,6 +347,25 @@ def _refresh_request(
                     self,
                     "_coordinated_inverter_target",
                     recorded_result.inverter_on,
+                )
+            )
+        if not valid:
+            expired_fallback = expired_fallback or (
+                request.expires is not None and now >= request.expires
+            )
+            config = self.build_system_config()
+            soc = self._get_soc(dt_util.now())
+            desired = dict(
+                zip(
+                    ("dc24", "dc48"),
+                    support_state(
+                        config,
+                        soc if soc is not None else config.battery.soc_min_percent,
+                        config.support.dc24_active,
+                        config.support.dc48_active,
+                        True,
+                    ),
+                    strict=True,
                 )
             )
         request = SupplyRequest(
@@ -547,7 +558,12 @@ class _Transition:
             return
         self._select_rail_target()
         self._describe_targets()
-        if not await self._block_before_transfer() or not self._admit_switch_interval():
+        if not await self._block_before_transfer():
+            return
+        if not self.source_evidence_allows_switch():
+            await self.restore_required()
+            return
+        if not self._admit_switch_interval():
             return
         # The battery path must be confirmed before AC can be released.
         if not await self._remove_dc48():
@@ -582,17 +598,20 @@ class _Transition:
                 )
             )
             self.diag["desired"] = dict(self.desired)
-        elif self.config.reserve.enabled:
+        elif self.expired_fallback:
+            # Recheck the protection targets after waiting for the rail lock.
+            self.desired = dict(
+                zip(
+                    ("dc24", "dc48"),
+                    self.initial_requirements(self.config),
+                    strict=True,
+                )
+            )
+            self.diag["desired"] = dict(self.desired)
+        else:
             # Planning may have waited while SOC changed. The ownership
             # lock protects this final check of the latest measurement.
-            soc = self.owner._get_soc(dt_util.now())
-            protect24, protect48 = support_state(
-                self.config,
-                soc if soc is not None else self.config.battery.soc_min_percent,
-                False,
-                False,
-                False,
-            )
+            protect24, protect48 = self.required_support(self.config)
             self.desired = {
                 "dc24": self.desired["dc24"] or protect24,
                 "dc48": self.desired["dc48"] or protect48,
@@ -996,10 +1015,9 @@ class _Transition:
             and self.owner._entity_tristate(entity) is not self.desired[key]
             for key, entity in (("dc24", self.psu24), ("dc48", self.psu48))
         )
-        current_soc = (
-            self.owner._get_soc(dt_util.now()) if self.config.reserve.enabled else None
-        )
-        safety_restore = self.config.reserve.enabled and (
+        physical_check = self.config.reserve.enabled or self.expired_fallback
+        current_soc = self.owner._get_soc(dt_util.now()) if physical_check else None
+        safety_restore = physical_check and (
             current_soc is None
             or current_soc <= self.config.control.support_dc24_activate_soc
             or current_soc <= self.config.control.support_dc48_activate_soc
@@ -1028,6 +1046,8 @@ class _Transition:
             if not self.may_remove():
                 await self.restore_required()
                 return False
+            started_trial = False
+            previous = self.owner._supply_actor_requests.get(self.psu48)
             if (
                 self.coupled
                 and not self.guard48
@@ -1044,10 +1064,16 @@ class _Transition:
                     self.diag["dc48_stability"] = "precheck_revoked"
                     self.owner._schedule_replan()
                     return False
-                self.stability.trial_started = dt_util.utcnow().timestamp()
+                self.stability.start48_trial(self.psu48)
+                started_trial = True
                 self.diag["dc48_stability"] = "pv_trial"
                 self.diag["source_switch_reasons"]["dc48"] = "pv_trial"
-            if not await self.confirmed(self.psu48, False):
+            stopped = await self.confirmed(
+                self.psu48, False, may_dispatch=self.may_remove
+            )
+            if started_trial:
+                self.stability.record48_trial_command(self.psu48, previous)
+            if not stopped:
                 return False
             self.owner._support_state["dc48"] = False
             if self.coupled and self.stability.trial_started is not None:
@@ -1112,14 +1138,13 @@ class _Transition:
 
                 def may_start_rail(psu24: str = self.psu24) -> bool:
                     if (
-                        self.unknown_rail_origin
-                        and self.protective24
-                        and not (
-                            self.initial_requirements(self.config)
-                            if self.initial_protection
-                            else self.required_support(self.config)
-                        )[0]
-                    ):
+                        self.expired_fallback
+                        or (self.unknown_rail_origin and self.protective24)
+                    ) and not (
+                        self.initial_requirements(self.config)
+                        if self.initial_protection or self.expired_fallback
+                        else self.required_support(self.config)
+                    )[0]:
                         self.diag["reason"] = "soc_protection_recovered"
                         return False
                     allowed = (
@@ -1142,20 +1167,20 @@ class _Transition:
                 def may_remove_rail() -> bool:
                     return self.may_remove() and stability_still_valid()
 
+                def may_start_battery() -> bool:
+                    if self.initial_protection:
+                        return may_remove_rail()
+                    return self.source_evidence_allows_switch() and (
+                        self.guarded_reason is None or stability_still_valid()
+                    )
+
                 if not await self.owner._sequence_dc24(
                     target24,
                     self.psu24,
-                    may_start=may_start_rail
-                    if target24
-                    else (
-                        may_remove_rail
-                        if self.initial_protection
-                        else stability_still_valid
-                        if self.guarded_reason is not None
-                        else None
-                    ),
+                    may_start=may_start_rail if target24 else may_start_battery,
                     may_remove=may_start_rail if target24 else may_remove_rail,
                     require_inverter_block=target24,
+                    expected_bindings=(self.psu24, self.dcdc),
                 ):
                     if self.startup_parallel:
                         self.stability.observe()
@@ -1203,6 +1228,16 @@ class _Transition:
             return False
         return True
 
+    def permits_dc48_retry(self, entity: str, config: SystemConfig) -> bool:
+        return (
+            self.coupled
+            and config.support.adaptive_voltage_gate
+            and self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH) == entity
+            and not self.owner.support_handed_over("dc48")
+            and self.owner._reserve_grid_available() is True
+            and self.stability.permits48_retry(entity)
+        )
+
     async def _start_dc48(self) -> bool:
         if (
             self.psu48
@@ -1213,9 +1248,22 @@ class _Transition:
             if not self.may_remove():
                 await self.restore_required()
                 return False
-            if self.pending_off(self.psu48) or not self.inverter_blocked():
-                return False
-            if not await self.confirmed(self.psu48, True):
+
+            def may_start_dc48(entity: str = self.psu48) -> bool:
+                return (
+                    self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH) == entity
+                    and not self.owner.support_handed_over("dc48")
+                    and (
+                        not self.expired_fallback
+                        or self.initial_requirements(self.config)[1]
+                        or self.permits_dc48_retry(entity, self.config)
+                    )
+                    and not self.pending_off(entity)
+                    and self.inverter_blocked()
+                    and self.may_remove()
+                )
+
+            if not await self.confirmed(self.psu48, True, may_dispatch=may_start_dc48):
                 return False
             self.owner._support_state["dc48"] = True
             if not self.may_remove():
@@ -1256,7 +1304,11 @@ class _Transition:
                 self.diag.get("discharge_limit_target_w", 0) > 0
             )
 
-    async def confirmed(self, entity: str, on: bool) -> bool:
+    async def confirmed(
+        self, entity: str, on: bool, *, may_dispatch: Callable[[], bool] | None = None
+    ) -> bool:
+        if may_dispatch is not None and not may_dispatch():
+            return False
         if self.owner._entity_tristate(entity) is on:
             return True
         if (
@@ -1270,7 +1322,9 @@ class _Transition:
             # being blocked, including during a recovery pass.
             self.diag["reason"] = "awaiting_confirmation"
             return False
-        if not await self.owner._switch_entity(entity, on, actor_owner=SUPPLY_OWNER):
+        if not await self.owner._switch_entity(
+            entity, on, actor_owner=SUPPLY_OWNER, may_dispatch=may_dispatch
+        ):
             self.diag["reason"] = "command_failed"
             return False
         if self.owner._entity_tristate(entity) is not on:
@@ -1408,17 +1462,30 @@ class _Transition:
             )
         )
 
+    def source_evidence_allows_switch(self) -> bool:
+        if self.diag.get("pv_priority"):
+            if self.owner.live_ac.pv_source_permission(self.config):
+                return True
+            self.diag["reason"] = "pv_permission_expired"
+            self.owner.live_ac._pv_restore_pending = True
+        elif (
+            self.initial_protection
+            or self.expired_fallback
+            or not self.owner.plan_evidence_lost()
+        ):
+            return True
+        else:
+            self.diag["reason"] = "plan_changed"
+        self.owner._schedule_replan()
+        return False
+
     def may_remove(self) -> bool:
         """Every await can revoke source permission, including rail overlap."""
-        recorded_revision = getattr(
-            self.owner, "_last_planner_recording_revision", None
-        )
         changed = (
             self.request.plan_revision != self.owner.live_ac.plan_revision
             or (
                 self.owner.live_ac.envelope is None
-                and recorded_revision is not None
-                and recorded_revision != self.owner.live_ac.plan_revision
+                and not _legacy_record_current(self.owner)
             )
             or (self.initial_protection and not _awaiting_first_publication(self.owner))
         )
@@ -1469,25 +1536,18 @@ class _Transition:
             != self.desired["dc48"]
         ):
             self.diag["reason"] = "voltage_gate_changed"
-        elif self.config.reserve.enabled:
-            current_soc = self.owner._get_soc(dt_util.now())
-            protect = support_state(
-                self.config,
-                current_soc
-                if current_soc is not None
-                else self.config.battery.soc_min_percent,
-                False,
-                False,
-                False,
+        elif any(
+            required and not self.desired[key]
+            for key, required in zip(
+                ("dc24", "dc48"),
+                self.initial_requirements(self.config)
+                if self.expired_fallback
+                else self.required_support(self.config),
+                strict=True,
             )
-            if any(
-                required and not self.desired[key]
-                for key, required in zip(("dc24", "dc48"), protect, strict=True)
-            ):
-                self.diag["reason"] = "soc_protection"
-            else:
-                return True
-        else:
+        ):
+            self.diag["reason"] = "soc_protection"
+        elif self.diag.get("pv_priority") or self.source_evidence_allows_switch():
             return True
         if self.held_sources:
             self.diag["plan_handover"] = None
@@ -1504,69 +1564,99 @@ class _Transition:
             return
         if self.owner._reserve_grid_available() is not True:
             return
-        target, still_initial, restore_config = self._recovery_targets()
+        target, _, _ = self._recovery_targets()
         if any(target.values()):
             self.owner._inverter_recommendation = False
             if not await self.owner._confirm_inverter_limit(True, self.diag):
                 return
-        if (
-            target["dc24"]
-            and self.psu24
-            and self.transfer_verified()
-            and self.owner._reserve_grid_available() is True
-        ):
+        if self.psu24:
 
             def may_restore_rail() -> bool:
                 return (
                     self.owner._reserve_grid_available() is True
+                    and self.owner.raw_config.get(CONF_SUPPORT_DC24_SWITCH)
+                    == self.psu24
+                    and self.owner.raw_config.get(CONF_DCDC_SWITCH) == self.dcdc
+                    and not self.owner.support_handed_over("dc24")
                     and self.transfer_verified()
+                    and self._recovery_targets()[0]["dc24"]
                     and self.inverter_blocked()
                     and self.psu24 is not None
                     and not self.pending_off(self.psu24)
+                )
+
+            if may_restore_rail():
+                if self.dcdc:
+                    restored = await self.owner._sequence_dc24(
+                        True,
+                        self.psu24,
+                        may_start=may_restore_rail,
+                        may_remove=may_restore_rail,
+                        require_inverter_block=True,
+                        expected_bindings=(self.psu24, self.dcdc),
+                    )
+                    if (
+                        not restored
+                        or self.owner._entity_tristate(self.dcdc) is not False
+                    ):
+                        self.owner._schedule_replan()
+                        return
+                elif not await self.confirmed(
+                    self.psu24, True, may_dispatch=may_restore_rail
+                ):
+                    return
+                self.owner._support_state["dc24"] = True
+                if not may_restore_rail():
+                    self.owner._schedule_replan()
+                    return
+        if self.psu48:
+            target, _, _ = self._recovery_targets()
+            desired48 = target["dc48"]
+
+            def may_restore_dc48() -> bool:
+                current, still_initial, _ = self._recovery_targets()
+                return (
+                    self.owner._reserve_grid_available() is True
+                    and self.owner.raw_config.get(CONF_SUPPORT_DC48_SWITCH)
+                    == self.psu48
+                    and not self.owner.support_handed_over("dc48")
+                    and current["dc48"] is desired48
+                    and (not still_initial or desired48)
+                    and ("dc48" not in self.held_sources or desired48)
+                    and self.psu48 is not None
                     and (
-                        not self.unknown_rail_origin
-                        or self.required_support(restore_config)[0]
+                        not self.pending_off(self.psu48) and self.inverter_blocked()
+                        if desired48
+                        else self.may_remove()
                     )
                 )
 
-            if self.dcdc:
-                restored = await self.owner._sequence_dc24(
-                    True,
-                    self.psu24,
-                    may_start=may_restore_rail,
-                    may_remove=may_restore_rail,
-                    require_inverter_block=True,
-                )
-                if not restored or self.owner._entity_tristate(self.dcdc) is not False:
-                    return
-            elif not may_restore_rail() or not await self.confirmed(self.psu24, True):
-                return
-            self.owner._support_state["dc24"] = True
-        if (
-            self.psu48
-            and (not still_initial or target["dc48"])
-            and self.owner._reserve_grid_available() is True
-            and ("dc48" not in self.held_sources or target["dc48"])
-            and (
-                not self.pending_off(self.psu48) and self.inverter_blocked()
-                if target["dc48"]
-                else self.may_remove()
-            )
-            and await self.confirmed(self.psu48, target["dc48"])
-        ):
-            self.owner._support_state["dc48"] = target["dc48"]
+            if await self.confirmed(
+                self.psu48, desired48, may_dispatch=may_restore_dc48
+            ):
+                self.owner._support_state["dc48"] = desired48
+                if not may_restore_dc48():
+                    self.owner._schedule_replan()
 
     def _recovery_targets(self) -> tuple[dict[str, bool], bool, SystemConfig]:
         """Retain physical protection even when the economic plan was revoked."""
+        now = dt_util.utcnow()
         current = self.owner.live_ac.envelope
         still_initial = self.initial_protection and _awaiting_first_publication(
             self.owner
         )
         self.diag["initial_protection"] = still_initial
-        forecast_valid = self.owner.published_pv_authority_valid()
+        source_evidence_lost = self.owner.plan_evidence_lost()
+        forecast_valid = (
+            not source_evidence_lost
+            and self.owner.published_pv_authority_valid()
+            and (current is not None or _legacy_record_current(self.owner))
+        )
         target = (
             dict(self.planned_desired)
             if forecast_valid
+            and self.request.plan_revision == self.owner.live_ac.plan_revision
+            and (self.request.expires is None or now < self.request.expires)
             else {"dc24": False, "dc48": False}
         )
         if current is not None:
@@ -1574,7 +1664,7 @@ class _Transition:
                 zip(
                     ("dc24", "dc48"),
                     current.dc_sources
-                    if forecast_valid and dt_util.utcnow() < current.expires
+                    if forecast_valid and now < current.expires
                     else (False, False),
                     strict=True,
                 )
@@ -1586,7 +1676,7 @@ class _Transition:
             valid = (
                 forecast_valid
                 and not self.owner._actuation_shutdown
-                and dt_util.utcnow() < _record_expiry(recorded_inputs)
+                and now < source_plan_expiry(recorded_inputs, recorded_result)
             )
             target = {
                 "dc24": valid and recorded_result.support_dc24_now,
@@ -1629,11 +1719,25 @@ class _Transition:
         if still_initial and self.running_dc48():
             # Preserve the voltage dwell while recovering another source.
             target["dc48"] = True
-        if self.coupled and (self.running_dc48() or self.guard48):
-            # Recovery is never a new voluntary release authority.
+        coordinate_hold = self.diag["reason"] == "soc_coordinate_hold"
+        expiry = current.expires if current is not None else self.request.expires
+        retry_proof_required = (
+            coordinate_hold
+            or self.expired_fallback
+            or not forecast_valid
+            or (expiry is not None and now >= expiry)
+        )
+        retry_proven = self.psu48 is not None and self.permits_dc48_retry(
+            self.psu48, restore_config
+        )
+        if self.coupled and (
+            self.running_dc48()
+            or (self.guard48 and (not retry_proof_required or retry_proven))
+        ):
+            # A hold can retain running support, but is no proof of an OFF trial.
             target["dc48"] = True
         target = self.owner.voltage_gate.apply(restore_config, target, dt_util.now())
-        if self.diag["reason"] == "soc_coordinate_hold":
+        if coordinate_hold or source_evidence_lost:
             # A rejected optional removal cannot be retried via restore.
             # Restore sources already removed before a late revocation.
             target = {
@@ -1648,6 +1752,17 @@ class _Transition:
                 )
                 for key in target
             }
+            if not (
+                protect[1]
+                or self.voltage_requires_dc48(restore_config)
+                or self.running_dc48()
+                or (
+                    "dc48" not in self.held_sources
+                    and self.sources_before_transition["dc48"]
+                )
+                or retry_proven
+            ):
+                target["dc48"] = False
         if still_initial:
             # Preserve a waiting rail, and never retry an optional
             # 48 V edge through recovery after permission was lost.
@@ -1688,6 +1803,7 @@ class _Transition:
                 self.psu24,
                 may_start=self.grid_unavailable,
                 may_remove=self.may_shed_rail,
+                expected_bindings=(self.psu24, self.dcdc),
             ):
                 return False
             if self.owner._entity_tristate(self.psu24) is not False:
@@ -1775,6 +1891,7 @@ class _Transition:
                 may_start=may_restore_rail,
                 may_remove=may_restore_rail,
                 require_inverter_block=True,
+                expected_bindings=(self.psu24, self.dcdc),
             )
         if self.psu48 and not self.pending_off(self.psu48) and may_restore("dc48"):
             await self.confirmed(self.psu48, True)

@@ -1,5 +1,16 @@
 # Projekt-Instruktionen & Index
 
+## Zielstand 0.80.0
+
+Für Planverwerfung und Folgeversuch, Archivübernahme, ausdrückliche
+Urlaubsübergabe und passiv beobachtete Betriebsqualität gilt
+[F-080](../F-080.md). Die neue [Anforderungsmatrix](../anforderungen/pruefregister.md)
+führt die Testzuordnungen. Bedienung und Inbetriebnahme stehen im
+[Betriebsleitfaden](05-anlage-und-betrieb-runbook.md). Die
+[Architektur](../ARCHITECTURE.md#boundaries-introduced-in-0800) beschreibt die
+Zuständigkeiten der Planungs-, Diagnose- und Speicherpfade. D1 bis D3 bleiben
+maßgeblich.
+
 ## Zielstand 0.79.0 · 26. Dezember 2026
 
 [Anforderungen](../anforderungen/README.md) · [Architektur](../ARCHITECTURE.md) · [Betrieb](../BATTERY_MANAGER_GUIDE.md) · [Befunde](../F-079.md)

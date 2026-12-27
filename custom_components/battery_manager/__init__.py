@@ -436,6 +436,7 @@ async def _async_setup_coordinator(
     entry.runtime_data = coordinator
 
     async def _on_stop(_event: Event) -> None:
+        coordinator.quality.begin_ha_shutdown()
         coordinator.presence.stop()
         await coordinator.async_cancel_actuation_tasks()
         await coordinator.learner.async_flush_presence()
@@ -562,6 +563,7 @@ async def async_remove_entry(
     """Clean up the per-entry storage (SOC cache, learned profiles)."""
     ir.async_delete_issue(hass, DOMAIN, f"duplicate_entry_{entry.entry_id}")
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    await Store(hass, 1, f"{DOMAIN}.quality.{entry.entry_id}").async_remove()
     await Store(
         hass, STORAGE_VERSION, f"{DOMAIN}.{FEEDIN_BOOKING_STORE_KEY}.{entry.entry_id}"
     ).async_remove()

@@ -1,6 +1,8 @@
 # Quellen, Bezugsstand und Rückverfolgbarkeit
 
-**Aktueller Vertrag der Fassung 1.2 vom 26. Dezember 2026.** Auf 0.78.0 (`ce49da4`) folgen die [73 Änderungen für 0.79.0](../F-079.md) und die [Anwesenheitsregeln](../F-PRESENCE.md). Das [Prüfregister](pruefregister.md) führt die Fassungen zusammen. Die Tabelle zum älteren Bezugsstand erklärt weiter die übernommenen Kennzeichen R und L. Der Stand 79 bezeichnet die neuen und ersetzten Verträge. Die Prüfung der Software und die getrennten Standortnachweise stehen in der [Abnahme](abnahme.md).
+**Fassung 1.3 für 0.80.0.** Die Ergänzungen mit Stand 80 folgen der [Spezifikation und dem Design für 0.80.0](../F-080.md). Das [Prüfregister](pruefregister.md) führt die Fassungen zusammen. Die Prüfung der Software und die getrennten Standortnachweise stehen in der [Abnahme](abnahme.md).
+
+**Fassung 1.2 vom 26. Dezember 2026.** Auf 0.78.0 (`ce49da4`) folgten die [73 Änderungen für 0.79.0](../F-079.md) und die [Anwesenheitsregeln](../F-PRESENCE.md). Der Stand 79 bezeichnet die damals neuen und ersetzten Verträge. Die Tabelle zum älteren Bezugsstand erklärt die übernommenen Kennzeichen R und L.
 
 [Zur Gesamtspezifikation](README.md) · [Zur Zuordnung der Einzelregeln](zuordnung.md)
 

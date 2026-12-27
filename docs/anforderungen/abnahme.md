@@ -1,5 +1,18 @@
 # Fachliche Freigabe und Prüfnachweise
 
+## Fassung 1.3 für 0.80.0
+
+Die automatischen Nachweise für A bis C stehen je Vertrag in der [Matrix](pruefregister.md#fassung-13-für-0800). Der gemeinsame Lauf führt die vollständigen Testberichte für Kern, Home Assistant und Frontend auf demselben Quellstand zusammen. Die Prüfgrenzen für Kern, Gesamtumfang und einzelne HA-Module, gezielte Zweige, Golden-Replays, statische Prüfungen und Browser gelten für Korrekturen ebenso wie für die erste Umsetzung. Eine verlinkte Testdefinition ist eine Zuordnung. Der passende JUnit-Bericht belegt ihre Ausführung. Die unabhängige fachliche und technische Abnahme wird separat dokumentiert.
+
+| Nachweis | Prüfgrundlage |
+|---|---|
+| Archivleistung | Identisches Archiv, identischer rekonstruierter Inhalt einschließlich Plänen, Ereignissen und Tagesberichten. Mindestens 50 % weniger Wiederherstellungsaufwand im Vergleich, Thread-CPU und Wandzeit separat, Speicher in eigenem Lauf. |
+| Planner-Leistung | 64 Schritte und mindestens 20 warme Läufe je Stand mit identischen Eingaben. Zusätzlichen CPU-Aufwand gegenüber 0.78.0 mindestens halbieren und Abweichungen für Reserve, Kaskaden, Teilstunden und Zeitumstellung begründen. Golden- und Replay-Vergleiche sichern die Semantik. |
+| Veröffentlichte Oberfläche | Alle fünf Kartentypen auf Deutsch und Englisch, Tastaturbedienung sowie 320, 390, 768 und 1200 px und 200 % Zoom. Fehlende Prognose, verfügbare unabhängige Diagnosen und wartende Übergabe gehören zur Prüfung. |
+| Release und Installation | Lokale und GitHub-Prüfungen, unabhängige Abnahme ohne offene hohe oder kritische Integrationsfehler, veröffentlichte Artefakte desselben Commits, verifizierte verschlüsselte Sicherung einschließlich Datenbank. Die Inbetriebnahme folgt dem [Betriebsleitfaden](../project-knowledge/05-anlage-und-betrieb-runbook.md#inbetriebnahme-von-0800). |
+
+Die Vor-Ort-Nachweise und D1 bis D3 bleiben eigenständig. Am laufenden System werden keine Stromausfall-, Abschalt- oder Kalibrierungsexperimente durchgeführt. Die Beobachtung nach 24, 72 und 168 Stunden erfolgt lesend. [Spezifikation und Abnahmedesign](../F-080.md#d--spezifikation-für-die-abnahme-und-inbetriebnahme)
+
 ## Fassung 1.2 vom 26. Dezember 2026
 
 Das [Prüfregister](pruefregister.md) ordnet 433 bisherigen sowie sieben neuen Regeln die Fachkapitel und Prüfsuiten zu. Die 90 zuvor offenen oder teilweise belegten Zeilen sind einzeln gekennzeichnet. Die [73 Befunde](befunde-079.md) haben einen eigenen Umsetzungs- und Prüfnachweis. Die Betreiberentscheidungen D1 bis D3 bleiben unverändert.

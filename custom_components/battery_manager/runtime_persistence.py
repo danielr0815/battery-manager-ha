@@ -90,9 +90,18 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
                 "state": request.state,
                 "context_id": request.context_id,
                 **({"knx_on_retried": True} if request.knx_on_retried else {}),
+                **(
+                    {"legacy_dc24_transfer": list(request.legacy_dc24_transfer)}
+                    if request.legacy_dc24_transfer
+                    else {}
+                ),
             }
             for entity, request in self._supply_actor_requests.items()
             if request.state != "confirmed" or request.knx_on_retried
+        },
+        "legacy_support_manual_off": {
+            entity: observed.isoformat()
+            for entity, observed in self._legacy_manual_off.items()
         },
         "unconfirmed_dcdc_off": {
             "entity": self.raw_config.get(CONF_DCDC_SWITCH),

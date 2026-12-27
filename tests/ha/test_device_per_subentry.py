@@ -106,10 +106,10 @@ async def test_entities_survive_setup(hass, caplog):
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     rows = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-    # Entry-level (7 sensors, inverter binary sensor, vacation switch) plus
+    # Entry-level (18 sensors, inverter binary sensor, vacation switch) plus
     # per-load rows (recommendation, power warning, runtime, planning power,
     # control, runtime reset, input ownership takeover and power calibration).
-    assert len(rows) == 17
+    assert len(rows) == 28
     takeover = ent_reg.async_get_entity_id(
         "button", DOMAIN, f"{entry.entry_id}_load_input_takeover_{sub_id}"
     )

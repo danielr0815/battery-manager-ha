@@ -1,6 +1,8 @@
 # Battery Manager · Anforderungsspezifikation
 
-**Fassung 1.2 · 26. Dezember 2026 · Zielstand 0.79.0.** Die sechs Kapitel enthalten 433 fortgeführte Anforderungen und sieben neue Präsenzverträge. [Entscheidungen und Standortnachweis](abnahme.md) trennen D1 bis D3 von der noch offenen Betreiberfreigabe der Gesamtausgabe. Die [Umsetzungsübersicht](../F-079.md) führt die 73 Befunde. Die neuen Downloadverträge ersetzen die frühere öffentliche Bereitstellung.
+**Fassung 1.3 · Zielstand 0.80.0.** Ergänzt werden die [Verträge zur Planstabilität, Archivübernahme, Urlaubsübergabe und Betriebsqualität](../F-080.md). Die neuen Prüfverweise und ihre Zuordnung zu den Fachkapiteln stehen im [Prüfregister](pruefregister.md#fassung-13-für-0800). Die [Abnahme](abnahme.md) dokumentiert die Bedingungen der gemeinsamen Freigabe und die getrennten Standortnachweise. D1 bis D3 gelten weiter.
+
+**Fassung 1.2 · 26. Dezember 2026 · Stand 0.79.0.** Die sechs Kapitel enthielten 433 fortgeführte Anforderungen und sieben neue Präsenzverträge. Die [Umsetzungsübersicht](../F-079.md) führt die 73 damaligen Befunde. Die Downloadverträge lösten die frühere öffentliche Bereitstellung ab.
 
 Die Spalte F/U behält bei unveränderten Zeilen die historische Einstufung des Quellenstands 0.70/0.71. Maßgeblich für die aktuelle Nachweislage sind die verlinkten Tests und das [Prüfregister](pruefregister.md). Ein genannter Test dokumentiert seinen Zweck. Sein Erfolg gehört zusammen mit dem geprüften Quellstand ins Abnahmeprotokoll.
 

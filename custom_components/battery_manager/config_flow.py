@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -174,6 +175,7 @@ from .coordinator import ordered_load_subentries
 from .dc24_stability import ESS_MODE, ESS_OVERRIDE, PSU48_FEEDBACK, RAIL_UPPER_W
 from .dc24_stability import POWER_KEYS as DC24_STABILITY_POWER_KEYS
 from .market import CONF_MARKET_ENABLED, CONF_MARKET_ENTITY
+from .presence_model import HANDOVER_REQUEST, valid_handover_request
 from .rail_feedback import RAIL_FEEDBACK_KEYS, eligible_feedback, valid_binding
 from .schema_compat import vol
 from .source_health import soc_unit_valid
@@ -354,9 +356,12 @@ _PRESENCE_KEYS = (
     *_PRESENCE_SENSOR_KEYS,
     *_PRESENCE_DELAYS,
 )
+_HANDOVER_ACTION = "presence_handover_action"
 
 
-def _presence_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
+def _presence_schema_fields(
+    current: dict[str, Any], *, manual_vacation: bool, handover_waiting: bool
+) -> dict[Any, Any]:
     fields = {
         vol.Required(
             "presence_mode", default=current.get("presence_mode", "off")
@@ -372,6 +377,19 @@ def _presence_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
             description={"suggested_value": current.get("presence_door")},
         ): _entity("binary_sensor"),
     }
+    if manual_vacation or _HANDOVER_ACTION in current:
+        actions = ["keep", "cancel"] if handover_waiting else ["keep", "arm"]
+        fields[
+            vol.Optional(
+                _HANDOVER_ACTION, default=current.get(_HANDOVER_ACTION, "keep")
+            )
+        ] = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=actions,
+                translation_key=_HANDOVER_ACTION,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        )
     for key in _PRESENCE_SENSOR_KEYS:
         fields[
             vol.Optional(key, description={"suggested_value": current.get(key) or []})
@@ -1368,9 +1386,14 @@ class BatteryManagerOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        presence = coordinator.presence if coordinator else None
+        manual_vacation = presence is not None and presence.manual_vacation
+        handover_waiting = presence is not None and presence.handover_waiting
         if user_input is not None:
             data = _flatten_sections(user_input)
             current = {**self.config_entry.data, **self.config_entry.options}
+            data.pop(HANDOVER_REQUEST, None)
             has_presence_input = SECTION_PRESENCE in user_input
             if has_presence_input:
                 data.setdefault("presence_door", None)
@@ -1403,6 +1426,14 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             if has_presence_input and (issues := _presence_errors(data)):
                 errors.setdefault("base", next(iter(issues.values())))
                 errors.update(issues)
+            handover_action = data.get(_HANDOVER_ACTION)
+            mode = data.get("presence_mode", current.get("presence_mode"))
+            door = data.get("presence_door", current.get("presence_door"))
+            if handover_action == "arm" and not (
+                has_presence_input and manual_vacation and mode == "auto" and door
+            ):
+                errors.setdefault("base", "presence_handover_requires_manual_auto")
+                errors[_HANDOVER_ACTION] = "presence_handover_requires_manual_auto"
             if helper := data.get(CONF_FEEDIN_SETPOINT_ENTITY):
                 state = self.hass.states.get(helper)
                 if state and state.attributes.get("unit_of_measurement") not in (
@@ -1462,6 +1493,17 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 if has_presence_input:
                     for key in _PRESENCE_DELAYS:
                         data[key] = int(data[key])
+                data.pop(_HANDOVER_ACTION, None)
+                previous = current.get(HANDOVER_REQUEST)
+                if handover_action == "arm":
+                    data[HANDOVER_REQUEST] = {"id": uuid4().hex, "door": door}
+                elif (
+                    handover_action != "cancel"
+                    and mode == "auto"
+                    and valid_handover_request(previous)
+                    and previous["door"] == door
+                ):
+                    data[HANDOVER_REQUEST] = previous
                 return self.async_create_entry(title="", data=data)
         # On a validation error, re-render with the just-entered values.
         current = {
@@ -1592,7 +1634,14 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 vol.Schema(learning), {"collapsed": True}
             ),
             vol.Optional(SECTION_PRESENCE): section(
-                vol.Schema(_presence_schema_fields(current)), {"collapsed": True}
+                vol.Schema(
+                    _presence_schema_fields(
+                        current,
+                        manual_vacation=manual_vacation,
+                        handover_waiting=handover_waiting,
+                    )
+                ),
+                {"collapsed": True},
             ),
             vol.Required(SECTION_SUPPORT): section(
                 vol.Schema(support), {"collapsed": True}

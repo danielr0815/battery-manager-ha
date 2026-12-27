@@ -20,6 +20,7 @@ from .core import (
     SurplusLoadState,
     SystemConfig,
 )
+from .core.load_profile import Bins
 from .reserve_runtime import (
     joint_diagnostics,
     reserve_diagnostics,
@@ -27,6 +28,12 @@ from .reserve_runtime import (
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumptionProfileInput:
+    vacation: bool
+    bins: dict[str, Bins | None] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +51,7 @@ class Snapshot:
     appliance_runs: tuple[ApplianceRun, ...]
     appliance_signature: dict[str, PlanningSignature]
     feedin_delivered_wh: float
+    consumption_profile: ConsumptionProfileInput
     profile_diag: dict[str, Any]
     forecast_predictions: list[dict[str, Any]]
     market_diag: dict[str, Any]

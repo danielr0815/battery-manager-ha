@@ -35,6 +35,7 @@ from custom_components.battery_manager.const import (
     CONF_RESERVE_MODE,
     CONF_RESERVE_TRANSFER_VERIFIED,
     CONF_SOC_ENTITY,
+    CONF_SUPPORT_DC24_ACTIVATE_SOC,
     CONF_SUPPORT_DC24_SWITCH,
     CONF_SUPPORT_DC48_SWITCH,
     CONF_SUPPORT_SWITCH_DELAY_S,
@@ -128,6 +129,14 @@ async def _setup(hass, call_log, *, dead_entities=(), extra_data=None):
     return hass.data[DOMAIN][entry.entry_id]
 
 
+def _legacy_pv_inputs(now, soc):
+    slots = tuple(
+        HourSlot(i, now + timedelta(hours=i), 1, (now.hour + i) % 24, 550, 100, 100)
+        for i in range(3)
+    )
+    return PlanInputs(now, soc, slots, pv_daily_credit=((now.date(), 10.0),))
+
+
 @pytest.mark.freeze_time(real_asyncio=True)
 @pytest.mark.parametrize(
     "loss_at", [None, "overlap", "psu_off", "soc_unit", "soc_at_booking"]
@@ -150,7 +159,9 @@ async def test_legacy_psu24_removal_rechecks_forecast(hass, freezer, loss_at):
     c._unsub_state_listener()
     c._unsub_state_listener = None
     c._listeners_setup = False
-    hass.states.async_set("sensor.test_soc", "9")
+    # Isolate a lost forecast from the independent live SOC protection.
+    soc = float(c.raw_config[CONF_SUPPORT_DC24_ACTIVATE_SOC]) + 0.01
+    hass.states.async_set("sensor.test_soc", str(soc))
     hass.states.async_set(PSU, "on")
     hass.states.async_set(DCDC, "off")
     c._support_state["dc24"] = True
@@ -158,15 +169,12 @@ async def test_legacy_psu24_removal_rechecks_forecast(hass, freezer, loss_at):
     calls.clear()
     now = dt_util.now()
     config = c.build_system_config()
-    slots = tuple(
-        HourSlot(i, now + timedelta(hours=i), 1, (now.hour + i) % 24, 550, 100, 100)
-        for i in range(3)
-    )
-    inputs = PlanInputs(now, 9, slots, pv_daily_credit=((now.date(), 10.0),))
+    inputs = _legacy_pv_inputs(now, soc)
     result = plan(config, inputs)
     assert not result.support_dc24_now
     assert plan(
-        config, replace(inputs, slots=tuple(replace(slot, pv_wh=0) for slot in slots))
+        config,
+        replace(inputs, slots=tuple(replace(slot, pv_wh=0) for slot in inputs.slots)),
     ).support_dc24_now
     c._last_planner_recording = config, inputs, result
 
@@ -181,7 +189,9 @@ async def test_legacy_psu24_removal_rechecks_forecast(hass, freezer, loss_at):
         overlaps.append(seconds)
         assert hass.states.is_state(PSU, "on") and hass.states.is_state(DCDC, "on")
         if loss_at == "soc_unit" and len(overlaps) == 1:
-            hass.states.async_set("sensor.test_soc", "9", {"unit_of_measurement": "V"})
+            hass.states.async_set(
+                "sensor.test_soc", str(soc), {"unit_of_measurement": "V"}
+            )
         if loss_at == "overlap" and len(overlaps) == 1:
             revoke()
 
@@ -199,7 +209,9 @@ async def test_legacy_psu24_removal_rechecks_forecast(hass, freezer, loss_at):
     async def hold_booking(entity, context, payload):
         durable = await book(entity, context, payload)
         if entity == PSU and loss_at == "soc_at_booking":
-            hass.states.async_set("sensor.test_soc", "9", {"unit_of_measurement": "V"})
+            hass.states.async_set(
+                "sensor.test_soc", str(soc), {"unit_of_measurement": "V"}
+            )
         return durable
 
     with (
@@ -219,6 +231,36 @@ async def test_legacy_psu24_removal_rechecks_forecast(hass, freezer, loss_at):
     assert overlaps == ([1] if loss_at is None else [1, 1])
     assert hass.states.is_state(PSU, "off" if loss_at is None else "on")
     assert hass.states.is_state(DCDC, "on" if loss_at is None else "off")
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_legacy_protective_soc_overrides_pv_based_off(hass):
+    calls = []
+    c = await _setup(hass, calls)
+    c._unsub_state_listener()
+    c._unsub_state_listener = None
+    c._listeners_setup = False
+    hass.states.async_set("sensor.test_soc", "9")
+    hass.states.async_set(PSU, "on")
+    hass.states.async_set(DCDC, "off")
+    c._support_state["dc24"] = True
+    c._last_support_switch = None
+    calls.clear()
+    now = dt_util.now()
+    config = c.build_system_config()
+    inputs = _legacy_pv_inputs(now, 9)
+    result = plan(config, inputs)
+    assert not result.support_dc24_now
+    assert c.pv_plan_evidence_valid(config, inputs)
+    c._last_planner_recording = config, inputs, result
+
+    await c._apply_support_switching(result, config, now)
+    await c._switch_task
+
+    assert calls == []
+    assert c.pv_plan_evidence_valid(config, inputs)
+    assert hass.states.is_state(PSU, "on")
+    assert hass.states.is_state(DCDC, "off")
 
 
 async def test_single_48v_entry_recommends_only_the_configured_supply(hass):

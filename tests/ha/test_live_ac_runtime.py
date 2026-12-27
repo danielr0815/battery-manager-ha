@@ -7,6 +7,7 @@ from itertools import permutations
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU24, PSU48
@@ -14,6 +15,8 @@ from test_coordinated_actuation import rig as rig
 from test_reserve_policy import configure
 
 from custom_components.battery_manager.live_ac import LiveACEnvelope
+from custom_components.battery_manager.market import CONF_MARKET_ENTITY
+from custom_components.battery_manager.planning_cycle import CyclePlan
 from custom_components.battery_manager.voltage_gate import (
     CONF_BATTERY_VOLTAGE_ENTITY,
     CONF_PSU48_OFF_VOLTAGE_V,
@@ -657,6 +660,88 @@ async def test_timer_withdraws_inverter_limit_when_pv_evidence_is_lost_during_wr
     assert calls == [(LIMIT, 1000), (LIMIT, 0)]
     assert not c.data["inverter_recommendation"]
     assert c.live_ac.diagnostics["reason"] == "pv_forecast_evidence_lost"
+
+
+@pytest.mark.parametrize(
+    ("change", "phase"),
+    [
+        ("price", "before"),
+        ("price", "after"),
+        ("profile", "before"),
+        ("profile", "after"),
+        ("diagnostics", "before"),
+    ],
+)
+async def test_live_inverter_rechecks_published_price_and_profile_evidence(
+    live, hass, monkeypatch, change, phase
+):
+    c, calls = _publish_forecast_headroom(live, hass)
+    config, forecast_inputs, result = c._last_planner_recording
+    limit = c._reserve_inverter_limit_w
+    now = dt_util.now()
+    market = "sensor.live_inverter_prices"
+    prices = {
+        "data": [
+            {
+                "start_time": now.isoformat(),
+                "end_time": (now + timedelta(hours=1)).isoformat(),
+                "price_eur_per_mwh": 120,
+            }
+        ],
+        "unit_of_measurement": "EUR/MWh",
+    }
+    if change == "price":
+        c.raw_config[CONF_MARKET_ENTITY] = market
+        hass.states.async_set(market, "120", prices)
+    if change == "profile":
+        await c.learner.async_set_vacation(True)
+    capture, _, captured_inputs = await c._capture_plan_inputs(
+        now, hass.loop.time(), 80, c._get_forecasts(now), 0
+    )
+    assert bool(captured_inputs.market_prices) is (change == "price")
+    inputs = replace(
+        forecast_inputs,
+        market_prices=captured_inputs.market_prices,
+        soc_coordinate=captured_inputs.soc_coordinate,
+    )
+    c._publish_actor_authority(
+        CyclePlan(capture, config, inputs, result, True, {}, False, limit)
+    )
+    assert c.live_ac.envelope.plan_inputs is inputs
+    assert c.live_ac.planned_limit() == 1000
+    assert float(hass.states.get(LIMIT).state) == 0
+    hass.states.async_set("sensor.house", "2000", {"unit_of_measurement": "W"})
+
+    async def change_evidence():
+        if change == "price":
+            hass.states.async_set(market, STATE_UNAVAILABLE, prices)
+        elif change == "profile":
+            await c.learner.async_set_vacation(False)
+        else:
+            c.learner.data["diagnostics"] = {"test": "updated"}
+            c.async_update_listeners()
+
+    if phase == "before":
+        await change_evidence()
+    else:
+        write = c._set_number_value
+
+        async def change_after_dispatch(entity, value, **kwargs):
+            written = await write(entity, value, **kwargs)
+            if entity == LIMIT and value > 0:
+                await change_evidence()
+            return written
+
+        monkeypatch.setattr(c, "_set_number_value", change_after_dispatch)
+    await c.live_ac.run()
+    expected = [(LIMIT, 1000)] if change == "diagnostics" else []
+    if phase == "after":
+        expected = [(LIMIT, 1000), (LIMIT, 0)]
+    assert calls == expected
+    assert float(hass.states.get(LIMIT).state) == (
+        1000 if change == "diagnostics" else 0
+    )
+    assert c.live_ac.planned_limit() == (1000 if change == "diagnostics" else 0)
 
 
 async def test_meter_proven_dc_pv_transfer_does_not_spend_stale_inverter_budget(

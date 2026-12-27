@@ -6,8 +6,10 @@ import forecast from "./styles/forecast.css";
 import consumption from "./styles/consumption.css";
 import cascade from "./styles/cascade.css";
 import appliances from "./styles/appliances.css";
+import quality from "./styles/quality.css";
 
-const style = (...rules) => `<style>${[...rules, shared].join("\n")}</style>`;
+const style = (...rules) =>
+  `<style>${[...rules, shared, quality].join("\n")}</style>`;
 export const forecast_card_style_0 = style("ha-card {padding: 12px 16px}");
 export const consumption_card_style_0 = forecast_card_style_0;
 export const forecast_card_style_1 = style(chart, forecast);

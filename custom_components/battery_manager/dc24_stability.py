@@ -17,6 +17,7 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_BATTERY_VOLTAGE_ENTITY,
     CONF_DCDC_SWITCH,
     CONF_RESERVE_GRID_ENTITY,
     CONF_RESERVE_MODE,
@@ -30,9 +31,11 @@ from .const import (
 from .core.model import PlanInputs, PlanResult, SystemConfig
 from .core.reserve_energy import dc_loads
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
+from .rail_transfer import grid_report_value
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
+    from .load_actuation import ActorRequest
 
 PV_ENTITY = "dc24_live_pv_entity"
 BATTERY_ENTITY = "dc24_live_battery_entity"
@@ -45,6 +48,15 @@ _, AC_IN, AC_OUT = LIVE_AC_POWER_KEYS
 ESS_SETPOINT = CONF_SOC_EXPECTATION_GRID_SETPOINT_ENTITY
 ESS_MEASUREMENTS = (AC_IN, AC_OUT, ESS_SETPOINT)
 POWER_KEYS = (PV_ENTITY, BATTERY_ENTITY, IMPORT_ENTITY)
+POWER_ROLES = {
+    PV_ENTITY: ("pv", "pv_generation"),
+    BATTERY_ENTITY: ("battery", "battery_terminal_charge_positive"),
+    IMPORT_ENTITY: ("grid_import", "qualified_grid_import_positive"),
+    AC_IN: ("ac_in", "multiplus_ac_in_l1_import_positive"),
+    AC_OUT: ("ac_out", "multiplus_ac_out_l1_load_positive"),
+    ESS_SETPOINT: ("grid_setpoint", "ess_grid_import_target"),
+    ESS_OVERRIDE: ("ess_override", "ess_grid_import_override"),
+}
 MAX_AGE = 60
 MAX_48_STATUS_AGE = 900
 # A single unsolicited OFF expires before a full window plus overlap.
@@ -131,6 +143,23 @@ class DcPowerPlan:
             / slot.duration,
             native / slot.duration / config.support.psu48_eta,
         )
+
+
+@dataclass(frozen=True)
+class PowerSample:
+    reported: float | None = None
+    unit: str | None = None
+    watts: float | None = None
+    reason: str | None = None
+
+    def issue(self, now: float) -> str | None:
+        if self.reason is not None or self.reported is None:
+            return self.reason
+        if now < self.reported:
+            return "future_report"
+        if now - self.reported > MAX_AGE:
+            return "stale_report"
+        return None
 
 
 class BalanceWindow:
@@ -255,6 +284,8 @@ class Dc24Stability:
         self._reset_pair_evidence()
         self.trial_started: float | None = None
         self.retry_until: float | None = None
+        self._trial48: tuple[tuple[str, ...], ActorRequest | None] | None = None
+        self._retry48: tuple[tuple[str, ...], ActorRequest | None] | None = None
         self.grid_recovery = False
 
     def _reset_pair_evidence(self) -> None:
@@ -395,6 +426,7 @@ class Dc24Stability:
                     isinstance(started, (float, int))
                     and not isinstance(started, bool)
                     and 0 < started <= now
+                    and now < started + MIN_RUN
                 ):
                     self.retry_until = now + MIN_RUN
 
@@ -494,6 +526,8 @@ class Dc24Stability:
             old = event.data.get("old_state")
             if old is None or state is None or old.state != state.state:
                 self._reset_pair_evidence()
+            if grid_report_value(state) is not True:
+                self._trial48 = self._retry48 = None
             return
         for key in self._power_keys():
             if cfg.get(key) == entity_id:
@@ -566,39 +600,119 @@ class Dc24Stability:
     def _power(
         self, key: str, now: float, report: tuple[str, State | None] | None = None
     ) -> tuple[float, float] | None:
+        sample = self._read_power(key, report)
+        if (
+            sample.watts is None
+            or sample.reported is None
+            or sample.issue(now) is not None
+        ):
+            return None
+        return sample.watts, sample.reported + MAX_AGE
+
+    def _read_power(
+        self, key: str, report: tuple[str, State | None] | None = None
+    ) -> PowerSample:
+        entity = self.owner.raw_config.get(key)
+        if not entity:
+            return PowerSample(reason="not_configured")
         state = (
             report[1]
             if report is not None and key == report[0]
-            else self.owner.hass.states.get(self.owner.raw_config.get(key) or "")
+            else self.owner.hass.states.get(entity)
         )
-        if (
-            state is None
-            or state.attributes.get("assumed_state")
-            or state.attributes.get("restored")
-        ):
-            return None
-        age = now - state.last_reported.timestamp()
+        if state is None:
+            return PowerSample(reason="state_missing")
+        reported = state.last_reported.timestamp()
+        raw_unit = state.attributes.get("unit_of_measurement")
+        unit = raw_unit if isinstance(raw_unit, str) else None
+        if state.attributes.get("assumed_state"):
+            return PowerSample(reported, unit, reason="assumed_state")
+        if state.attributes.get("restored"):
+            return PowerSample(reported, unit, reason="restored")
+        if state.state in ("unknown", "unavailable"):
+            return PowerSample(reported, unit, reason=state.state)
         try:
             value = float(state.state)
         except ValueError:
-            return None
-        unit = state.attributes.get("unit_of_measurement")
+            return PowerSample(reported, unit, reason="not_numeric")
         if unit is None and key == ESS_SETPOINT:
             registered = entity_registry.async_get(self.owner.hass).async_get(
                 state.entity_id
             )
             if (
-                registered is not None
+                raw_unit is None
+                and registered is not None
                 and registered.platform == "victron"
                 and state.domain == "number"
             ):
                 unit = "W"
         if unit not in ("W", "kW"):
-            return None
+            return PowerSample(
+                reported,
+                unit,
+                reason="unit_missing" if raw_unit is None else "invalid_unit",
+            )
         value *= 1000 if unit == "kW" else 1
-        if value is None or not isfinite(value) or not 0 <= age <= MAX_AGE:
-            return None
-        return value, state.last_reported.timestamp() + MAX_AGE
+        if not isfinite(value):
+            return PowerSample(reported, unit, reason="nonfinite")
+        return PowerSample(reported, unit, value)
+
+    def measurement_diagnostics(self, now: float) -> dict[str, dict[str, Any]]:
+        cfg = self.owner.raw_config
+        keys = self._power_keys()
+        bindings = [cfg.get(key) for key in keys]
+        rows = {}
+        for key in keys:
+            name, role = POWER_ROLES[key]
+            entity = cfg.get(key)
+            sample = self._read_power(key)
+            reason = sample.issue(now)
+            if entity and bindings.count(entity) > 1:
+                status, reason = "contradictory", "shared_binding"
+            elif reason == "stale_report":
+                status = "stale"
+            elif reason == "future_report":
+                status = "contradictory"
+            elif reason in (
+                "not_configured",
+                "state_missing",
+                "unknown",
+                "unavailable",
+            ):
+                status = "missing"
+            elif reason:
+                status = "invalid"
+            elif key == PV_ENTITY and sample.watts is not None and sample.watts < 0:
+                status, reason = "contradictory", "negative_generation"
+            elif self.listeners and self._measurement(key, now) is None:
+                status, reason = "missing", "no_accepted_report"
+            else:
+                status = "valid"
+            rows[name] = {
+                "entity_id": entity,
+                "role": role,
+                "status": status,
+                "reason": reason,
+                "unit": sample.unit,
+                "power_w": sample.watts,
+                "reported_at": sample.reported,
+                "age_seconds": now - sample.reported
+                if sample.reported is not None
+                else None,
+            }
+        return rows
+
+    def supply_diagnostics(self, now: float) -> dict[str, Any]:
+        """Snapshot measurements and physical reports without observing a new window."""
+        return {
+            "measurements": self.measurement_diagnostics(now),
+            "feedback": self.feedback_diagnostics(now),
+            "stability": {
+                "enabled": self.enabled,
+                "pv_qualification": self.qualification,
+                "psu48_qualification": self.qualification48,
+            },
+        }
 
     def _measurement(self, key: str, now: float) -> tuple[float, float] | None:
         if not self.listeners:
@@ -624,6 +738,113 @@ class Dc24Stability:
     def source(self) -> bool | None:
         pair = self.states()
         return pair[0] if pair is not None and pair[0] != pair[1] else None
+
+    def feedback_diagnostics(self, now: float) -> dict[str, dict[str, Any]]:
+        cfg = self.owner.raw_config
+        rail = self.owner.rail_feedback
+        status_by_role = {row["role"]: row["status"] for row in rail.diagnostics()}
+        rows = {}
+        for name, key in (
+            ("psu24", CONF_SUPPORT_DC24_SWITCH),
+            ("dcdc", CONF_DCDC_SWITCH),
+        ):
+            actor = cfg.get(key)
+            binding = rail.binding(actor) if actor else None
+            report = rail.report(actor) if actor else None
+            state, reported = (
+                (report[0], report[1].timestamp()) if report else (None, None)
+            )
+            reason = None
+            if not report:
+                reason = status_by_role.get(RAIL_FEEDBACK_KEYS[key], "not_configured")
+            elif actor and self.owner._entity_tristate(actor) is not state:
+                reason = "command_unconfirmed"
+            rows[name] = self._feedback_row(
+                actor, binding, state, reported, now, reason
+            )
+        rows["psu48"] = self._feedback48(now)
+        return rows
+
+    @staticmethod
+    def _feedback_row(
+        actor: str | None,
+        binding: str | None,
+        state: bool | None,
+        reported: float | None,
+        now: float,
+        reason: str | None,
+    ) -> dict[str, Any]:
+        statuses = {
+            "stale_report": "stale",
+            "future_report": "contradictory",
+            "actor_disagrees": "contradictory",
+        }
+        return {
+            "entity_id": actor,
+            "binding": binding,
+            "state": state,
+            "reported_at": reported,
+            "age_seconds": now - reported if reported is not None else None,
+            "status": statuses.get(reason, "unconfirmed") if reason else "confirmed",
+            "reason": reason,
+        }
+
+    def _feedback48(self, now: float) -> dict[str, Any]:
+        cfg = self.owner.raw_config
+        actor = cfg.get(CONF_SUPPORT_DC48_SWITCH)
+        binding = self._status48_binding()
+        configured = cfg.get(PSU48_FEEDBACK)
+        state, reported, reason = None, None, None
+        if not actor:
+            reason = "not_configured"
+        elif configured and not binding:
+            reason = "feedback_ineligible"
+        elif self.ess_mode and not binding:
+            reason = "feedback_not_configured"
+        else:
+            actor_state = self.owner.hass.states.get(actor)
+            if binding and "@" in binding:
+                if self.knx48 is not None:
+                    state, reported = self.knx48
+                else:
+                    reason = "feedback_unconfirmed"
+            else:
+                witness = (
+                    self.owner.hass.states.get(binding) if binding else actor_state
+                )
+                if witness is None:
+                    reason = "feedback_unconfirmed"
+                else:
+                    reported = witness.last_reported.timestamp()
+                    if witness.attributes.get("assumed_state"):
+                        reason = "assumed_state"
+                    elif witness.attributes.get("restored"):
+                        reason = "restored"
+                    elif witness.state not in ("on", "off"):
+                        reason = "feedback_unconfirmed"
+                    else:
+                        state = witness.state == "on"
+            if reason is None and reported is not None:
+                request = self.owner._supply_actor_requests.get(actor)
+                actor_value = self.owner._entity_tristate(actor)
+                if now < reported:
+                    reason = "future_report"
+                elif now - reported > MAX_48_STATUS_AGE:
+                    reason = "stale_report"
+                elif actor_value is None or actor_state is None:
+                    reason = "actor_unconfirmed"
+                elif state is not actor_value:
+                    reason = "actor_disagrees"
+                elif request and (
+                    request.state != "confirmed" or request.desired is not state
+                ):
+                    reason = "command_unconfirmed"
+                elif binding and (
+                    reported < actor_state.last_changed.timestamp()
+                    or (request and reported < request.requested_at.timestamp())
+                ):
+                    reason = "report_predates_transition"
+        return self._feedback_row(actor, configured, state, reported, now, reason)
 
     def observe(self) -> None:
         if not self.enabled or not self.owner._control_ready:
@@ -791,6 +1012,45 @@ class Dc24Stability:
         command = self.owner._supply_actor_requests.get(actor)
         return bool(command and not command.desired and command.state == "pending")
 
+    def _trial48_binding(self, actor: str) -> tuple[str, ...]:
+        return (
+            *self.binding,
+            actor,
+            str(self.owner.raw_config.get(CONF_BATTERY_VOLTAGE_ENTITY) or ""),
+            str(self.owner.raw_config.get(CONF_RESERVE_GRID_ENTITY) or ""),
+            str(self.owner._support_handover_revision),
+        )
+
+    def start48_trial(self, actor: str) -> None:
+        self.trial_started = dt_util.utcnow().timestamp()
+        self._trial48 = self._trial48_binding(actor), None
+
+    def record48_trial_command(self, actor: str, previous: ActorRequest | None) -> None:
+        command = self.owner._supply_actor_requests.get(actor)
+        if (
+            self._trial48 is not None
+            and command is not None
+            and command is not previous
+            and not command.desired
+            and self._trial48[0] == self._trial48_binding(actor)
+        ):
+            self._trial48 = self._trial48[0], command
+
+    def permits48_retry(self, actor: str) -> bool:
+        now = dt_util.utcnow().timestamp()
+        if self._retry48 is None or self.retry_until is None or now >= self.retry_until:
+            return False
+        binding, command = self._retry48
+        return (
+            binding == self._trial48_binding(actor)
+            and command is not None
+            and 0 <= now - command.requested_at.timestamp() < MIN_RUN
+            and self.owner._supply_actor_requests.get(actor) is command
+            and self._confirmed_48_state() is False
+            and self.source() is not None
+            and (not self.ess_mode or self._psu48_off_until(now) is not None)
+        )
+
     def require48(self, *, allow_trial: bool) -> str | None:
         """Return a reason to request support through the voltage gate."""
         self.observe()
@@ -803,6 +1063,11 @@ class Dc24Stability:
             if now < self.retry_until:
                 return "pv_retry_hold"
             self.retry_until = None
+            self._retry48 = None
+        if self.trial_started is not None and now >= self.trial_started + MIN_RUN:
+            # A delayed poll cannot turn an old trial into a new recovery.
+            self.trial_started = None
+            self._trial48 = None
         if self.trial_started is not None:
             if (
                 self.post48.ready(now) and now <= self.trial_started + TRIAL_TIMEOUT
@@ -814,6 +1079,7 @@ class Dc24Stability:
                 and not self.pending48_off()
             ):
                 self.trial_started = None
+                self._trial48 = None
             elif (
                 (active is False or self.pending48_off())
                 and now < self.trial_started + TRIAL_TIMEOUT
@@ -823,6 +1089,7 @@ class Dc24Stability:
             else:
                 self.trial_started = None
                 self.retry_until = now + MIN_RUN
+                self._retry48, self._trial48 = self._trial48, None
                 return "pv_retry_hold"
         if active is not False:
             if active is None or source is None:

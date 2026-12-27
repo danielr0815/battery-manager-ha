@@ -14,6 +14,8 @@ from typing import Literal
 STORAGE_ACTION_MINUTES = 15
 STORAGE_TARGET_TOLERANCE_WH = 50.0
 STORAGE_TARGET_TOLERANCE_PERCENT = 2.0
+# Upper bound for power observations at a configured electrical boundary.
+MAX_MEASURED_POWER_W = 100_000
 
 
 def _require(condition: bool, message: str) -> None:
@@ -1112,7 +1114,7 @@ class PsuPowerObservation:
             "Missing PSU source binding",
         )
         _require(self.role in ("ac_input", "dc_output"), "Invalid PSU measurement role")
-        _require(0 <= self.power_w <= 100000, "Invalid PSU power")
+        _require(0 <= self.power_w <= MAX_MEASURED_POWER_W, "Invalid PSU power")
         _require(
             0 <= self.interval_start <= self.interval_end <= self.published_at,
             "Invalid PSU observation interval",

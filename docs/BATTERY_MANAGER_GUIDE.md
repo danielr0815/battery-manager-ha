@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.79.0 vom 26.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.80.0 vom 26.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -33,6 +33,23 @@ Urlaub. Die Auswertung verändert keine Geräteeinstellungen.
 Die Verbrauchskarte zeigt wirksames Profil, Entscheidungsgrund, Sperre und
 nächste Prüfung. Die Melderdetails erklären ignorierte Impulse und Restzeiten.
 Die [Fachspezifikation](F-PRESENCE.md) erläutert Neustart und Ausfälle.
+
+### Laufenden Urlaub an die Automatik übergeben
+
+1. Den manuell eingeschalteten Urlaub eingeschaltet lassen. Unter den
+   Integrationsoptionen die Präsenz öffnen und **Automatisch** wählen.
+2. Unter **Manuellen Urlaub übergeben** die Option **Bei der nächsten
+   Türöffnung übergeben** auswählen. Melder, Kontakt und Zeiten kontrollieren.
+3. Speichern und die Vormerkung in der Präsenzdiagnose prüfen. Das Profil
+   muss weiter Urlaub und die Quelle bis zur Öffnung manuell anzeigen.
+
+Ein bereits offener Kontakt und die Wiederherstellung nach dem Start zählen
+nicht als Eintritt. Nach der nächsten bestätigten Öffnung überwacht die
+Automatik die Besuchsdauer. Ein rechtzeitiger Ausgang darf die vollständige
+Leerstandsprüfung auch nach Ende der 30 Minuten abwarten. Wer die Vormerkung
+zurücknehmen will, wählt **Vorgemerkte Übergabe widerrufen** oder betätigt
+den Urlaubsschalter manuell. Beobachten läuft ohne automatische Umstellung
+weiter, solange diese Betriebsart gewählt ist.
 
 ## Betrieb nach einem Neustart
 
@@ -130,6 +147,41 @@ Quellen: [Lernvertrag](CURRENT_CONTRACTS.md),
 [Messkonfiguration und Abnahme](project-knowledge/05-anlage-und-betrieb-runbook.md).
 
 ## Betriebsdiagnose und Performance
+
+Den Bereich **Qualität** einer der fünf Karten öffnen. Die Zeitfenster
+umfassen 24, 72 und 168 reale Stunden mit Minutengenauigkeit. Das Alter
+einer Vergleichsreihe und die belegte Zeit mitlesen. Eine Lücke bei der
+Erfassung ist keine beobachtete Betriebsunterbrechung. Unbekannte Werte
+bleiben offen. Die Qualitätsauswertung erzeugt keine Benachrichtigungen.
+
+- **Planung** zeigt den letzten gültigen Stand und den letzten Abbruch mit
+  Eingabe, Phase und Zeitpunkt. Bei fehlenden Messwerten zuerst deren
+  Verfügbarkeit und Einheit prüfen. Eine ältere Kurve dient als Referenz.
+- **Vergleich** verwendet die zum Messzeitpunkt bereits veröffentlichte
+  Prognose. Der SOC-Fehler steht in Prozentpunkten. Die Leistungsabweichung
+  ist Prognose abzüglich Messung, der mittlere absolute Fehler ignoriert das
+  Vorzeichen. AC bezieht sich auf den Wohnungsverbrauch ohne BM-Zusatzlasten.
+  Dafür den passenden W- oder kW-Sensor für den Tagesvergleich zuordnen.
+  Beim Bezug hat der explizite Bezugszähler Vorrang. Ohne diese Zuordnung
+  kann der vorhandene saldierte Netzmesser den positiven Bezug liefern.
+  Energiezähler und Schätzungen ersetzen keine Leistungsmeldung.
+- **Versorgung** trennt Messqualität, bestätigte Quelle und Qualifikation
+  einer Übernahme. Bei fehlenden Messungen die einzelnen Eingänge PV,
+  Batterie und Netz prüfen. Die mittlere geschätzte Netzteilleistung gilt
+  für das angezeigte erste Intervall. Ein Defizit in Wh nach Ende einer
+  Schätzung ist eine Modellrechnung. Reale Unterversorgung braucht einen
+  separaten Messnachweis. Ein Zustandswechsel allein erklärt keine Ursache.
+- **Lernen** vergleicht abgeschlossene Messstunden mit der Prognose von vor
+  Stundenbeginn. Kurze Abwesenheiten werden weiter getrennt ausgewertet.
+- **Archiv** trennt die Hintergrunddauer von Warteschlange, Datenträger,
+  Dekodierung, Rekonstruktion und Prüfung. Die CPU-Zeit ist in der Laufzeit
+  enthalten. Die Zahl freigegebener Ereignisse gibt keine RAM-Größe an.
+
+Der separate Qualitätsspeicher enthält Summen und Zähler. Die Zeit vor der
+Installation und die Dauer eines Neustarts werden nicht nachträglich
+ergänzt. Bei einem Speicherfehler das Original sichern und das HA-Protokoll
+prüfen. Die Steuerung läuft unabhängig von dieser Diagnose weiter.
+
 
 Für eine Schaltanalyse Anforderungen, Gerätemeldungen, SOC, Netzstatus, PV und
 den damaligen Plan gemeinsam prüfen. Serviceerfolg allein beweist weder

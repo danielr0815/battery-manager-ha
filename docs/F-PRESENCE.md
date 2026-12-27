@@ -66,5 +66,26 @@ Lücke steigt eine kurze Abwesenheit nicht zum Urlaub auf. Nach Wiederkehr
 aller Quellen beginnt die Frist für den Aufstieg neu. Eine laufende
 Besuchsprüfung braucht frische Evidenz. Ohne beobachteten Eintritt beweist
 erst durchgehende Präsenz über die Besuchsfrist eine Heimkehr.
-Beim Wechsel von Beobachtung zu Automatik ist ein neuer Türzyklus nötig.
+Beim Wechsel von Beobachtung zu Automatik ist für eine neue Abreise ein neuer Türzyklus nötig.
 Beim Deaktivieren übernimmt der Benutzer einen eingeschalteten Schalter.
+
+## Übergabe eines laufenden Urlaubs ab 0.80.0
+
+Eine freiwillige Übergabe setzt einen **manuell aktiven Urlaub** voraus. Der
+Auftrag ist an die eingestellte Tür und eine einmalige Kennung gebunden. Beim
+Speichern der Optionen, während des Neustarts und bis zur nächsten echten
+Öffnung bleibt das Urlaubsprofil manuell aktiv. Nur ein beobachteter Wechsel
+von geschlossen auf offen zählt. Wiederhergestellte, angenommene und fehlende
+Meldungen oder ein offener Kontakt beim Start können die Übergabe nicht
+auslösen. Eine neue manuelle Wahl oder der Widerruf beendet die Vormerkung.
+Ein verbrauchter Auftrag kann bei erneutem Laden nicht wieder aktiv werden.
+
+Die erste reale Öffnung startet die Übernahme. Der Besuch zählt ab der
+Öffnung, wenn der Eintritt bestätigt wird. Die reguläre Fünf-Sekunden-Regel
+und die Ausgangsfrist bleiben erhalten. Der Urlaub bleibt bei einer Öffnung
+ohne nachgewiesene Anwesenheit sowie während eines Kurzbesuchs aktiv. Eine
+tatsächliche längere Heimkehr beendet ihn. Danach gilt die reguläre Automatik.
+Für frühere Stunden bleibt der aufgezeichnete Schalterverlauf maßgeblich.
+Es gibt keinen rückwirkend erfundenen Abreisezeitpunkt.
+
+Die Einzelheiten und Nachweise stehen in [F-080](F-080.md).

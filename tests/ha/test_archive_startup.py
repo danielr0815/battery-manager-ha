@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock, Mock
@@ -94,6 +95,16 @@ async def test_entry_setup_and_first_plan_complete_during_archive_restore(
         assert report["persistence_ready"]
         assert report["restore_read_ms"] >= 0
         assert report["restore_validate_ms"] >= 0
+        for timing in (
+            "restore_queue_ms",
+            "restore_io_ms",
+            "restore_decode_ms",
+            "restore_reconstruct_ms",
+            "restore_verify_ms",
+            "restore_cpu_ms",
+        ):
+            assert isinstance(report[timing], float)
+            assert isfinite(report[timing]) and report[timing] >= 0
         assert [
             row["kind"]
             for row in rec.history.events
@@ -644,3 +655,53 @@ async def test_two_entry_restarts_retry_only_obsolete_backup_cleanup(hass, monke
     assert not backup.exists()
     assert sum(row["kind"] == "old_journal" for row in rec.history.events) == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("frozen_first", [False, True])
+async def test_archive_adoption_replays_early_plan_across_clock_contexts(
+    coordinator, frozen_first
+):
+    """The same plan remains valid across real and frozen datetime classes."""
+    from copy import deepcopy
+
+    from freezegun import freeze_time
+
+    from custom_components.battery_manager.core import replay as planner_replay
+
+    rec = coordinator.operation_recorder
+    await seed_archive(coordinator)
+    at = datetime(2026, 10, 8, 1, tzinfo=UTC)
+    config, inputs, result = planned(at)
+    record = planner_replay.recording(config, inputs, result)
+    key = rec.history.activate_plan(at, config, inputs, result, "test")
+    invalid = deepcopy(record)
+    invalid_slot = invalid["inputs"]["fields"]["slots"]["tuple"][0]["fields"]
+    invalid_slot["start"] = {"date": "2026-10-08"}
+
+    def verify():
+        assert planner_replay.replay(record) == (result, True)
+        with pytest.raises(ValueError, match="Incorrect type for start"):
+            planner_replay.replay(invalid)
+
+    async def restore_and_check():
+        await rec.async_restore(None)
+        assert rec.summary()["restore_status"] == "ready"
+        assert [row["kind"] for row in rec.history.events] == ["before_restart", "plan"]
+        await rec.async_flush()
+        cold = ArchiveStorage(coordinator.hass, coordinator.entry.entry_id)
+        stored = await cold.async_load()
+        assert replay_history(stored)["exact_plans"][key]
+        verify()
+
+    planner_replay._hints.cache_clear()
+    try:
+        if frozen_first:
+            with freeze_time(at):
+                verify()
+            await restore_and_check()
+        else:
+            verify()
+            with freeze_time(at):
+                await restore_and_check()
+    finally:
+        planner_replay._hints.cache_clear()

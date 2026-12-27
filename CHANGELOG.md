@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.80.0] - 2026-12-27
+
+### Added
+
+- Ein manuell eingeschalteter Urlaub kann in den Präsenzoptionen bei der
+  nächsten echten Türöffnung an die Automatik übergeben werden. Die Auswahl
+  bleibt nach einem Neustart erhalten. Eine manuelle Betätigung beendet sie.
+- Alle fünf Karten zeigen auf Wunsch die Betriebsqualität über 24, 72 und
+  168 Stunden. Diagnoseentitäten melden Planstatus, Verwerfungen, Rechenzeit,
+  Prognosefehler, Messabdeckung und Wiederherstellung des Betriebsarchivs.
+- Quellenrückmeldung, Messwertalter, Stabilitätsprüfung und bedingte
+  Leistungsschätzung sind einzeln sichtbar. Die DC-Prognose weist
+  rechnerische Defizite nach Zeit und Ursache aus.
+
+### Changed
+
+- Eine verworfene Berechnung erhält bei geeigneten Messwerten einen
+  gebündelten Folgeversuch. Die Diagnose behält Eingabe, Ursache und
+  Zeitpunkt des letzten Abbruchs. Ungültige numerische Prognosen sind
+  während der Prüfung für Automationen gesperrt.
+- Der Planner verwendet bereits berechnete Teilintervalle innerhalb einer
+  Suche erneut. Die Archivübernahme vermeidet doppelte Arbeit mit
+  nachweislich identischen Plänen und trennt Lese- und Prüfzeiten.
+
+### Fixed
+
+- Abgelöste Schaltaufträge verlieren ihre Startberechtigung. Auch kopierte
+  Teilintervalle beachten Widerruf, Leistungsgrenze und Ablauf. Koordinaten-
+  und manuelle Quellenwechsel werden beim Schalten erneut geprüft.
+- Fehlerhafte Dateizugriffe und beschädigte Chunk-Metadaten dürfen gültige
+  Archivgenerationen beim nächsten Speichern nicht verdrängen.
+- Das Verbrauchslernen übernimmt nur veröffentlichte Prognosen für den
+  späteren Vergleich. Überschneidungen des manuellen und automatisch
+  übernommenen Urlaubs zählen weiterhin nur einmal.
+
+### Migration
+
+- Keine neue Pflichtzuordnung. Bisherige Einstellungen, manuelle Wahl,
+  Lernhistorie und Archivformat bleiben erhalten. Die Übergabe benötigt
+  eine ausdrückliche Auswahl unter **Präsenz**. Beobachten bleibt dauerhaft
+  verfügbar. Die neue Qualitätshistorie beginnt mit der Installation.
+- Vor der Aktualisierung die HA-Konfiguration einschließlich Datenbank
+  verschlüsselt sichern. Bei Rückkehr zu 0.79.0 die vorgemerkte Übergabe
+  und offene Schaltverpflichtungen prüfen. Die ältere Version kann die
+  neue Vormerkung nicht ausführen. [Betrieb und Messgrenzen](docs/BATTERY_MANAGER_GUIDE.md).
+
 ## [0.79.0] - 2026-12-26
 
 ### Added

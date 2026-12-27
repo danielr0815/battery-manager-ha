@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import json
+from bisect import bisect_right
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
+from operator import itemgetter
 from uuid import uuid4
 
 from . import operation_history as journal
@@ -30,6 +32,16 @@ def _merge_reports(target: dict, delta: dict) -> None:
             target[key] += value
 
 
+@dataclass(frozen=True, slots=True)
+class _RecorderSnapshot:
+    data: dict
+
+    def export(self) -> dict:
+        for segment in self.data["segments"]:
+            segment["events"] = [row.as_dict() for row in segment["events"]]
+        return self.data
+
+
 class OperationArchive(OperationHistory):
     """Current journal plus immutable-timezone predecessors.
 
@@ -37,9 +49,10 @@ class OperationArchive(OperationHistory):
     relabelled and an observation interval never bridges the change/restart.
     """
 
-    def __init__(self, timezone: str = "UTC") -> None:
-        super().__init__(timezone)
+    def __init__(self, timezone: str = "UTC", *, recorder_owned: bool = False) -> None:
+        super().__init__(timezone, recorder_owned=recorder_owned)
         self.retired_events = 0
+        self.legacy_unexplained_missing = 0
         self._past: list[tuple[str, OperationHistory]] = []
         self.segment_id = uuid4().hex
         self._handoff_plans: dict | None = None
@@ -57,29 +70,51 @@ class OperationArchive(OperationHistory):
         }
 
     def _retention_metadata(self) -> dict[str, int]:
-        return {"retired_events": self.retired_events} if self.retired_events else {}
+        return {
+            key: value
+            for key, value in (
+                ("retired_events", self.retired_events),
+                ("legacy_unexplained_missing", self.legacy_unexplained_missing),
+            )
+            if value
+        }
 
     def snapshot(self) -> dict:
-        """Stable rows for a worker without copying each full plan or event."""
+        return self._archive_snapshot(storage=False)
+
+    def _storage_snapshot(self) -> dict | _RecorderSnapshot:
+        if self._recorder_owned:
+            return _RecorderSnapshot(self._archive_snapshot(storage=True))
+        return self.snapshot()
+
+    def _archive_snapshot(self, *, storage: bool) -> dict:
+        histories = [*self._past, (self.segment_id, self)]
         return {
             "schema_version": ARCHIVE_SCHEMA,
             **self._retention_metadata(),
             "segments": [
-                {**history.snapshot(), "segment_id": identity}
-                for identity, history in self._past
-            ]
-            + [{**super().snapshot(), "segment_id": self.segment_id}],
+                {
+                    **history._snapshot(
+                        list(history._events if storage else history.events)
+                    ),
+                    "segment_id": identity,
+                }
+                for identity, history in histories
+            ],
         }
 
     def retention(self) -> dict:
         histories = [history for _, history in self._past] + [self]
-        first = [history.events[0]["at"] for history in histories if history.events]
-        last = [history.events[-1]["at"] for history in histories if history.events]
+        bounds = [
+            history.event_time_bounds() for history in histories if history._events
+        ]
+        first = [oldest for oldest, _ in bounds if oldest is not None]
+        last = [latest for _, latest in bounds if latest is not None]
         key = datetime.fromisoformat
         return {
             "earliest_at": min(first, key=key) if first else None,
             "latest_at": max(last, key=key) if last else None,
-            "event_count": sum(len(history.events) for history in histories),
+            "event_count": sum(len(history._events) for history in histories),
         }
 
     def restore(self, data: dict) -> None:
@@ -88,6 +123,13 @@ class OperationArchive(OperationHistory):
             ARCHIVE_SCHEMA,
         ):
             raise ValueError("Invalid operation archive")
+        journal.validate_archive_tree(
+            {
+                key: value
+                for key, value in data.items()
+                if key not in ("segments", "events", "plans")
+            }
+        )
         segments = (
             data.get("segments")
             if data.get("schema_version") == ARCHIVE_SCHEMA
@@ -96,17 +138,31 @@ class OperationArchive(OperationHistory):
         if not isinstance(segments, list) or not segments:
             raise ValueError("Archive must contain ordered segments")
         retired = data.get("retired_events", 0)
-        if type(retired) is not int or retired < 0:
+        unexplained = data.get("legacy_unexplained_missing", 0)
+        if (
+            type(retired) is not int
+            or retired < 0
+            or type(unexplained) is not int
+            or unexplained < 0
+        ):
             raise ValueError("Invalid retired event count")
         restored = []
         identities: set[str] = set()
         for segment in segments:
-            history = OperationHistory(segment["timezone"])
+            history = OperationHistory(
+                segment["timezone"], recorder_owned=self._recorder_owned
+            )
             history.restore(segment)
             identity = journal.segment_identity(segment)
             if not isinstance(identity, str) or identity in identities:
                 raise ValueError("Invalid archive segment identity")
             identities.add(identity)
+            # Old formats mixed prior retirement into the episode's counter.
+            # Its surplus belongs to the archive, outside current sequences.
+            missing = history.sequence - len(history._events)
+            retired += max(0, history.dropped - missing)
+            unexplained += max(0, missing - history.dropped)
+            history.dropped = missing
             restored.append((identity, history))
         # Commit only after every segment has passed the legacy checksum and
         # structural validation. Matching zones continue the latest segment.
@@ -115,13 +171,15 @@ class OperationArchive(OperationHistory):
             # The isolated history was already fully validated. Re-validating
             # its exported copy doubled the expensive journal startup work.
             for name in (
-                "events",
+                "_events",
                 "plans",
                 "daily",
                 "sequence",
                 "dropped",
                 "_bytes",
                 "_plan_refs",
+                "_unordered_events",
+                "_unordered_bounds",
             ):
                 setattr(self, name, getattr(current, name))
             self._previous = self._record = self._plan_id = self._decoded = None
@@ -131,6 +189,7 @@ class OperationArchive(OperationHistory):
             self.segment_id = uuid4().hex
         self._past = restored
         self.retired_events = retired
+        self.legacy_unexplained_missing = unexplained
 
     @contextmanager
     def capture_handoff_plans(self):
@@ -154,11 +213,14 @@ class OperationArchive(OperationHistory):
 
     def startup_delta(self, consumed: int) -> dict:
         """Snapshot only the unprocessed suffix. Rows and samples never mutate."""
+        first = bisect_right(self._events, consumed, key=itemgetter("sequence"))
+        events = self._events[first:]
+        gap = self.sequence - consumed - len(events)
         return {
-            "events": self.events[consumed - self.sequence :],
+            "events": events,
             "plans": dict(self.plans),
-            "gap": max(0, self.dropped - consumed),
-            "daily": deepcopy(self.daily) if self.dropped > consumed else None,
+            "through": self.sequence,
+            "daily": deepcopy(self.daily) if gap else None,
             "previous": self._previous,
         }
 
@@ -174,12 +236,8 @@ class OperationArchive(OperationHistory):
         self, startup: dict, offset: int, baseline: dict, live_plans: dict | None
     ) -> None:
         """Use the live models for late events, without decoding on HA's loop."""
-        gap = startup["gap"]
-        self.sequence += gap
-        self.dropped += gap
-        if gap:
-            self._previous = None
         for row in startup["events"]:
+            self._skip_startup_gap(offset + row["sequence"] - 1)
             at = datetime.fromisoformat(row["at"])
             kind, data, key = row["kind"], row["data"], row["plan_id"]
             if key != self._plan_id:
@@ -210,13 +268,20 @@ class OperationArchive(OperationHistory):
                 ):
                     data = {**data, "request": request + offset}
                 self.event(at, kind, data)
-        if gap:
+        self._skip_startup_gap(offset + startup["through"])
+        if startup["daily"] is not None:
             # The retained suffix cannot explain the entire day's totals.
             self._previous = startup["previous"]
             self.daily = deepcopy(baseline)
             _merge_reports(self.daily, startup["daily"])
             if startup["events"]:
                 self._trim(datetime.fromisoformat(startup["events"][-1]["at"]))
+
+    def _skip_startup_gap(self, through: int) -> None:
+        if through > self.sequence:
+            self.dropped += through - self.sequence
+            self.sequence = through
+            self._previous = None
 
     def _trim(self, now: datetime) -> None:
         super()._trim(now)
@@ -226,26 +291,22 @@ class OperationArchive(OperationHistory):
         # of timezone changes. Evict oldest evidence first, keeping reports.
         histories = [history for _, history in self._past] + [self]
         while (
-            sum(len(history.events) for history in histories) > journal.MAX_EVENTS
+            sum(len(history._events) for history in histories) > journal.MAX_EVENTS
             or sum(history._bytes for history in histories) > journal.MAX_BYTES
         ):
-            oldest = next((history for history in histories if history.events), None)
+            oldest = next((history for history in histories if history._events), None)
             if oldest is None:
                 break
-            row = oldest.events.pop(0)
-            oldest._bytes -= len(json.dumps(row, separators=(",", ":"))) + 1
-            oldest.dropped += 1
-            oldest._plan_refs[row["plan_id"]] -= 1
-            oldest._release_plan(row["plan_id"])
+            oldest.drop_first_event()
         self.retired_events += sum(
             history.sequence
             for _, history in self._past
-            if not history.events and not history.daily
+            if not history._events and not history.daily
         )
         self._past = [
             (identity, history)
             for identity, history in self._past
-            if history.events or history.daily
+            if history._events or history.daily
         ]
         # Repeated timezone changes must not multiply the daily-report budget.
         # Retire whole oldest segments so retained events and reports keep their

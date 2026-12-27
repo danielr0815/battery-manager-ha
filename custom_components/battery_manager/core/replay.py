@@ -49,8 +49,12 @@ def encode(value: Any) -> Any:
 
 
 @cache
-def _hints(cls: type) -> dict[str, Any]:
-    return get_type_hints(cls)
+def _hints(
+    cls: type, date_type: type[date], datetime_type: type[datetime]
+) -> dict[str, Any]:
+    # A clock replacement can change datetime and date while the model
+    # classes stay loaded. Use the same temporal types as the decoder.
+    return get_type_hints(cls, localns={"date": date_type, "datetime": datetime_type})
 
 
 def _matches(value: Any, hint: Any) -> bool:
@@ -92,7 +96,7 @@ def decode(value: Any) -> Any:
     ):
         try:
             cls = _TYPES[value["type"]]
-            hints = _hints(cls)
+            hints = _hints(cls, date, datetime)
             values = {key: decode(item) for key, item in value["fields"].items()}
             for key, item in values.items():
                 if key not in hints or not _matches(item, hints[key]):

@@ -138,6 +138,21 @@ time and unit formatting lives in `presentation.js` and `time.js`. CSS
 sources are under `frontend/styles/`. A report-only update keeps the
 current chart, keyboard focus and the selected period where available.
 
+### Boundaries introduced in 0.80.0
+
+| Boundary | Ownership and data flow |
+|---|---|
+| Plan authority | The coordinator runs capture, calculation, publication and dispatch serially. Typed rejection records in `plan_health.py` keep the input, phase and times after invalidation. The coordinator revokes the captured authority before queuing a bounded retry in HA. The first actionable transport interval limits validity. Every part of the same captured plan shares its authority identity. Existing independently proven current-day export remains bounded by its own power and deadline. |
+| Supply evidence | `dc24_stability.py` reports the status, age and unit of the actual PV, battery and grid channels and reads independent physical feedback. `supply_diagnostics.py` projects simulated deficits onto UTC intervals with the estimate cutoff. `plan_publication.py` selects the operating trajectory and `soc_outlook.py` replaces its deficits when the estimate is withdrawn. |
+| Journal restore and retention | The existing background recorder owns start, worker lifetime and the persistence barrier. `archive_codec.py`, `archive_storage.py` and `operation_history.py` validate reconstructed plans, manifest bounds and event structure before adopting a generation. Reuse requires the exact verified plan contents and full per-chunk sequence. After commit the writer supplies the exact evicted sequence IDs so the recorder and the queued snapshot can apply retention without removing later reports. |
+| Vacation ownership | `config_flow.py` accepts a one-time request for the configured door contact in automatic mode. `presence.py` persists the request and its consumption or cancellation. The first confirmed edge hands over the still active vacation profile to the existing visit evaluation in `presence_model.py`. |
+| Operating quality | `operating_quality.py` consumes events from the coordinator, recorder and presence layer. The pure comparison in `quality_window.py` aggregates coverage, errors and counts in UTC minutes using previously published forecasts. Its small HA Store is separate from the operations archive. `quality_sensor.py` exposes the metrics even when the numeric forecast is unavailable. |
+| Card composition | The forecast's capability attributes link the current diagnostics by entry. `frontend/quality.js` supplies the common details panel to all five cards and keeps the selected windows and disclosure state across independent publications. |
+
+The planner reuses exact physical results and aggregations within a single
+planning scope. Inputs, sub-hour events, shared budgets and acceptance checks
+remain part of every replay comparison. [0.80.0 specification and design](F-080.md)
+
 ## A planning run (the core, at a glance)
 
 `optimize.plan(config, inputs)` does, in order:

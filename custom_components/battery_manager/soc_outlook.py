@@ -820,11 +820,16 @@ class SocOutlook:
                 support = fallback["coordinated_support"]
                 fallback["coordinated_support"] = {
                     **published["coordinated_support"],
+                    **self.owner.dc24_stability.supply_diagnostics(
+                        dt_util.utcnow().timestamp()
+                    ),
                     **{
                         key: support[key]
                         for key in (
                             "forecast_mode",
                             "forecast_unserved_dc_wh",
+                            "deficit_intervals",
+                            "deficit_total_wh",
                             "psu48_power_source",
                         )
                     },
@@ -835,6 +840,8 @@ class SocOutlook:
                         fallback["daily_surplus"],
                     )
                 published.update(fallback)
+                if quality := getattr(self.owner, "quality", None):
+                    quality.observe("fallback", published)
             published["soc_outlook"] = {
                 "status": "unavailable",
                 "reason": reason,

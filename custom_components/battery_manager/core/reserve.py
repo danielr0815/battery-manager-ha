@@ -74,6 +74,9 @@ MAX_CACHED_RESERVE_FLOWS = 4096
 # Hourly allocation revisits roughly two horizons of steps. On the 64-slot
 # benchmark, doubling this bound only saved another 27 of 3784 requests.
 MAX_CACHED_HOURLY_FLOWS = 128
+# The hourly benchmark revisits eleven partial slots. Only retain the latest
+# aggregation for each, without pinning a full history of candidate results.
+MAX_CACHED_HOURLY_AGGREGATES = 16
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,9 @@ class _ReserveCache:
     recharge_config: SystemConfig | None = None
     flows: OrderedDict[tuple[object, ...], tuple[SystemConfig, HourSlot, HourFlows]] = (
         field(default_factory=OrderedDict)
+    )
+    aggregates: dict[int, tuple[HourSlot, tuple[HourFlows, ...], HourFlows]] = field(
+        default_factory=dict
     )
 
 
@@ -236,6 +242,29 @@ def _step_hour(
         # The bounded entry owns the identities, preventing id reuse after
         # another candidate releases a temporary configuration or slot.
         cache.flows[key] = (config, slot, result)
+    return result
+
+
+def _aggregate_hourly(
+    slot: HourSlot,
+    parts: list[HourFlows],
+    steps: tuple[tuple[HourSlot, float], ...],
+) -> HourFlows:
+    """Reuse only results of the very same ordered physical steps in this plan."""
+    cache = _reserve_cache.get()
+    if cache is None:
+        return aggregate_flows(slot, parts, steps, coordinated=False)
+    # Keep strong references to the original slot and its flows. Comparing
+    # values instead could conflate two occurrences of the same autumn hour.
+    previous = cache.aggregates.get(id(slot))
+    if previous is not None and all(
+        old is current for old, current in zip(previous[1], parts, strict=True)
+    ):
+        return previous[2]
+    result = aggregate_flows(slot, parts, steps, coordinated=False)
+    if previous is None and len(cache.aggregates) >= MAX_CACHED_HOURLY_AGGREGATES:
+        del cache.aggregates[next(iter(cache.aggregates))]
+    cache.aggregates[id(slot)] = slot, tuple(parts), result
     return result
 
 
@@ -1994,18 +2023,19 @@ def _simulate_reserve_policy(
     flows: list[HourFlows] = []
     dispatch: list[tuple[tuple[HourSlot, HourFlows, float], ...]] = []
     for slot, parts in zip(inputs.slots, buckets, strict=True):
+        pieces = split_slot(slot)
         if (
             inputs.psu48_supply is not None or inputs.supply_estimate is not None
         ) and pv_scale == 1.0:
             dispatch.append(
                 tuple(
                     (small, part, part.inverter_limit_w)
-                    for (small, _), part in zip(split_slot(slot), parts, strict=True)
+                    for (small, _), part in zip(pieces, parts, strict=True)
                 )
             )
         flows.append(
             replace(
-                aggregate_flows(slot, parts),
+                aggregate_flows(slot, parts, pieces),
                 reserve_preparation_start=next(
                     (
                         part.reserve_preparation_start

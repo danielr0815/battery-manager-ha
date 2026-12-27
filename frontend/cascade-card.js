@@ -5,6 +5,7 @@ import {
 } from "./collection.js";
 import { quantity, timeRange } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
+import { QualityDisplay } from "./quality.js";
 import { cascade_card_style_0 } from "./styles.js";
 import { localize, STRINGS } from "./translations.js";
 import {
@@ -41,6 +42,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
     this._hass = undefined;
     this._lastState = undefined;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._charts = [];
     this._resizeObserver = new ResizeObserver(() => {
@@ -48,6 +50,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       if (width && Math.abs(width - this._width) > 4) {
         this._width = width;
         this._render();
+        this._sizeAxes();
       }
     });
   }
@@ -89,10 +92,11 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       value.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value;
     const state = value.states[this._entityId()];
-    if (state !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(value, state);
+    if (state !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = state;
       this._render();
-    }
+    } else this._quality.update(this);
   }
 
   getCardSize() {
@@ -152,12 +156,14 @@ export class BatteryManagerCascadeCard extends HTMLElement {
 
   _displayState() {
     const entityId = this._entityId();
-    return this._planDisplay.read(
-      entityId,
-      this._hass?.states?.[entityId],
-      (state) =>
-        Array.isArray(state.attributes?.cascades) ||
-        Array.isArray(state.attributes?.loads),
+    return this._quality.plan(
+      this._planDisplay.read(
+        entityId,
+        this._hass?.states?.[entityId],
+        (state) =>
+          Array.isArray(state.attributes?.cascades) ||
+          Array.isArray(state.attributes?.loads),
+      ),
     );
   }
 
@@ -685,7 +691,10 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       series.target == null
         ? ""
         : `<line x1="${left}" x2="${width - right}" y1="${y(series.target)}" y2="${y(series.target)}" class="soc-target"/>`;
-    return `<div class="plot"><svg id="chart-${index}" data-focus-key="${esc(`${series.focusKey}-${compact ? "overview" : "detail"}`)}" viewBox="0 0 ${width} ${height}" tabindex="0" role="img" aria-label="${esc(`${owner}: ${series.label} (${series.unit}) · ${timeRange(this._hass, t0, t1)} · ${series.historyEntity ? localize(this._hass, "card_enter_open_history") : ""}${localize(this._hass, "card_forecast_arrow_keys_to_select_time")}`)}">
+    const retained = this._quality.invalid
+      ? `${localize(this._hass, "forecast_retained_chart")} · `
+      : "";
+    return `<div class="plot"><svg id="chart-${index}" data-focus-key="${esc(`${series.focusKey}-${compact ? "overview" : "detail"}`)}" viewBox="0 0 ${width} ${height}" tabindex="0" role="img" ${retained ? 'aria-describedby="plan-state-warning"' : ""} aria-label="${esc(`${retained}${owner}: ${series.label} (${series.unit}) · ${timeRange(this._hass, t0, t1)} · ${series.historyEntity ? localize(this._hass, "card_enter_open_history") : ""}${localize(this._hass, "card_forecast_arrow_keys_to_select_time")}`)}">
       <text x="2" y="${top + 4}" class="axis">${this._number(maximum, series.unit === "kWh" ? 1 : 0)}</text><text x="6" y="${bottom}" class="axis">0</text>
       <line x1="${left}" x2="${width - right}" y1="${bottom}" y2="${bottom}" class="grid"/>${target}
       <polyline points="${points.map((p) => `${x(p.time)},${y(p.value)}`).join(" ")}" fill="none" stroke="${color}" class="forecast-line"/>
@@ -1139,10 +1148,10 @@ export class BatteryManagerCascadeCard extends HTMLElement {
         "tomorrow",
       ],
     ];
-    return `<section class="cascade"><header class="section-heading"><h2>${esc(cascade.name || localize(this._hass, "cascade"))}</h2><span class="badge">${esc(localize(this._hass, STRINGS.en[`cascade_phase_${phase}`] ? `cascade_phase_${phase}` : "cascade_phase_unknown"))}</span></header>
+    return `<section class="cascade"><header class="section-heading"><h2>${esc(cascade.name || localize(this._hass, "cascade"))}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(localize(this._hass, STRINGS.en[`cascade_phase_${phase}`] ? `cascade_phase_${phase}` : "cascade_phase_unknown"))}</span>`}</header>
       ${cascade.source_name ? `<p>${esc(localize(this._hass, "source"))}: ${esc(cascade.source_name)}</p>` : ""}
       ${cascade.fault ? `<p class="fault">⚠ ${esc(localize(this._hass, STRINGS.en[`fault_${String(cascade.fault).split(":")[0]}`] ? `fault_${String(cascade.fault).split(":")[0]}` : "fault_unknown"))}${cascade.fault_detail ? ` · ${esc(cascade.fault_detail.entity_id || "")} · ${esc(cascade.fault_detail.observed_state || "?")}` : ""}</p>` : ""}
-      <p class="next-action">${esc(next)}</p>
+      ${this._quality.invalid ? "" : `<p class="next-action">${esc(next)}</p>`}
       <p class="topology">${esc([localize(this._hass, "root"), ...allMembers.map((m) => m.name || m.load_id), cascade.terminal_name || cascade.terminal_load_id || "?"].join(" → "))}</p>
       ${this._decisions(cascade)}
       <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} ↗</button></div>`).join("")}</div>
@@ -1379,6 +1388,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
     this._charts = [];
     this._tracks = [];
     const entityId = this._entityId();
+    this._quality.read(this._hass, this._hass.states[entityId]);
     const state = this._displayState();
     const { shown: cascades, controls, hidden } = this._page();
     this._renderedItems = cascades;
@@ -1391,10 +1401,16 @@ export class BatteryManagerCascadeCard extends HTMLElement {
           : controls
             ? ""
             : esc(this._emptyText());
+    const planBody = `${controls}${protectionNotices(this._hass, hidden, state?.attributes?.load_decisions)}${this._comparisonControls?.() ?? ""}${body}`;
+    const historical =
+      this._quality.invalid && state
+        ? `<div role="group" aria-label="${esc(localize(this._hass, "forecast_retained_chart"))}" aria-describedby="plan-state-warning">${planBody}</div>`
+        : planBody;
     replaceCardHTML(
       this,
-      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${stateNotice(this._hass, state)}${controls}${protectionNotices(this._hass, hidden, state?.attributes?.load_decisions)}${this._comparisonControls?.() ?? ""}${body}${sourceHealthReport(this._hass, state?.attributes?.source_health)}${operationReport(this._hass, state?.attributes?.operation_report)}${feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}</div></ha-card>`,
+      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state, this._quality.info.planning?.last_valid_at)}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state?.attributes?.source_health) + feedinDecisions(this._hass, state?.attributes?.feedin_decisions)}${operationReport(this._hass, state?.attributes?.operation_report)}</div></ha-card>`,
     );
+    this._quality.bind(this);
     bindCollections(this);
     this._bindCharts();
     for (const details of this.shadowRoot.querySelectorAll(".measurements")) {

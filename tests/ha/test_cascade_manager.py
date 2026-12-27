@@ -221,6 +221,9 @@ class _Coordinator:
         self.flushed = 0
         self.listener_updates = 0
 
+    def authority_revoked(self, _inputs):
+        return False
+
     def _read_float(self, entity_id):
         state = self.hass.states.get(entity_id)
         if state is None or state.state in ("unknown", "unavailable"):

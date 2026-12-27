@@ -57,6 +57,8 @@ from .const import (
 )
 from .coordinator import BatteryManagerCoordinator
 from .entity import BatteryManagerEntity, async_add_by_subentry
+from .quality_sensor import QUALITY_SENSORS, QualitySensor
+from .quality_window import interpolated_soc, soc_curve
 from .runtime import BatteryManagerConfigEntry
 
 SENSOR_DESCRIPTIONS: tuple[dict[str, Any], ...] = (
@@ -190,6 +192,8 @@ async def async_setup_entry(
         BatteryManagerSensor(coordinator, description)
         for description in SENSOR_DESCRIPTIONS
     ]
+    entities.append(PlanningStatusSensor(coordinator))
+    entities.extend(QualitySensor(coordinator, key) for key in QUALITY_SENSORS)
     entities.append(BatteryManagerSocForecastSensor(coordinator))
     ent_reg = er.async_get(hass)
     for key in ("state", "since", "duration", "reason"):
@@ -365,6 +369,12 @@ class BatteryManagerSensor(BatteryManagerEntity, SensorEntity):
             self._attr_device_class = description["device_class"]
 
     @property
+    def available(self) -> bool:
+        # A coordinate transition can retain a previous curve for the UI.
+        # It is no longer an observation for numerical HA automations.
+        return super().available and not self.coordinator.data.get("planning_pending")
+
+    @property
     def native_value(self) -> float | int | None:
         if not self.coordinator.data:
             return None
@@ -529,6 +539,39 @@ class FeedInModeSensor(BatteryManagerEntity, SensorEntity):
         )
 
 
+class PlanningStatusSensor(BatteryManagerEntity, SensorEntity):
+    """Continue reporting rejections while the numerical sensors are offline."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["valid", "waiting", "recalculating", "expired", "error"]
+    _attr_translation_key = "planning_status"
+    _unrecorded_attributes = frozenset(
+        {"last_rejection", "captured_at", "duration_ms", "attempts"}
+    )
+
+    def __init__(self, coordinator: BatteryManagerCoordinator) -> None:
+        super().__init__(coordinator, "planning_status")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.plan_health.subscribe(self.async_write_ha_state)
+        )
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.plan_health.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.coordinator.plan_health.snapshot()
+
+
 class PresenceSensor(BatteryManagerEntity, SensorEntity):
     """Report presence even while forecasts are unavailable."""
 
@@ -622,12 +665,25 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
         # HA suppresses extra state attributes when a plan is unavailable.
         # Link to the independent diagnostic sensor even in that case.
         attrs = dict(super().capability_attributes or {})
+        registry = er.async_get(self.coordinator.hass)
+        attrs["quality_entry_id"] = self.coordinator.entry.entry_id
+        attrs["quality_entity"] = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{self.coordinator.entry.entry_id}_quality"
+        )
+        attrs["planning_status_entity"] = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{self.coordinator.entry.entry_id}_planning_status"
+        )
         if self.coordinator.presence.mode != "off":
-            registry = er.async_get(self.coordinator.hass)
             attrs["presence_entity"] = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{self.coordinator.entry.entry_id}_presence_state"
             )
         return attrs
+
+    @property
+    def available(self) -> bool:
+        # A coordinate transition can retain a previous curve for the UI.
+        # It is no longer an observation for numerical HA automations.
+        return super().available and not self.coordinator.data.get("planning_pending")
 
     @property
     def native_value(self) -> float | None:
@@ -637,40 +693,9 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             # Partial hours, release splits and DST folds require elapsed time.
             if not all("t" in point for point in curve):
                 return curve[1]["soc"]
-            previous = curve[0]
-            start = datetime.fromisoformat(previous["t"]).timestamp()
-            target = start + 3600
-            expectation = data.get("soc_expectation") or {}
-            if (
-                expectation.get("operating_forecast")
-                and expectation.get("end_at")
-                and expectation.get("end_soc") is not None
-            ):
-                # The qualified interval often ends inside the second slot.
-                # Preserve that turn just as the dashboard curve does.
-                endpoint = datetime.fromisoformat(expectation["end_at"]).timestamp()
-                for i, point in enumerate(curve[1:], 1):
-                    end = datetime.fromisoformat(point["t"]).timestamp()
-                    if endpoint <= end:
-                        if start < endpoint < end:
-                            curve = [
-                                *curve[:i],
-                                {
-                                    "t": expectation["end_at"],
-                                    "soc": expectation["end_soc"],
-                                },
-                                *curve[i:],
-                            ]
-                        break
-            for point in curve[1:]:
-                end = datetime.fromisoformat(point["t"]).timestamp()
-                if end >= target:
-                    fraction = (target - start) / (end - start)
-                    return round(
-                        previous["soc"] + fraction * (point["soc"] - previous["soc"]), 1
-                    )
-                previous, start = point, end
-            return curve[-1]["soc"]
+            target = datetime.fromisoformat(curve[0]["t"]).timestamp() + 3600
+            expected = interpolated_soc(soc_curve(data), target)
+            return round(expected, 1) if expected is not None else curve[-1]["soc"]
         if curve:
             return curve[0]["soc"]
         return None

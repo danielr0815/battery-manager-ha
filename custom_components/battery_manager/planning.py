@@ -79,6 +79,16 @@ def planning_boundary(inputs: PlanInputs) -> datetime | None:
     return min(boundaries, default=None)
 
 
+def source_plan_expiry(inputs: PlanInputs, result: PlanResult) -> datetime:
+    """Source economics end at the first physical or market edge."""
+    captured = dt_util.as_utc(inputs.now)
+    if not inputs.slots:
+        return captured
+    age_limit = captured + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S)
+    boundary = planning_boundary(feedin_inputs(inputs, result))
+    return min(age_limit, boundary) if boundary is not None else age_limit
+
+
 class PlanningRunner:
     """One coordinator owns this runner; cancellation also stops CPU work."""
 

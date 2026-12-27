@@ -5,6 +5,7 @@ import {
   timeRange,
 } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
+import { QualityDisplay } from "./quality.js";
 import { dateTimeFormat, selectionTime } from "./time.js";
 import {
   consumption_card_style_0,
@@ -107,6 +108,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     this._hass = undefined;
     this._lastState = undefined;
     this._planDisplay = new PlanDisplay();
+    this._quality = new QualityDisplay();
     this._width = 0;
     this._chartMeta = null;
     this._kbIndex = null;
@@ -166,16 +168,24 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       ? hass.states[this._config.entity]
       : undefined;
     const presenceState = hass.states[stateObj?.attributes?.presence_entity];
-    if (stateObj !== this._lastState || presentationChanged) {
+    const validityChanged = this._quality.read(hass, stateObj);
+    if (
+      stateObj !== this._lastState ||
+      presentationChanged ||
+      validityChanged
+    ) {
       this._lastState = stateObj;
       this._lastPresenceState = presenceState;
       this._render();
-    } else if (presenceState !== this._lastPresenceState) {
+      return;
+    }
+    if (presenceState !== this._lastPresenceState) {
       this._lastPresenceState = presenceState;
       const region = this.shadowRoot.getElementById("live-presence");
       if (region) updateDisclosure(region, this._presenceHTML(stateObj));
       else this._render();
     }
+    this._quality.update(this);
   }
 
   _presenceHTML(plan) {
@@ -250,9 +260,11 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         <span class="error">${esc(localize(this._hass, "render_error"))} ${esc(
           detail,
         )}</span>
+        ${this._quality.markup(this._hass)}
       </ha-card>
     `,
     );
+    this._quality.bind(this);
   }
 
   _renderInner() {
@@ -269,11 +281,14 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
+    this._quality.read(hass, liveState);
     const presence = this._presenceHTML(liveState);
-    const stateObj = this._planDisplay.read(
-      this._config.entity,
-      liveState,
-      isConsumptionEntity,
+    const stateObj = this._quality.plan(
+      this._planDisplay.read(
+        this._config.entity,
+        liveState,
+        isConsumptionEntity,
+      ),
     );
 
     if (!this._config.entity) {
@@ -285,10 +300,13 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       if (presence) header ??= t("chart_label_consumption");
     } else {
       header = this._config.title ?? t("chart_label_consumption");
-      body =
-        this._renderChart(stateObj, t) +
-        this._renderSupplyLearning(stateObj.attributes.consumption_profile, t) +
-        this._renderLearning(stateObj.attributes.consumption_profile, t);
+      body = this._renderChart(stateObj, t);
+      if (!this._quality.invalid)
+        body +=
+          this._renderSupplyLearning(
+            stateObj.attributes.consumption_profile,
+            t,
+          ) + this._renderLearning(stateObj.attributes.consumption_profile, t);
     }
 
     replaceCardHTML(
@@ -298,12 +316,13 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       <ha-card>
         <div class="header">
           <div class="title">${esc(header ?? "")}</div>
-          <div class="stats">${this._statsText || ""}</div>
+          <div class="stats">${this._quality.invalid ? "" : this._statsText || ""}</div>
         </div>
-        ${stateNotice(hass, stateObj)}<div id="live-presence">${presence}</div>${body}${sourceHealthReport(hass, stateObj?.attributes?.source_health)}
+        ${this._quality.markup(hass)}${stateNotice(hass, stateObj, this._quality.info.planning?.last_valid_at)}<div id="live-presence">${presence}</div>${body}${this._quality.invalid ? "" : sourceHealthReport(hass, stateObj?.attributes?.source_health)}
       </ha-card>
     `,
     );
+    this._quality.bind(this);
     this._attachChartHandlers();
     for (const button of this.shadowRoot.querySelectorAll(
       "[data-consumption-view]",
@@ -601,12 +620,13 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         maxP = p;
       }
     });
-    const summary =
-      `${timeRange(this._hass, t0, t1)} · ${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}, ` +
-      `${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
-        maxP.time,
-      )}).` +
-      (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}).` : "");
+    const summary = this._quality.invalid
+      ? `${t("forecast_retained_chart")} · ${timeRange(this._hass, t0, t1)}`
+      : `${timeRange(this._hass, t0, t1)} · ${hasAc ? viewLabel : t("chart_label_consumption")}: ${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}, ` +
+        `${t("sr_max")} ${Math.round(maxTotal)} W (${whenFmt.format(
+          maxP.time,
+        )}).` +
+        (showGrid ? ` ${t("consumption_grid_import")} (${gridPerDay}).` : "");
 
     return `
       ${
@@ -617,13 +637,13 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       </div>`
           : ""
       }
-      <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}"
+      <svg id="chart" role="img" tabindex="0" data-focus-key="consumption-chart" style="touch-action:pan-y" aria-label="${esc(summary)}" ${this._quality.invalid ? 'aria-describedby="plan-state-warning"' : ""}
         width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
         ${svg.join("\n")}
       </svg>
       <div class="readout" id="readout" aria-live="polite">&nbsp;</div>
       <div class="visually-hidden">${esc(summary)} ${esc(
-        this._statsText,
+        this._quality.invalid ? "" : this._statsText,
       )} ${esc(t("kbd_hint"))}</div>
       <div class="legend">${legend}</div>
     `;
@@ -1024,6 +1044,12 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
         meta.points.map((point) => point.time),
       ),
     );
+    if (this._quality.invalid) {
+      readout.innerHTML = [esc(t("forecast_retained_chart")), when, chips]
+        .filter(Boolean)
+        .join(" · ");
+      return;
+    }
     const details = [
       `AC: ${t(p.acLearned ? "profile_learned" : "profile_static")}`,
     ];

@@ -2419,6 +2419,8 @@ class CascadeManager:
             else None
         )
         plan = _PV_PLAN.get() if check_forecast else None
+        if plan is not None and c.authority_revoked(plan[1]):
+            raise _PvPlanPermissionPending
         forecast_valid = plan is None or c.pv_plan_evidence_valid(*plan)
         if gate.coordinate_permission_valid(captured[0]) and forecast_valid:
             if power is not None:

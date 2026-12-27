@@ -28,7 +28,7 @@ from .reserve_energy import (
     pv_storage_charge,
     rail_supply,
 )
-from .simulation_steps import aggregate_flows, split_slot, step_extra, step_feedin
+from .simulation_steps import split_slot, step_extra, step_feedin
 from .voltage_gate import forecast_gate
 
 _EPS = FLOW_EPSILON_WH
@@ -400,7 +400,7 @@ def simulate(
 
     # Keep every candidate and full-horizon gate. Only the immutable physical
     # steps inside a plan can be reused, including exact partial-load steps.
-    from .reserve import _step_hour
+    from .reserve import _aggregate_hourly, _step_hour
 
     # Legacy schedules can also come from callers outside the planner.
     # A request for an absent PSU must leave the physical supply path intact.
@@ -440,11 +440,7 @@ def simulate(
             )
             parts.append(flow)
             soc = flow.soc_end_percent
-        flow = (
-            parts[0]
-            if len(parts) == 1
-            else aggregate_flows(slot, parts, coordinated=False)
-        )
+        flow = parts[0] if len(parts) == 1 else _aggregate_hourly(slot, parts, pieces)
         flows.append(flow)
         soc = flow.soc_end_percent
         total_import += flow.grid_import_wh

@@ -1,5 +1,20 @@
 # Zuordnung der Quellen zu den Anforderungen
 
+## Fassung 1.3 für 0.80.0
+
+| Quelle | Ergänzende Regeln |
+|---|---|
+| [F-080 A](../F-080.md#a--spezifikation-für-stabilität-und-leistung) | [BM-PLAN-100](03-planung.md#bm-plan-100), [BM-PLAN-101](03-planung.md#bm-plan-101), [BM-PLAN-102](03-planung.md#bm-plan-102), [BM-PLAN-103](03-planung.md#bm-plan-103), [BM-ENER-350](04-energie.md#bm-ener-350), [BM-ENER-351](04-energie.md#bm-ener-351), [BM-ENER-352](04-energie.md#bm-ener-352), [BM-ENER-353](04-energie.md#bm-ener-353), [BM-BET-120](06-betrieb.md#bm-bet-120), [BM-BET-121](06-betrieb.md#bm-bet-121), [BM-BET-125](06-betrieb.md#bm-bet-125) |
+| [F-080 A · Archivprüfung](../F-080.md#a--ergänzung-nach-archivprüfung) | [BM-BET-122](06-betrieb.md#bm-bet-122), [BM-BET-123](06-betrieb.md#bm-bet-123), [BM-BET-124](06-betrieb.md#bm-bet-124) |
+| [F-080 B](../F-080.md#b--spezifikation-für-urlaub-und-lernen) | [BM-PRESENCE-08](06-betrieb.md#bm-presence-08), [BM-PRESENCE-09](06-betrieb.md#bm-presence-09), [BM-PRESENCE-10](06-betrieb.md#bm-presence-10) |
+| [F-080 C](../F-080.md#c--spezifikation-für-betriebsqualität-und-karten) | [BM-BET-126](06-betrieb.md#bm-bet-126), [BM-BET-127](06-betrieb.md#bm-bet-127), [BM-BET-128](06-betrieb.md#bm-bet-128), [BM-BET-129](06-betrieb.md#bm-bet-129), [BM-BET-130](06-betrieb.md#bm-bet-130), [BM-BET-131](06-betrieb.md#bm-bet-131), [BM-BET-132](06-betrieb.md#bm-bet-132) |
+| [F-080 A/B](../F-080.md#ab--ergänzung-nach-prüfung-der-schaltberechtigungen) | [BM-PLAN-104](03-planung.md#bm-plan-104), [BM-ENER-354](04-energie.md#bm-ener-354) |
+| [F-080 C · Messgrenzen](../F-080.md#c--ergänzung-zu-messgrenzen) | [BM-BET-133](06-betrieb.md#bm-bet-133) |
+| [F-080 A · Folgeschreiben](../F-080.md#a--archivübernahme-und-folgeschreiben) | [BM-BET-134](06-betrieb.md#bm-bet-134), [BM-BET-135](06-betrieb.md#bm-bet-135), [BM-BET-136](06-betrieb.md#bm-bet-136) |
+| [F-080 A · Vollständigkeit des Archivs](../F-080.md#a--vollständigkeit-des-gespeicherten-archivs) | [BM-BET-137](06-betrieb.md#bm-bet-137), [BM-BET-138](06-betrieb.md#bm-bet-138), [BM-BET-139](06-betrieb.md#bm-bet-139), [BM-BET-140](06-betrieb.md#bm-bet-140) |
+| [Nachtrag A](../F-080.md#nachtrag-a--einheitliche-grenze-aller-berechtigungen) | [BM-PLAN-104](03-planung.md#bm-plan-104), [BM-ENER-354](04-energie.md#bm-ener-354), [BM-ENER-355](04-energie.md#bm-ener-355) |
+| [Nachtrag C](../F-080.md#nachtrag-c--grenzen-der-messung-und-anzeige) | [BM-BET-125](06-betrieb.md#bm-bet-125), [BM-BET-126](06-betrieb.md#bm-bet-126), [BM-BET-127](06-betrieb.md#bm-bet-127), [BM-BET-130](06-betrieb.md#bm-bet-130), [BM-BET-131](06-betrieb.md#bm-bet-131), [BM-BET-132](06-betrieb.md#bm-bet-132), [BM-BET-133](06-betrieb.md#bm-bet-133) |
+
 ## Fassung 1.2 für 0.79.0
 
 Die [Anwesenheitsspezifikation](../F-PRESENCE.md) und die [Änderungen P01–P05, A05 und A06](../F-079.md) begründen sieben zusätzliche Regeln. Die früheren Zuordnungen bleiben als Herkunft erhalten. Bei PLAN-060 sowie BET-025, BET-026, BET-081, BET-090 und BET-091 gilt die neue Fassung im [Prüfregister](pruefregister.md).

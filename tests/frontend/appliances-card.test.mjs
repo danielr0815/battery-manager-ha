@@ -368,6 +368,124 @@ test("late and renamed appliance signals follow entry registry changes without w
   assert.equal(requests, 3);
 });
 
+test("an assigned registry ignores immutable unrelated updates and picks up a newly registered plan", async () => {
+  const payload = {
+    ...applianceFixture,
+    appliances: [
+      {
+        ...applianceFixture.appliances[0],
+        status: "idle",
+        recommendation: { allowed: true },
+      },
+    ],
+  };
+  let requests = 0;
+  const c = card(async () => {
+    requests++;
+    return payload;
+  });
+  const assigned = { platform: "battery_manager", config_entry_id: "plant" };
+  const entities = { "sensor.washer_status": assigned };
+  const otherStates = Object.fromEntries(
+    Array.from({ length: 5000 }, (_, index) => [
+      `sensor.other_${index}`,
+      { state: "0", attributes: {} },
+    ]),
+  );
+  c.hass = { ...c._hass, entities, states: state(1, otherStates) };
+  await flush();
+  const before = c.shadowRoot.innerHTML;
+  assert.match(before, /A start is currently recommended/);
+  let scans = 0;
+  let unrelatedReads = 0;
+  let renders = 0;
+  const render = c._render.bind(c);
+  c._render = () => {
+    renders++;
+    render();
+  };
+  for (let index = 0; index < 100; index++) {
+    const updated = state(1, {
+      ...otherStates,
+      [`sensor.other_${index}`]: { state: "1", attributes: {} },
+    });
+    c.hass = {
+      ...c._hass,
+      states: new Proxy(updated, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && key.startsWith("sensor.other_"))
+            unrelatedReads++;
+          return Reflect.get(target, key, receiver);
+        },
+        ownKeys(target) {
+          scans++;
+          return Reflect.ownKeys(target);
+        },
+      }),
+    };
+  }
+  await flush();
+  assert.equal(scans, 0);
+  assert.equal(unrelatedReads, 0);
+  assert.equal(renders, 0);
+  assert.equal(requests, 1);
+  assert.equal(c.shadowRoot.innerHTML, before);
+
+  const planStates = state(1, {
+    "sensor.renamed_plan": {
+      state: "51",
+      attributes: {
+        quality_entry_id: "plant",
+        quality_entity: "sensor.quality",
+        planning_status_entity: "sensor.health",
+      },
+    },
+    "sensor.quality": {
+      state: "100",
+      attributes: { planning: { status: "valid" } },
+    },
+    "sensor.health": { state: "valid", attributes: {} },
+  });
+  c.hass = { ...c._hass, states: planStates };
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+  let reply;
+  c.hass = {
+    ...c._hass,
+    entities: { ...entities, "sensor.renamed_plan": assigned },
+    callWS: () => new Promise((resolve) => (reply = resolve)),
+  };
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /No current start recommendation/);
+  assert.doesNotMatch(
+    c.shadowRoot.innerHTML,
+    /A start is currently recommended/,
+  );
+  reply(payload);
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+
+  const replacement = {
+    ...planStates,
+    "sensor.replacement": planStates["sensor.renamed_plan"],
+  };
+  delete replacement["sensor.renamed_plan"];
+  reply = undefined;
+  c.hass = {
+    ...c._hass,
+    entities: { ...entities, "sensor.replacement": assigned },
+    states: replacement,
+  };
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /No current start recommendation/);
+  assert.doesNotMatch(
+    c.shadowRoot.innerHTML,
+    /A start is currently recommended/,
+  );
+  reply(payload);
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+});
+
 test("same entity with a replacement appliance and equal revision invalidates the payload", async () => {
   let requests = 0;
   const c = card(async () => ({
@@ -415,4 +533,187 @@ test("legacy dashboards without an entity registry discover additional appliance
   c.hass = { ...c._hass, states };
   await flush();
   assert.equal(requests, 3);
+});
+
+const positiveAdvice = () => ({
+  ...applianceFixture,
+  appliances: [
+    {
+      ...applianceFixture.appliances[0],
+      status: "idle",
+      recommendation: { allowed: true },
+    },
+  ],
+});
+
+const diagnosticStates = () => ({
+  "sensor.plan": {
+    entity_id: "sensor.plan",
+    state: "51",
+    attributes: {
+      quality_entry_id: "plant",
+      quality_entity: "sensor.quality",
+      planning_status_entity: "sensor.health",
+    },
+  },
+  "sensor.quality": {
+    state: "100",
+    attributes: { planning: { status: "valid" } },
+  },
+  "sensor.health": { state: "valid", attributes: {} },
+});
+
+test("a device-backed registry avoids full scans on unrelated updates", async () => {
+  const c = card(async () => applianceFixture);
+  const entities = {
+    "sensor.washer_status": {
+      platform: "battery_manager",
+      device_id: "washer_device",
+    },
+  };
+  const devices = { washer_device: { config_entries: ["plant"] } };
+  const otherStates = Object.fromEntries(
+    Array.from({ length: 5000 }, (_, index) => [
+      `sensor.other_${index}`,
+      { state: "0", attributes: {} },
+    ]),
+  );
+  c.hass = { ...c._hass, entities, devices, states: state(1, otherStates) };
+  await flush();
+  let scans = 0;
+  let renders = 0;
+  const render = c._render.bind(c);
+  c._render = () => {
+    renders++;
+    render();
+  };
+  for (let index = 0; index < 100; index++) {
+    c.hass = {
+      ...c._hass,
+      states: new Proxy(
+        state(1, {
+          ...otherStates,
+          [`sensor.other_${index}`]: { state: "1", attributes: {} },
+        }),
+        {
+          ownKeys(target) {
+            scans++;
+            return Reflect.ownKeys(target);
+          },
+        },
+      ),
+    };
+  }
+  await flush();
+  assert.equal(scans, 0);
+  assert.equal(renders, 0);
+
+  const planEntities = {
+    ...entities,
+    "sensor.plan": { platform: "battery_manager", device_id: "planner" },
+  };
+  c.hass = {
+    ...c._hass,
+    entities: planEntities,
+    states: state(1),
+    devices: { ...devices, planner: { config_entries: ["foreign"] } },
+  };
+  c.hass = {
+    ...c._hass,
+    devices: { ...devices, planner: { config_entries: ["plant"] } },
+    states: state(1, diagnosticStates()),
+  };
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /data-quality-status>Valid</);
+});
+
+test("a foreign or ambiguous device diagnosis cannot justify start advice", async () => {
+  const c = card(async () => positiveAdvice());
+  const entity = (device_id, config_entry_id) => ({
+    platform: "battery_manager",
+    device_id,
+    config_entry_id,
+  });
+  const entities = {
+    "sensor.washer_status": entity("own"),
+    "sensor.plan": entity("own"),
+    "sensor.health": entity("own"),
+    "sensor.quality": entity("observed"),
+  };
+  const states = state(1, diagnosticStates());
+  const update = (entries, explicitlyAssigned, reported) => {
+    const published = { ...states["sensor.quality"].attributes };
+    if (reported) published.entry_id = reported;
+    c.hass = {
+      ...c._hass,
+      entities: {
+        ...entities,
+        "sensor.quality": entity("observed", explicitlyAssigned),
+      },
+      devices: {
+        own: { config_entries: ["plant"] },
+        observed: { config_entries: entries },
+      },
+      states: {
+        ...states,
+        "sensor.quality": {
+          ...states["sensor.quality"],
+          attributes: published,
+        },
+      },
+    };
+    return flush();
+  };
+  await update(["plant"]);
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+  for (const [entries, direct, reported] of [
+    [["foreign"], undefined, undefined],
+    [["foreign"], "plant", "plant"],
+    [["plant", "foreign"], undefined, undefined],
+    [["plant", "foreign"], undefined, "foreign"],
+  ]) {
+    await update(entries, direct, reported);
+    assert.match(c.shadowRoot.innerHTML, /No current start recommendation/);
+    assert.doesNotMatch(
+      c.shadowRoot.innerHTML,
+      /A start is currently recommended/,
+    );
+  }
+  await update(["plant", "foreign"], undefined, "plant");
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+  await update(["plant", "foreign"], "plant");
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+});
+
+test("a first plan arriving in place invalidates a pending advice response once", async () => {
+  const replies = [];
+  const c = card(() => new Promise((resolve) => replies.push(resolve)));
+  const states = state(1, {
+    "sensor.plan": { state: "unavailable", attributes: {} },
+  });
+  const entities = Object.fromEntries(
+    ["sensor.washer_status", "sensor.plan"].map((id) => [
+      id,
+      { platform: "battery_manager", config_entry_id: "plant" },
+    ]),
+  );
+  c.hass = { ...c._hass, states, entities };
+  await flush();
+  assert.equal(replies.length, 1);
+  Object.assign(states, diagnosticStates());
+  replies[0](positiveAdvice());
+  await flush();
+  assert.equal(replies.length, 2);
+  assert.doesNotMatch(
+    c.shadowRoot.innerHTML,
+    /A start is currently recommended/,
+  );
+
+  c.hass = { ...c._hass, states };
+  await flush();
+  assert.equal(replies.length, 2);
+  replies[1](positiveAdvice());
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+  assert.equal(replies.length, 2);
 });

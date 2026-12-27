@@ -11,6 +11,7 @@ from homeassistant.util import dt as dt_util
 from .const import SUPPORT_MODE_AUTO, SUPPORT_MODE_MANUAL
 from .coordinator import PvPlanningEvidenceLost
 from .load_safety import stop_unsafe_loads
+from .voltage_gate import CoordinatePlanChanged
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -58,7 +59,7 @@ async def async_fast_update(c: BatteryManagerCoordinator, *, trim: bool = True) 
     )
     try:
         c._ensure_planning_inputs(inputs, check_soc_drift=False)
-    except UpdateFailed:
+    except UpdateFailed, CoordinatePlanChanged:
         changed = True
     if changed:
         if c._update_task is None:

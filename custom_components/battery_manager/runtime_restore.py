@@ -251,6 +251,18 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
     coordinator._support_migration = dict(data.get("support_migration") or {})
     pending = data.get("support_commands_pending", {})
     coordinated = bool(coordinator.raw_config.get(CONF_INVERTER_LIMIT_ENTITY))
+    manual_off = data.get("legacy_support_manual_off")
+    if not coordinated and isinstance(manual_off, dict):
+        for key in (CONF_SUPPORT_DC24_SWITCH, CONF_SUPPORT_DC48_SWITCH):
+            entity = coordinator.raw_config.get(key)
+            reported = manual_off.get(entity)
+            if (
+                entity
+                and isinstance(reported, str)
+                and (observed := dt_util.parse_datetime(reported)) is not None
+                and observed.tzinfo is not None
+            ):
+                coordinator._legacy_manual_off[entity] = observed
     for actor_key in (
         CONF_SUPPORT_DC24_SWITCH,
         CONF_SUPPORT_DC48_SWITCH,
@@ -281,6 +293,9 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
                 restored_state,
                 context_id=command.get("context_id"),
                 knx_on_retried=retried,
+                legacy_dc24_transfer=_stored_legacy_dc24_transfer(
+                    command.get("legacy_dc24_transfer")
+                ),
             )
     retry = data.get("unconfirmed_dcdc_off", {})
     if retry.get("entity") == coordinator.raw_config.get(CONF_DCDC_SWITCH):
@@ -298,6 +313,7 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
         }
         coordinator._support_manual = {"dc24": False, "dc48": False}
         _LOGGER.info("Coordinated DC control enabled; legacy manual requests cleared")
+
     elif coordinator.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
         if any(coordinator._support_manual.values()):
             coordinator._support_migration["forced_on_requests_cleared"] = dict(
@@ -318,6 +334,20 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
     # pass adopts an already-on PSU instead of flipping it to
     # manual (the old version may have switched it on itself).
     coordinator._support_adopt_once = "support_state" not in data
+
+
+def _stored_legacy_dc24_transfer(
+    value: object,
+) -> tuple[str, str | None, str | None] | None:
+    if isinstance(value, list) and len(value) == 3:
+        dcdc, psu_feedback, dcdc_feedback = value
+        if (
+            isinstance(dcdc, str)
+            and (psu_feedback is None or isinstance(psu_feedback, str))
+            and (dcdc_feedback is None or isinstance(dcdc_feedback, str))
+        ):
+            return dcdc, psu_feedback, dcdc_feedback
+    return None
 
 
 def pending_actions(

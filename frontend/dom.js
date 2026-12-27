@@ -1,13 +1,12 @@
 import { localize } from "./translations.js";
 
-// Replacing the shadow tree must not reset the user's reading state on each
-// HA publication. Restore before layout/paint, including nested scroll hosts.
-export function replaceCardHTML(card, html) {
-  const root = card.shadowRoot;
+function preserveControls(root) {
   const key = (node) => node.dataset.viewKey || node.id;
   const details = [...root.querySelectorAll("details[data-view-key]")];
   const opened = new Map(details.map((node) => [key(node), node.open]));
-  const focused = root.activeElement;
+  const active = root.getRootNode?.().activeElement;
+  const focused =
+    root.activeElement ?? (root.contains?.(active) ? active : null);
   const focusKey =
     focused?.tagName === "SUMMARY" ? key(focused.parentElement) : null;
   const controlKey = focused?.dataset?.focusKey;
@@ -15,6 +14,31 @@ export function replaceCardHTML(card, html) {
     controlKey && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd]
       : null;
+  return () => {
+    for (const node of root.querySelectorAll("details[data-view-key]")) {
+      if (opened.has(key(node))) node.open = opened.get(key(node));
+      if (key(node) === focusKey)
+        node.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    if (controlKey) {
+      const controls = [...root.querySelectorAll("[data-focus-key]")];
+      const control =
+        controls.find((node) => node.dataset.focusKey === controlKey) ??
+        controls.find(
+          (node) => node.dataset.focusKey === focused.dataset.focusFallback,
+        );
+      control?.focus({ preventScroll: true });
+      if (selection && control?.setSelectionRange)
+        control.setSelectionRange(...selection);
+    }
+  };
+}
+
+// Replacing the shadow tree must not reset the user's reading state on each
+// HA publication. Restore before layout/paint, including nested scroll hosts.
+export function replaceCardHTML(card, html) {
+  const root = card.shadowRoot;
+  const restoreControls = preserveControls(root);
   const scrolls = [];
   for (
     let node = card;
@@ -89,22 +113,7 @@ export function replaceCardHTML(card, html) {
   } else {
     root.innerHTML = html;
   }
-  for (const node of root.querySelectorAll("details[data-view-key]")) {
-    if (opened.has(key(node))) node.open = opened.get(key(node));
-    if (key(node) === focusKey)
-      node.querySelector("summary")?.focus({ preventScroll: true });
-  }
-  if (controlKey) {
-    const controls = [...root.querySelectorAll("[data-focus-key]")];
-    const control =
-      controls.find((node) => node.dataset.focusKey === controlKey) ??
-      controls.find(
-        (node) => node.dataset.focusKey === focused.dataset.focusFallback,
-      );
-    control?.focus({ preventScroll: true });
-    if (selection && control?.setSelectionRange)
-      control.setSelectionRange(...selection);
-  }
+  restoreControls();
   for (const node of root.querySelectorAll("[data-scroll-key]")) {
     const position = localScrolls.get(node.dataset.scrollKey);
     if (position) [node.scrollTop, node.scrollLeft] = position;
@@ -161,14 +170,7 @@ export function bindEntityButtons(card) {
 // A live sensor can publish many times between plans. Its disclosure is
 // independent of the chart, pointer capture, layout and other reports.
 export function updateDisclosure(region, html) {
-  const details = region.querySelector("details");
-  const open = details?.open;
-  const focused =
-    details &&
-    details.querySelector("summary") === region.getRootNode().activeElement;
+  const restoreControls = preserveControls(region);
   region.innerHTML = html;
-  const next = region.querySelector("details");
-  if (next && open) next.open = true;
-  if (next && focused)
-    next.querySelector("summary").focus({ preventScroll: true });
+  restoreControls();
 }

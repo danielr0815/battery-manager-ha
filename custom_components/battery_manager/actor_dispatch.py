@@ -410,6 +410,10 @@ async def _book_supply(
         knx_on_retried=retry_unmet is not None
         or bool(previous and previous.knx_on_retried),
     )
+    if not turn_on and not coordinator.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
+        psu, _ = coordinator._source_binding("dc24")
+        if entity_id == psu:
+            supply_request.legacy_dc24_transfer = coordinator._legacy_dc24_transfer()
     if turn_on and coordinator.rail_feedback.is_coordinated_knx_dcdc(entity_id):
         supply_request.state = "dispatching_on"
     coordinator._supply_actor_requests[entity_id] = supply_request

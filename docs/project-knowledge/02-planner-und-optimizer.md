@@ -1,5 +1,18 @@
 # Planner & Optimizer
 
+## Laufzeit und Replays ab 0.80.0
+
+Die fachliche Suche behält Kandidaten, deren Reihenfolge, Prüfungen und
+Budgets. `core/reserve.py` begrenzt die Wiederverwendung auf den aktuellen
+Planungslauf. Identische Teilintervalle können physische Flüsse und
+Stundenaggregationen wiederverwenden. Bei geänderten Lasten, Teilgrenzen oder
+Schutzbedingungen gelten die neu bewerteten Eingaben. UTC-Intervalle aus der
+Herbstumstellung bleiben getrennt. Der Nachweis vergleicht den vollständigen
+Plan, beide Golden-Suiten, Teilintervallflüsse und die gemeinsam verbrauchten
+Prüfbudgets. `scripts/benchmark_planner.py` berichtet Ergebnis-Hash,
+Arbeitsanzahl und Laufzeiten, die Speichermessung läuft getrennt.
+[Planner-Spezifikation und Vergleich](../F-080.md#a--spezifikation-für-stabilität-und-leistung)
+
 ### Nachtrag 0.62.0: gemeinsame finale AC/DC-Verteilung
 
 `core/joint_dispatch.py` ergänzt die konservative Referenz erst nach Buchung aller Lasten und Einspeisung. Tatsächliche Preise ordnen vollständige gekoppelte Tausche ohne feste Tagesdauer. Höchstens 32 Validierungen und vier gehaltene Pläne einschließlich Referenz begrenzen die Suche. Feste ursprüngliche PV-Ladefenster begrenzen Netto-Entnahme und Endenergie; Gesamtimport/-export bleiben über den Horizont begrenzt. DC-Versorgung und bestätigte Quellenphasen bleiben geschützt; fehlende Preise bleiben in Referenzbelegung. Ein Suchlimit beweist keine Unmöglichkeit.

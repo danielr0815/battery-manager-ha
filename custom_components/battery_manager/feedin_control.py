@@ -22,12 +22,14 @@ from .core import (
     PlanResult,
     SystemConfig,
 )
-from .planning import feedin_inputs
+from .planning import feedin_inputs, planning_boundary
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+type FeedInPermission = tuple[SystemConfig, PlanInputs, float | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,18 @@ def write_needed(
     return write, reanchored
 
 
+def forecast_allows_feedin(
+    self: BatteryManagerCoordinator,
+    config: SystemConfig,
+    inputs: PlanInputs,
+    *,
+    today_only: bool = False,
+) -> bool:
+    return self.pv_plan_evidence_valid(config, inputs, today_only=today_only) and (
+        today_only or not self.plan_evidence_lost(inputs, profile_only=True)
+    )
+
+
 def _observe_plan(
     self: BatteryManagerCoordinator, now: datetime, plan_w: float
 ) -> float:
@@ -217,8 +231,8 @@ async def apply(
         await self._feedin_force_zero("feed-in plan expired")
         return
     today_only = inputs is not None and result.feedin_current_day_proven
-    if inputs is not None and not self.pv_plan_evidence_valid(
-        config, inputs, today_only=today_only
+    if inputs is not None and not forecast_allows_feedin(
+        self, config, inputs, today_only=today_only
     ):
         await self._feedin_force_zero("PV forecast evidence lost before feed-in")
         return
@@ -249,12 +263,27 @@ async def apply(
     self._feedin_tick(now)
     plan_spread = _observe_plan(self, now, plan_w)
     base_w = min(plan_w, params.max_w)
+    battery_power = self._read_power_w(entities[1])
+    report = None
+    if trim and battery_power is not None and battery_power < -FEEDIN_TRIM_DEADBAND_W:
+        state = self.hass.states.get(entities[1])
+        if state is not None:
+            previous_report = self._feedin_negative_reports.get(entities)
+            # HA updates last_reported in place for an unchanged reading.
+            if (
+                previous_report is not None
+                and previous_report[0] is state
+                and (previous_report[1] == state.last_reported)
+            ):
+                trim = False
+            else:
+                report = state, state.last_reported
     proposal = trim_target(
         result,
         base_w,
         params.max_w,
         current,
-        self._read_power_w(entities[1]),
+        battery_power,
         now,
         self._feedin_last_upward_at,
         trim=trim,
@@ -265,7 +294,7 @@ async def apply(
         inputs is not None
         and today_only
         and max(desired, current or 0.0) > base_w
-        and not self.pv_plan_evidence_valid(config, inputs)
+        and not forecast_allows_feedin(self, config, inputs)
     ):
         desired = min(desired, base_w)
         trimmed = True
@@ -302,6 +331,8 @@ async def apply(
             )
         return
     if desired <= 0.0:
+        if report is not None:
+            self._feedin_negative_reports[entities] = report
         await self._feedin_force_zero(reason)
         return
     # R16 stability brake: an UPWARD write (plan slot, 0->>0 transition,
@@ -329,19 +360,37 @@ async def apply(
         self._feedin_last_reanchor_at = now
     if inputs is not None and reducing_from is None:
         self._feedin_permission = (config, inputs, base_w if today_only else None)
-    self._feedin_task = self.entry.async_create_background_task(
-        self.hass,
-        self._execute_feedin(
+    if report is not None:
+        self._feedin_negative_reports[entities] = report
+    queue_order(
+        self,
+        FeedInOrder(
             desired,
             reason,
-            plan=(config, inputs) if inputs is not None else None,
-            independent_limit_w=base_w if today_only else None,
-            booked_entity=entities[0],
-            reducing_from=reducing_from,
+            (config, inputs) if inputs is not None else None,
+            base_w if today_only else None,
+            entities[0],
+            reducing_from,
+        ),
+    )
+
+
+def queue_order(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
+    task = self.entry.async_create_background_task(
+        self.hass,
+        self._execute_feedin(
+            order.desired_w,
+            order.reason,
+            plan=order.plan,
+            independent_limit_w=order.independent_limit_w,
+            booked_entity=order.booked_entity,
+            reducing_from=order.reducing_from,
         ),
         name="battery_manager_feedin",
         eager_start=False,
     )
+    self._feedin_task = task
+    self._feedin_task_order = task, order
 
 
 async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
@@ -373,7 +422,7 @@ async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
                 return
             if protection := self._feedin_actuation_protection(plan):
                 desired_w, reason = 0.0, protection
-            permitted = self._permitted_feedin_power(
+            permitted, permission = self._effective_feedin_permission(
                 desired_w, plan, independent_limit_w
             )
             if permitted <= 0.0:
@@ -386,24 +435,101 @@ async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
                 await self._settle_feedin_stop()
                 return
 
-            def authorized(requested: float = permitted) -> bool:
-                return (
-                    self._feedin_entities() == entities
-                    and not previous_expired()
-                    and self._feedin_actuation_protection(plan) is None
-                    and self._permitted_feedin_power(
-                        requested, plan, independent_limit_w
-                    )
-                    == requested
-                )
-
-            confirmed = await self._write_feedin_setpoint(
-                entity_id, permitted, reason, positive_authorized=authorized
+            reduction = order.reducing_from is not None or (
+                permission is not None
+                and plan is not None
+                and permission[1] is not plan[1]
             )
+
+            def authorized(
+                requested: float = permitted,
+                evidence: FeedInPermission | None = permission,
+                reducing: bool = reduction,
+            ) -> bool:
+                if (
+                    self._feedin_entities() != entities
+                    or self._feedin_manual_owns(entity_id)
+                    or previous_expired()
+                    or (evidence is not None and self._feedin_plan_expired(evidence[1]))
+                    or self._feedin_actuation_protection(plan) is not None
+                ):
+                    return False
+                allowed, current = self._effective_feedin_permission(
+                    requested, plan, independent_limit_w
+                )
+                if allowed != requested:
+                    return False
+                if reducing or (
+                    current is not None
+                    and plan is not None
+                    and current[1] is not plan[1]
+                ):
+                    actual = self._feedin_read_power_w()
+                    if actual is None or round(requested, 1) > actual:
+                        return False
+                    # Durable booking can outlive a publication. Keep the
+                    # earliest deadline of every permission used for this write.
+                    deadline = min(
+                        (
+                            edge
+                            for capture in (
+                                order.reducing_from,
+                                plan[1] if plan is not None else None,
+                                evidence[1] if evidence is not None else None,
+                                current[1] if current is not None else None,
+                            )
+                            if capture is not None
+                            and (edge := planning_boundary(capture)) is not None
+                        ),
+                        default=None,
+                    )
+                    pending = self._feedin_reduction_deadline
+                    if deadline is not None and (
+                        pending is None or deadline < pending[1]
+                    ):
+                        self._feedin_reduction_deadline = entity_id, deadline
+                        self._arm_exact_plan_boundary(
+                            self._next_plan_boundary(dt_util.utcnow())
+                        )
+                return True
+
+            if not authorized():
+                self._latch_feedin_stop(
+                    entity_id, "feed-in authority lost before dispatch"
+                )
+                await self._settle_feedin_stop()
+                return
+            try:
+                confirmed = await self._write_feedin_setpoint(
+                    entity_id, permitted, reason, positive_authorized=authorized
+                )
+            finally:
+                pending = self._feedin_reduction_deadline
+                if pending is not None:
+                    self._feedin_reduction_deadline = None
+                    if not self._actuation_shutdown:
+                        self._arm_exact_plan_boundary(
+                            self._next_plan_boundary(dt_util.utcnow())
+                        )
             if self._feedin_manual_owns(entity_id):
                 return
-            if order.reducing_from is not None and (
-                not confirmed or previous_expired()
+            next_w, next_permission = self._effective_feedin_permission(
+                permitted, plan, independent_limit_w
+            )
+            reduction = (
+                reduction
+                or pending is not None
+                or (
+                    next_permission is not None
+                    and plan is not None
+                    and next_permission[1] is not plan[1]
+                )
+            )
+            if reduction and (
+                not confirmed
+                or previous_expired()
+                or (pending is not None and dt_util.utcnow() >= pending[1])
+                or (permission is not None and self._feedin_plan_expired(permission[1]))
             ):
                 self._latch_feedin_stop(
                     entity_id, "export reduction not confirmed in time"
@@ -412,27 +538,22 @@ async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
                 self._latch_feedin_stop(entity_id, protection)
             elif self._feedin_entities() != entities:
                 self._latch_feedin_stop(entity_id, "setpoint no longer wired")
-            elif (
-                self._permitted_feedin_power(permitted, plan, independent_limit_w)
-                <= 0.0
-            ):
+            elif next_w <= 0.0:
                 self._latch_feedin_stop(
                     entity_id, "PV forecast evidence lost during feed-in write"
                 )
             if await self._settle_feedin_stop():
                 return
-            desired_w = self._permitted_feedin_power(
-                permitted, plan, independent_limit_w
-            )
-            if desired_w == permitted:
-                if order.reducing_from is not None and plan is not None:
+            if next_w == permitted:
+                if reduction and next_permission is not None:
                     # All ownership, expiry and stop checks above passed. Only
                     # this acknowledgement transfers the smaller permission.
-                    self._feedin_permission = (*plan, independent_limit_w)
+                    self._feedin_permission = next_permission
                     # A further publication may have replaced the timer while
                     # the write was waiting. Keep the acknowledged expiry too.
                     self._arm_exact_plan_boundary(
                         self._next_plan_boundary(dt_util.utcnow())
                     )
                 return
+            desired_w = next_w
             reason = "PV forecast evidence lost during feed-in write"

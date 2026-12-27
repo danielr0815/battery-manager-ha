@@ -188,6 +188,7 @@ class ActorRequest:
     requires_pv_revalidation: bool = False
     context_id: str | None = None
     knx_on_retried: bool = False
+    legacy_dc24_transfer: tuple[str, str | None, str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -1738,6 +1739,8 @@ def _coordinate_action_allowed(
     power = effective_start_power_w(c, command.load_id, command.data)
     owner = "load:" + command.load_id
     input_entity = command.data.get(CONF_LOAD_INPUT_POWER_ENTITY)
+    if command.pv_plan is not None and c.authority_revoked(command.pv_plan[1]):
+        return False
     if gate.coordinate_permission_valid(command.soc_coordinate) and (
         command.pv_plan is None or c.pv_plan_evidence_valid(*command.pv_plan)
     ):

@@ -4,8 +4,9 @@ All timestamps are UTC epoch seconds. The caller owns the vacation switch,
 including manual overrides. This module only reports the automatic decision.
 """
 
-from typing import Any
+from typing import Any, TypeIs
 
+HANDOVER_REQUEST = "presence_handover_request"
 _PAIR_S = 5
 _NORMAL_S = 180
 _LOW_S = 600
@@ -54,7 +55,31 @@ def _home(data: dict[str, Any], returned: float | None = None) -> None:
         entry_at=None,
         exit_at=None,
         quiet_at=None,
+        inherited=False,
     )
+
+
+def inherit_vacation(data: dict[str, Any], now: float, recent: float | None) -> None:
+    """Continue an active manual vacation from the observed takeover edge."""
+    starts = data.get("on_since", {})
+    already_active = data.get("active", [])
+    data.clear()
+    _home(data)
+    data.update(
+        state="vacation",
+        reason="long_absence",
+        desired=True,
+        since=now,
+        episode=now,
+        door="off",
+        on_since=starts,
+        recent_at=recent,
+        inherited=True,
+    )
+    if already_active:
+        # Activity that predates the entry window can prove a sustained stay,
+        # but cannot pair with the first door opening as a fresh entrance.
+        data["handover_prior_activity"] = already_active
 
 
 def _absent(data: dict[str, Any], now: float, vacation_s: float) -> None:
@@ -104,6 +129,7 @@ def evaluate(
         # A gap can hide either edge. Never pair an old opening with a new
         # closing, or use unobserved time to prove a pending departure.
         data.update(door=None, opened_at=None, entry_at=None, recent_at=None)
+        data.pop("handover_prior_activity", None)
         if data["state"] == "departing":
             _home(data)
         if data["state"] == "visit":
@@ -140,6 +166,15 @@ def evaluate(
     closed = door == "off" and data.get("opened_at") is not None
     opening = data.pop("opened_at") if closed else None
     active = bool(data["active"])
+    prior = data.pop("handover_prior_activity", ())
+    if (
+        prior
+        and now - data["episode"] <= _PAIR_S
+        and not data.get("visit_door")
+        and (still_active := set(prior).intersection(data["active"]))
+    ):
+        data["handover_prior_activity"] = sorted(still_active)
+        active = any(key not in still_active for key in data["active"])
     if data["state"] in ("home", "departing"):
         if opened and data["state"] == "departing":
             # Subsequent departure evidence must belong to this new cycle.
@@ -290,6 +325,12 @@ def valid_presence(data: Any) -> bool:
 
     if not isinstance(data, dict) or type(data.get("owned", False)) is not bool:
         return False
+    handover = data.get("handover")
+    if "handover" in data and (
+        not valid_handover_request(handover)
+        or type(handover.get("waiting")) is not bool
+    ):
+        return False
     rows = data.get("intervals", [])
     if not isinstance(rows, list) or any(
         not isinstance(row, dict)
@@ -331,4 +372,14 @@ def valid_presence(data: Any) -> bool:
             model.get("return_at"),
             model.get("recent_at"),
         )
+    )
+
+
+def valid_handover_request(value: Any) -> TypeIs[dict[str, Any]]:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("id"), str)
+        and bool(value["id"])
+        and isinstance(value.get("door"), str)
+        and bool(value["door"])
     )

@@ -8,10 +8,13 @@ import json
 import math
 import struct
 import zlib
-from copy import deepcopy
-from typing import Any
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Any, Literal
 
-from .operation_history import MAX_PLAN_BYTES, unpack_plan
+from .operation_history import MAX_PLAN_BYTES, archived_event_at, unpack_plan
 
 CHECKPOINT_PLANS = 64
 MAX_CHUNK_RAW_BYTES = 64 * 1024 * 1024
@@ -21,8 +24,38 @@ MAGIC = b"BMAR3\x00"
 type Patch = tuple[list[str | int], Any]
 
 
+@dataclass(slots=True)
+class RestoreTiming:
+    """Milliseconds for one load, accumulated by successive executor jobs."""
+
+    queue_ms: float = 0.0
+    cpu_ms: float = 0.0
+    io_ms: float = 0.0
+    decode_ms: float = 0.0
+    reconstruct_ms: float = 0.0
+    verify_ms: float = 0.0
+
+    @contextmanager
+    def measure(
+        self, phase: Literal["io_ms", "decode_ms", "reconstruct_ms", "verify_ms"]
+    ) -> Iterator[None]:
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = (perf_counter() - start) * 1000
+            setattr(self, phase, getattr(self, phase) + elapsed)
+
+
 def compact(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _event_number(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Nonfinite archive event number")
+    return number
 
 
 def _changes(before: Any, after: Any, path: list[str | int]) -> list[Patch]:
@@ -134,6 +167,7 @@ class ChunkEncoder:
         self._count += 1
 
     def finish(self, events: list[dict]) -> bytes:
+        _validate_events(events, self._seen)
         raw_events = compact(events)
         if len(raw_events) > MAX_CHUNK_RAW_BYTES:
             raise ValueError("Archive event chunk exceeds decoded bound")
@@ -150,7 +184,20 @@ class ChunkEncoder:
         return blob
 
 
-def decode_chunk(blob: bytes) -> tuple[list[dict], dict[str, str]]:
+def _validate_events(events: Any, plans: Collection[str]) -> None:
+    if not isinstance(events, list):
+        raise ValueError("Invalid archived events")
+    sequence = 0
+    for row in events:
+        archived_event_at(row, sequence)
+        sequence = row["sequence"]
+        if row["plan_id"] is not None and row["plan_id"] not in plans:
+            raise ValueError("Missing event plan")
+
+
+def decode_chunk(
+    blob: bytes, *, timing: RestoreTiming | None = None
+) -> tuple[list[dict], dict[str, str]]:
     """Verify every reconstructed plan; retain the original replay hash."""
     header = len(MAGIC) + 8
     if len(blob) > MAX_CHUNK_FILE_BYTES or not blob.startswith(MAGIC):
@@ -164,33 +211,48 @@ def decode_chunk(blob: bytes) -> tuple[list[dict], dict[str, str]]:
     previous: dict | None = None
     previous_key = None
     since_checkpoint = 0
-    for raw in _inflate(blob[header : header + plans_size]).splitlines():
-        envelope = json.loads(raw)
-        key = envelope["hash"]
-        if "checkpoint" in envelope:
-            record = envelope["checkpoint"]
-            since_checkpoint = 0
-        else:
-            since_checkpoint += 1
+    timing = timing or RestoreTiming()
+    with timing.measure("decode_ms"):
+        # Exhausting the iterator releases the decoded plan lines before we
+        # allocate the second (independently bounded) event section.
+        lines = iter(_inflate(blob[header : header + plans_size]).splitlines())
+    for raw in lines:
+        with timing.measure("decode_ms"):
+            envelope = json.loads(raw)
+        with timing.measure("reconstruct_ms"):
+            key = envelope["hash"]
+            if "checkpoint" in envelope:
+                record = envelope["checkpoint"]
+                since_checkpoint = 0
+            else:
+                since_checkpoint += 1
+                if (
+                    previous is None
+                    or envelope.get("base") != previous_key
+                    or since_checkpoint >= CHECKPOINT_PLANS
+                ):
+                    raise ValueError("Missing or distant plan checkpoint")
+                # Only this decoder owns the JSON tree. Older plans have already
+                # been sealed as immutable blobs before the next patch mutates it.
+                record = _apply(previous, envelope["replace"])
+        with timing.measure("verify_ms"):
+            encoded = compact(record)
             if (
-                previous is None
-                or envelope.get("base") != previous_key
-                or since_checkpoint >= CHECKPOINT_PLANS
+                len(encoded) > MAX_PLAN_BYTES
+                or hashlib.sha256(encoded).hexdigest() != key
             ):
-                raise ValueError("Missing or distant plan checkpoint")
-            record = _apply(deepcopy(previous), envelope["replace"])
-        encoded = compact(record)
-        if len(encoded) > MAX_PLAN_BYTES or hashlib.sha256(encoded).hexdigest() != key:
-            raise ValueError("Reconstructed plan checksum mismatch")
-        if key in plans:
-            raise ValueError("Duplicate plan in archive chunk")
-        plans[key] = base64.b64encode(zlib.compress(encoded)).decode()
+                raise ValueError("Reconstructed plan checksum mismatch")
+            if key in plans:
+                raise ValueError("Duplicate plan in archive chunk")
+        with timing.measure("reconstruct_ms"):
+            plans[key] = base64.b64encode(zlib.compress(encoded)).decode()
         previous, previous_key = record, key
-    events = json.loads(_inflate(blob[header + plans_size :]))
-    if not isinstance(events, list):
-        raise ValueError("Invalid archived events")
-    if any(
-        row.get("plan_id") is not None and row["plan_id"] not in plans for row in events
-    ):
-        raise ValueError("Missing event plan")
+    with timing.measure("decode_ms"):
+        events = json.loads(
+            _inflate(blob[header + plans_size :]),
+            parse_float=_event_number,
+            parse_constant=_event_number,
+        )
+    with timing.measure("verify_ms"):
+        _validate_events(events, plans)
     return events, plans

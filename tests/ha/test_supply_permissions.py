@@ -182,14 +182,20 @@ async def test_late_positive_feedback_requires_another_zero(permission, hass):
 
 async def test_voltage_cannot_authorize_or_preserve_soc_permission(permission, hass):
     c, calls = permission
+    assert c._get_soc(dt_util.now()) == 80
+    assert c._reserve_grid_available() is True
+    switch = c._switch_entity.side_effect
+
+    async def confirm(entity, on, **kwargs):
+        assert c._inverter_limit_confirmed(True)
+        return await switch(entity, on, **kwargs)
+
+    c._switch_entity.side_effect = confirm
     hass.states.async_set("sensor.test_soc", "52", {"unit_of_measurement": "V"})
     await execute(c, inverter=True)
-    expected = (
-        [(PSU24, True), (DCDC, False), (PSU48, True)]
-        if c.raw_config[CONF_RESERVE_MODE] == "active"
-        else []
-    )
-    assert calls == expected
+    assert c._get_soc(dt_util.now()) is None
+    assert not c._soc_permits_ac_release()
+    assert calls == [(PSU24, True), (DCDC, False), (PSU48, True)]
     assert hass.states.is_state(LIMIT, "0")
     assert not c.data["inverter_recommendation"]
 
@@ -197,6 +203,8 @@ async def test_voltage_cannot_authorize_or_preserve_soc_permission(permission, h
 async def test_soc_unit_change_at_service_reply_revokes_permission(permission, hass):
     c, calls = permission
     hass.states.async_set("sensor.test_soc", "52", {"unit_of_measurement": "%"})
+    assert c._get_soc(dt_util.now()) == 52
+    assert c._reserve_grid_available() is True
     write = c._set_number_value
 
     async def unit_changed(entity, target, **kwargs):
@@ -207,11 +215,14 @@ async def test_soc_unit_change_at_service_reply_revokes_permission(permission, h
 
     c._set_number_value = unit_changed
     await execute(c, inverter=True)
-    fallback = (
-        [(PSU24, True), (DCDC, False), (PSU48, True)]
-        if c.raw_config[CONF_RESERVE_MODE] == "active"
-        else []
-    )
-    assert calls == [(LIMIT, 2300), (LIMIT, 0), *fallback]
+    assert c._get_soc(dt_util.now()) is None
+    assert not c._soc_permits_ac_release()
+    assert calls == [
+        (LIMIT, 2300),
+        (LIMIT, 0),
+        (PSU24, True),
+        (DCDC, False),
+        (PSU48, True),
+    ]
     assert c._inverter_limit_confirmed(True)
     assert not c.data["inverter_recommendation"]

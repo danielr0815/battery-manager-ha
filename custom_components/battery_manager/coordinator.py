@@ -8,6 +8,7 @@ import logging
 import math
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from statistics import median
@@ -28,9 +29,10 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_state_change_event,
+    async_track_state_report_event,
 )
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from . import (
@@ -222,6 +224,7 @@ from .core.model import (
     SocCoordinateSnapshot,
 )
 from .core.series import fixed_local_time
+from .core.support import support_state
 from .daily_pv import DailyPVCache, forecast_energy_wh
 from .dc24_stability import Dc24Stability
 from .execution import execution_attributes, load_execution
@@ -259,7 +262,9 @@ from .load_safety import (
 from .localization import message
 from .market import price_entity, read_prices
 from .net_discharge import grid_measurement_health
+from .operating_quality import OperatingQuality
 from .operation_recorder import OperationRecorder
+from .plan_health import PlanAuthority, PlanHealth, RejectedPlan
 from .plan_output import daily_surplus_breakdown
 from .planning import (
     PLANNING_LATE_RETRY_S,
@@ -268,8 +273,14 @@ from .planning import (
     PlanningRunner,
     feedin_inputs,
     planning_boundary,
+    source_plan_expiry,
 )
-from .planning_cycle import ControlDecision, CyclePlan, Snapshot
+from .planning_cycle import (
+    ConsumptionProfileInput,
+    ControlDecision,
+    CyclePlan,
+    Snapshot,
+)
 from .presence import PresenceController
 from .rail_feedback import RAIL_FEEDBACK_KEYS, RailFeedback, valid_binding
 from .rail_transfer import GRID_REPORT_MAX_AGE as _GRID_REPORT_MAX_AGE
@@ -302,7 +313,7 @@ _WH_PERIOD_ATTRS = (
 )
 
 
-class PvPlanningEvidenceLost(UpdateFailed):
+class PvPlanningEvidenceLost(RejectedPlan):
     """A PV forecast used to authorize this calculation has become unavailable."""
 
 
@@ -447,6 +458,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # grace), pending unconfirmed activations, the level-triggered
         # DC/DC restore task, and the one-shot pre-0.6.5 adoption flag.
         self._last_support_cmd: dict[str, tuple[bool, datetime]] = {}
+        self._legacy_native_off: dict[
+            str, tuple[tuple[str | None, str | None], datetime]
+        ] = {}
+        self._legacy_manual_off: dict[str, datetime] = {}
+        self._legacy_recovery_attempted: dict[
+            str, tuple[tuple[str | None, str | None], datetime, datetime]
+        ] = {}
         self._support_pending_confirm = {"dc24": False, "dc48": False}
         # True after we command a PSU OFF until we OBSERVE it reach 'off';
         # a lagging 'on' in that window is our own actuation catching up,
@@ -603,6 +621,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._plan_refresh_cancel: Callable[[], None] | None = None
         self._plan_prefetched_boundary: datetime | None = None
         self._plan_boundary_tasks: set[asyncio.Task] = set()
+        self._expired_at: dict[asyncio.Task, datetime] = {}
         self._load_charging_active: dict[str, bool] = {}
         # Dwell x replan flicker continuation (F8): the last CONFIRMED OFF per
         # load as (timestamp, flicker_eligible) — eligible only for a
@@ -712,6 +731,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._feedin_adopted = False
         self._feedin_startup_recovery = False
         self._feedin_task: asyncio.Task | None = None
+        self._feedin_task_order: (
+            tuple[asyncio.Task, feedin_control.FeedInOrder] | None
+        ) = None
         # Delivered-energy bookkeeping for the upward-trim cap: (day, Wh
         # delivered today, last tick). Restored from the persisted `realized`
         # block on startup (F-REALIZED-SURPLUS); the tick cursor re-arms at
@@ -721,6 +743,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Throttle anchor of the upward trim (one raise per 60 s, requirement
         # 10). In-memory — a restart merely delays the next raise.
         self._feedin_last_upward_at: datetime | None = None
+        self._feedin_negative_reports: dict[
+            tuple[str, str], tuple[State, datetime]
+        ] = {}
         # Throttle cursor of the re-anchor and the value we wrote BEFORE the
         # last write (the manual-mode grace only excuses a state still showing
         # that previous value — see _update_feedin_mode). Both in-memory: a
@@ -741,9 +766,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._feedin_owned_entity: str | None = None
         self._feedin_stops: dict[str, _FeedInStop] = {}
         self._feedin_last_export: _FeedInWrite | None = None
-        self._feedin_permission: (
-            tuple[SystemConfig, PlanInputs, float | None] | None
-        ) = None
+        self._feedin_permission: feedin_control.FeedInPermission | None = None
+        self._feedin_reduction_deadline: tuple[str, datetime] | None = None
         self._feedin_open_exports: dict[str, _FeedInWrite] = {}
         self._feedin_booked_context: str | None = None
         self._feedin_export_history: dict[str, _FeedInWrite] = {}
@@ -791,7 +815,17 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.presence = PresenceController(self)
 
         self._planning = PlanningRunner()
+        self.plan_health = PlanHealth()
+        self._retry_plan_task: asyncio.Task[None] | None = None
+        self._authority = PlanAuthority()
+        self._retry_error: RejectedPlan | None = None
+        self._provisional: PlanInputs | None = None
+        self._debounce_due = False
+        self._pv_rejection = "pv_forecast"
         self._update_lock = asyncio.Lock()
+        self._retry_capture_at: datetime | None = None
+        self._covered_retry_boundaries: set[asyncio.Task] = set()
+        self._covered_retry_timer: Callable[[], None] | None = None
         self._update_task: asyncio.Task | None = None
         self._initial_refresh_task: asyncio.Task | None = None
         self._planning_protection_task: asyncio.Task | None = None
@@ -805,6 +839,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # genuine SOC dropout after a good cycle (which zeroes _successful_updates)
         # cannot re-enter the startup grace even if it happens inside the window.
         self.operation_recorder = OperationRecorder(self)
+        self.quality = OperatingQuality(self)
         self._plan_metadata: dict[str, str] = {}
         self._inverter_control: dict[str, Any] = {}
         self._inverter_release_pending = False
@@ -821,6 +856,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._planned_appliance_signature: dict[str, PlanningSignature] = {}
         self._listeners_setup: bool = False
         self._unsub_state_listener: Callable[[], None] | None = None
+        self._unsub_legacy_source_reports: Callable[[], None] | None = None
         self._control_ready = not defer_startup
         self._planning_ready = not defer_startup
         self._runtime_save_pending = False
@@ -905,7 +941,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if starting_control:
             reconcile_supply_feedback(self)
             self._start_planning_protection()
+        await self.quality.async_load()
         if not self._actuation_shutdown:
+            self.quality.start()
             self.operation_recorder.start_restore(legacy_history)
 
     def _persistent_payload(self) -> dict[str, Any]:
@@ -948,7 +986,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.operation_recorder.async_flush()
         finally:
             self.operation_recorder.storage.stop_scheduling()
-            await self._store.async_save(self._persistent_payload())
+            try:
+                await self._store.async_save(self._persistent_payload())
+            finally:
+                await self.quality.async_flush()
 
     # ------------------------------------------------------------------
     # Configuration assembly
@@ -1379,6 +1420,26 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for day, captured_kwh in credit
         )
 
+    def authority_revoked(self, inputs: PlanInputs, *, load_start: bool = True) -> bool:
+        """A queued task may outlive both a rejection and its replacement."""
+        return (
+            self._authority.revoked(inputs)
+            or self._authority.expired(inputs)
+            or load_start
+            and self._authority.load_evidence_lost(inputs)
+        )
+
+    def plan_evidence_lost(
+        self, inputs: PlanInputs | None = None, *, profile_only: bool = False
+    ) -> bool:
+        """Check the price and profile evidence attached to a published capture."""
+        if inputs is None:
+            recording = self._last_planner_recording
+            if recording is None:
+                return False
+            inputs = recording[1]
+        return self._authority.load_evidence_lost(inputs, profile_only=profile_only)
+
     def pv_plan_evidence_valid(
         self,
         config: SystemConfig,
@@ -1388,6 +1449,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         today_only: bool = False,
     ) -> bool:
         """Reconstruct the captured PV slots when hourly evidence may differ."""
+        if self._authority.revoked(inputs, today_only=today_only):
+            return False
         credit = inputs.pv_daily_credit
         if credit is None:
             return True
@@ -1398,8 +1461,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             credit = tuple(item for item in credit if item[0] == day)
         forecasts = self._get_forecasts(now)
         if forecasts is None or day != dt_util.as_local(now).date():
+            self._pv_rejection = "pv_missing" if forecasts is None else "pv_date"
             return False
         if not self._pv_daily_credit_covered(credit, forecasts, day):
+            self._pv_rejection = "pv_daily_credit"
             return False
         bindings = self._pv_forecast_bindings()
         publications = tuple(self.hass.states.get(binding) for binding in bindings)
@@ -1449,6 +1514,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 instant,
                 expires,
             )
+        else:
+            self._pv_rejection = "pv_hourly"
         return valid
 
     @staticmethod
@@ -3696,7 +3763,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return ConsumptionUncertaintySnapshot(tuple(intervals)) if intervals else None
 
     def _learned_series(
-        self, now: datetime, config: SystemConfig, num_days: int
+        self,
+        now: datetime,
+        config: SystemConfig,
+        num_days: int,
+        *,
+        profile: ConsumptionProfileInput | None = None,
     ) -> tuple[
         tuple[float | None, ...] | None,
         tuple[float | None, ...] | None,
@@ -3714,8 +3786,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Also returns the P80−P50 band per slot (dynamic buffer, D-C8) and
         whether any quantiles are active.
         """
-        vacation = self.learner.vacation_active
-        profiles = self.learner.profiles_for_planning() or {}
+        if profile is None:
+            profile = ConsumptionProfileInput(
+                self.learner.vacation_active, self.learner.profiles_for_planning()
+            )
+        vacation = profile.vacation
+        profiles = profile.bins or {}
         diag: dict[str, Any] = {
             "vacation_mode": vacation,
             **self.learner.diagnostics(),
@@ -3880,6 +3956,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_plan(
         self, phase: str, config: SystemConfig, inputs: PlanInputs
     ) -> PlanResult:
+        self.plan_health.phase = phase
+
         async def protect_inputs() -> None:
             await self._async_planning_protection()
             self._ensure_planning_inputs(inputs)
@@ -3910,8 +3988,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             handover_revision is not None
             and handover_revision != self._support_handover_revision
         ):
-            raise UpdateFailed(
-                "Supply control changed during calculation; awaiting fresh plan"
+            raise RejectedPlan(
+                "Supply control changed during calculation; awaiting fresh plan",
+                "source_change",
+                "supply",
             )
         if not self.voltage_gate.coordinate_matches(inputs.soc_coordinate):
             raise CoordinatePlanChanged
@@ -3929,36 +4009,47 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             control.support_dc48_activate_soc,
             control.support_dc48_recovery_soc,
         )
-        if not check_soc_drift and self.raw_config.get(CONF_FEEDIN_ENABLED):
+        if self.raw_config.get(CONF_FEEDIN_ENABLED):
             thresholds += (config.feedin.min_soc_percent,)
-        changed = current_soc is None or (
-            current_soc != initial_soc
-            and (
-                (
-                    check_soc_drift
-                    and abs(current_soc - initial_soc)
-                    > min(PLANNING_SOC_TOLERANCE_PERCENT, control.hysteresis_percent)
-                )
-                or any(
-                    min(initial_soc, current_soc)
-                    <= threshold
-                    <= max(initial_soc, current_soc)
-                    for threshold in thresholds
-                )
-            )
-        )
         if check_soc_drift:
             self._ensure_pv_planning_evidence(config, inputs, now)
-        if changed or (boundary is not None and dt_util.as_utc(now) >= boundary):
-            raise UpdateFailed(
-                "Planning inputs changed during calculation; awaiting fresh plan"
+        message = "Planning inputs changed during calculation; awaiting fresh plan"
+        if current_soc is None:
+            raise RejectedPlan(message, "soc_missing", "soc")
+        if current_soc != initial_soc:
+            if any(
+                min(initial_soc, current_soc)
+                <= threshold
+                <= max(initial_soc, current_soc)
+                for threshold in thresholds
+            ):
+                raise RejectedPlan(message, "soc_threshold", "soc")
+            if check_soc_drift and abs(current_soc - initial_soc) > min(
+                PLANNING_SOC_TOLERANCE_PERCENT, control.hysteresis_percent
+            ):
+                raise RejectedPlan(message, "soc_drift", "soc")
+        if boundary is not None and dt_util.as_utc(now) >= boundary:
+            price_edge = any(
+                dt_util.as_utc(at) == boundary
+                for price in inputs.market_prices
+                for at in (price.start, price.end)
+            )
+            raise RejectedPlan(
+                message,
+                "price_boundary" if price_edge else "time_boundary",
+                "market_price" if price_edge else "slot",
+                boundary=boundary,
             )
 
     def _ensure_pv_planning_evidence(
         self, config: SystemConfig, inputs: PlanInputs, now: datetime | None = None
     ) -> None:
         if not self.pv_plan_evidence_valid(config, inputs, now):
-            raise PvPlanningEvidenceLost("PV forecast evidence lost during planning")
+            raise PvPlanningEvidenceLost(
+                "PV forecast evidence lost during planning",
+                "pv_missing" if self._pv_rejection == "pv_missing" else "pv_forecast",
+                self._pv_rejection,
+            )
 
     def published_pv_authority_valid(self) -> bool:
         recording = self._last_planner_recording
@@ -3979,8 +4070,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         keep_feedin = result.feedin_current_day_proven and self.pv_plan_evidence_valid(
             config, inputs, now, today_only=True
         )
+        self._authority.revoke(inputs, keep_feedin)
+        self._enforce_feedin_pv_limit()
         if not keep_feedin:
             self._last_planner_recording = None
+        await self._revoke_plan_authority(now)
+        return False
+
+    async def _revoke_plan_authority(self, now: datetime) -> None:
         if self._last_planner_recording_revision == self.live_ac.plan_revision:
             self.live_ac.plan_revision += 1
             self.live_ac.envelope = None
@@ -3992,7 +4089,17 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self.data:
                 self.data["inverter_recommendation"] = False
             await self._coordinated_data_loss(self._get_soc(now), now)
-        return False
+
+    async def _withdraw_failed_publication(self) -> None:
+        """Withdraw a newly installed revision before yielding to its actors."""
+        inputs = self._provisional
+        if inputs is None:
+            return
+        self._authority.revoke(inputs)
+        self._last_planner_recording = None
+        await self._revoke_plan_authority(dt_util.now())
+        await self._feedin_force_zero("Plan invalidated before publication")
+        await self._async_planning_protection()
 
     async def _async_planning_protection(self) -> None:
         """Evaluate protective actions without waiting for economic planning."""
@@ -4033,6 +4140,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._execute_stale_load_shed("G4 floor guard"),
                     name="battery_manager_planning_floor_guard",
                 )
+        if not config.support.coordinated:
+            await self._restore_needed_legacy_sources(config)
 
     async def async_initial_refresh(self) -> None:
         """Open regular planning when the entry's setup has handed it over."""
@@ -4041,6 +4150,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_request_refresh(self) -> None:
         if self._planning_ready and not self._actuation_shutdown:
+            permission = self._feedin_permission
+            if permission is not None and self.plan_evidence_lost(
+                permission[1], profile_only=True
+            ):
+                self._enforce_feedin_pv_limit()
             await super().async_request_refresh()
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -4049,37 +4163,137 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Direct refreshes and debounced sensor updates may overlap. A single
         # owner prevents parallel CPU searches and out-of-order actuation.
         async with self._update_lock:
+            current = asyncio.current_task()
+            retry = current is self._retry_plan_task
+            if (
+                current is not None
+                and (due := self._expired_at.get(current)) is not None
+            ):
+                if current in self._covered_retry_boundaries:
+                    if not self.last_update_success and self.last_exception is not None:
+                        raise self.last_exception
+                    return self.data
+                # The exact callback always withdrew expired authority first.
+                # If an earlier recovery has already covered this same edge,
+                # its accepted capture is also the boundary refresh.
+                record = self._last_planner_recording
+                if (
+                    self.last_update_success
+                    and self.plan_health.status == "valid"
+                    and record is not None
+                    and dt_util.as_utc(record[1].now) >= due
+                ):
+                    return self.data
+            # A boundary refresh may already have held HA's debouncer lock
+            # when the follow-up queued. It owns the newer outcome.
+            if retry and (
+                self.last_update_success or self.last_exception is not self._retry_error
+            ):
+                if not self.last_update_success and self.last_exception is not None:
+                    raise self.last_exception
+                return self.data
             self._update_task = asyncio.current_task()
+            self.plan_health.start(retry)
+            published = None
             try:
                 data = await self._async_update_data_serial()
                 if not data.get("valid"):
                     self.appliances.plan_failed()
-                return data
-            except PvPlanningEvidenceLost:
-                self.appliances.plan_failed()
-                now = dt_util.now()
-                await self._withdraw_invalid_pv_authority(now)
-                if self._last_planner_recording is None:
-                    await self._feedin_force_zero(
-                        "PV forecast evidence lost during planning"
+                    self.plan_health.reject(
+                        RejectedPlan("Waiting for SOC", "soc_missing", "soc")
                     )
-                if self._get_forecasts(now) is None:
-                    await self._note_data_loss(now)
+                elif not self._actuation_shutdown:
+                    self.plan_health.accept(data.get("plan_metadata", {}))
+                    published = data
+                return data
+            except RejectedPlan as error:
+                self.appliances.plan_failed()
+                self.plan_health.reject(error)
+                if isinstance(error, PvPlanningEvidenceLost):
+                    now = dt_util.now()
+                    await self._withdraw_invalid_pv_authority(now)
+                    if self._last_planner_recording is None:
+                        await self._feedin_force_zero(
+                            "PV forecast evidence lost during planning"
+                        )
+                    if self._get_forecasts(now) is None:
+                        await self._note_data_loss(now)
+                else:
+                    await self._withdraw_failed_publication()
+                if not retry and error.status != "waiting":
+                    self._queue_plan_retry(error)
                 raise
             except CoordinatePlanChanged:
                 # A normal BMS coordinate reconciliation invalidates economic
                 # work, not the integration or necessary source supply.
                 self.voltage_gate.request_fresh_plan()
                 self.appliances.plan_failed()
+                self.plan_health.reject(
+                    RejectedPlan("Coordinate changed", "soc_coordinate", "soc")
+                )
+                await self._withdraw_failed_publication()
                 data = dict(self.data or {"valid": False})
                 data["soc_coordinate"] = self.voltage_gate.monitor.diagnostic()
                 data["planning_pending"] = "soc_coordinate_update"
                 return data
-            except BaseException:
+            except BaseException as error:
                 self.appliances.plan_failed()
+                if not isinstance(error, asyncio.CancelledError):
+                    self.plan_health.reject()
+                    await self._withdraw_failed_publication()
                 raise
             finally:
+                if retry and self._retry_capture_at is not None:
+                    self._covered_retry_boundaries.update(
+                        task
+                        for task, due in self._expired_at.items()
+                        if due <= self._retry_capture_at
+                    )
+                    if (
+                        self._plan_boundary_at is not None
+                        and self._plan_boundary_at <= self._retry_capture_at
+                    ):
+                        self._covered_retry_timer = self._plan_boundary_cancel
+                    self._retry_capture_at = None
+                self._provisional = None
                 self._update_task = None
+                self.plan_health.finish()
+                if not self._actuation_shutdown and not self.hass.is_stopping:
+                    self.quality.observe("attempt", published, retry)
+                    if published is None and self.plan_health.last_rejection:
+                        self.operation_recorder.event(
+                            "plan_rejected", self.plan_health.last_rejection
+                        )
+                    self.plan_health.notify()
+
+    def _queue_plan_retry(self, error: RejectedPlan) -> None:
+        """Retry only after HA has published this exact failure to consumers."""
+        if self._retry_plan_task is not None and not self._retry_plan_task.done():
+            return
+
+        self._retry_error = error
+
+        async def followup() -> None:
+            try:
+                if (
+                    not self._actuation_shutdown
+                    and not self.hass.is_stopping
+                    and not self.last_update_success
+                    and self.last_exception is error
+                    and not self._update_lock.locked()
+                ):
+                    await self.async_refresh()
+            finally:
+                self._retry_error = None
+
+        # Never cancel a timer already running switching or protection code.
+        # An armed sensor debounce is absorbed by the earlier HA refresh.
+        self._retry_plan_task = self.entry.async_create_background_task(
+            self.hass,
+            followup(),
+            "battery_manager_plan_retry",
+            eager_start=False,
+        )
 
     async def _reconcile_actor_ownership(self) -> None:
         claims = actor_claims(self.raw_config, self.entry.subentries)
@@ -4150,6 +4364,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # must not depend on a successful cycle.
         await self._feedin_release_orphan()
         now = dt_util.now()
+        self.plan_health.captured_at = now.isoformat()
+        if asyncio.current_task() is self._retry_plan_task:
+            self._retry_capture_at = dt_util.as_utc(now)
+            self._debounce_due = False
         captured_monotonic = self.hass.loop.time()
         # Manual-override detection first: build_system_config feeds the
         # forced flags into the simulation (F-N2).
@@ -4203,16 +4421,30 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # (review 2026-08-03). Idempotent, so the repeated failing cycles
             # write exactly once.
             await self._feedin_force_zero(f"no valid input data ({missing})")
-            raise UpdateFailed(f"No valid input data available ({missing})")
+            raise RejectedPlan(
+                f"No valid input data available ({missing})",
+                "soc_missing" if soc is None else "pv_missing",
+                "soc" if soc is None else "pv_forecast",
+            )
 
         capture, config, inputs = await self._capture_plan_inputs(
             now, captured_monotonic, soc, forecasts, feedin_delivered_at_capture
         )
+        self.plan_health.phase = "calculate"
         selected = await planning_cycle.calculate(self, capture, config, inputs)
+        self.plan_health.phase = "authority"
         self._publish_actor_authority(selected)
         decision = self._control_decision(selected)
+        self.plan_health.phase = "actuation"
         await self._actuate_plan(selected, decision)
-        return plan_publication.publish(self, selected, decision)
+        self.plan_health.phase = "publication"
+        data = plan_publication.publish(self, selected, decision)
+        self.learner.record_forecasts(
+            capture.forecast_predictions,
+            dt_util.utcnow(),
+            capture.profile_diag.get("computed_at"),
+        )
+        return data
 
     async def _capture_plan_inputs(
         self,
@@ -4245,8 +4477,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         appliance_runs = self._get_appliance_runs(now)
         appliance_signature = self.appliances.planning_signature()
+        consumption_profile = ConsumptionProfileInput(
+            self.learner.vacation_active, deepcopy(self.learner.profiles_for_planning())
+        )
         ac_series, dc_series, band, quantiles_active, profile_diag = (
-            self._learned_series(now, config, len(forecasts))
+            self._learned_series(
+                now, config, len(forecasts), profile=consumption_profile
+            )
         )
         forecast_predictions = profile_diag.pop("_forecast_predictions", [])
 
@@ -4323,6 +4560,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             appliance_runs,
             appliance_signature,
             feedin_delivered_at_capture,
+            consumption_profile,
             profile_diag,
             forecast_predictions,
             market_diag,
@@ -4353,6 +4591,72 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         profile_diag.update(buffer_diag)
         return capture, config, inputs
 
+    def _plan_prices_match(self, inputs: PlanInputs, capture: Snapshot) -> bool:
+        captured = inputs.market_prices
+        if not captured:
+            return True
+        prices, diagnosis = read_prices(self.hass, self.raw_config, dt_util.now())
+        return (
+            diagnosis.get("entity_id") == capture.market_diag.get("entity_id")
+            and len(prices) == len(captured)
+            and all(
+                current.start.timestamp() == original.start.timestamp()
+                and current.end.timestamp() == original.end.timestamp()
+                and current.eur_per_mwh == original.eur_per_mwh
+                for current, original in zip(prices, captured, strict=True)
+            )
+        )
+
+    def _plan_evidence_change(
+        self, inputs: PlanInputs, capture: Snapshot, *, profile_only: bool = False
+    ) -> tuple[str, str, str] | None:
+        if not profile_only and not self._plan_prices_match(inputs, capture):
+            return (
+                "Market price evidence changed during planning",
+                "price_evidence",
+                "market_price",
+            )
+        profile = capture.consumption_profile
+        if (
+            self.learner.vacation_active != profile.vacation
+            or self.learner.profiles_for_planning() != profile.bins
+            or self.learner.data.get("computed_at")
+            != capture.profile_diag.get("computed_at")
+        ):
+            return (
+                "Consumption profile changed during planning",
+                "profile_evidence",
+                "consumption_profile",
+            )
+        return None
+
+    def _check_revision(self, plan: CyclePlan) -> datetime:
+        config, inputs, result = plan.config, plan.inputs, plan.result
+        capture = plan.snapshot
+        evidence_change = self._plan_evidence_change(inputs, capture)
+        # Check deadlines after sampling the evidence, immediately before
+        # committing the candidate and without masking an expired slot.
+        self._ensure_planning_inputs(
+            feedin_inputs(inputs, result), handover_revision=capture.handover_revision
+        )
+        activated = dt_util.utcnow()
+        if (
+            config.reserve.enabled
+            and result.trajectory.reserve_decision is not None
+            and activated
+            >= dt_util.as_utc(inputs.now) + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S)
+        ):
+            raise RejectedPlan(
+                "Planning inputs expired during calculation",
+                "plan_expired",
+                "plan_age",
+                boundary=dt_util.as_utc(inputs.now)
+                + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S),
+            )
+        if evidence_change is not None:
+            raise RejectedPlan(*evidence_change)
+        return activated
+
     def _publish_actor_authority(self, plan: CyclePlan) -> None:
         """Commit one validated revision synchronously before any actuator can run."""
         config, inputs, result = plan.config, plan.inputs, plan.result
@@ -4362,24 +4666,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             capture.handover_revision,
             capture.captured_monotonic,
         )
-        forecast_predictions, profile_diag = (
-            capture.forecast_predictions,
-            capture.profile_diag,
-        )
         reserve_path, reserve_diag = plan.reserve_path, plan.reserve_diag
         reserve_preparing, reserve_inverter_limit_w = (
             plan.reserve_preparing,
             plan.reserve_inverter_limit_w,
         )
-        self._ensure_planning_inputs(inputs, handover_revision=handover_revision)
-        activated = dt_util.utcnow()
-        if (
-            config.reserve.enabled
-            and result.trajectory.reserve_decision is not None
-            and activated
-            >= dt_util.as_utc(inputs.now) + timedelta(seconds=LIVE_AC_PLAN_MAX_AGE_S)
-        ):
-            raise UpdateFailed("Planning inputs expired during calculation")
+        activated = self._check_revision(plan)
         self._planning.publication_seconds = self.hass.loop.time() - captured_monotonic
         self._plan_metadata = {
             "captured_at": inputs.now.isoformat(),
@@ -4399,6 +4691,18 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._reserve_diag = reserve_diag
         self._reserve_preparing = reserve_preparing
         self._reserve_inverter_limit_w = reserve_inverter_limit_w
+        deadline = planning_boundary(feedin_inputs(inputs, result))
+        if config.reserve.enabled and result.trajectory.reserve_decision is not None:
+            deadline = source_plan_expiry(inputs, result)
+        self._authority.install(
+            inputs,
+            deadline,
+            load_evidence_valid=lambda profile_only: (
+                self._plan_evidence_change(inputs, capture, profile_only=profile_only)
+                is None
+            ),
+        )
+        self._provisional = inputs
         self._last_planner_recording = (config, inputs, result)
         self._published_support_handover_revision = handover_revision
         self.voltage_gate.published_coordinate = inputs.soc_coordinate
@@ -4410,9 +4714,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if reserve_path:
             self._save_persistent_state()
         self.operation_recorder.plan(config, inputs, result)
-        self.learner.record_forecasts(
-            forecast_predictions, dt_util.utcnow(), profile_diag.get("computed_at")
-        )
         if self._reserve_diag.get("mode") in ("shadow", "active"):
             self.operation_recorder.reserve(self._reserve_diag)
         self._arm_plan_boundary(inputs, result)
@@ -4491,18 +4792,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Enforce ownership and floor guard before loads, then feed-in and learning."""
         config, inputs, result = plan.config, plan.inputs, plan.result
         capture = plan.snapshot
-        now, soc, load_states, handover_revision = (
+        now, soc, load_states = (
             capture.now,
             capture.soc,
             capture.load_states,
-            capture.handover_revision,
         )
         pv_power_w, floor_guard = decision.pv_power_w, decision.floor_guard
         # The shadow overlay is never published. The current revision and its
         # complete command authority must already agree before this await.
         shadow_active = await self._latch_shadow_active(config, inputs, load_states)
-        self._ensure_planning_inputs(inputs, handover_revision=handover_revision)
+        self.plan_health.phase = "actuation"
+        self._check_revision(plan)
         await self._apply_support_switching(result, config, now)
+        self._check_revision(plan)
         if not config.support.coordinated:
             self._run_dc48_controller(now)
         await self._apply_load_switching(
@@ -4513,6 +4815,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             shadow_active,
             pv_plan=(config, inputs),
         )
+        self._check_revision(plan)
         cascade_safety_reason = (
             "G4 floor guard"
             if floor_guard
@@ -4528,17 +4831,20 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             safety_reason=cascade_safety_reason,
             pv_plan=(config, inputs),
         )
+        self._check_revision(plan)
         await self._update_power_warnings(result, now)
+        self._check_revision(plan)
         # F-FEEDIN: the manual-override judgement already ran at the top of
         # the cycle (before build_system_config, so the plan books the
         # operator-owned setpoint in manual mode); the mode gates every write
         # of the two-phase setpoint executor incl. the event-driven trim.
         await self._apply_feedin(result, config, soc, now, inputs=inputs)
+        self._check_revision(plan)
         # V6 (F-TANK): after the power warnings settle (their latch edges drive
         # the tank learning/auto-reset), refresh the tank diagnostics and fire
         # the one-per-cycle "tank nearly full" push.
         await self._update_tank_forecast(result, now)
-        self._ensure_pv_planning_evidence(config, inputs)
+        self._check_revision(plan)
         self._update_gate_calibration(config, soc)
         self.voltage_gate.observe(dt_util.now())
 
@@ -5349,11 +5655,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._supply_actor_requests.pop(entity, None)
                     self.source_phases.clear(key, entity)
             # A queued decision can predate either edge of the transfer.
-            self._support_handover_revision += 1
-            self._support_handover_changes[key] = self._support_handover_revision
+            self._mark_support_change(key)
             self._save_persistent_state()
         self.async_update_listeners()
         await self.async_request_refresh()
+
+    def _mark_support_change(self, key: str) -> None:
+        self._support_handover_revision += 1
+        self._support_handover_changes[key] = self._support_handover_revision
+        self._legacy_native_off.pop(key, None)
+        if not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
+            entity, _ = self._source_binding(key)
+            if entity is not None:
+                self._legacy_manual_off[entity] = dt_util.utcnow()
 
     async def async_set_support_manual(self, key: str, on: bool) -> None:
         """Transfer a coordinated PSU relay or apply the legacy force-on override.
@@ -5420,6 +5734,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     " automatic control resumes",
                     label,
                 )
+            self._mark_support_change(key)
             now = dt_util.now()
             self._last_support_switch = now
             self._last_support_cmd[key] = (on, now)
@@ -5534,6 +5849,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         may_remove: Callable[[], bool] | None = None,
         may_start: Callable[[], bool] | None = None,
         require_inverter_block: bool = False,
+        expected_bindings: tuple[str | None, str | None] | None = None,
     ) -> bool:
         """Switch the 24 V rail supply make-before-break (docs/ALGORITHM.md D-A9).
 
@@ -5545,13 +5861,30 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         dcdc_entity = self.raw_config.get(CONF_DCDC_SWITCH)
         delay_s = float(self.raw_config.get(CONF_SUPPORT_SWITCH_DELAY_S, 3))
-        if may_start is not None and not may_start():
+        bindings = expected_bindings or (psu_entity, dcdc_entity)
+
+        def still_bound() -> bool:
+            return (psu_entity, dcdc_entity) == bindings == self._source_binding("dc24")
+
+        def start_allowed() -> bool:
+            return still_bound() and (may_start is None or may_start())
+
+        def transfer_allowed() -> bool:
+            return still_bound() and (may_remove is None or may_remove())
+
+        if not start_allowed():
             return False
 
         if not dcdc_entity:
             # No switchable DC/DC configured: plain PSU toggle (parallel feed).
-            return await self._switch_entity(
-                psu_entity, activate, actor_owner=SUPPLY_OWNER
+            return (
+                await self._switch_entity(
+                    psu_entity,
+                    activate,
+                    actor_owner=SUPPLY_OWNER,
+                    may_dispatch=start_allowed,
+                )
+                and start_allowed()
             )
 
         first_on, then_off = (
@@ -5560,9 +5893,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         grid_entity = self.raw_config.get(CONF_RESERVE_GRID_ENTITY)
         if activate and grid_entity and self._reserve_grid_available() is not True:
             return False
-        if not await self._switch_entity(first_on, True, actor_owner=SUPPLY_OWNER):
+        if not await self._switch_entity(
+            first_on, True, actor_owner=SUPPLY_OWNER, may_dispatch=start_allowed
+        ):
             return False
-        if may_start is not None and not may_start():
+        if not start_allowed():
             return False
         proof = self.rail_feedback.report(first_on)
         pending = self._supply_actor_requests.get(first_on)
@@ -5582,7 +5917,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Overlap starts with physical ON, not with an accepted service. A late
         # publication retries through the same owner and receives the full delay.
         overlap = RailOverlap(
-            self, first_on, grid_entity, proof, may_remove, require_inverter_block
+            self, first_on, grid_entity, proof, transfer_allowed, require_inverter_block
         )
         if not overlap.prepare(activate):
             return False
@@ -5955,6 +6290,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._warn_unreliable_switches_once()
         self._sync_support_state_from_entities()
+        self._wake_legacy_protection(config)
 
         desired = {"dc24": result.support_dc24_now, "dc48": result.support_dc48_now}
         # Manual-mode PSUs (F-N2) are not ours to switch: pin desired to
@@ -5962,6 +6298,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for key, manual in self._support_manual.items():
             if manual:
                 desired[key] = self._support_state[key]
+        if (
+            self._support_state["dc24"]
+            and not desired["dc24"]
+            and not self._legacy_dc24_off_confirmable(self._source_binding("dc24"))
+        ):
+            # An ineligible OFF must not consume the shared switch interval.
+            desired["dc24"] = True
         if desired == self._support_state:
             return
         interval = timedelta(seconds=config.control.min_switch_interval_s)
@@ -5971,17 +6314,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return
 
-        self._last_support_switch = now
-        # Per-key command record (direction + time): the basis for telling
-        # a late-confirming device from a manual override (F-N2).
+        deferred_dc24_off = not desired["dc24"] and not self._source_binding("dc24")[1]
         for key in ("dc24", "dc48"):
             if (
                 not self._support_manual[key]
                 and desired[key] != self._support_state[key]
+                and not (key == "dc24" and deferred_dc24_off)
             ):
-                self._last_support_cmd[key] = (desired[key], now)
-                self._support_pending_confirm[key] = False
-                self._support_pending_off[key] = not desired[key]
+                self._book_legacy_support_switch(key, desired[key], now)
         self._switch_task = self.entry.async_create_background_task(
             self.hass,
             self._execute_support_switching(
@@ -5993,6 +6333,231 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ),
             name="battery_manager_support_switching",
         )
+        self._switch_task.add_done_callback(self._legacy_switch_finished)
+
+    def _book_legacy_support_switch(
+        self, key: str, activate: bool, at: datetime
+    ) -> None:
+        # A late device confirmation must be distinguishable from a manual
+        # override, including while its service is still running (F-N2).
+        self._last_support_switch = at
+        self._last_support_cmd[key] = (activate, at)
+        self._support_pending_confirm[key] = False
+        self._support_pending_off[key] = not activate
+
+    def _legacy_live_soc(self) -> float | None:
+        entity = self.raw_config.get(CONF_SOC_ENTITY)
+        state = self.hass.states.get(entity) if entity else None
+        if (
+            state is None
+            or state.attributes.get("assumed_state")
+            or state.attributes.get("restored")
+        ):
+            return None
+        return self.voltage_gate._soc(dt_util.utcnow())
+
+    def _legacy_physical_need(self, config: SystemConfig, soc: float, key: str) -> bool:
+        dc24, dc48 = support_state(config, soc, False, False, False)
+        if key == "dc48":
+            return dc48
+        # A parallel 24 V PSU can need protection even though the planner
+        # cannot assign it a transfer without a switchable converter.
+        return dc24 or (
+            bool(self.raw_config.get(CONF_SUPPORT_DC24_SWITCH))
+            and (dc48 or soc <= config.control.support_dc24_activate_soc)
+        )
+
+    def _legacy_protection_allowed(
+        self,
+        config: SystemConfig,
+        key: str,
+        binding: tuple[str | None, str | None],
+        *,
+        interrupted: bool = False,
+    ) -> bool:
+        if (
+            self._actuation_shutdown
+            or self.hass.is_stopping
+            or not self._legacy_source_owned(key, binding)
+            or (
+                self.raw_config.get(CONF_RESERVE_GRID_ENTITY)
+                and self._reserve_grid_available() is not True
+            )
+        ):
+            return False
+        entity = binding[0]
+        soc = self._legacy_live_soc()
+        if entity is None or (
+            not interrupted
+            and (soc is None or not self._legacy_physical_need(config, soc, key))
+        ):
+            return False
+        request = self._supply_actor_requests.get(entity)
+        return request is None or request.desired or request.state == "confirmed"
+
+    def _legacy_manually_off(self, entity: str) -> bool:
+        for observed in (entity, self.rail_feedback.binding(entity)):
+            state = self.hass.states.get(observed) if observed else None
+            if state is not None and state.state == "off" and state.context.user_id:
+                return True
+        return False
+
+    def _legacy_off_overridden(self, entity: str, issued: datetime) -> bool:
+        operator_at = self._legacy_manual_off.get(entity)
+        return self._legacy_manually_off(entity) or (
+            operator_at is not None and operator_at >= issued
+        )
+
+    def _legacy_dc24_transfer(self) -> tuple[str, str | None, str | None] | None:
+        psu, dcdc = self._source_binding("dc24")
+        if psu is None or dcdc is None:
+            return None
+        return dcdc, self.rail_feedback.binding(psu), self.rail_feedback.binding(dcdc)
+
+    def _legacy_dc24_off_confirmable(
+        self, binding: tuple[str | None, str | None]
+    ) -> bool:
+        psu, dcdc = binding
+        # A standalone OFF needs the qualified channel used for protection
+        # recovery. The transfer sequence checks both rails on its own.
+        return bool(dcdc) or (
+            psu is not None and self.rail_feedback.report(psu) is not None
+        )
+
+    def _legacy_off_report(self, entity: str) -> datetime | None:
+        if self.rail_feedback.is_rail_actor(entity):
+            report = self.rail_feedback.report(entity)
+            return report[1] if report is not None and report[0] is False else None
+        state = self.hass.states.get(entity)
+        if (
+            state is None
+            or state.state != "off"
+            or state.attributes.get("assumed_state")
+            or state.attributes.get("restored")
+        ):
+            return None
+        return state.last_reported
+
+    def _legacy_recovery_evidence(
+        self, key: str, binding: tuple[str, str | None]
+    ) -> tuple[tuple[str | None, str | None], datetime, datetime] | None:
+        entity, _ = binding
+        request = self._supply_actor_requests.get(entity)
+        if request is not None:
+            if request.desired or request.state != "confirmed":
+                return None
+            issued = request.requested_at
+        else:
+            recorded = self._legacy_native_off.get(key)
+            if recorded is None:
+                return None
+            if recorded[0] != binding:
+                self._legacy_native_off.pop(key, None)
+                return None
+            issued = recorded[1]
+        if self._legacy_off_overridden(entity, issued):
+            return None
+        witnessed = self._legacy_off_report(entity)
+        if witnessed is None or witnessed < issued:
+            return None
+        evidence = binding, issued, witnessed
+        if self._legacy_recovery_attempted.get(key) == evidence:
+            return None
+        return evidence
+
+    def _legacy_protection_targets(
+        self, config: SystemConfig
+    ) -> dict[str, tuple[str, str | None]]:
+        targets = {}
+        for key in ("dc24", "dc48"):
+            entity, dcdc = binding = self._source_binding(key)
+            if (
+                entity is not None
+                and self._legacy_protection_allowed(config, key, binding)
+                and self._legacy_recovery_evidence(key, (entity, dcdc)) is not None
+            ):
+                targets[key] = entity, dcdc
+        return targets
+
+    def _wake_legacy_protection(self, config: SystemConfig | None = None) -> None:
+        if (
+            not self._control_ready
+            or self._actuation_shutdown
+            or self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+            or not (
+                self.raw_config.get(CONF_SUPPORT_DC24_SWITCH)
+                or self.raw_config.get(CONF_SUPPORT_DC48_SWITCH)
+            )
+        ):
+            return
+        if self._legacy_protection_targets(config or self.build_system_config()):
+            self._start_planning_protection(recheck=True)
+
+    @callback
+    def _legacy_switch_finished(self, task: asyncio.Task) -> None:
+        if not task.cancelled():
+            self._wake_legacy_protection()
+
+    async def _restore_needed_legacy_sources(self, config: SystemConfig) -> None:
+        targets = self._legacy_protection_targets(config)
+        if not targets:
+            return
+        async with self._switch_lock:
+            for key, binding in targets.items():
+                await self._restore_legacy_protection(key, binding)
+
+    async def _restore_legacy_protection(
+        self, key: str, binding: tuple[str, str | None], *, interrupted: bool = False
+    ) -> None:
+        entity, dcdc = binding
+        evidence = self._legacy_recovery_evidence(key, binding)
+        if evidence is None:
+            return
+
+        def permitted() -> bool:
+            return not self._legacy_off_overridden(
+                entity, evidence[1]
+            ) and self._legacy_protection_allowed(
+                self.build_system_config(), key, binding, interrupted=interrupted
+            )
+
+        if not permitted():
+            return
+        self._legacy_recovery_attempted[key] = evidence
+        sent_at = dt_util.now()
+        request = self._supply_actor_requests.get(entity)
+        transfer = request.legacy_dc24_transfer if request else None
+
+        def may_remove() -> bool:
+            return transfer == self._legacy_dc24_transfer() and permitted()
+
+        if key == "dc24" and dcdc is not None and transfer and may_remove():
+            restored = await self._sequence_dc24(
+                True,
+                entity,
+                may_start=permitted,
+                may_remove=may_remove,
+                expected_bindings=binding,
+            )
+        else:
+            restored = await self._switch_entity(
+                entity, True, actor_owner=SUPPLY_OWNER, may_dispatch=permitted
+            )
+        if not restored or not self._legacy_source_owned(key, binding):
+            return
+        if request is not None and self._supply_actor_requests.get(entity) is request:
+            # A restored rail OFF can outlast removal of the converter.
+            # The direct ON path no longer replaces it in the rail ledger.
+            self._supply_actor_requests.pop(entity, None)
+        self._legacy_native_off.pop(key, None)
+        self._last_support_cmd[key] = (True, sent_at)
+        self._last_support_switch = dt_util.now()
+        running = self._entity_tristate(entity) is True
+        self._support_state[key] = running
+        self._support_pending_confirm[key] = not running
+        self._support_pending_off[key] = False
+        self._save_persistent_state()
+        self.async_update_listeners()
 
     def _legacy_support_permitted(
         self,
@@ -6007,10 +6572,22 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         economic SOC budget. Removal during reconciliation has no such proof.
         Manual source ownership is checked separately at every mutation.
         """
-        if not activate and self.voltage_gate._soc(dt_util.utcnow()) is None:
-            return False
+        if not activate:
+            soc = self._legacy_live_soc()
+            if soc is None:
+                return False
+            if self._legacy_physical_need(self.build_system_config(), soc, key):
+                return False
         if self.voltage_gate.coordinate_permission_valid(coordinate) and (
-            pv_plan is None or self.pv_plan_evidence_valid(*pv_plan)
+            pv_plan is None
+            or (
+                not self.authority_revoked(pv_plan[1])
+                and self.pv_plan_evidence_valid(*pv_plan)
+                and (
+                    (record := self._last_planner_recording) is None
+                    or dt_util.utcnow() < source_plan_expiry(record[1], record[2])
+                )
+            )
         ):
             return True
         if not activate:
@@ -6038,82 +6615,126 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> Coroutine[Any, Any, None]:
         """Freeze legacy authority before scheduling, just like coordinated supply."""
         return self._async_execute_support_switching(
-            dict(desired), self.voltage_gate.published_coordinate, pv_plan
+            dict(desired),
+            self.voltage_gate.published_coordinate,
+            pv_plan,
+            bindings={key: self._source_binding(key) for key in desired},
         )
 
-    async def _restore_legacy_source(
+    def _source_binding(self, key: str) -> tuple[str | None, str | None]:
+        entity, dcdc = self.support_handover_binding(key)
+        return entity, dcdc
+
+    def _legacy_source_owned(
+        self, key: str, expected: tuple[str | None, str | None]
+    ) -> bool:
+        return (
+            not self._support_manual[key]
+            and not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+            and self._source_binding(key) == expected
+        )
+
+    async def _dispatch_legacy_parallel_psu(
         self,
         key: str,
-        was_on: bool,
-        dcdc_was_on: bool | None,
-        *,
-        expected_bindings: tuple[str | None, str | None] | None = None,
-    ) -> None:
-        conf_key = (
-            CONF_SUPPORT_DC24_SWITCH if key == "dc24" else CONF_SUPPORT_DC48_SWITCH
+        binding: tuple[str, str | None],
+        activate: bool,
+        permitted: Callable[[], bool],
+    ) -> bool:
+        if not permitted():
+            return False
+        pending = self._legacy_native_off.get(key)
+        if pending is not None and pending[0] == binding:
+            report = self._legacy_off_report(binding[0])
+            if report is None or report < pending[1]:
+                return False
+        if key == "dc24" and not activate:
+            if not self._switch_entity_owned(binding[0], activate, SUPPLY_OWNER):
+                return False
+            # This direct path has no asynchronous booking before its service.
+            self._book_legacy_support_switch(key, activate, dt_util.now())
+        dispatched_at = dt_util.utcnow()
+        switched = await self._switch_entity(
+            binding[0], activate, actor_owner=SUPPLY_OWNER, may_dispatch=permitted
         )
-        entity = self.raw_config.get(conf_key)
-        dcdc = self.raw_config.get(CONF_DCDC_SWITCH) if key == "dc24" else None
-        bindings = expected_bindings or (entity, dcdc)
+        if switched and self._legacy_source_owned(key, binding):
+            if activate:
+                self._legacy_native_off.pop(key, None)
+            else:
+                self._legacy_native_off[key] = binding, dispatched_at
+        return switched
 
-        def owned() -> bool:
+    async def _cancel_legacy_transfer(
+        self,
+        binding: tuple[str, str],
+        transfer: tuple[str, str | None, str | None],
+        started: datetime,
+    ) -> None:
+        psu, dcdc = binding
+
+        def permitted() -> bool:
+            request = self._supply_actor_requests.get(psu)
             return (
-                not self._support_manual[key]
-                and not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
-                and (
-                    self.raw_config.get(conf_key),
-                    self.raw_config.get(CONF_DCDC_SWITCH) if key == "dc24" else None,
+                (request is None or request.desired)
+                and self._entity_tristate(psu) is True
+                and transfer == self._legacy_dc24_transfer()
+                and not self._legacy_off_overridden(psu, started)
+                and self._legacy_protection_allowed(
+                    self.build_system_config(), "dc24", binding, interrupted=True
                 )
-                == bindings
             )
 
-        if not was_on or not entity or not owned():
-            return
+        # If PSU OFF was sent, restoration must wait for its qualified
+        # confirmation. Only an incomplete transfer can use the live ON.
         if (
-            key == "dc24"
-            and dcdc_was_on is False
-            and dcdc
-            and self._entity_tristate(dcdc) is True
+            self._entity_tristate(dcdc) is True
+            and permitted()
+            and await self._sequence_dc24(
+                True,
+                psu,
+                may_start=permitted,
+                may_remove=permitted,
+                expected_bindings=binding,
+            )
         ):
-            if await self._sequence_dc24(
-                True, entity, may_start=owned, may_remove=owned
-            ):
-                self._support_state[key] = True
-            return
-        if self._entity_tristate(entity) is not True and not await self._switch_entity(
-            entity, True, actor_owner=SUPPLY_OWNER
-        ):
-            return
-        if owned() and self._entity_tristate(entity) is True:
-            self._support_state[key] = True
+            self._support_state["dc24"] = True
 
     async def _async_execute_support_switching(
         self,
         desired: dict[str, bool],
         coordinate: SocCoordinateSnapshot | None,
         pv_plan: tuple[SystemConfig, PlanInputs] | None,
+        *,
+        bindings: dict[str, tuple[str | None, str | None]] | None = None,
     ) -> None:
         """Carry out the switching sequences with final live coordinate checks."""
         async with self._switch_lock:
-            dc48_entity = self.raw_config.get(CONF_SUPPORT_DC48_SWITCH)
+            if bindings is None:
+                bindings = {key: self._source_binding(key) for key in desired}
+            dc24_binding, dc48_binding = bindings["dc24"], bindings["dc48"]
+            dc48_entity, _ = dc48_binding
+
+            def dc48_permitted() -> bool:
+                return self._legacy_source_owned(
+                    "dc48", dc48_binding
+                ) and self._legacy_support_permitted(
+                    "dc48", desired["dc48"], coordinate, pv_plan
+                )
+
             if (
                 dc48_entity
-                and not self._support_manual["dc48"]
                 and desired["dc48"] != self._support_state["dc48"]
-                and self._legacy_support_permitted(
-                    "dc48", desired["dc48"], coordinate, pv_plan
-                )
+                and dc48_permitted()
             ):
                 was_on = self._entity_tristate(dc48_entity) is True
-                switched = await self._switch_entity(
-                    dc48_entity, desired["dc48"], actor_owner=SUPPLY_OWNER
+                switched = await self._dispatch_legacy_parallel_psu(
+                    "dc48", (dc48_entity, None), desired["dc48"], dc48_permitted
                 )
-                if self._support_manual["dc48"] or not self._legacy_support_permitted(
-                    "dc48", desired["dc48"], coordinate, pv_plan
-                ):
-                    await self._restore_legacy_source(
-                        "dc48", was_on, None, expected_bindings=(dc48_entity, None)
-                    )
+                if not dc48_permitted():
+                    if switched and was_on and not desired["dc48"]:
+                        await self._restore_legacy_protection(
+                            "dc48", (dc48_entity, None), interrupted=True
+                        )
                 elif switched:
                     # A successful service call is no device confirmation; the
                     # idle re-sync corrects _support_state on the next cycle.
@@ -6127,42 +6748,55 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     await self._note_support_switch_result(ok=False)
 
-            dc24_entity = self.raw_config.get(CONF_SUPPORT_DC24_SWITCH)
-            if (
-                dc24_entity
-                and not self._support_manual["dc24"]
-                and desired["dc24"] != self._support_state["dc24"]
-                and self._legacy_support_permitted(
-                    "dc24", desired["dc24"], coordinate, pv_plan
-                )
-            ):
-                was_on = self._entity_tristate(dc24_entity) is True
-                dcdc = self.raw_config.get(CONF_DCDC_SWITCH)
-                dcdc_was_on = self._entity_tristate(dcdc) if dcdc else None
+            dc24_entity, dcdc = dc24_binding
 
-                def permitted() -> bool:
-                    return not self._support_manual[
-                        "dc24"
-                    ] and self._legacy_support_permitted(
+            def dc24_permitted() -> bool:
+                return (
+                    self._legacy_source_owned("dc24", dc24_binding)
+                    and (
+                        desired["dc24"]
+                        or self._legacy_dc24_off_confirmable(dc24_binding)
+                    )
+                    and self._legacy_support_permitted(
                         "dc24", desired["dc24"], coordinate, pv_plan
                     )
+                )
+
+            if (
+                dc24_entity
+                and desired["dc24"] != self._support_state["dc24"]
+                and dc24_permitted()
+            ):
+                was_on = self._entity_tristate(dc24_entity) is True
+                dcdc_was_on = self._entity_tristate(dcdc) if dcdc else None
+                transfer = self._legacy_dc24_transfer()
+                started = dt_util.utcnow()
 
                 # _sequence_dc24's False covers BOTH failure classes the F7/U5
                 # escalation counts: a failed service call AND an unconfirmed
                 # make-before-break switchover.
-                switched = await self._sequence_dc24(
-                    desired["dc24"],
-                    dc24_entity,
-                    may_start=permitted,
-                    may_remove=permitted,
-                )
-                if not permitted():
-                    await self._restore_legacy_source(
-                        "dc24",
-                        was_on,
-                        dcdc_was_on,
-                        expected_bindings=(dc24_entity, dcdc),
+                switched = (
+                    await self._sequence_dc24(
+                        desired["dc24"],
+                        dc24_entity,
+                        may_start=dc24_permitted,
+                        may_remove=dc24_permitted,
+                        expected_bindings=dc24_binding,
                     )
+                    if dcdc
+                    else await self._dispatch_legacy_parallel_psu(
+                        "dc24", (dc24_entity, dcdc), desired["dc24"], dc24_permitted
+                    )
+                )
+                if not dc24_permitted():
+                    if was_on and not desired["dc24"]:
+                        await self._restore_legacy_protection(
+                            "dc24", (dc24_entity, dcdc), interrupted=True
+                        )
+                        if dcdc and transfer and dcdc_was_on is False:
+                            await self._cancel_legacy_transfer(
+                                (dc24_entity, dcdc), transfer, started
+                            )
                 elif switched:
                     self._support_state["dc24"] = desired["dc24"]
                     _LOGGER.info(
@@ -7174,6 +7808,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _withdraw_expired_feedin_permission(self) -> bool:
         permission = self._feedin_permission
+        reduction = self._feedin_reduction_deadline
+        if reduction is not None and dt_util.utcnow() >= reduction[1]:
+            # The open service may still report export after the edge.
+            self._latch_feedin_stop(reduction[0], "export reduction expired")
+            self._queue_feedin_stop()
+            return True
         if permission is None or not self._feedin_plan_expired(permission[1]):
             return False
         self._request_feedin_stop("feed-in plan expired")
@@ -7313,15 +7953,123 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         plan: tuple[SystemConfig, PlanInputs] | None,
         independent_limit_w: float | None,
     ) -> float:
+        return self._effective_feedin_permission(requested, plan, independent_limit_w)[
+            0
+        ]
+
+    def _effective_feedin_permission(
+        self,
+        requested: float,
+        plan: tuple[SystemConfig, PlanInputs] | None,
+        independent_limit_w: float | None,
+    ) -> tuple[float, feedin_control.FeedInPermission | None]:
         if requested <= 0.0 or plan is None:
-            return requested
+            return requested, None
+        permission = (*plan, independent_limit_w)
         if independent_limit_w is None:
-            return requested if self.pv_plan_evidence_valid(*plan) else 0.0
+            return (
+                (requested, permission)
+                if feedin_control.forecast_allows_feedin(self, *plan)
+                else (0.0, None)
+            )
         if not self.pv_plan_evidence_valid(*plan, today_only=True):
-            return 0.0
-        if requested > independent_limit_w and not self.pv_plan_evidence_valid(*plan):
-            return independent_limit_w
-        return requested
+            return 0.0, None
+        if self._authority.pending_reduction(plan[1]):
+            # Only a reduction already covered by both plans can cross
+            # ownership. Never let the retired plan start or raise export.
+            record = self._last_planner_recording
+            actual = self._feedin_read_power_w()
+            if record is None or actual is None or requested > actual + 0.5:
+                return 0.0, None
+            config, inputs, result = record
+            current = feedin_inputs(inputs, result)
+            if (
+                self._feedin_plan_expired(current)
+                or not result.feedin_schedule_w
+                or not feedin_control.forecast_allows_feedin(
+                    self, config, current, today_only=result.feedin_current_day_proven
+                )
+            ):
+                return 0.0, None
+            limit = result.feedin_schedule_w[0]
+            if limit > 0 and current.slots and current.slots[0].feedin_segments:
+                limit = current.slots[0].feedin_segments[0][1]
+            limit = min(limit, config.feedin.max_w, independent_limit_w)
+            return min(requested, limit), (
+                config,
+                current,
+                limit if result.feedin_current_day_proven else None,
+            )
+        if (
+            requested > independent_limit_w
+            and not feedin_control.forecast_allows_feedin(self, *plan)
+        ):
+            return independent_limit_w, permission
+        return requested, permission
+
+    def _enforce_feedin_pv_limit(self) -> None:
+        """React to lost forecast or profile evidence during plan calculation."""
+        permission = self._feedin_permission
+        entities = self._feedin_entities()
+        if (
+            permission is None
+            or entities is None
+            or self._feedin_manual_owns(entities[0])
+        ):
+            return
+        config, inputs, independent_limit = permission
+        reason = (
+            "Consumption profile evidence lost"
+            if self.plan_evidence_lost(inputs, profile_only=True)
+            else "PV forecast evidence lost"
+        )
+        if self._feedin_plan_expired(inputs):
+            self._request_feedin_stop("feed-in plan expired")
+            return
+        actual = self._feedin_read_power_w()
+        if actual is None:
+            if not feedin_control.forecast_allows_feedin(self, config, inputs):
+                self._request_feedin_stop(reason)
+            return
+        requested = max(
+            (
+                write.power_w
+                for write in self._feedin_open_exports.values()
+                if write.entity_id == entities[0]
+            ),
+            default=0.0,
+        )
+        busy = self._feedin_task is not None and not self._feedin_task.done()
+        pending = self._feedin_task_order
+        if busy and pending is not None and pending[0] is self._feedin_task:
+            order = pending[1]
+            if order.booked_entity == entities[0]:
+                requested = max(requested, order.desired_w)
+        exposed = max(actual, requested)
+        if exposed <= 0.0:
+            return
+        permitted = self._permitted_feedin_power(
+            exposed, (config, inputs), independent_limit
+        )
+        if permitted <= 0.0 or requested > permitted + 0.5:
+            self._request_feedin_stop(reason)
+        elif actual > permitted + 0.5:
+            if busy:
+                # The existing reduction owns the lock and still fits.
+                if requested <= 0.0:
+                    self._request_feedin_stop(reason)
+            elif self._feedin_owned_entity == entities[0]:
+                feedin_control.queue_order(
+                    self,
+                    feedin_control.FeedInOrder(
+                        permitted,
+                        reason,
+                        (config, inputs),
+                        independent_limit,
+                        entities[0],
+                        inputs,
+                    ),
+                )
 
     async def _write_feedin_setpoint(
         self,
@@ -7484,6 +8232,18 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._unsub_state_listener = async_track_state_change_event(
                 self.hass, self._tracked_entities(), self._handle_entity_change
             )
+            if not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY):
+                manual_sources = {
+                    observed
+                    for key in ("dc24", "dc48")
+                    if (actor := self._source_binding(key)[0]) is not None
+                    for observed in (actor, self.rail_feedback.binding(actor))
+                    if observed is not None and "@" not in observed
+                }
+                if manual_sources:
+                    self._unsub_legacy_source_reports = async_track_state_report_event(
+                        self.hass, manual_sources, self._legacy_source_reported
+                    )
             self._listeners_setup = True
             self.voltage_gate.start_observing()
             self.rail_feedback.start()
@@ -7492,6 +8252,32 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             _LOGGER.warning(
                 "Failed to set up entity listeners: %s. Relying on polling.", err
+            )
+
+    def _record_legacy_manual_off(self, entity: str, reported: datetime) -> None:
+        for key in ("dc24", "dc48"):
+            actor, _ = self._source_binding(key)
+            if actor is not None and entity in (
+                actor,
+                self.rail_feedback.binding(actor),
+            ):
+                previous = self._legacy_manual_off.get(actor)
+                if previous is None or reported > previous:
+                    self._legacy_manual_off[actor] = reported
+                    self._save_persistent_state()
+
+    @callback
+    def _legacy_source_reported(self, event) -> None:
+        if (
+            self._listeners_setup
+            and not self._actuation_shutdown
+            and not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+            and event.context.user_id
+            and event.data["new_state"].state == "off"
+        ):
+            # An equal HA report keeps the previous State context.
+            self._record_legacy_manual_off(
+                event.data["entity_id"], event.data["last_reported"]
             )
 
     def _observe_load_availability(self, event) -> None:
@@ -7542,6 +8328,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reconciled = reconcile_supply_feedback(self, entity)
         self.dc24_stability.observe()
         if reconciled or changed:
+            self._wake_legacy_protection()
             if self._startup_rail_unpowered():
                 self._start_planning_protection(recheck=True)
             self._schedule_replan()
@@ -7564,6 +8351,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if event is not None:
             self._observe_load_availability(event)
             entity = event.data["entity_id"]
+            state = event.data["new_state"]
+            if (
+                state is not None
+                and state.state == "off"
+                and state.context.user_id
+                and not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
+            ):
+                self._record_legacy_manual_off(entity, state.last_reported)
             if not self._planning_ready and (
                 entity == self.raw_config.get(CONF_RESERVE_GRID_ENTITY)
                 or (
@@ -7602,6 +8397,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and event.data["entity_id"] in self._supply_actor_requests
             and reconcile_supply_feedback(self, event.data["entity_id"])
         )
+        if event is not None and event.data["entity_id"] in (
+            self.raw_config.get(CONF_SUPPORT_DC24_SWITCH),
+            self.raw_config.get(CONF_SUPPORT_DC48_SWITCH),
+            self.raw_config.get(CONF_RESERVE_GRID_ENTITY),
+        ):
+            self._wake_legacy_protection()
         soc_event = (
             event is not None
             and event.data["entity_id"] == self.raw_config[CONF_SOC_ENTITY]
@@ -7609,23 +8410,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if soc_event:
             # Record even brief SOC protection while an export awaits feedback.
             self._check_live_feedin_stop(self._get_soc(dt_util.now()))
-        permission = self._feedin_permission
         if (
             event is not None
-            and permission is not None
-            and event.data["entity_id"]
-            in (
-                self.raw_config[CONF_PV_FORECAST_TODAY],
-                self.raw_config[CONF_PV_FORECAST_TOMORROW],
-                self.raw_config[CONF_PV_FORECAST_DAY_AFTER],
-            )
+            and self._feedin_permission is not None
+            and event.data["entity_id"] in self._pv_forecast_bindings()
         ):
-            config, inputs, independent_limit = permission
-            if (
-                self._permitted_feedin_power(1.0, (config, inputs), independent_limit)
-                <= 0.0
-            ):
-                self._request_feedin_stop("PV forecast evidence lost")
+            self._enforce_feedin_pv_limit()
         if self._planning.phase is not None or soc_event:
             self._start_planning_protection(
                 recheck=soc_event and not self._planning_ready
@@ -7670,6 +8460,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _schedule_replan(self) -> None:
         if not self._planning_ready or self._actuation_shutdown:
             return
+        self._debounce_due = True
         if self._debounce_task is not None and not self._debounce_task.done():
             # A window is already armed: absorb this event instead of
             # cancelling and restarting the sleep. Restarting starves the
@@ -7692,7 +8483,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _debounced_update(self) -> None:
         await asyncio.sleep(DEBOUNCE_SECONDS)
-        await self.async_request_refresh()
+        if getattr(self, "_debounce_due", True):
+            self._debounce_due = False
+            await self.async_request_refresh()
 
     def _arm_plan_boundary(self, inputs: PlanInputs, result: PlanResult) -> None:
         """Protect exact authority expiry independently of a preparatory run."""
@@ -7713,6 +8506,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._published_plan_boundaries = tuple(
             at for at in (boundary, expires) if at is not None
         )
+        reduction = self._feedin_reduction_deadline
+        if reduction is not None and boundary is not None and boundary < reduction[1]:
+            # A replacement may publish after the reduction's final dispatch
+            # check, while the old relay command can still acknowledge export.
+            self._feedin_reduction_deadline = reduction[0], boundary
         self._withdraw_expired_feedin_permission()
         exact = self._next_plan_boundary(now)
         self._arm_exact_plan_boundary(exact)
@@ -7774,6 +8572,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             expiry = planning_boundary(permission[1])
             if expiry is not None:
                 boundaries = (*boundaries, expiry)
+        if self._feedin_reduction_deadline is not None:
+            boundaries = (*boundaries, self._feedin_reduction_deadline[1])
         return min((at for at in boundaries if at > after), default=None)
 
     def _arm_exact_plan_boundary(self, at: datetime | None) -> None:
@@ -7782,6 +8582,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._plan_boundary_cancel is not None:
             self._plan_boundary_cancel()
             self._plan_boundary_cancel = None
+        self._covered_retry_timer = None
         self._plan_boundary_at = at
         if at is None:
             return
@@ -7790,6 +8591,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         def refresh(_now: datetime) -> None:
             if self._plan_boundary_cancel is not cancel:
                 return
+            covered = self._covered_retry_timer is cancel
+            self._covered_retry_timer = None
             self._plan_boundary_cancel = None
             self._plan_boundary_at = None
             if self._actuation_shutdown:
@@ -7799,13 +8602,25 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # before a refresh can queue behind it.
             self._withdraw_expired_feedin_permission()
             self._arm_exact_plan_boundary(self._next_plan_boundary(at))
+
+            def cleanup(task: asyncio.Task) -> None:
+                self._expired_at.pop(task)
+                self._covered_retry_boundaries.discard(task)
+                self._plan_boundary_tasks.discard(task)
+
             # The HA refresh lock queues this behind an unfinished preflight.
-            # A debounced request could otherwise be deferred beyond the boundary.
+            # Register the edge before scheduling can begin, even on cancellation.
             task = self.entry.async_create_background_task(
-                self.hass, self.async_refresh(), name="battery_manager_plan_boundary"
+                self.hass,
+                self.async_refresh(),
+                name="battery_manager_plan_boundary",
+                eager_start=False,
             )
+            self._expired_at[task] = at
+            if covered:
+                self._covered_retry_boundaries.add(task)
             self._plan_boundary_tasks.add(task)
-            task.add_done_callback(self._plan_boundary_tasks.discard)
+            task.add_done_callback(cleanup)
 
         cancel = async_track_point_in_time(self.hass, refresh, at)
         self._plan_boundary_cancel = cancel
@@ -7891,6 +8706,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.operation_recorder.sample()
         self.operation_recorder.event("shutdown", {})
         self.appliances.stop()
+        self.quality.stop()
         self.operation_recorder.stop()
         self._actuation_shutdown = True
         self.voltage_gate.stop_observing()
@@ -7908,6 +8724,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.operation_recorder.restore_task,
             self.live_ac.task,
             self._initial_refresh_task,
+            self._retry_plan_task,
             self._update_task,
             *self._plan_boundary_tasks,
             *self.source_phases.handover_tasks,
@@ -7941,6 +8758,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             task.cancel()
         self.source_phases.cancel_handover()
         self.appliances.stop()
+        self.quality.stop()
         self.operation_recorder.stop()
         self.operation_recorder.storage.stop_scheduling()
         self.live_ac.stop()
@@ -7952,6 +8770,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._unsub_state_listener is not None:
             self._unsub_state_listener()
             self._unsub_state_listener = None
+        if self._unsub_legacy_source_reports is not None:
+            self._unsub_legacy_source_reports()
+            self._unsub_legacy_source_reports = None
         if self._feedin_orphan_listener is not None:
             self._feedin_orphan_listener()
             self._feedin_orphan_listener = None

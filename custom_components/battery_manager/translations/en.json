@@ -647,6 +647,7 @@
       "actor_in_use": "This actor is already assigned to a load, cascade or supply path.",
       "presence_invalid_delay": "Enter a positive whole number for each presence duration.",
       "presence_sources_required": "Select a door contact and at least one high-confidence or standard sensor.",
+      "presence_handover_requires_manual_auto": "To hand over, switch vacation mode on manually and select Automatic and a door contact.",
       "presence_sources_not_distinct": "Assign each binary sensor only once, including the door contact.",
       "invalid_soc_unit": "The state of charge must be reported as a percentage.",
       "invalid_export_unit": "The export helper must use watts or kilowatts."
@@ -978,6 +979,7 @@
             "description": "Detect absence from a door contact and activity sensors.",
             "data": {
               "presence_mode": "Mode",
+              "presence_handover_action": "Hand over manual vacation mode",
               "presence_door": "Door contact",
               "presence_high": "High-confidence sensors",
               "presence_normal": "Standard sensors",
@@ -989,6 +991,7 @@
             },
             "data_description": {
               "presence_mode": "Observe remains active until you change it and never switches vacation mode. Automatic requires a new door cycle. Leaving Automatic keeps an active vacation on under manual control. Assign each sensor only once.",
+              "presence_handover_action": "Vacation mode stays under manual control until the next actual door opening. The automatic detector then checks for a short visit or a return. Using the vacation switch cancels the handover.",
               "presence_door": "Binary sensor used to detect entry and exit. On means open.",
               "presence_high": "Activity counts immediately.",
               "presence_normal": "Activity counts after more than three minutes or when another regular sensor confirms it.",
@@ -1036,6 +1039,13 @@
         "off": "Off",
         "observe": "Observe",
         "auto": "Automatic"
+      }
+    },
+    "presence_handover_action": {
+      "options": {
+        "keep": "Keep the current setting",
+        "arm": "Hand over on the next door opening",
+        "cancel": "Cancel the pending handover"
       }
     }
   },
@@ -1200,6 +1210,53 @@
           "visit_exit": "Door closed after a brief visit",
           "missing": "Required sensor data is missing",
           "returned": "Return confirmed"
+        }
+      },
+      "quality": {
+        "name": "Forecast availability (24 h)"
+      },
+      "soc_error": {
+        "name": "Mean absolute SOC error (24 h)"
+      },
+      "consumption_error": {
+        "name": "Mean absolute AC consumption error (24 h)"
+      },
+      "import_error": {
+        "name": "Mean absolute import error (24 h)"
+      },
+      "measurement_coverage": {
+        "name": "Complete supply readings (24 h)"
+      },
+      "planning_duration": {
+        "name": "Last planning duration"
+      },
+      "plan_rejections": {
+        "name": "Rejected plans (24 h)"
+      },
+      "last_valid_plan": {
+        "name": "Last valid plan"
+      },
+      "archive_duration": {
+        "name": "Archive restoration time"
+      },
+      "archive_status": {
+        "name": "Archive status",
+        "state": {
+          "idle": "Idle",
+          "pending": "Loading",
+          "ready": "Ready",
+          "failed": "Failed",
+          "cancelled": "Cancelled"
+        }
+      },
+      "planning_status": {
+        "name": "Planning status",
+        "state": {
+          "valid": "Valid",
+          "waiting": "Waiting for measurements",
+          "recalculating": "Recalculating",
+          "expired": "Expired",
+          "error": "Error"
         }
       }
     },

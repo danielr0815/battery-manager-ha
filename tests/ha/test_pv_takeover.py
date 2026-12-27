@@ -1,6 +1,7 @@
 """Both DC supplies yield to measured PV through the coordinated HA owner."""
 
 import asyncio
+from asyncio import sleep as yield_to_loop
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -22,6 +23,7 @@ from test_dc24_stability import (
     powers,
     tick,
 )
+from test_soc_coordinate_runtime import transition
 
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.core.model import HourSlot, PlanInputs
@@ -928,6 +930,188 @@ async def test_expired_pv_plan_returns_48v_via_periodic_control_pass(
     assert c.live_ac.envelope is envelope
     assert commands(calls) == [(PSU48, False), (PSU48, True)]
     assert hass.states.is_state(PSU24, "on")
+
+
+@pytest.mark.parametrize(
+    "obstacle",
+    [
+        "no_trial",
+        "undispatched_off",
+        "open_off",
+        "manual",
+        "grid_loss",
+        "untrusted_grid_then_return",
+        "rewired",
+        "high_voltage",
+        "missing_voltage",
+    ],
+)
+async def test_expired_pv_retry_requires_the_live_confirmed_48v_path(
+    takeover, hass, freezer, obstacle
+):
+    c, calls, dead, _ = takeover
+    if obstacle == "open_off":
+        dead.add(PSU48)
+    tick(freezer, MIN_RUN)
+    report(hass)
+    await apply_plan(c)
+    if obstacle == "no_trial":
+        hass.states.async_set(PSU48, "off")
+        assert c.dc24_stability.trial_started is None
+    elif obstacle == "undispatched_off":
+        with patch.object(c, "released_load_actors", lambda: {PSU48}):
+            await advance(c, hass, freezer, PLAN_WINDOW)
+        assert not commands(calls)
+        assert PSU48 not in c._supply_actor_requests
+        assert c.dc24_stability.trial_started is not None
+        hass.states.async_set(PSU48, "off")
+    else:
+        await advance(c, hass, freezer, PLAN_WINDOW)
+        assert commands(calls) == [(PSU48, False)]
+        assert c._supply_actor_requests[PSU48].state == (
+            "pending" if obstacle == "open_off" else "confirmed"
+        )
+    if obstacle == "untrusted_grid_then_return":
+        c.dc24_stability.start()
+        with patch("asyncio.sleep", new=yield_to_loop):
+            hass.states.async_set(GRID, "on", {"assumed_state": True})
+            await hass.async_block_till_done()
+            assert c._reserve_grid_available() is None
+            hass.states.async_set(GRID, "on")
+            await hass.async_block_till_done()
+            assert c._reserve_grid_available() is True
+
+    freezer.move_to(c.live_ac.envelope.expires)
+    if obstacle == "manual":
+        await c.async_set_support_manual("dc48", True)
+        assert c.support_handed_over("dc48")
+    elif obstacle == "rewired":
+        replacement = "switch.replacement_psu48"
+        c.raw_config["support_dc48_switch_entity"] = replacement
+        hass.states.async_set(replacement, "off")
+    elif obstacle == "missing_voltage":
+        c.raw_config.pop("battery_voltage_entity")
+    elif obstacle == "no_trial":
+        # A retained hold reason alone cannot prove a physical OFF attempt.
+        c.dc24_stability.retry_until = dt_util.utcnow().timestamp() + MIN_RUN
+
+    for _ in range((PLAN_TRIAL_TIMEOUT + ON_DWELL_SECONDS) // 60):
+        tick(freezer, 60)
+        report(
+            hass,
+            battery=-43,
+            grid=obstacle != "grid_loss",
+            voltage=53 if obstacle == "high_voltage" else 49.49,
+        )
+        await periodic_control(c)
+    assert (PSU48, True) not in calls
+    if obstacle == "open_off":
+        assert c._supply_actor_requests[PSU48].state == "pending"
+    elif obstacle == "rewired":
+        assert (replacement, True) not in calls
+    else:
+        assert hass.states.is_state(PSU48, "off")
+
+
+async def _start_confirmed_pv_trial(c, hass, freezer, calls):
+    tick(freezer, MIN_RUN)
+    report(hass)
+    await apply_plan(c)
+    await advance(c, hass, freezer, PLAN_WINDOW)
+    assert commands(calls) == [(PSU48, False)]
+    recorded = c._supply_actor_requests[PSU48]
+    assert recorded.state == "confirmed" and not recorded.desired
+    return recorded.requested_at
+
+
+async def _detect_expired_plan_retry_in_voltage_band(c, hass, freezer, attempt):
+    freezer.move_to(c.live_ac.envelope.expires)
+    for _ in range((PLAN_TRIAL_TIMEOUT + 60) // 60):
+        report(hass, battery=-43, voltage=49.7)
+        await periodic_control(c)
+        if c.dc24_stability.retry_until is not None:
+            break
+        tick(freezer, 60)
+    assert dt_util.utcnow() < attempt + timedelta(seconds=MIN_RUN)
+    assert c.dc24_stability.permits48_retry(PSU48)
+
+
+@pytest.mark.parametrize("basis", ["restored_hold", "qualified_retry", "low_soc"])
+async def test_coordinate_hold_restores_48v_only_with_current_physical_authority(
+    takeover, hass, freezer, basis
+):
+    c, calls, *_ = takeover
+    if basis == "qualified_retry":
+        attempt = await _start_confirmed_pv_trial(c, hass, freezer, calls)
+        await _detect_expired_plan_retry_in_voltage_band(c, hass, freezer, attempt)
+    else:
+        hass.states.async_set(PSU48, "off")
+        tick(freezer, MIN_RUN)
+        report(hass, voltage=49.7)
+        await apply_plan(c)
+        freezer.move_to(c.live_ac.envelope.expires)
+        payload = c.dc24_stability.export()
+        payload.update(pair=PSU48, retry_until=dt_util.utcnow().timestamp() + MIN_RUN)
+        c.dc24_stability = Dc24Stability(c)
+        c.dc24_stability.restore(payload)
+        assert c.dc24_stability.retry_until is not None
+        assert not c.dc24_stability.permits48_retry(PSU48)
+
+    soc = (
+        c.build_system_config().control.support_dc48_activate_soc
+        if basis == "low_soc"
+        else 19
+    )
+    transition(c, "settling", new_epoch=True)
+    report(hass, battery=-43, soc=soc)
+    await periodic_control(c)
+    assert c._coordinated_support_diag["reason"] == "soc_coordinate_hold"
+    tick(freezer, ON_DWELL_SECONDS)
+    report(hass, battery=-43, soc=soc)
+    await periodic_control(c)
+
+    assert calls.count((PSU48, True)) == int(basis != "restored_hold")
+    assert hass.states.is_state(PSU48, "off" if basis == "restored_hold" else "on")
+
+
+@pytest.mark.parametrize("timing", ["deadline", "24h_late", "restart", "restart_24h"])
+async def test_pv_retry_48v_permission_expires_from_the_confirmed_off_attempt(
+    takeover, hass, freezer, timing
+):
+    c, calls, *_ = takeover
+    attempted_at = await _start_confirmed_pv_trial(c, hass, freezer, calls)
+    deadline = attempted_at + timedelta(seconds=MIN_RUN)
+    if timing in ("24h_late", "restart_24h"):
+        stored = c._persistent_payload()["dc24_stability"]
+        assert stored["trial_started"] == attempted_at.timestamp()
+        freezer.move_to(attempted_at + timedelta(days=1))
+        if timing == "restart_24h":
+            c.dc24_stability = Dc24Stability(c)
+            c.dc24_stability.restore(stored)
+            assert c.dc24_stability.retry_until is None
+    else:
+        await _detect_expired_plan_retry_in_voltage_band(c, hass, freezer, attempted_at)
+        if timing == "deadline":
+            freezer.move_to(deadline - timedelta(seconds=1))
+            report(hass, battery=-43, voltage=49.7)
+            assert c.dc24_stability.permits48_retry(PSU48)
+            freezer.move_to(deadline)
+        else:
+            stored = c._persistent_payload()["dc24_stability"]
+            c.dc24_stability = Dc24Stability(c)
+            c.dc24_stability.restore(stored)
+            assert c.dc24_stability.retry_until > dt_util.utcnow().timestamp()
+            assert dt_util.utcnow() < deadline
+
+    report(hass, battery=-43)
+    await periodic_control(c)
+    assert not c.dc24_stability.permits48_retry(PSU48)
+    if timing in ("24h_late", "restart_24h"):
+        assert c.dc24_stability.retry_until is None
+    tick(freezer, ON_DWELL_SECONDS)
+    report(hass, battery=-43)
+    await periodic_control(c)
+    assert commands(calls) == [(PSU48, False)]
 
 
 async def test_trial_and_retry_edges_are_persisted_despite_five_second_ticks(

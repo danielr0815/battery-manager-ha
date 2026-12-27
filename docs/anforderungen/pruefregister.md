@@ -1,4 +1,48 @@
-# Prüfregister für 0.79.0
+# Prüfregister
+
+## Fassung 1.3 für 0.80.0
+
+Die folgende Ergänzung ordnet die neuen Regeln ihren Prüfsuiten zu. Die Anzahl zählt benannte Testdefinitionen. Für Leistungsziele, veröffentlichte Artefakte und Anlagenbeobachtung gilt die [Abnahme](abnahme.md).
+
+| Regel | Prüfsuite | Testdefinitionen |
+|---|---|---:|
+| [BM-PLAN-100 · Eingänge bis zur Freigabe prüfen](03-planung.md#bm-plan-100) | HA | 5 |
+| [BM-PLAN-101 · Serieller Folgeversuch und Entladen](03-planung.md#bm-plan-101) | HA | 6 |
+| [BM-PLAN-102 · Äquivalenz bei Wiederverwendung](03-planung.md#bm-plan-102) | Kern | 6 |
+| [BM-PLAN-103 · Vergleichbare Planner-Messung](03-planung.md#bm-plan-103) | Kern | 2 |
+| [BM-ENER-350 · Widerruf vor dem Folgeversuch](04-energie.md#bm-ener-350) | HA | 3 |
+| [BM-ENER-351 · Einzelne Kanäle der Versorgungsmessung](04-energie.md#bm-ener-351) | HA | 2 |
+| [BM-ENER-352 · Physische Rückmeldung je Quelle](04-energie.md#bm-ener-352) | HA | 2 |
+| [BM-ENER-353 · Zeitliche Bilanz der DC-Defizite](04-energie.md#bm-ener-353) | HA | 3 |
+| [BM-BET-120 · Erreichbarer Planungszustand](06-betrieb.md#bm-bet-120) | HA | 3 |
+| [BM-BET-121 · Archivübernahme neben dem ersten Plan](06-betrieb.md#bm-bet-121) | HA | 3 |
+| [BM-BET-122 · Schreibsperre bei verweigertem Archivzugriff](06-betrieb.md#bm-bet-122) | HA | 2 |
+| [BM-BET-123 · Intakte Nachbarchunks und echte Dateigrößen](06-betrieb.md#bm-bet-123) | HA | 3 |
+| [BM-BET-124 · Integrität beim Archiv-Replay](06-betrieb.md#bm-bet-124) | HA | 3 |
+| [BM-BET-125 · Messphasen der Archivübernahme](06-betrieb.md#bm-bet-125) | HA | 6 |
+| [BM-PRESENCE-08 · Vormerkung schützt manuellen Urlaub](06-betrieb.md#bm-presence-08) | HA | 2 |
+| [BM-PRESENCE-09 · Widerruf und manuelle Neubewertung](06-betrieb.md#bm-presence-09) | HA | 1 |
+| [BM-PRESENCE-10 · Besuch und Lernzeit nach Übergabe](06-betrieb.md#bm-presence-10) | HA | 3 |
+| [BM-BET-126 · UTC-Beobachtungsfenster](06-betrieb.md#bm-bet-126) | HA | 6 |
+| [BM-BET-127 · Abweichung zu vorher veröffentlichten Prognosen](06-betrieb.md#bm-bet-127) | HA | 6 |
+| [BM-BET-128 · Getrennte Betriebsereignisse](06-betrieb.md#bm-bet-128) | HA | 6 |
+| [BM-BET-129 · Ausfallisolierung und Datenminimierung](06-betrieb.md#bm-bet-129) | HA | 3 |
+| [BM-BET-130 · Versorgungs- und Lernabdeckung](06-betrieb.md#bm-bet-130) | HA | 3 |
+| [BM-PLAN-104 · Vorrang für einen wartenden HA-Grenzlauf](03-planung.md#bm-plan-104) | HA | 2 |
+| [BM-ENER-354 · Widerruf der aufgenommenen Schaltberechtigung](04-energie.md#bm-ener-354) | HA | 33 |
+| [BM-BET-131 · Gemeinsame unabhängige Kartenansicht](06-betrieb.md#bm-bet-131) | Browser und Node | 20 |
+| [BM-BET-132 · Tastatur, Sprache und Kartenbreite](06-betrieb.md#bm-bet-132) | Browser und Node | 4 |
+| [BM-BET-133 · Vergleich an der passenden Messgrenze](06-betrieb.md#bm-bet-133) | HA | 10 |
+| [BM-BET-134 · Letzte geprüfte Archivgeneration](06-betrieb.md#bm-bet-134) | HA | 2 |
+| [BM-BET-135 · Exakte Archivsequenzen bei Folgeschreiben](06-betrieb.md#bm-bet-135) | HA | 4 |
+| [BM-BET-136 · Nachgelagert nutzbare Archivereignisse](06-betrieb.md#bm-bet-136) | HA | 3 |
+| [BM-BET-137 · Nachweisbare Archivgeneration und Legacy-Zähler](06-betrieb.md#bm-bet-137) | HA | 19 |
+| [BM-BET-138 · Beschädigte Archivdatei zwischen zwei Schreibvorgängen](06-betrieb.md#bm-bet-138) | HA | 9 |
+| [BM-BET-139 · Sichtbarer Commit und wartende Speicherung](06-betrieb.md#bm-bet-139) | HA | 3 |
+| [BM-BET-140 · Tatsächliche Aufbewahrungszeit und nutzbare Ereignisdaten](06-betrieb.md#bm-bet-140) | HA | 4 |
+| [BM-ENER-355 · Begrenzung des laufenden und übergebenen Exports](04-energie.md#bm-ener-355) | HA | 16 |
+
+## Fassung 1.2 für 0.79.0
 
 Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen je Regel zur konkreten Anforderung, ihrem Abnahmekriterium und den automatisierten Prüffällen. Dieses Register führt die 433 bisherigen und sieben neuen Regeln zusammen und kennzeichnet die 90 früher offenen oder nur teilweise belegten Zeilen einzeln. Der frühere Status beschreibt die Prüfung von 0.78.0.
 

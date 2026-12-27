@@ -13,6 +13,7 @@ from test_appliance_views import _entry
 from test_feedin import BATT_POWER, MORNING, SETPOINT, _executor_pass, _setup_feedin
 from test_realized_surplus import EXPORT, KWH
 from test_realized_surplus import _setup as setup_realized
+from test_soc_coordinate_runtime import transition
 
 from custom_components.battery_manager.const import DEBOUNCE_SECONDS, DOMAIN
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
@@ -152,6 +153,23 @@ async def test_pv_loss_stops_export_without_waiting_for_a_new_plan(hass, freezer
     await async_fast_update(c)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert calls[-1] == (SETPOINT, 0)
+
+
+async def test_coordinate_change_stops_export_and_requests_a_fresh_plan(hass, freezer):
+    c, calls = await exporting(hass, freezer)
+    _, inputs, _ = c._last_planner_recording
+    assert c.voltage_gate.coordinate_matches(inputs.soc_coordinate)
+    freezer.tick(1)
+    transition(c, "reconciling", new_epoch=True)
+    assert not c.voltage_gate.coordinate_matches(inputs.soc_coordinate)
+
+    hass.states.async_set(BATT_POWER, "200")
+    with patch.object(c, "_schedule_replan") as schedule:
+        await async_fast_update(c)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == [(SETPOINT, 0)]
+    assert c._feedin_read_power_w() == 0
+    schedule.assert_called_once()
 
 
 async def test_manual_setpoint_is_preserved_and_requests_a_new_forecast(hass, freezer):

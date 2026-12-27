@@ -73,30 +73,42 @@ def _prime_block_scenario(hass, coordinator, entry, pinned=EARLY):
     return sub_id
 
 
-async def test_block_actuation_waits_for_stability(hass):
+@pytest.fixture
+def refresh_predrain_at(hass, freezer):
+    async def refresh(coordinator, moment):
+        # Dispatch rechecks the plan deadline in UTC after local-time planning.
+        freezer.move_to(moment)
+        await _refresh_at(hass, coordinator, moment)
+
+    return refresh
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_block_actuation_waits_for_stability(hass, freezer, refresh_predrain_at):
     """A pass-3 block covering slot 0 does not switch on at the first plan —
     only after PREDRAIN_BLOCK_STABLE_PLANS identical plans AND the
     PREDRAIN_BLOCK_STABLE_MINUTES time floor."""
     calls: list[tuple[str, str]] = []
     notifications: list[dict] = []
+    freezer.move_to(EARLY)
     entry, coordinator = await _setup(hass, calls, notifications, pinned=EARLY)
     sub_id = _prime_block_scenario(hass, coordinator, entry)
     calls.clear()
 
     t0 = EARLY + timedelta(minutes=2)
-    await _refresh_at(hass, coordinator, t0)
+    await refresh_predrain_at(coordinator, t0)
     evidence = coordinator._predrain_block_evidence.get(sub_id)
     assert evidence is not None and evidence[1] == 1, (
         "premise: the plan must book a pass-3 block"
     )
     assert ("turn_on", PLUG) not in calls  # gate: 1 plan < 3
 
-    await _refresh_at(hass, coordinator, t0 + timedelta(minutes=5))
+    await refresh_predrain_at(coordinator, t0 + timedelta(minutes=5))
     evidence = coordinator._predrain_block_evidence[sub_id]
     assert evidence[1] == 2
     assert ("turn_on", PLUG) not in calls  # plans ok, time floor not met
 
-    await _refresh_at(hass, coordinator, t0 + timedelta(minutes=10))
+    await refresh_predrain_at(coordinator, t0 + timedelta(minutes=10))
     evidence = coordinator._predrain_block_evidence[sub_id]
     assert evidence[1] >= PREDRAIN_BLOCK_STABLE_PLANS
     assert sub_id in coordinator._predrain_block_stable
@@ -104,49 +116,58 @@ async def test_block_actuation_waits_for_stability(hass):
     assert hass.states.get(PLUG).state == "on"
 
 
-async def test_block_disappearing_retracts_recommendation_with_dwell(hass):
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_block_disappearing_retracts_recommendation_with_dwell(
+    hass, freezer, refresh_predrain_at
+):
     """Once the block leaves the plan the recommendation is retracted like any
     plan-off: the min_runtime dwell finishes the current run, then the load
     switches off."""
     calls: list[tuple[str, str]] = []
     notifications: list[dict] = []
+    freezer.move_to(EARLY)
     entry, coordinator = await _setup(hass, calls, notifications, pinned=EARLY)
     sub_id = _prime_block_scenario(hass, coordinator, entry)
     calls.clear()
 
     t0 = EARLY + timedelta(minutes=2)
     for minutes in (0, 5, 10):
-        await _refresh_at(hass, coordinator, t0 + timedelta(minutes=minutes))
+        await refresh_predrain_at(coordinator, t0 + timedelta(minutes=minutes))
     assert hass.states.get(PLUG).state == "on"  # stable block actuated
 
     # The clip day evaporates: no export today -> no block in the plan.
     clip_loss = t0 + timedelta(minutes=15)
+    freezer.move_to(clip_loss)
     hass.states.async_set(
         "sensor.pv_today",
         "0.5",
         {"unit_of_measurement": "kWh"},
         timestamp=clip_loss.timestamp(),
     )
-    await _refresh_at(hass, coordinator, clip_loss)
+    await refresh_predrain_at(coordinator, clip_loss)
     assert coordinator._predrain_block_evidence.get(sub_id) is None
     assert hass.states.get(PLUG).state == "on"  # min_runtime dwell still holds
 
-    await _refresh_at(hass, coordinator, t0 + timedelta(minutes=45))
+    await refresh_predrain_at(coordinator, t0 + timedelta(minutes=45))
     assert hass.states.get(PLUG).state == "off"  # dwell expired, plan-off wins
 
 
-async def test_pass1_direct_surplus_needs_no_stability(hass):
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_pass1_direct_surplus_needs_no_stability(
+    hass, freezer, refresh_predrain_at
+):
     """The gate only covers pass-3 blocks: a pass-1 (direct surplus) slot-0
     booking switches on the very first plan."""
     calls: list[tuple[str, str]] = []
     notifications: list[dict] = []
+    freezer.move_to(MIDDAY)
     entry, coordinator = await _setup(hass, calls, notifications, pinned=MIDDAY)
     _prime_block_scenario(hass, coordinator, entry, pinned=MIDDAY)
     # Direct surplus exists at the beginning of even the short split slot.
     _set_soc(hass, coordinator, "95")
     calls.clear()
 
-    await _refresh_at(hass, coordinator, MIDDAY + timedelta(minutes=2))
+    await refresh_predrain_at(coordinator, MIDDAY + timedelta(minutes=2))
     assert ("turn_on", PLUG) in calls
     assert hass.states.get(PLUG).state == "on"
     _, inputs, _ = coordinator._last_planner_recording

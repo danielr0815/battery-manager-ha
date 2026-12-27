@@ -1,5 +1,29 @@
 # HA-Integration: Entities, Attribute, Config-Flow
 
+## Planungs- und Qualitätsdiagnosen ab 0.80.0
+
+| Entität oder Attribut | Bedeutung |
+|---|---|
+| `planning_status_entity` am SOC-Prognosesensor | Entitäts-ID der unabhängigen Planungsauskunft. Der Zustandswert ist `valid`, `waiting`, `recalculating`, `expired` oder `error`. Attribute zeigen Grund, betroffene Eingabe, Phase, Aufnahme, Verwerfung, letzte gültige Aktivierung, Laufzeit und Erholung, soweit vorhanden. |
+| `quality_entity` am SOC-Prognosesensor | Entitäts-ID der **Prognoseverfügbarkeit (24 h)**. `windows` enthält `24`, `72` und `168` mit Zeitabdeckung, Abweichungen und Ereigniszählern. Der Zustand ist ein Anteil der beobachteten Zeit. Ohne Beobachtungszeit gibt es keinen Prozentwert. |
+| `planning`, `archive`, `supply`, `learning` an der Qualitätsentität | Aktuelle, fachlich getrennte Teilstände. `as_of` datiert den Snapshot. `storage_error` und `observation_error` kennzeichnen getrennte Fehlerquellen. Weitere Diagnoseentitäten stellen kleine Kennzahlen wie mittleren absoluten Fehler und Archivzustand bereit. |
+| `coordinated_support` am gültigen SOC-Prognosesensor | `measurements` je Leistungsrolle und `feedback` je Aktor, unabhängige `stability`-Qualifikation, `psu48_power_source`, `deficit_intervals` und `deficit_total_wh`. Die Defizitzeilen verwenden UTC-Start und -Ende, ungerundete Wh, Herkunft, Grund und Auflösung. Beim Widerruf wird die konservative Projektion mit ihren passenden Zeilen publiziert. |
+
+Die Diagnose-IDs sind als Eigenschaften der Prognoseentität auch bei
+unverfügbarem numerischem Zustand zugänglich. Der ausführliche Snapshot
+bleibt aus dem HA-Recorder heraus. Das eigene Qualitätsarchiv enthält
+Minutensummen und Zähler. Der Anteil vollständiger Versorgungsmessungen
+bezieht sich auf beobachtete Publikationen mit gültigen Messrollen. Der
+Anteil bestätigter Quellen bezieht sich auf die physische
+48-V-Rückmeldediagnose. Beide werden getrennt von bedingter Netzteilleistung
+und berechneten Defiziten geführt. [Betriebsqualitätsvertrag](../F-080.md#c--spezifikation-für-betriebsqualität-und-karten)
+
+In der Archivdiagnose zählt `legacy_unexplained_missing` unerklärte
+Sequenzlücken aus übernommenen Altformaten. Der gespeicherte Segmentzähler
+entspricht den tatsächlich fehlenden Ereignissen. Der separat geführte
+Altwert macht erkennbar, welche Lücken bereits vor der Migration
+unerklärt waren. [Archivvertrag](../F-080.md#nachtrag-a--wiederlesbare-archivgenerationen)
+
 ### Nachtrag 0.62.0: gemeinsame Marktdiagnose
 
 `reserve.market.joint` ergänzt Gesamtbudget und unvermeidbare DC-Entnahme, Status, Ablehnungsgründe sowie Referenz-/Ist-Vergleich. Wirtschaftliche Intervalle und Tagesstunden zeigen die gesamte akzeptierte bekannte Preisbelegung; `joint_shifted_wh` und `avoided_import_wh` bleiben davon getrennte Änderungen gegenüber der Referenz. Fehlende ältere Zusammenfassungen bleiben unbekannt. Die bestehende Card-URL und vorhandene Attribute bleiben erhalten.

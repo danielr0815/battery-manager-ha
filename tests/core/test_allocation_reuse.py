@@ -128,6 +128,74 @@ def test_partial_slot_eviction_rebuilds_an_identical_physical_request():
     assert rebuilt.load_prefixes == ((0.25, 400),)
 
 
+def test_partial_hour_aggregate_is_reused_only_for_identical_plan_inputs():
+    first = replace(
+        horizon([160]).slots[0],
+        pv_segments=((0.5, 0), (1, 320)),
+        load_prefixes=((0.25, 400),),
+    )
+    inputs = replace(horizon([160]), slots=(first,))
+    requests = (
+        (inputs, (100,)),
+        (inputs, (140,)),
+        (replace(inputs, start_soc_percent=70), (100,)),
+        (replace(inputs, slots=(replace(first, ac_wh=30),)), (100,)),
+    )
+    expected = [simulate(CONFIG, variant, 20, extra) for variant, extra in requests]
+    actual = []
+    with reserve.reserve_planning_scope(CONFIG, inputs):
+        for variant, extra in requests:
+            result = simulate(CONFIG, variant, 20, extra)
+            actual.append(result)
+            assert simulate(CONFIG, variant, 20, extra).flows[0] is result.flows[0]
+        assert actual == expected
+        assert all(result.flows[0] != actual[0].flows[0] for result in actual[1:])
+    with reserve.reserve_planning_scope(CONFIG, inputs):
+        new_plan = simulate(CONFIG, inputs, 20, (100,))
+        assert new_plan == actual[0]
+        assert new_plan.flows[0] is not actual[0].flows[0]
+
+
+def test_partial_hour_aggregate_keeps_both_utc_intervals_on_dst_fold():
+    local = datetime(2026, 10, 25, 2, tzinfo=ZoneInfo("Europe/Berlin"))
+    first = HourSlot(0, local, 0.5, 2, 0, 0, 100, load_prefixes=((0.25, 400),))
+    second = replace(first, start=local.replace(fold=1))
+    inputs = PlanInputs(local, 5, (first,))
+    other = replace(inputs, slots=(second,))
+    config = replace(CONFIG, support=replace(CONFIG.support, dcdc_max_power_w=0))
+    with reserve.reserve_planning_scope(config, inputs):
+        early = simulate(config, inputs, 20, (100,)).flows[0]
+        late = simulate(config, other, 20, (100,)).flows[0]
+        assert early.unserved_dc_wh == late.unserved_dc_wh == 100
+        assert late.dc_deficit_intervals[0].start.astimezone(
+            UTC
+        ) - early.dc_deficit_intervals[0].start.astimezone(UTC) == timedelta(hours=1)
+        assert simulate(config, other, 20, (100,)).flows[0] is late
+        assert simulate(config, inputs, 20, (100,)).flows[0] is early
+
+
+def test_hourly_aggregate_eviction_preserves_reconstructed_flow():
+    limit = reserve.MAX_CACHED_HOURLY_AGGREGATES
+    horizon_inputs = horizon([0] * (limit + 1))
+    inputs = [
+        replace(
+            horizon_inputs,
+            now=slot.start,
+            slots=(replace(slot, load_prefixes=((0.25, 400),)),),
+        )
+        for slot in horizon_inputs.slots
+    ]
+    with reserve.reserve_planning_scope(CONFIG, horizon_inputs):
+        first = simulate(CONFIG, inputs[0], 20, (100,)).flows[0]
+        for variant in inputs[1:-1]:
+            simulate(CONFIG, variant, 20, (100,))
+        assert simulate(CONFIG, inputs[0], 20, (100,)).flows[0] is first
+        simulate(CONFIG, inputs[-1], 20, (100,))
+        rebuilt = simulate(CONFIG, inputs[0], 20, (100,)).flows[0]
+        assert rebuilt == first and rebuilt is not first
+        assert simulate(CONFIG, inputs[0], 20, (100,)).flows[0] is rebuilt
+
+
 def test_joint_proof_budget_is_identical_with_and_without_flow_hits(monkeypatch):
     from test_joint_dispatch import forecast, plant
 

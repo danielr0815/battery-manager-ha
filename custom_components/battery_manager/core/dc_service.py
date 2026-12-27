@@ -35,6 +35,8 @@ def _interval_regression(
 def _flow_regression(before: HourFlows, after: HourFlows) -> float:
     if before.dc_deficit_intervals is None or after.dc_deficit_intervals is None:
         return max(0.0, after.unserved_dc_wh - before.unserved_dc_wh)
+    if not before.dc_deficit_intervals and not after.dc_deficit_intervals:
+        return 0.0
     return _interval_regression(before.dc_deficit_intervals, after.dc_deficit_intervals)
 
 

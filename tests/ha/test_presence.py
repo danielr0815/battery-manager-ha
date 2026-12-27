@@ -4,13 +4,31 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.const import EntityStateAttribute
+from homeassistant.core import Event, State
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
+from test_history_recorder import _import, _power_meta, _power_rows
 
-from custom_components.battery_manager.const import DOMAIN
-from custom_components.battery_manager.presence_model import evaluate
+from custom_components.battery_manager.const import (
+    CONF_AC_LOAD_ENTITY,
+    CONF_LEARNING_WINDOW_DAYS,
+    DOMAIN,
+)
+from custom_components.battery_manager.core import DAY_TYPE_ABSENCE
+from custom_components.battery_manager.history_profile import _is_on
+from custom_components.battery_manager.presence_history import (
+    automatic_spans,
+    merge_spans,
+    on_spans,
+)
+from custom_components.battery_manager.presence_model import HANDOVER_REQUEST, evaluate
+from custom_components.battery_manager.schema_compat import vol
 
 DOOR = "binary_sensor.door"
 HALL = "binary_sensor.hall"
@@ -142,7 +160,7 @@ def test_return_without_exit_and_persistent_pet():
     assert t.data["return_at"] == 53010
 
 
-async def setup_presence(hass, mode):
+async def setup_presence(hass, mode, *, data=None):
     for key in OFF:
         hass.states.async_set(key, "off")
     entry = MockConfigEntry(
@@ -153,6 +171,7 @@ async def setup_presence(hass, mode):
             "pv_forecast_today_entity": "sensor.pv_today",
             "pv_forecast_tomorrow_entity": "sensor.pv_tomorrow",
             "pv_forecast_day_after_entity": "sensor.pv_day_after",
+            **(data or {}),
         },
         options={**CONFIG, "presence_mode": mode},
     )
@@ -160,6 +179,294 @@ async def setup_presence(hass, mode):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry.runtime_data
+
+
+async def _presence_options(hass, entry, **changes):
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    payload = {}
+    for key, group in form["data_schema"].schema.items():
+        payload[str(key)] = {}
+        for field in group.schema.schema:
+            if field.default is not vol.UNDEFINED:
+                payload[str(key)][str(field)] = field.default()
+            elif (
+                suggested := (field.description or {}).get("suggested_value")
+            ) is not None:
+                payload[str(key)][str(field)] = suggested
+    payload["presence"].update(changes)
+    result = await hass.config_entries.options.async_configure(form["flow_id"], payload)
+    await hass.async_block_till_done()
+    return result
+
+
+async def _vacation_switch(hass, entry, active):
+    switch = er.async_get(hass).async_get_entity_id(
+        "switch", DOMAIN, f"{entry.entry_id}_vacation_mode"
+    )
+    await hass.services.async_call(
+        "switch",
+        "turn_on" if active else "turn_off",
+        {"entity_id": switch},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
+async def test_handover_options_preserve_manual_vacation_until_observed_edge(
+    hass, freezer, hass_storage
+):
+    freezer.move_to("2026-01-03T10:00:00Z")
+    entry = (await setup_presence(hass, "off")).entry
+    await _vacation_switch(hass, entry, True)
+    assert (await _presence_options(hass, entry, presence_mode="auto"))[
+        "type"
+    ] == "create_entry"
+    controller = entry.runtime_data.presence
+    assert controller.manual_vacation
+    assert not controller.handover_waiting
+
+    hass.states.async_set(DOOR, "on")
+    await hass.async_block_till_done()
+    result = await _presence_options(hass, entry, presence_handover_action="arm")
+    assert result["type"] == "create_entry"
+    assert "presence_handover_action" not in entry.options
+    command = entry.options[HANDOVER_REQUEST]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    controller = entry.runtime_data.presence
+    learner = entry.runtime_data.learner
+    state_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_presence_state"
+    )
+    assert hass.states.get(state_id).attributes["presence"]["handover"] == "waiting"
+    assert learner.data["presence"]["handover"] == {**command, "waiting": True}
+    for value, attrs in (
+        ("unavailable", {}),
+        ("on", {}),
+        ("off", {}),
+        ("on", {EntityStateAttribute.RESTORED: True}),
+        ("on", {}),
+        ("off", {EntityStateAttribute.RESTORED: True}),
+        ("on", {}),
+        ("off", {}),
+        ("on", {EntityStateAttribute.ASSUMED_STATE: True}),
+        ("on", {}),
+        ("off", {EntityStateAttribute.ASSUMED_STATE: True}),
+        ("on", {}),
+        ("off", {}),
+    ):
+        hass.states.async_set(DOOR, value, attrs)
+        await hass.async_block_till_done()
+        assert controller.snapshot()["source"] == "manual"
+        assert learner.vacation_active
+        assert controller.handover_waiting
+    assert not controller.data.get("intervals")
+
+    hass.states.async_set(PET, "on")
+    hass.states.async_set(DOOR, "on")
+    await hass.async_block_till_done()
+    now = dt_util.utcnow().timestamp()
+    assert controller.snapshot()["source"] == "automatic"
+    assert controller.snapshot()["handover"] is None
+    assert controller.snapshot()["visit_at"] is None
+    assert learner.vacation_active
+    assert controller.data["intervals"] == [
+        {"start": now, "end": None, "kind": "vacation"}
+    ]
+    stored = hass_storage[learner._store.key]["data"]
+    assert stored["presence"]["handover"] == {**command, "waiting": False}
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.runtime_data.presence.snapshot()["source"] == "automatic"
+    assert not entry.runtime_data.presence.handover_waiting
+
+
+class TestRecorderHandover:
+    @pytest.fixture
+    def mock_recorder_before_hass(self, recorder_db_url):
+        """Set up the real recorder database before HA is initialized."""
+
+    async def test_handover_reload_overlap_is_one_training_interval(
+        self, hass, recorder_mock, freezer
+    ):
+        await hass.config.async_set_time_zone("UTC")
+        start = datetime(2026, 12, 25, 0, 1, tzinfo=UTC)
+        opened = start + timedelta(hours=2)
+        finish = start + timedelta(hours=11)
+        day = start.date().isoformat()
+        meter = "sensor.handover_consumption"
+        freezer.move_to(start - timedelta(minutes=1))
+        entry = (
+            await setup_presence(
+                hass,
+                "auto",
+                data={CONF_AC_LOAD_ENTITY: meter, CONF_LEARNING_WINDOW_DAYS: 14},
+            )
+        ).entry
+        freezer.move_to(start)
+        await _vacation_switch(hass, entry, True)
+        result = await _presence_options(hass, entry, presence_handover_action="arm")
+        assert result["type"] == "create_entry"
+        freezer.move_to(start + timedelta(hours=1))
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.runtime_data.presence.handover_waiting
+
+        freezer.move_to(opened)
+        hass.states.async_set(DOOR, "on")
+        await hass.async_block_till_done()
+        assert entry.runtime_data.presence.snapshot()["source"] == "automatic"
+        switch = er.async_get(hass).async_get_entity_id(
+            "switch", DOMAIN, f"{entry.entry_id}_vacation_mode"
+        )
+        assert hass.states.is_state(switch, "on")
+        freezer.move_to(opened + timedelta(seconds=1))
+        hass.states.async_set(DOOR, "off")
+        await hass.async_block_till_done()
+        await async_wait_recording_done(hass)
+
+        freezer.move_to(finish)
+        await _vacation_switch(hass, entry, False)
+        assert hass.states.is_state(switch, "off")
+        await async_wait_recording_done(hass)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        learner = entry.runtime_data.learner
+        bounds = start.replace(minute=0), start.replace(minute=0) + timedelta(days=1)
+        changes, _ = await learner._state_changes(switch, *bounds, _is_on)
+        assert on_spans(changes, *bounds) == [(start.timestamp(), finish.timestamp())]
+        assert automatic_spans(
+            learner.data["presence"], "vacation", bounds[1].timestamp()
+        ) == [(opened.timestamp(), finish.timestamp())]
+
+        freezer.move_to(bounds[1] + timedelta(hours=2))
+        await _import(hass, _power_meta(meter), _power_rows({(day, 6): 180}))
+        await learner.async_run_learning()
+        tag = learner.data["day_log"][day]
+        assert not tag["vacation"]
+        assert learner.data["daily_hours"][day]["ac"][6] == 180
+        assert learner.data["samples"]["ac"][tag["daytype"]][6] == 1
+        assert learner.data["samples"]["ac"][DAY_TYPE_ABSENCE][6] == 0
+
+
+@pytest.mark.parametrize("lead", [-5, 5])
+async def test_handover_counts_entry_and_inclusive_visit_limit(hass, freezer, lead):
+    anchor = datetime(2026, 1, 3, 10, tzinfo=UTC)
+    freezer.move_to(anchor - timedelta(seconds=60))
+    entry = (await setup_presence(hass, "auto")).entry
+    await _vacation_switch(hass, entry, True)
+    await _presence_options(hass, entry, presence_handover_action="arm")
+    controller = entry.runtime_data.presence
+
+    async def at(offset, key=None, value=None):
+        now = anchor + timedelta(seconds=offset)
+        freezer.move_to(now)
+        if key:
+            hass.states.async_set(key, value)
+        else:
+            controller._tick(now)
+        await hass.async_block_till_done()
+
+    for offset, key in sorted(((lead, HALL), (0, DOOR))):
+        await at(offset, key, "on")
+    await at(6, DOOR, "off")
+    assert controller.snapshot()["visit_at"] == anchor.isoformat()
+    await at(1799, DOOR, "on")
+    await at(1800, DOOR, "off")
+    await at(1843, HALL, "off")
+    await at(2742)
+    assert controller.snapshot()["reason"] == "visit_exit"
+    await at(2743)
+    assert controller.snapshot()["state"] == "vacation"
+    assert controller.snapshot()["source"] == "automatic"
+    await at(3000, DOOR, "on")
+    await at(3001, HALL, "on")
+    await at(3002, DOOR, "off")
+    await at(4800)
+    assert entry.runtime_data.learner.vacation_active
+    await at(4801)
+    assert controller.snapshot()["state"] == "home"
+    assert not entry.runtime_data.learner.vacation_active
+    opened = anchor.timestamp()
+    automatic = automatic_spans(controller.data, "vacation", opened + 5000)
+    assert automatic == [(opened, opened + 3000)]
+    # Recorder kept the same switch on throughout. The corresponding
+    # learning periods have one continuous union with the automatic span.
+    assert merge_spans(automatic + [(opened - 60, opened + 4801)]) == [
+        (opened - 60, opened + 4801)
+    ]
+
+
+async def test_handover_door_does_not_pair_with_stale_activity(hass, freezer):
+    anchor = datetime(2026, 1, 3, 10, tzinfo=UTC)
+    freezer.move_to(anchor - timedelta(seconds=60))
+    entry = (await setup_presence(hass, "auto")).entry
+    await _vacation_switch(hass, entry, True)
+    await _presence_options(hass, entry, presence_handover_action="arm")
+    controller = entry.runtime_data.presence
+    for offset, key, value in (
+        (-6, HALL, "on"),
+        (0, DOOR, "on"),
+        (1, DOOR, "off"),
+        (10, HALL, "off"),
+    ):
+        freezer.move_to(anchor + timedelta(seconds=offset))
+        hass.states.async_set(key, value)
+        await hass.async_block_till_done()
+    now = anchor + timedelta(minutes=31)
+    freezer.move_to(now)
+    controller._tick(now)
+    await hass.async_block_till_done()
+    assert controller.snapshot()["state"] == "vacation"
+    assert controller.snapshot()["source"] == "automatic"
+    assert controller.snapshot()["visit_at"] is None
+
+
+@pytest.mark.parametrize(
+    "cancel", ["off", "on", "options", "door", "disable", "after_takeover"]
+)
+async def test_handover_can_be_revoked_and_does_not_rearm(hass, cancel):
+    entry = (await setup_presence(hass, "auto")).entry
+    await _vacation_switch(hass, entry, True)
+    await _presence_options(hass, entry, presence_handover_action="arm")
+    first = entry.options[HANDOVER_REQUEST]
+    unchanged = await _presence_options(hass, entry)
+    assert unchanged["data"][HANDOVER_REQUEST] == first
+    assert entry.runtime_data.presence.handover_waiting
+    if cancel == "options":
+        await _presence_options(hass, entry, presence_handover_action="cancel")
+    elif cancel == "door":
+        await _presence_options(hass, entry, presence_door="binary_sensor.back_door")
+    elif cancel == "disable":
+        await _presence_options(hass, entry, presence_mode="off")
+        assert entry.runtime_data.learner.vacation_active
+        await _presence_options(hass, entry, presence_mode="auto")
+    else:
+        if cancel == "after_takeover":
+            hass.states.async_set(DOOR, "on")
+            await hass.async_block_till_done()
+            assert entry.runtime_data.presence.snapshot()["source"] == "automatic"
+        await _vacation_switch(hass, entry, cancel != "off")
+    assert not entry.runtime_data.presence.handover_waiting
+    if cancel == "off":
+        assert not entry.runtime_data.learner.vacation_active
+        await _vacation_switch(hass, entry, True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    door = entry.options["presence_door"]
+    hass.states.async_set(door, "off")
+    hass.states.async_set(door, "on")
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.presence.handover_waiting
+    assert entry.runtime_data.presence.snapshot()["source"] == "manual"
+
+
+async def test_handover_arm_requires_automatic_mode(hass):
+    entry = (await setup_presence(hass, "observe")).entry
+    await _vacation_switch(hass, entry, True)
+    result = await _presence_options(hass, entry, presence_handover_action="arm")
+    assert result["type"] == "form"
+    assert (
+        result["errors"]["presence_handover_action"]
+        == "presence_handover_requires_manual_auto"
+    )
+    assert HANDOVER_REQUEST not in entry.options
+    assert entry.runtime_data.presence.manual_vacation
 
 
 @pytest.mark.parametrize("mode", ["auto", "observe"])
@@ -339,8 +646,6 @@ async def test_restart_short_interval_excludes_unobserved_gap(hass, visit):
 
 @pytest.mark.parametrize("key,elapsed", [(ROOM, 181), (LOW, 600)])
 async def test_falling_edge_between_ticks(hass, key, elapsed):
-    from types import SimpleNamespace
-
     c = await setup_presence(hass, "auto")
     p = c.presence
     p.states[DOOR] = "on"
@@ -352,9 +657,14 @@ async def test_falling_edge_between_ticks(hass, key, elapsed):
     p.update(104 + elapsed - 1)
     assert p.snapshot()["state"] == "departing"
     p._changed(
-        SimpleNamespace(
-            data={"entity_id": key, "new_state": SimpleNamespace(state="off")},
-            time_fired=datetime.fromtimestamp(104 + elapsed, UTC),
+        Event(
+            "state_changed",
+            data={
+                "entity_id": key,
+                "old_state": State(key, "on"),
+                "new_state": State(key, "off"),
+            },
+            time_fired_timestamp=104 + elapsed,
         )
     )
     p.update(910)

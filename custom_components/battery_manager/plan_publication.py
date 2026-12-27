@@ -25,6 +25,7 @@ from .load_safety import (
     load_sources_available,
 )
 from .planning_cycle import ControlDecision, CyclePlan
+from .supply_diagnostics import deficit_diagnostics
 from .supply_forecast import published_supply_forecast
 
 if TYPE_CHECKING:
@@ -367,6 +368,27 @@ def _forecast_fields(
         details["grid_export_wh"] = flow.grid_export_wh
         details["psu_grid_import_wh"] = flow.psu_grid_import_wh
     daily_surplus = coordinator._daily_surplus_breakdown(inputs, result, grid_forecast)
+    estimated = trajectory is result.estimated_trajectory
+    window_end = result.estimate_until if estimated else result.psu48_supply_until
+    reason = (
+        (expectation or {}).get("stop_reason")
+        if operating
+        else (expectation or {}).get("reason")
+    )
+    deficits, deficit_total = deficit_diagnostics(
+        inputs.slots,
+        trajectory,
+        config.battery.soc_min_percent,
+        basis="conditional"
+        if estimated
+        else "operating"
+        if operating
+        else "conservative",
+        window_end=datetime.fromtimestamp(window_end, UTC)
+        if operating and window_end is not None
+        else None,
+        stop_reason=reason,
+    )
     return {
         "soc_forecast": soc_forecast,
         "soc_expectation": expectation,
@@ -391,9 +413,11 @@ def _forecast_fields(
             "forecast_unserved_dc_wh": round(
                 sum(f.unserved_dc_wh for f in trajectory.flows), 2
             ),
+            "deficit_intervals": deficits,
+            "deficit_total_wh": deficit_total,
             "psu48_power_source": (
                 "estimate"
-                if trajectory is result.estimated_trajectory
+                if estimated
                 else inputs.psu48_supply.kind
                 if operating and inputs.psu48_supply
                 else "unknown"
@@ -471,6 +495,9 @@ def publish(
         projection = _forecast_fields(
             coordinator, plan, local_now, trajectory, soc_expectation
         )
+    projection["coordinated_support"].update(
+        coordinator.dc24_stability.supply_diagnostics(dt_util.utcnow().timestamp())
+    )
     # F-REALIZED-SURPLUS: advance the measured day counters (export meter,
     # per-load energy counters, feed-in integral) against the fresh
     # per-day forecast, so the `realized` block below can mix Ist +

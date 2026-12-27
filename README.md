@@ -296,7 +296,7 @@ Setup, value sources, limitations and migration:
 
 [Deutschsprachige Anforderungsspezifikation · Systemgrenze, Fachkapitel und Abnahme](docs/anforderungen/README.md)
 
-[**Deutscher Leitfaden: Architektur und Betrieb**](docs/BATTERY_MANAGER_GUIDE.md) (Stand v0.79.0) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
+[**Deutscher Leitfaden: Architektur und Betrieb**](docs/BATTERY_MANAGER_GUIDE.md) (Stand v0.80.0) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
 
 | Document | What it covers |
 |---|---|

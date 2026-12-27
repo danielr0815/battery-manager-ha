@@ -63,7 +63,8 @@ def simulate_support(
             config if support is config.support else replace(config, support=support)
         )
         parts: list[HourFlows] = []
-        for small, ratio in split_slot(slot):
+        pieces = split_slot(slot)
+        for small, ratio in pieces:
             actual_extra = step_extra(slot, small, extra, ratio)
             if support.adaptive_voltage_gate:
                 effective = replace(
@@ -122,12 +123,12 @@ def simulate_support(
                         part,
                         config.inverter.max_power_w if part.inverter_on else 0.0,
                     )
-                    for (small, _), part in zip(split_slot(slot), parts, strict=True)
+                    for (small, _), part in zip(pieces, parts, strict=True)
                 )
             )
         flows.append(
             replace(
-                aggregate_flows(slot, parts),
+                aggregate_flows(slot, parts, pieces),
                 inverter_start=first.inverter_on,
                 support_dc24_start=first.support_dc24,
                 support_dc48_start=first.support_dc48,

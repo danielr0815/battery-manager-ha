@@ -8,14 +8,19 @@ import json
 import math
 import zlib
 from collections import Counter
+from collections.abc import Sequence
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from sys import float_info
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, overload
 from zoneinfo import ZoneInfo
 
 from .core.accounting import expected_interval as expected_interval
 from .core.replay import recording, replay
 from .source_health import is_percent_unit
+
+if TYPE_CHECKING:
+    from .archive_codec import RestoreTiming
 
 SCHEMA = 1
 MAX_EVENTS = 100_000
@@ -27,6 +32,170 @@ RETENTION_DAYS = 7
 REPORT_DAYS = 30
 MAX_SAMPLE_S = 300
 MAX_PLAN_BYTES = 8 * 1024 * 1024
+MAX_EVENT_DEPTH = 128
+# Replay crosses local day boundaries and subtracts the retention horizons.
+_FIRST_EVENT = datetime.min.replace(tzinfo=UTC) + timedelta(days=REPORT_DAYS + 1)
+_LAST_EVENT = datetime.max.replace(tzinfo=UTC) - timedelta(days=2)
+
+
+class _DecodedPlans(dict[str, str]):
+    """Keep receipts for freshly verified BMAR blobs outside the JSON data."""
+
+    __slots__ = ("__verified",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.__verified: dict[str, str] = {}
+
+    @classmethod
+    def from_chunk(
+        cls, blob: bytes, *, timing: RestoreTiming
+    ) -> tuple[list[dict], _DecodedPlans]:
+        from .archive_codec import decode_chunk
+
+        events, verified = decode_chunk(blob, timing=timing)
+        plans = cls()
+        plans.update(verified)
+        plans.__verified.update(verified)
+        return events, plans
+
+    def extend_verified(
+        self, chunk: _DecodedPlans, keys: set[str] | None = None
+    ) -> None:
+        """Only unchanged decoder output can add receipts to this segment."""
+        if type(chunk) is not _DecodedPlans or not chunk.matches(chunk):
+            raise ValueError("Unverified archive chunk plans")
+        verified = (
+            chunk.__verified
+            if keys is None
+            else {key: chunk.__verified[key] for key in keys}
+        )
+        self.update(verified)
+        self.__verified.update(verified)
+
+    def matches(self, plans: dict[str, str]) -> bool:
+        return len(plans) == len(self.__verified) and all(
+            plans.get(key) is blob for key, blob in self.__verified.items()
+        )
+
+
+def validate_archive_tree(data: Any, depth: int = 0) -> None:
+    """Bound JSON structure before serialization or recursive copying."""
+    pending = [(data, depth)]
+    while pending:
+        container, level = pending.pop()
+        if level > MAX_EVENT_DEPTH:
+            raise ValueError("Archive nesting exceeds bound")
+        if isinstance(container, dict):
+            if any(not isinstance(key, str) for key in container):
+                raise ValueError("Invalid archive object key")
+            children = container.values()
+        else:
+            children = container
+        for value in children:
+            if isinstance(value, (dict, list, tuple)):
+                pending.append((value, level + 1))
+            elif isinstance(value, float):
+                if not math.isfinite(value):
+                    raise ValueError("Nonfinite archive JSON value")
+            elif value is not None and not isinstance(value, (int, str)):
+                raise ValueError("Invalid archive value")
+
+
+def archived_event_at(row: Any, previous_sequence: int) -> datetime:
+    """Validate a journal row before any sequence or plan lookup relies on it."""
+    if not isinstance(row, dict):
+        raise ValueError("Invalid archived event")
+    timestamp = row.get("at")
+    sequence = row.get("sequence")
+    if not isinstance(timestamp, str) or type(sequence) is not int:
+        raise ValueError("Invalid event order or timestamp")
+    at = datetime.fromisoformat(timestamp)
+    if at.utcoffset() is None or sequence <= previous_sequence:
+        raise ValueError("Invalid event order or timestamp")
+    try:
+        utc = at.astimezone(UTC)
+    except OverflowError as err:
+        raise ValueError("Invalid event UTC timestamp") from err
+    if not _FIRST_EVENT <= utc <= _LAST_EVENT:
+        raise ValueError("Event timestamp outside replay range")
+    data, kind = row.get("data"), row.get("kind")
+    if not isinstance(data, dict) or not isinstance(kind, str):
+        raise ValueError("Invalid event payload")
+    validate_archive_tree({key: value for key, value in row.items() if key != "data"})
+    validate_archive_tree(data)
+    if "plan_id" not in row or (
+        row["plan_id"] is not None and not isinstance(row["plan_id"], str)
+    ):
+        raise ValueError("Invalid event plan reference")
+    if kind == "plan" and row["plan_id"] is None:
+        raise ValueError("Missing recorded plan reference")
+    if kind == "observation_break" and "reason" not in data:
+        raise ValueError("Missing observation break reason")
+    if kind == "sample":
+        measurements, actors = data.get("measurements"), data.get("actors")
+        if (
+            not isinstance(measurements, dict)
+            or not isinstance(actors, dict)
+            or any(
+                not isinstance(key, str)
+                or (
+                    value is not None
+                    and (
+                        not isinstance(value, dict)
+                        or value.get("unit") is not None
+                        and not isinstance(value["unit"], str)
+                        or isinstance(state := value.get("state"), int)
+                        and not -float_info.max <= state <= float_info.max
+                    )
+                )
+                for key, value in measurements.items()
+            )
+            or any(not isinstance(key, str) for key in actors)
+        ):
+            raise ValueError("Invalid observation sample")
+    return at
+
+
+def _validate_archive_metadata(data: dict) -> None:
+    try:
+        ZoneInfo(data["timezone"])
+    except (TypeError, KeyError) as err:
+        raise ValueError("Invalid archive timezone") from err
+    if not isinstance(data.get("daily"), dict):
+        raise ValueError("Invalid daily reports")
+    validate_archive_tree(
+        {key: value for key, value in data.items() if key not in ("events", "plans")}
+    )
+    for day, report in data["daily"].items():
+        date.fromisoformat(day)
+        if not isinstance(report, dict) or report.get("day") != day:
+            raise ValueError("Invalid daily report")
+        for key in (
+            "observed_hours",
+            "gap_hours",
+            "switch_requests",
+            "state_changes",
+            "service_failures",
+        ):
+            value = report.get(key)
+            if (
+                not isinstance(value, (int, float))
+                or not -float_info.max <= value <= float_info.max
+                or value < 0
+            ):
+                raise ValueError("Invalid daily counter")
+        for section in ("metrics", "loads", "storage_soc"):
+            entries = report.get(section, {})
+            if not isinstance(entries, dict):
+                raise ValueError("Invalid daily measurements")
+            for values in entries.values():
+                if not isinstance(values, dict) or any(
+                    not isinstance(value, (int, float))
+                    or not -float_info.max <= value <= float_info.max
+                    for value in values.values()
+                ):
+                    raise ValueError("Invalid daily measurement values")
 
 
 def unpack_plan(blob: str) -> dict:
@@ -44,7 +213,7 @@ def measured_value(sample: dict | None, at: datetime, *, power: bool = True):
     try:
         age = (at - datetime.fromisoformat(sample["reported_at"])).total_seconds()
         value = float(sample["state"])
-    except ValueError, TypeError, KeyError:
+    except ValueError, TypeError, KeyError, OverflowError:
         return None
     if not math.isfinite(value) or not 0 <= age <= MAX_SAMPLE_S:
         return None
@@ -53,15 +222,72 @@ def measured_value(sample: dict | None, at: datetime, *, power: bool = True):
             value if is_percent_unit(sample.get("unit")) and 0 <= value <= 100 else None
         )
     factor = {"W": 1, "kW": 1000}.get(sample.get("unit") or "")
-    return value * factor if factor is not None and value >= 0 else None
+    watts = value * factor if factor is not None and value >= 0 else None
+    return watts if watts is not None and math.isfinite(watts) else None
+
+
+class _RecordedEvent(NamedTuple):
+    """Owned immutable row used only by the Recorder's storage handoff."""
+
+    sequence: int
+    at: str
+    hour: str
+    plan_id: str | None
+    raw: str
+
+    @classmethod
+    def from_row(cls, row: dict, at: datetime, raw: str) -> _RecordedEvent:
+        return cls(
+            row["sequence"],
+            row["at"],
+            at.astimezone(UTC).isoformat()[:13],
+            row["plan_id"],
+            raw,
+        )
+
+    def as_dict(self) -> dict:
+        return json.loads(self.raw)
+
+    def __getitem__(self, key: Any) -> Any:
+        if not isinstance(key, str):
+            return tuple.__getitem__(self, key)
+        if key in ("sequence", "at", "plan_id"):
+            return getattr(self, key)
+        return self.as_dict()[key]
+
+
+def _event_timestamp(row: dict | _RecordedEvent) -> str:
+    return row.at if isinstance(row, _RecordedEvent) else row["at"]
+
+
+class _RecordedEventsView(Sequence[dict]):
+    """Keep live inspection semantics without leaking mutable storage rows."""
+
+    def __init__(self, rows: list[_RecordedEvent]) -> None:
+        self._rows = rows
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    @overload
+    def __getitem__(self, index: int) -> dict: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[dict]: ...
+
+    def __getitem__(self, index: int | slice) -> dict | list[dict]:
+        if isinstance(index, slice):
+            return [row.as_dict() for row in self._rows[index]]
+        return self._rows[index].as_dict()
 
 
 class OperationHistory:
     """Event-sourced daily accounting, with bounded detailed evidence."""
 
-    def __init__(self, timezone: str = "UTC"):
+    def __init__(self, timezone: str = "UTC", *, recorder_owned: bool = False):
         self.timezone = timezone
-        self.events: list[dict] = []
+        self._recorder_owned = recorder_owned
+        self._events: list[dict | _RecordedEvent] = []
         self.plans: dict[str, str] = {}
         self.daily: dict[str, dict] = {}
         self.sequence = 0
@@ -72,6 +298,8 @@ class OperationHistory:
         self._decoded: tuple[Any, ...] | None = None
         self._bytes = 0
         self._plan_refs: Counter[str | None] = Counter()
+        self._unordered_events = False
+        self._unordered_bounds: tuple[str, str] | None = None
 
     def _day(self, at):
         return at.astimezone(ZoneInfo(self.timezone)).date().isoformat()
@@ -92,18 +320,43 @@ class OperationHistory:
         )
 
     def event(self, at: datetime, kind: str, data: dict) -> int:
-        self.sequence += 1
+        row, raw = self._prepare_event(at, kind, data, self._plan_id)
+        return self._record_event(at, row, raw)
+
+    def _prepare_event(
+        self, at: datetime, kind: str, data: dict, plan_id: str | None
+    ) -> tuple[dict, str]:
         row = {
-            "sequence": self.sequence,
+            "sequence": self.sequence + 1,
             "at": at.isoformat(),
             "kind": kind,
-            "plan_id": self._plan_id,
-            "data": deepcopy(data),
+            "plan_id": plan_id,
+            "data": data,
         }
-        self.events.append(row)
-        self._plan_refs[self._plan_id] += 1
-        self._bytes += len(json.dumps(row, separators=(",", ":"))) + 1
+        archived_event_at(row, self.sequence)
+        raw = json.dumps(row, separators=(",", ":"), allow_nan=False)
+        row["data"] = deepcopy(data)
+        return row, raw
+
+    def _record_event(self, at: datetime, row: dict, raw: str) -> int:
+        if self._events and at < datetime.fromisoformat(
+            _event_timestamp(self._events[-1])
+        ):
+            self._unordered_events = True
+        if self._unordered_bounds is not None:
+            first, last = self._unordered_bounds
+            self._unordered_bounds = (
+                at.isoformat() if at < datetime.fromisoformat(first) else first,
+                at.isoformat() if at > datetime.fromisoformat(last) else last,
+            )
+        self.sequence = row["sequence"]
+        self._events.append(
+            _RecordedEvent.from_row(row, at, raw) if self._recorder_owned else row
+        )
+        self._plan_refs[row["plan_id"]] += 1
+        self._bytes += len(raw) + 1
         day = self._report(self._day(at))
+        kind, data = row["kind"], row["data"]
         if kind == "command_requested":
             day["switch_requests"] += 1
         if kind == "command_result" and data.get("success") is False:
@@ -120,19 +373,24 @@ class OperationHistory:
 
     def _trim(self, now):
         cutoff = now - timedelta(days=RETENTION_DAYS)
-        while self.events and (
-            len(self.events) > MAX_EVENTS
+        if self._unordered_events and self._events:
+            oldest, _ = self.event_time_bounds()
+            if oldest is not None and datetime.fromisoformat(oldest) < cutoff:
+                self.drop_events(
+                    {
+                        row["sequence"]
+                        for row in self._events
+                        if datetime.fromisoformat(_event_timestamp(row)) < cutoff
+                    }
+                )
+        while self._events and (
+            len(self._events) > MAX_EVENTS
             or self._bytes > MAX_BYTES
-            or datetime.fromisoformat(self.events[0]["at"]) < cutoff
+            or datetime.fromisoformat(_event_timestamp(self._events[0])) < cutoff
         ):
-            old = self.events.pop(0)
-            self._bytes -= len(json.dumps(old, separators=(",", ":"))) + 1
-            self.dropped += 1
-            key = old["plan_id"]
-            self._plan_refs[key] -= 1
-            self._release_plan(key)
+            self.drop_first_event()
         # A single active recording cannot exceed the overall byte budget.
-        if not self.events and self._bytes > MAX_BYTES:
+        if not self._events and self._bytes > MAX_BYTES:
             self._record = self._decoded = self._plan_id = None
             for key in list(self.plans):
                 self._release_plan(key)
@@ -142,6 +400,53 @@ class OperationHistory:
         for day in list(self.daily):
             if date.fromisoformat(day) < report_cutoff:
                 del self.daily[day]
+
+    def event_time_bounds(self) -> tuple[str | None, str | None]:
+        if not self._events:
+            return None, None
+        if not self._unordered_events:
+            return _event_timestamp(self._events[0]), _event_timestamp(self._events[-1])
+        if self._unordered_bounds is None:
+            times = [
+                (datetime.fromisoformat(at), at)
+                for at in map(_event_timestamp, self._events)
+            ]
+            self._unordered_bounds = min(times)[1], max(times)[1]
+        return self._unordered_bounds
+
+    def _account_dropped(self, row: dict | _RecordedEvent) -> None:
+        raw = (
+            row.raw
+            if isinstance(row, _RecordedEvent)
+            else json.dumps(row, separators=(",", ":"))
+        )
+        self._bytes -= len(raw) + 1
+        self.dropped += 1
+        key = row.plan_id if isinstance(row, _RecordedEvent) else row["plan_id"]
+        self._plan_refs[key] -= 1
+        self._release_plan(key)
+        if (
+            self._unordered_bounds is not None
+            and _event_timestamp(row) in self._unordered_bounds
+        ):
+            self._unordered_bounds = None
+
+    def drop_first_event(self) -> None:
+        self._account_dropped(self._events.pop(0))
+
+    def drop_events(self, sequences: set[int]) -> int:
+        if not sequences:
+            return 0
+        retained = []
+        released = 0
+        for row in self._events:
+            if row["sequence"] in sequences:
+                self._account_dropped(row)
+                released += 1
+            else:
+                retained.append(row)
+        self._events = retained
+        return released
 
     def _release_plan(self, key):
         if not self._plan_refs[key] and key != self._plan_id:
@@ -155,6 +460,7 @@ class OperationHistory:
         if len(raw) > MAX_PLAN_BYTES:
             raise ValueError("Plan recording exceeds limit")
         key = hashlib.sha256(raw).hexdigest()
+        row, raw_event = self._prepare_event(at, "plan", {"version": version}, key)
         if key not in self.plans:
             blob = base64.b64encode(zlib.compress(raw)).decode()
             self.plans[key] = blob
@@ -163,10 +469,16 @@ class OperationHistory:
         self._record, self._plan_id = record, key
         self._release_plan(previous_id)
         self._decoded = (inputs, result, config)
-        self.event(at, "plan", {"version": version})
+        self._record_event(at, row, raw_event)
         return key
 
     def sample(self, at: datetime, measurements: dict, actors: dict):
+        row, raw = self._prepare_event(
+            at,
+            "sample",
+            {"measurements": measurements, "actors": actors},
+            self._plan_id,
+        )
         if self._previous is not None:
             start, previous, previous_actors = self._previous
             if at < start:
@@ -191,8 +503,8 @@ class OperationHistory:
                     target["soc_max_percent"] = max(
                         target.get("soc_max_percent", value), value
                     )
-        self._previous = (at, deepcopy(measurements), deepcopy(actors))
-        self.event(at, "sample", {"measurements": measurements, "actors": actors})
+        self._previous = (at, row["data"]["measurements"], row["data"]["actors"])
+        self._record_event(at, row, raw)
 
     def _interval(self, start, end, samples, actors, *, gap=False):
         start, end = start.astimezone(UTC), end.astimezone(UTC)
@@ -282,15 +594,26 @@ class OperationHistory:
             cursor = stop
 
     def break_observation(self, at, reason):
+        row, raw = self._prepare_event(
+            at, "observation_break", {"reason": reason}, None
+        )
         self._previous = None
         self._record = None
         self._decoded = None
         previous_id = self._plan_id
         self._plan_id = None
         self._release_plan(previous_id)
-        self.event(at, "observation_break", {"reason": reason})
+        self._record_event(at, row, raw)
+
+    @property
+    def events(self) -> Sequence[dict]:
+        if self._recorder_owned:
+            return _RecordedEventsView(cast(list[_RecordedEvent], self._events))
+        return cast(list[dict], self._events)
 
     def export(self):
+        if self._recorder_owned:
+            return self._snapshot(list(self.events))
         return deepcopy(
             {
                 "schema_version": SCHEMA,
@@ -304,11 +627,13 @@ class OperationHistory:
         )
 
     def snapshot(self) -> dict:
-        """Copy ownership boundaries; event rows and plan blobs never mutate."""
+        return self._snapshot(list(self.events))
+
+    def _snapshot(self, rows: list) -> dict:
         return {
             "schema_version": SCHEMA,
             "timezone": self.timezone,
-            "events": list(self.events),
+            "events": rows,
             "plans": dict(self.plans),
             "daily": deepcopy(self.daily),
             "sequence": self.sequence,
@@ -319,23 +644,18 @@ class OperationHistory:
         if not isinstance(data, dict) or data.get("schema_version") != SCHEMA:
             raise ValueError("Unsupported operation history schema")
         # Validate atomically: a broken store must not poison subsequent recording.
-        ZoneInfo(data["timezone"])
-        if not isinstance(data["daily"], dict) or not isinstance(data["events"], list):
-            raise ValueError("Invalid reports or events")
+        if not isinstance(data["events"], list):
+            raise ValueError("Invalid archive events")
         previous_sequence = 0
+        previous_at = None
+        unordered = False
         for row in data["events"]:
-            at = datetime.fromisoformat(row["at"])
-            if (
-                at.tzinfo is None
-                or type(row["sequence"]) is not int
-                or row["sequence"] <= previous_sequence
-            ):
-                raise ValueError("Invalid event order or timestamp")
-            if not isinstance(row["data"], dict) or not isinstance(row["kind"], str):
-                raise ValueError("Invalid event payload")
+            at = archived_event_at(row, previous_sequence)
             if row["plan_id"] is not None and row["plan_id"] not in data["plans"]:
                 raise ValueError("Missing referenced plan")
             previous_sequence = row["sequence"]
+            unordered |= previous_at is not None and at < previous_at
+            previous_at = at
         if (
             type(data["sequence"]) is not int
             or type(data["dropped_events"]) is not int
@@ -343,54 +663,57 @@ class OperationHistory:
             or data["dropped_events"] < 0
         ):
             raise ValueError("Invalid archive counters")
-        for day, report in data["daily"].items():
-            date.fromisoformat(day)
-            if not isinstance(report, dict) or report.get("day") != day:
-                raise ValueError("Invalid daily report")
-            for key in (
-                "observed_hours",
-                "gap_hours",
-                "switch_requests",
-                "state_changes",
-                "service_failures",
-            ):
-                value = report.get(key)
+        _validate_archive_metadata(data)
+        source = data["plans"]
+        if not isinstance(source, dict):
+            raise ValueError("Invalid archive plans")
+        plans = dict(source)
+        if type(source) is _DecodedPlans and source.matches(plans):
+            # Events are checked individually below. Avoid a second archive-sized
+            # JSON string while still rejecting nonfinite values in metadata.
+            json.dumps(
+                {k: v for k, v in data.items() if k not in ("plans", "events")},
+                allow_nan=False,
+            )
+        else:
+            json.dumps(data, allow_nan=False)
+            for key, blob in plans.items():
+                raw = unpack_plan(blob)
                 if (
-                    not isinstance(value, (int, float))
-                    or not math.isfinite(value)
-                    or value < 0
+                    hashlib.sha256(
+                        json.dumps(raw, separators=(",", ":"), allow_nan=False).encode()
+                    ).hexdigest()
+                    != key
                 ):
-                    raise ValueError("Invalid daily counter")
-            for section in ("metrics", "loads", "storage_soc"):
-                entries = report.get(section, {})
-                if not isinstance(entries, dict):
-                    raise ValueError("Invalid daily measurements")
-                for values in entries.values():
-                    if not isinstance(values, dict) or any(
-                        not isinstance(value, (int, float)) or not math.isfinite(value)
-                        for value in values.values()
-                    ):
-                        raise ValueError("Invalid daily measurement values")
-        json.dumps(data, allow_nan=False)
-        for key, blob in data["plans"].items():
-            raw = unpack_plan(blob)
-            if (
-                hashlib.sha256(
-                    json.dumps(raw, separators=(",", ":"), allow_nan=False).encode()
-                ).hexdigest()
-                != key
-            ):
-                raise ValueError("Plan checksum mismatch")
-        self.events = deepcopy(data["events"])
-        self.plans = dict(data["plans"])
+                    raise ValueError("Plan checksum mismatch")
+        if self._recorder_owned:
+            recorded = [
+                _RecordedEvent.from_row(
+                    row,
+                    datetime.fromisoformat(row["at"]),
+                    json.dumps(row, separators=(",", ":"), allow_nan=False),
+                )
+                for row in data["events"]
+            ]
+            self._events = list(recorded)
+            event_bytes = sum(len(row.raw) + 1 for row in recorded)
+        else:
+            event_bytes = sum(
+                len(json.dumps(row, separators=(",", ":"), allow_nan=False)) + 1
+                for row in data["events"]
+            )
+            self._events = deepcopy(data["events"])
+        self.plans = plans
         self.daily = deepcopy(data["daily"])
         self.sequence = int(data["sequence"])
         self.dropped = int(data["dropped_events"])
-        self._bytes = sum(
-            len(json.dumps(row, separators=(",", ":"))) + 1 for row in self.events
-        ) + sum(len(key) + len(blob) + 6 for key, blob in self.plans.items())
+        self._bytes = event_bytes + sum(
+            len(key) + len(blob) + 6 for key, blob in self.plans.items()
+        )
         self._previous = self._record = self._plan_id = self._decoded = None
-        self._plan_refs = Counter(row["plan_id"] for row in self.events)
+        self._plan_refs = Counter(row["plan_id"] for row in self._events)
+        self._unordered_events = unordered
+        self._unordered_bounds = None
 
 
 def segment_identity(segment: dict) -> str:
