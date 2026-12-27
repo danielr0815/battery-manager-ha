@@ -964,6 +964,7 @@ async def test_bias_watchdog_and_future_daytypes(hass, _min_samples_2):
     learner.data["validation"]["ac"] = [
         {
             "day": (date(2026, 6, 28) + timedelta(days=offset)).isoformat(),
+            "actual_wh": 500 * 24,
             "bias_w": -100.0,
             "mae_w": 100.0,
             "hours": 24,
@@ -992,6 +993,7 @@ async def test_bias_watchdog_and_future_daytypes(hass, _min_samples_2):
     last_entry = learner.data["validation"]["ac"][-1]
     assert last_entry == {
         "day": "2026-07-14",
+        "actual_wh": 500 * 24,
         "bias_w": -400.0,
         "mae_w": 400.0,
         "hours": 24,
@@ -1186,6 +1188,10 @@ async def test_explicit_repair_only_changes_confirmed_ac_days(hass, _min_samples
         learner.data["daily_hours"][day] = {"ac": [0.0] * 24, "dc": [51.0] * 24}
         learner.data["daily_durations"].setdefault(day, {})["dc"] = [1.0] * 24
     learner.data["profiles"]["dc"] = {"weekday": {"p50": [51.0] * 24}}
+    learner.data["source_entities"]["dc"] = ["sensor.old_dc"]
+    learner.data["learned_sources"]["dc"].update(
+        direct="sensor.old_dc", active=True, all=["sensor.old_dc"]
+    )
     learner.data["samples"]["dc"] = {"weekday": [4] * 24}
     learner.data["ac_valid_since"] = PINNED_NOW.isoformat()
     previous = deepcopy(learner.data)
@@ -1200,6 +1206,8 @@ async def test_explicit_repair_only_changes_confirmed_ac_days(hass, _min_samples
     assert learner.data["day_log"] == previous["day_log"]
     assert learner.data["configuration_epochs"] == previous["configuration_epochs"]
     assert learner.data["profiles"]["dc"] == previous["profiles"]["dc"]
+    assert learner.data["learned_sources"]["dc"] == previous["learned_sources"]["dc"]
+    assert learner.data["source_entities"]["dc"] == ["sensor.old_dc"]
     assert learner.data["profiles"]["ac"]["weekday"]["p50"] == [80.0] * 24
     reloaded = ProfileLearner(hass, learner.entry)
     await reloaded.async_load()

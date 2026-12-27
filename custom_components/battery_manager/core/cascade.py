@@ -31,6 +31,7 @@ from .model import (
     PlanResult,
     SurplusLoadState,
     SystemConfig,
+    physical_time,
 )
 from .policy import CASCADE_SOURCE_PROOF_SECONDS, LOAD_SOC_CACHE_MAX_AGE_HOURS
 
@@ -47,7 +48,10 @@ def _usable_soc(
         return None, False
     if state.soc_source == "cache":
         observed = state.soc_observed_at
-        if observed is None or now - observed > _CACHE_MAX_AGE:
+        if (
+            observed is None
+            or physical_time(now) - physical_time(observed) > _CACHE_MAX_AGE
+        ):
             return None, False
         return state.soc_percent, True
     return state.soc_percent, False
@@ -166,7 +170,9 @@ def _allocate_aux_now(
         # wake as soon as proof completed (Bad, 2026-09-08). Unknown projections
         # and new episodes retain the conservative full startup constraints.
         if continuing and runtime is not None and runtime.aux_path_releases is not None:
-            blocked = any(slot.start < at for at in runtime.aux_path_releases)
+            blocked = any(
+                slot.instant < physical_time(at) for at in runtime.aux_path_releases
+            )
         else:
             blocked = any(
                 state is not None and not state.can_start_at(slot.start)
@@ -188,18 +194,35 @@ def _allocate_aux_now(
     window_start = 0
     for position in range(1, len(slot_indexes) + 1):
         if position == len(slot_indexes) or (
-            slot_indexes[position] > slot_indexes[position - 1] + 1
+            inputs.slots[slot_indexes[position]].instant
+            != inputs.slots[slot_indexes[position - 1]].end_instant
         ):
             windows.append((window_start, position))
             window_start = position
-    transition_h = 0.0 if continuing else cascade.startup_transition_s / 3600.0
-    window_capacities = [
-        max(0.0, sum(slot_capacity_h[start:end]) - transition_h)
-        for start, end in windows
+
+    def resumes(start: int) -> bool:
+        return continuing and slot_indexes[start] == 0
+
+    transitions = [
+        0.0 if resumes(start) else cascade.startup_transition_s / 3600.0
+        for start, _ in windows
     ]
-    service_capacity_h = sum(
-        capacity for capacity in window_capacities if capacity + _EPS >= required_h
-    )
+    minima = [
+        required_h
+        if resumes(start)
+        else max(_SOURCE_PROOF_H, terminal.min_runtime_min / 60.0)
+        for start, _ in windows
+    ]
+    window_capacities = [
+        max(0.0, sum(slot_capacity_h[start:end]) - transitions[i])
+        for i, (start, end) in enumerate(windows)
+    ]
+    eligible = [
+        i
+        for i, capacity in enumerate(window_capacities)
+        if capacity + _EPS >= minima[i]
+    ]
+    service_capacity_h = sum(window_capacities[i] for i in eligible)
     if service_capacity_h + _EPS < required_h:
         return None
     source_runs: list[tuple[str, float]] = []
@@ -227,8 +250,14 @@ def _allocate_aux_now(
             continue
         passthrough_ok = all(
             item.max_passthrough_power_w is None
-            or source_power <= item.max_passthrough_power_w
-            for item in cascade.members[member_index + 1 :]
+            or terminal_power_w
+            + sum(
+                downstream.output_overhead_w
+                for downstream in cascade.members[index + 1 :]
+            )
+            <= item.max_passthrough_power_w + _EPS
+            for index, item in enumerate(cascade.members)
+            if index > member_index
         )
         if not passthrough_ok:
             continue
@@ -276,22 +305,20 @@ def _allocate_aux_now(
     # the available source energy cannot pay the useful minimum runtime in one
     # more window, leave that earliest fragment unused instead of rejecting the
     # otherwise feasible later episodes altogether.
-    eligible = [
-        index
-        for index, capacity in enumerate(window_capacities)
-        if capacity + _EPS >= required_h
-    ]
     selected: list[int] = []
-    capacity_sum = 0.0
-    max_episode_count = max(1, int((allocated_h + _EPS) / required_h))
+    capacity_sum = minimum_sum = 0.0
     window_order = eligible if continuing or prefer_early else reversed(eligible)
     for window_index in window_order:
-        if len(selected) >= max_episode_count:
+        if minimum_sum + minima[window_index] > allocated_h + _EPS:
             break
+        minimum_sum += minima[window_index]
         selected.append(window_index)
         capacity_sum += window_capacities[window_index]
         if capacity_sum + _EPS >= allocated_h:
             break
+    if not selected:
+        # A continuing source may have proof time left but no full new episode.
+        return None
     allocated_h = min(allocated_h, capacity_sum)
     if not continuing and not prefer_early:
         selected.reverse()
@@ -312,12 +339,14 @@ def _allocate_aux_now(
     # Give every selected episode its minimum useful runtime first and place
     # all remaining service as late as possible.  This construction is always
     # feasible because the episode count was bounded by available source time.
-    service_by_window = {window_index: required_h for window_index in selected}
-    remaining_service_h = allocated_h - required_h * len(selected)
+    service_by_window = {
+        window_index: minima[window_index] for window_index in selected
+    }
+    remaining_service_h = allocated_h - minimum_sum
     placement_order = selected if prefer_early else reversed(selected)
     for window_index in placement_order:
         extra_h = min(
-            window_capacities[window_index] - required_h,
+            window_capacities[window_index] - minima[window_index],
             remaining_service_h,
         )
         service_by_window[window_index] += extra_h
@@ -368,7 +397,7 @@ def _allocate_aux_now(
         episode_segments_start = len(segments)
         service_h = service_by_window[window_index]
         window_h = sum(slot_capacity_h[start:end])
-        episode_transition_h = transition_h
+        episode_transition_h = transitions[window_index]
         episode_start_h = (
             0.0
             if prefer_early or (continuing and window_index == selected[0])
@@ -395,8 +424,7 @@ def _allocate_aux_now(
             # source run. Recheck the actual uninterrupted switch interval;
             # a rolling tail is allowed only for the source already running.
             continuing_source = (
-                continuing
-                and window_index == selected[0]
+                resumes(start)
                 and served_in_window_h <= _EPS
                 and runtime is not None
                 and source_runs[source_cursor][0] == runtime.active_source_id
@@ -425,7 +453,7 @@ def _allocate_aux_now(
             if source_remaining_h <= _EPS and source_cursor + 1 < len(source_runs):
                 source_cursor += 1
                 source_remaining_h = source_runs[source_cursor][1]
-        if served_in_window_h + _EPS < required_h:
+        if served_in_window_h + _EPS < minima[window_index]:
             del segments[episode_segments_start:]
     if not segments:
         return None
@@ -546,7 +574,10 @@ def _build_plan(
         soc, member_stale = _usable_soc(states.get(member.load_id), original_inputs.now)
         if soc is None:
             aggregate_ok = False
-            soc = member.discharge_floor_soc_percent
+            # Match the charging budget even when an old observation is too
+            # stale for discharge. No numeric reading means zero stored Wh.
+            state = states.get(member.load_id)
+            soc = (state.soc_percent if state else None) or 0.0
         current_soc[member.load_id] = soc
         stale = stale or member_stale
         load = loads[member.load_id]

@@ -3,11 +3,7 @@ import { esc, num, DOCS_URL } from "./shared.js";
 import { dateTimeFormat } from "./time.js";
 import { replaceCardHTML } from "./dom.js";
 import { applianceText } from "./appliances-translations.js";
-import {
-  hasQualityContract,
-  QualityDisplay,
-  qualityEntityEntry,
-} from "./quality.js";
+import { claimsPlan, QualityDisplay, qualityEntityEntry } from "./quality.js";
 import { localize } from "./translations.js";
 
 export const APPLIANCES_CARD_TYPE = "battery-manager-appliances-card";
@@ -57,6 +53,10 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
   }
   connectedCallback() {
     this._connected = true;
+    if (this._payload) {
+      this._recommendationsCurrent = false;
+      this._render();
+    }
     this._refresh();
   }
   disconnectedCallback() {
@@ -122,15 +122,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
             (state === "unavailable" || state === "unknown")
           )
             return true;
-          if (!hasQualityContract(attributes)) return false;
-          const assigned = qualityEntityEntry(
-            hass,
-            id,
-            attributes.quality_entry_id,
-          );
-          return (
-            !assigned.blocked && assigned.entryId === this._config?.entry_id
-          );
+          return claimsPlan(hass, id, attributes, this._config?.entry_id);
         }),
       );
       let hasEntry = false;
@@ -143,10 +135,11 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
         const belongs = assigned.entryId === this._config?.entry_id;
         if (unassigned) hasUnassignedSensor = true;
         else if (belongs) hasEntry = true;
-        if (unassigned || belongs) {
-          candidates.add(id);
-          quality.add(id);
-        }
+        // Published ownership can change without a new registry snapshot.
+        // Index every integration sensor for plan claims, but keep the
+        // device refresh signal and incomplete-registry detection scoped.
+        quality.add(id);
+        if (unassigned || belongs) candidates.add(id);
       }
       this._watched = [...candidates].sort();
       this._qualityCandidates = [...quality];
@@ -164,20 +157,27 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
         states[id].attributes.revision,
         states[id].state,
       ]);
-    if (
+    const signalChanged =
       planChanged ||
       signal.length !== this._signal?.length ||
       signal.some((row, i) =>
         row.some((value, j) => value !== this._signal[i][j]),
-      )
-    ) {
+      );
+    if (signalChanged) {
       this._signal = signal;
+      this._recommendationsCurrent = false;
       // A backend reload can repeat an old revision signal (A → B → A).
       // Invalidate by publication identity, rather than numerical revision.
       this._generation++;
       this._refresh();
     }
-    if (presentationChanged || validityChanged || planChanged) this._render();
+    if (
+      presentationChanged ||
+      validityChanged ||
+      planChanged ||
+      (this._payload && signalChanged)
+    )
+      this._render();
     else this._quality.update(this);
   }
   _readQuality() {
@@ -358,12 +358,20 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     const observation = appliance.observation || {};
     const planning = appliance.planning || {};
     const learning = appliance.learning || {};
+    // Only the compact status entity carries a revision. Other entities
+    // with the same appliance ID report energy, program or time values.
+    const live = this._signal?.find(
+      ([, id, revision]) => id === appliance.id && revision != null,
+    );
     const recommendation =
       (!this._quality.invalid &&
-        (!this._quality.applianceSourceId || this._recommendationsCurrent) &&
+        this._recommendationsCurrent &&
+        appliance.status === "idle" &&
+        (!live || (live[3] === "idle" && live[2] === appliance.revision)) &&
         appliance.recommendation) ||
       {};
     const profiles = list(learning.profiles);
+    const reported = live?.[3] ?? appliance.status;
     const status = [
       "idle",
       "running",
@@ -372,8 +380,8 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       "finished",
       "error",
       "unknown",
-    ].includes(appliance.status)
-      ? appliance.status
+    ].includes(reported)
+      ? reported
       : "unknown";
     const profileBody = `${learning.device_profile && typeof learning.device_profile === "object" ? this._profile(learning.device_profile, true) : ""}${profiles.map((profile) => this._profile(profile)).join("")}`;
     return `<section class="appliance" data-view-key="appliance-${esc(appliance.id)}"><div class="heading"><h3>${esc(appliance.name || appliance.id)}</h3><span class="status">${esc(this._t(status === "error" ? "device_error" : status))}</span></div>

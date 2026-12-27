@@ -65,7 +65,12 @@ from .core import (
 from .core.model import PlanInputs, SocCoordinateSnapshot
 from .core.policy import CASCADE_SOURCE_PROOF_SECONDS
 from .core.series import fixed_local_time
-from .load_safety import effective_start_power_w, load_sources_available
+from .elapsed_time import elapsed, instant
+from .load_safety import (
+    await_independent_stops,
+    effective_start_power_w,
+    load_sources_available,
+)
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -82,6 +87,10 @@ _TRANSIENT_PHASES = frozenset({"waking", "waking_members", "proving"})
 _STABLE_PHASES = frozenset(
     {"idle", "root", "running", "recovering", "complete", "fault", "hands_off"}
 )
+
+
+class _AutomationDisabled(Exception):
+    """Stop extending a live path while the operator waits for its lock."""
 
 
 class _MinimumOffPending(Exception):
@@ -265,6 +274,9 @@ class CascadeManager:
         self._actor_tasks: set[asyncio.Task[Any]] = set()
         self._actor_starts: dict[tuple[str, str], _ActorStart] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._unconfirmed_disables: set[str] = set()
+        self._safety_stops: set[str] = set()
+        self._disable_tasks: dict[str, asyncio.Task[bool]] = {}
         self._proof: dict[str, dict[str, Any]] = {}
         self._proof_refresh_cancel: dict[str, Callable[[], None]] = {}
         self._aux_tick: dict[str, tuple[datetime, float]] = {}
@@ -272,6 +284,7 @@ class CascadeManager:
         self._restart_actor_unknown_since: dict[str, datetime] = {}
         self._wake_deadline_cancel: dict[str, Callable[[], None]] = {}
         self._terminal_test_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._terminal_cleanup_writes: set[asyncio.Task[Any]] = set()
         self._unstarted_terminal_tests: dict[str, dict[str, Any]] = {}
         self._terminal_test_cleanup_writes: set[str] = set()
 
@@ -349,7 +362,11 @@ class CascadeManager:
         Cancellation preserves the last claims for normal restart reconciliation.
         """
         self.cleanup()
-        tasks = tuple(self._actor_tasks)
+        # A queued disable may not yet have acquired its actor lock. Preserve
+        # its withdrawal in the final runtime flush even on immediate unload.
+        for cid in self._unconfirmed_disables:
+            self._state(cid)["enabled"] = False
+        tasks = tuple(self._actor_tasks.union(self._disable_tasks.values()))
         for task in tasks:
             task.cancel()
         if tasks:
@@ -369,7 +386,7 @@ class CascadeManager:
         if phase == "proving" and proof:
             source = self.coordinator.entry.subentries.get(state.get("source") or "")
             if source is not None:
-                check_at = proof["started"] + timedelta(
+                check_at = instant(proof["started"]) + timedelta(
                     seconds=float(
                         source.data.get(
                             CONF_LOAD_HANDOVER_TIMEOUT_S, DEFAULT_HANDOVER_TIMEOUT_S
@@ -977,8 +994,38 @@ class CascadeManager:
 
     @_control_sequence
     async def async_set_enabled(self, cascade_id: str, enabled: bool) -> bool:
-        if not enabled:
+        if enabled:
+            if cascade_id in self._unconfirmed_disables:
+                raise HomeAssistantError(
+                    "Retry disabling automation before enabling it"
+                )
+            return await self._change_automation(cascade_id, True)
+        if self._stopping():
+            raise asyncio.CancelledError
+        task = self._disable_tasks.get(cascade_id)
+        if task is None or task.done():
+            # The operator's service can be cancelled while a previous command
+            # is confirming. The chain owns the ordered stop and its receipt.
+            self._unconfirmed_disables.add(cascade_id)
             self._revoke_terminal_test(cascade_id)
+            task = asyncio.create_task(self._change_automation(cascade_id, False))
+            self._disable_tasks[cascade_id] = task
+
+            def finished(done: asyncio.Task[bool]) -> None:
+                if self._disable_tasks.get(cascade_id) is done:
+                    self._disable_tasks.pop(cascade_id)
+                if not done.cancelled() and (error := done.exception()) is not None:
+                    _LOGGER.error(
+                        "Cascade %s disable failed", cascade_id, exc_info=error
+                    )
+
+            task.add_done_callback(finished)
+        # wait leaves the child running on cancellation. Its done callback
+        # consumes failures even if no service caller remains to read them.
+        await asyncio.wait({task})
+        return task.result()
+
+    async def _change_automation(self, cascade_id: str, enabled: bool) -> bool:
         lock = self._locks.setdefault(cascade_id, asyncio.Lock())
         async with lock:
             self._check_control_generation(cascade_id)
@@ -989,15 +1036,26 @@ class CascadeManager:
         state = self._state(cascade_id)
         if not enabled:
             state["enabled"] = False
+            safe = True
             if state.get("terminal_test_safety_pending"):
-                if not await self.async_safety_off(cascade_id, "automation disabled"):
-                    return False
+                safe = await self.async_safety_off(cascade_id, "automation disabled")
             else:
                 await self.async_safe_off(cascade_id, "automation disabled")
             state["activation_blocked_reason"] = None
             state["activation_blocked_actors"] = []
             self.coordinator._save_persistent_state()
-            return True
+            # This booking checks the entire written chain snapshot, including
+            # enabled, actor topology and pending safety obligations.
+            if not await self.coordinator.async_book_terminal_test(
+                cascade_id, state.get("terminal_test_restore")
+            ):
+                raise HomeAssistantError(
+                    "Could not save cascade handover. Retry disabling automation."
+                )
+            self._unconfirmed_disables.discard(cascade_id)
+            return safe
+        if cascade_id in self._unconfirmed_disables:
+            raise HomeAssistantError("Retry disabling automation before enabling it")
         # F-CASCADE-STORAGE activation idempotence (live 2026-09-02): a
         # repeated ON request can race with a brief Shared Root-OFF.  Treating
         # it as a fresh takeover cleared ``waking_members`` and restarted Root
@@ -1125,7 +1183,8 @@ class CascadeManager:
     def _terminal_test_can_start(self, cascade_id: str) -> bool:
         state = self._state(cascade_id)
         return (
-            not self.member_control_released(cascade_id)
+            cascade_id not in self._unconfirmed_disables
+            and not self.member_control_released(cascade_id)
             and self._topology(cascade_id) is not None
             and not state.get("fault")
             and not state.get("hands_off")
@@ -1604,7 +1663,9 @@ class CascadeManager:
             for index, (_load_id, data) in enumerate(topology["members"]):
                 wake_timeout_s = max(0.0, float(data.get(CONF_LOAD_WAKE_TIMEOUT_S, 60)))
                 wake_deadline = asyncio.get_running_loop().time() + wake_timeout_s
-                wake_deadline_at = dt_util.now() + timedelta(seconds=wake_timeout_s)
+                wake_deadline_at = instant(dt_util.now()) + timedelta(
+                    seconds=wake_timeout_s
+                )
                 state["terminal_test"] = {
                     "state": "waking_member",
                     "member_index": index,
@@ -1761,6 +1822,9 @@ class CascadeManager:
         """A missing write receipt revokes permission for any further restore."""
         state = self._state(cascade_id)
         snapshot = state.get("terminal_test_restore")
+        writer = asyncio.current_task() if cleanup_only else None
+        if writer is not None:
+            self._terminal_cleanup_writes.add(writer)
         try:
             if await self.coordinator.async_book_terminal_test(cascade_id, snapshot):
                 return True
@@ -1771,6 +1835,9 @@ class CascadeManager:
             raise
         except Exception:
             _LOGGER.exception("Terminal test storage failed for %s", cascade_id)
+        finally:
+            if writer is not None:
+                self._terminal_cleanup_writes.discard(writer)
         if isinstance(snapshot, dict):
             snapshot["revoked"] = True
         if cleanup_only:
@@ -1818,7 +1885,10 @@ class CascadeManager:
             if self._unstarted_terminal_tests.get(cascade_id) is not snapshot:
                 state["terminal_test_safety_pending"] = True
         if task is not None and not task.done():
-            task.cancel()
+            # Only a storage-only cleanup can be interrupted again safely.
+            # Its checkpoint records the retry without claiming manual actors.
+            if not task.cancelling() or task in self._terminal_cleanup_writes:
+                task.cancel()
         else:
             state.pop("terminal_test_restore", None)
             state["terminal_test"] = {"state": "aborted", "error": None}
@@ -2009,7 +2079,9 @@ class CascadeManager:
         state["wake_mode"] = mode
         state["wake_member_index"] = member_index
         state["wake_telemetry_reported_at"] = baseline.isoformat() if baseline else None
-        state["wake_deadline"] = (now + timedelta(seconds=timeout_s)).isoformat()
+        state["wake_deadline"] = (
+            instant(now) + timedelta(seconds=timeout_s)
+        ).isoformat()
         state.pop("wake_evidence_entity", None)
         state.pop("wake_evidence_at", None)
         self._clear_wake_actor(cascade_id)
@@ -2379,6 +2451,8 @@ class CascadeManager:
         retain_confirmed: bool = True,
         check_forecast: bool = True,
     ) -> None:
+        if turn_on and cascade_id in self._unconfirmed_disables:
+            raise _AutomationDisabled
         captured = _COORDINATE_SNAPSHOT.get()
         root_targets = _ROOT_ACTOR_TARGETS.get()
         if not turn_on or not entity_id or captured is None and root_targets is None:
@@ -3285,14 +3359,18 @@ class CascadeManager:
     @_control_sequences
     async def async_safety_off_active(self, reason: str, now: datetime) -> None:
         """Apply the global fail-safe to every configured active cascade."""
-        await self.async_cancel_terminal_tests(safety=True)
+        # Revoke all tests now. Only their own chains must await cleanup.
+        tests = dict(self._terminal_test_tasks)
+        for cid in set(self.coordinator._cascade_state) | set(tests):
+            self._revoke_terminal_test(cid)
         tasks = []
         for cascade_id, subentry in self.coordinator.entry.subentries.items():
             if subentry.subentry_type != SUBENTRY_TYPE_CASCADE:
                 continue
             state = self._state(cascade_id)
             if (
-                not state.get("enabled")
+                cascade_id not in tests
+                and not state.get("enabled")
                 and not state.get("fault")
                 and not state.get("terminal_test_safety_pending")
             ):
@@ -3302,12 +3380,20 @@ class CascadeManager:
             async def run_one(
                 cid: str = cascade_id, owned: asyncio.Lock = lock
             ) -> None:
-                async with owned:
-                    await self.async_safety_off(cid, reason, now)
+                if cid in self._safety_stops:
+                    return
+                self._safety_stops.add(cid)
+                try:
+                    if (test := tests.get(cid)) is not None:
+                        await asyncio.wait({test})
+                    async with owned:
+                        await self.async_safety_off(cid, reason, now)
+                finally:
+                    self._safety_stops.discard(cid)
 
             tasks.append(run_one())
         if tasks:
-            await asyncio.gather(*tasks)
+            await await_independent_stops(*tasks)
 
     async def _finish_wake(
         self, cascade_id: str, source_id: str, now: datetime | None = None
@@ -3481,7 +3567,7 @@ class CascadeManager:
                     cascade_id,
                     ", ".join(unknown),
                 )
-            if now - since < _RESTART_ACTOR_WAIT:
+            if elapsed(now, since) < _RESTART_ACTOR_WAIT:
                 return True
             # Integrations publish restored/cached switch states at different
             # times during HA startup.  Only after that bounded grace period is
@@ -3900,13 +3986,14 @@ class CascadeManager:
                 # mandatory, regardless of the cached numeric SOC.
                 supply_state = self.coordinator.hass.states.get(upstream)
                 supply_since = getattr(
-                    supply_state, "last_changed", now - timedelta(seconds=30)
+                    supply_state, "last_changed", instant(now) - timedelta(seconds=30)
                 )
                 awake = (
                     wake_index == first_missing
                     and self.coordinator._entity_is_on(upstream)
                     and reported is not None
-                    and reported >= max(supply_since, now - timedelta(seconds=30))
+                    and reported
+                    >= max(supply_since, instant(now) - timedelta(seconds=30))
                 )
                 # Even an awake first gap cannot prove a second downstream
                 # gap is awake. Continue in electrical order in that case.
@@ -3982,7 +4069,7 @@ class CascadeManager:
         )
         proof = self._proof.setdefault(cascade_id, {"started": now})
         timeout = float(source_data.get(CONF_LOAD_HANDOVER_TIMEOUT_S, 180))
-        remaining = timeout - (now - proof["started"]).total_seconds()
+        remaining = timeout - (elapsed(now, proof["started"])).total_seconds()
         entity_id = source_data.get(CONF_LOAD_OUTPUT_POWER_ENTITY)
         value = self.coordinator._read_power_w(entity_id) if entity_id else None
         entity_state = self.coordinator.hass.states.get(entity_id)
@@ -3994,7 +4081,7 @@ class CascadeManager:
                 proof.update(at=observed, value=value, last=observed)
             elif observed > proof["last"]:
                 proof["last"] = observed
-                if observed - proof["at"] >= timedelta(seconds=_PROOF_SECONDS):
+                if elapsed(observed, proof["at"]) >= timedelta(seconds=_PROOF_SECONDS):
                     average = (float(proof["value"]) + value) / 2.0
                     threshold = float(
                         source_data.get(CONF_LOAD_HANDOVER_MIN_POWER_W, 10.0)
@@ -4029,6 +4116,9 @@ class CascadeManager:
                 await self._handle_foreign_override(
                     cascade_id, self._actor_mode(topology, err.entity_id)
                 )
+        except _AutomationDisabled:
+            # The queued disable owns the ordered stop, including any late ON.
+            return
         except _LoadUnavailable:
             await self._stop_unavailable_path(cascade_id, now)
         except _PvPlanPermissionPending:
@@ -4309,7 +4399,7 @@ class CascadeManager:
                     await self._fault(cascade_id, "wake_failed_after_retry")
                 else:
                     state["retry_used"] = True
-                    state["retry_at"] = (now + _RETRY_DELAY).isoformat()
+                    state["retry_at"] = (instant(now) + _RETRY_DELAY).isoformat()
             await self.async_safe_off(cascade_id, "member wake failure")
             self.coordinator._save_persistent_state()
             return
@@ -4413,9 +4503,9 @@ class CascadeManager:
             if telemetry_missing:
                 since = self._telemetry_unknown_since.setdefault(cascade_id, now)
                 self._aux_tick.pop(cascade_id, None)
-                if now - since >= timedelta(minutes=10) and await self.async_safe_off(
-                    cascade_id, "telemetry unavailable"
-                ):
+                if elapsed(now, since) >= timedelta(
+                    minutes=10
+                ) and await self.async_safe_off(cascade_id, "telemetry unavailable"):
                     state["phase"] = "recovering"
                     state["warning"] = "telemetry_unavailable"
                 return
@@ -4424,10 +4514,10 @@ class CascadeManager:
             self._telemetry_unknown_since.pop(cascade_id, None)
             previous = self._aux_tick.get(cascade_id)
             if previous is not None:
-                elapsed = (now - previous[0]).total_seconds()
-                if 0.0 < elapsed <= 600.0:
+                elapsed_s = elapsed(now, previous[0]).total_seconds()
+                if 0.0 < elapsed_s <= 600.0:
                     state["aux_today_wh"] += (
-                        (previous[1] + leaf_power) / 2.0 * elapsed / 3600.0
+                        (previous[1] + leaf_power) / 2.0 * elapsed_s / 3600.0
                     )
             self._aux_tick[cascade_id] = (now, leaf_power)
             if source_state.soc_percent <= target:
@@ -4456,7 +4546,7 @@ class CascadeManager:
                 await self.async_safe_off(cascade_id, "wake failure")
                 if not state["retry_used"]:
                     state["retry_used"] = True
-                    state["retry_at"] = (now + _RETRY_DELAY).isoformat()
+                    state["retry_at"] = (instant(now) + _RETRY_DELAY).isoformat()
                 else:
                     await self._fault(cascade_id, "wake_failed_after_retry")
                 self.coordinator._save_persistent_state()

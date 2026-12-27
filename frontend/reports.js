@@ -1,4 +1,5 @@
 import { localize } from "./translations.js";
+import { dateTimeFormat } from "./time.js";
 import { esc } from "./shared.js";
 
 const reportTime = (hass, value) => {
@@ -317,12 +318,93 @@ export function inverterControlReport(hass, attributes, state) {
   return `<details data-view-key="inverter-control" style="padding:12px"><summary>${esc(t(stale ? "report_inverter_last_known" : "report_inverter_control"))}</summary><p>${esc(t("report_permission_not_power"))}</p><dl>${rows.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join("")}</dl></details>`;
 }
 
+function coverageRows(hass, row, legacyTime) {
+  const coverage = localize(hass, "report_source_coverage");
+  if (!Object.hasOwn(row, "coverage_intervals"))
+    return row.coverage_start || row.coverage_end
+      ? [
+          [
+            coverage,
+            `${legacyTime(row.coverage_start)} – ${legacyTime(row.coverage_end)}`,
+          ],
+        ]
+      : [];
+
+  // Never turn a broken list into apparent coverage via the old outer bounds.
+  if (!Array.isArray(row.coverage_intervals) || !row.coverage_intervals.length)
+    return [];
+  const instant = (value) => {
+    if (typeof value !== "string") return null;
+    const match =
+      /^(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.(\d{1,6}))?)?)(Z|[+-]\d\d:\d\d)$/.exec(
+        value,
+      );
+    if (!match) return null;
+    // Date.parse silently rolls e.g. 30 February into March and drops
+    // sub-millisecond digits. Compare whole seconds and microseconds separately.
+    const day = value.slice(0, 10);
+    if (new Date(day).getUTCDate() !== Number(day.slice(-2))) return null;
+    const [, local, fraction = "", zone] = match;
+    const at = Date.parse(local.split(".")[0] + zone);
+    return Number.isFinite(at)
+      ? { at, micros: Number(fraction.padEnd(6, "0")) }
+      : null;
+  };
+  const compare = (a, b) => a.at - b.at || a.micros - b.micros;
+  const intervals = [];
+  let seconds = false;
+  for (const item of row.coverage_intervals) {
+    const start = instant(item?.start);
+    const end = instant(item?.end);
+    if (!start || !end || compare(start, end) >= 0) return [];
+    if (start.at % 60000 || end.at % 60000 || start.micros || end.micros)
+      seconds = true;
+    intervals.push([start, end]);
+  }
+  intervals.sort(([a], [b]) => compare(a, b));
+  const clock = dateTimeFormat(hass, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "shortOffset",
+    ...(seconds ? { second: "2-digit" } : {}),
+  });
+  const format = ({ at, micros }) => {
+    if (!micros) return clock.format(at);
+    const fraction = reportNumber(hass, micros / 1_000_000, {
+      maximumFractionDigits: 6,
+    }).slice(1);
+    return clock
+      .formatToParts(at)
+      .map(({ type, value }) => (type === "second" ? value + fraction : value))
+      .join("");
+  };
+  const span = (start, end) => `${format(start)} – ${format(end)}`;
+  const rows = [];
+  let previousEnd;
+  for (const [start, end] of intervals) {
+    const gap = previousEnd ? compare(start, previousEnd) : 0;
+    if (gap < 0) return [];
+    if (gap > 0)
+      rows.push([localize(hass, "report_price_gap"), span(previousEnd, start)]);
+    rows.push([coverage, span(start, end)]);
+    previousEnd = end;
+  }
+  return rows;
+}
+
 export function sourceHealthReport(hass, health) {
   if (!Array.isArray(health) || !health.length) return "";
   const t = (key) => localize(hass, key);
-  const rows = health
-    .filter((row) => row && typeof row === "object")
-    .slice(0, 100)
+  const sources = health.filter((row) => row && typeof row === "object");
+  const visible = sources.slice(0, 100);
+  const marketIndex = sources.findIndex((row) => row.role === "market");
+  if (marketIndex >= visible.length)
+    visible[visible.length - 1] = sources[marketIndex];
+  const rows = visible
     .map((row) => {
       const roleKey = `source_role_${row.role}`,
         role = t(roleKey);
@@ -332,10 +414,11 @@ export function sourceHealthReport(hass, health) {
         row.value == null
           ? "—"
           : `${typeof row.value === "number" ? reportNumber(hass, row.value) : row.value}${row.unit ? ` ${row.unit}` : ""}`;
-      const coverage =
-        row.coverage_start || row.coverage_end
-          ? `<br>${esc(t("report_source_coverage"))}: ${esc(reportTime(hass, row.coverage_start))} – ${esc(reportTime(hass, row.coverage_end))}`
-          : "";
+      const coverage = coverageRows(hass, row, (value) =>
+        reportTime(hass, value),
+      )
+        .map(([label, range]) => `<br>${esc(label)}: ${esc(range)}`)
+        .join("");
       const fallback = row.fallback
         ? `<br>${esc(t("report_source_fallback"))}: ${esc(row.fallback)}`
         : "";
@@ -743,11 +826,7 @@ export function reserveReport(hass, reserve, support, calibration) {
     ]);
     if (market.entity_id)
       rows.push([t("report_market_source"), market.entity_id]);
-    if (market.coverage_start || market.coverage_end)
-      rows.push([
-        t("report_source_coverage"),
-        `${time(market.coverage_start)} – ${time(market.coverage_end)}`,
-      ]);
+    rows.push(...coverageRows(hass, market, time));
     if (market.enabled && market.status !== "available") {
       const key = `source_status_${market.status}`;
       rows.push([

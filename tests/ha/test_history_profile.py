@@ -115,6 +115,7 @@ def _entry(hass, **extra):
 
 def _prime(learner, source_entities, computed_at=None):
     learner.data["profiles"] = {"ac": AC_BINS, "dc": None}
+    learner._apply_source_binding(learner._sources())
     learner.data["source_entities"] = source_entities
     learner.data["computed_at"] = (computed_at or dt_util.now()).isoformat()
 
@@ -248,18 +249,32 @@ async def test_run_learning_without_sources_clears_state(hass):
 
 async def test_run_learning_failure_keeps_old_profile(hass, monkeypatch):
     """A failing nightly run must leave the previous profile valid (D-C6)."""
+    from copy import deepcopy
+
     entry = _entry(hass, **{CONF_AC_LOAD_ENTITY: "sensor.house_load"})
     learner = ProfileLearner(hass, entry)
+    # Capture a real epoch first. A legacy profile without one must not
+    # query earlier days using today's wiring, so the failure would be skipped.
+    learner._capture_configuration(learner._raw_config())
     _prime(learner, {"ac": ["sensor.house_load"], "dc": []})
     hass.config.components.add("recorder")
 
+    previous = deepcopy(learner.profiles_for_planning())
+    keys = ("profiles", "source_entities", "computed_at")
+    stored = {key: deepcopy(learner.data[key]) for key in keys}
+    attempted = False
+
     async def _boom(*args, **kwargs):
+        nonlocal attempted
+        attempted = True
         raise RuntimeError("recorder unavailable")
 
     monkeypatch.setattr(ProfileLearner, "_fetch_days", _boom)
     await learner.async_run_learning()  # must not raise
 
-    assert learner.profiles_for_planning() is not None
+    assert attempted
+    assert previous is not None and learner.profiles_for_planning() == previous
+    assert {key: learner.data[key] for key in keys} == stored
 
 
 async def test_cleaning_config_change_preserves_cached_days(hass, monkeypatch):
@@ -599,3 +614,101 @@ async def test_recorder_fall_back_subtracts_twenty_minutes_from_folded_bin(
     values = learner.data["daily_hours"][day]["ac"]
     assert 500 - values[2] == pytest.approx(100)
     assert values[3] == pytest.approx(250)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (
+            {"ac_balance_in_entities": ["sensor.a", "sensor.b"]},
+            {
+                "ac_balance_in_entities": ["sensor.a"],
+                "ac_balance_out_entities": ["sensor.b"],
+            },
+        ),
+        ({"ac_balance_in_entities": ["sensor.a"]}, {CONF_AC_LOAD_ENTITY: "sensor.a"}),
+    ],
+)
+async def test_profile_roles_survive_unsuccessful_learning_and_reload(hass, old, new):
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(entry, options=old)
+    learner = ProfileLearner(hass, entry)
+    learner._capture_configuration(learner._raw_config())
+    _prime(learner, {"ac": learner._sources()["ac"]["all"], "dc": []})
+    learner.data["cleaning_fingerprint"] = learner.data["configuration_epochs"][0][
+        "fingerprint"
+    ]
+    assert learner.profiles_for_planning()["ac"] == AC_BINS
+    hass.config_entries.async_update_entry(entry, options=new)
+    assert learner.profiles_for_planning() is None
+    await learner.async_run_learning()
+    await learner.async_flush_presence()
+    restored = ProfileLearner(hass, entry)
+    await restored.async_load()
+    assert restored.profiles_for_planning() is None
+    hass.config_entries.async_update_entry(entry, options=old)
+    assert restored.profiles_for_planning()["ac"] == AC_BINS
+    del restored.data["learned_sources"]
+    assert restored.profiles_for_planning()["ac"] == AC_BINS
+    restored.data["configuration_epochs"].clear()
+    assert restored.profiles_for_planning() is None
+
+
+@pytest.mark.parametrize(
+    "previous,latest,bias,covered,alert",
+    [
+        (1000, 100, 30, 24, False),
+        (100, 1000, -100, 24, True),
+        (100, 1000, 45, 1, False),
+        (150, 1000, -110, 1, True),
+    ],
+)
+async def test_watchdog_uses_energy_of_compared_hours(
+    hass, previous, latest, bias, covered, alert
+):
+    from datetime import date
+
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    learner = ProfileLearner(hass, _entry(hass))
+    for offset in range(14):
+        day = (date(2026, 10, 12) + timedelta(days=offset)).isoformat()
+        watts, count = (previous, covered) if offset < 13 else (latest, 24)
+        actual = [watts] * 24
+        if offset == 13:
+            actual[2] *= 2
+        learner.data["daily_hours"][day] = {"ac": actual}
+        start = learner._hour_start(day, 0)
+        prediction = {"p50_w": watts + bias, "p80_w": None, "source": "static"}
+        learner.record_forecasts(
+            [
+                {
+                    "start": learner._hour_start(day, hour).isoformat(),
+                    "daytype": "weekday",
+                    "ac": prediction,
+                    "dc": prediction,
+                }
+                for hour in range(count)
+            ],
+            start - timedelta(hours=1),
+            None,
+        )
+        row = learner._recorded_validation(day, "ac")
+        assert row["bias_w"] == bias
+        assert row["actual_wh"] == watts * (25 if offset == 13 else count)
+        learner._store_validation("ac", row)
+    # A legacy row can recover its energy only while the pairs still exist.
+    del learner.data["validation"]["ac"][-2]["actual_wh"]
+    learner._save()
+    await learner.async_flush_presence()
+    restored = ProfileLearner(hass, learner.entry)
+    await restored.async_load()
+    assert len(restored.data["validation"]["ac"]) == 14
+    assert restored.data["validation"]["ac"][-2]["actual_wh"] == previous * covered
+    assert restored._bias_alert("ac") is alert
+    del restored.data["validation"]["ac"][0]["actual_wh"]
+    restored._save()
+    await restored.async_flush_presence()
+    incomplete = ProfileLearner(hass, learner.entry)
+    await incomplete.async_load()
+    assert "actual_wh" not in incomplete.data["validation"]["ac"][0]
+    assert not incomplete._bias_alert("ac")

@@ -27,11 +27,13 @@ async def test_low_soc_during_calculation_sheds_real_load_before_plan_rejection(
     monkeypatch.setattr(c.cascade_manager, "async_apply", economic_apply)
     monkeypatch.setattr(c.cascade_manager, "async_safety_off_active", safety_off)
     reached_barrier = []
+    attempts = []
     retry_started, resume_retry = asyncio.Event(), asyncio.Event()
     original_plan = c._async_plan
     original_runner = c._planning.async_run
 
     async def hold_retry(phase, config, inputs):
+        attempts.append(inputs.start_soc_percent)
         if inputs.start_soc_percent == 19:
             retry_started.set()
             await resume_retry.wait()
@@ -39,7 +41,9 @@ async def test_low_soc_during_calculation_sheds_real_load_before_plan_rejection(
 
     async def changing_during_cpu(_hass, _plan, _phase, _config, inputs, protect):
         if inputs.start_soc_percent == 19:
-            assert not coordinate_changed
+            assert (
+                asyncio.current_task() is c._retry_plan_task
+            ) is not coordinate_changed
             return await original_runner(_hass, _plan, _phase, _config, inputs, protect)
         assert inputs.start_soc_percent == 55
         reached_barrier.append(True)
@@ -55,9 +59,10 @@ async def test_low_soc_during_calculation_sheds_real_load_before_plan_rejection(
     monkeypatch.setattr(c._planning, "async_run", changing_during_cpu)
     await c.async_refresh()
     try:
-        await hass.async_block_till_done()
-        if not coordinate_changed:
-            await asyncio.wait_for(retry_started.wait(), timeout=5)
+        # Both the numeric retry and the coordinate-triggered debouncer
+        # run real planning. A global HA drain would wait on our own barrier.
+        await asyncio.wait_for(retry_started.wait(), timeout=5)
+        assert attempts == [55, 19]
         assert reached_barrier == [True]
         assert c._stale_shed_task is not None
         await c._stale_shed_task
@@ -80,10 +85,10 @@ async def test_low_soc_during_calculation_sheds_real_load_before_plan_rejection(
     finally:
         resume_retry.set()
 
-    if not coordinate_changed:
-        await hass.async_block_till_done(wait_background_tasks=True)
-        assert c.last_update_success
-        assert c._last_planner_recording[1].start_soc_percent == 19
-        assert not c.data["inverter_recommendation"]
-        assert ("turn_on", ENABLE) not in calls
-        assert ("turn_on", PLUG) not in calls
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert attempts == [55, 19]
+    assert c.last_update_success
+    assert c._last_planner_recording[1].start_soc_percent == 19
+    assert not c.data["inverter_recommendation"]
+    assert ("turn_on", ENABLE) not in calls
+    assert ("turn_on", PLUG) not in calls

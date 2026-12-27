@@ -25,7 +25,7 @@ export function hasQualityContract(attributes) {
   );
 }
 
-export function qualityEntityEntry(hass, entityId, ...reportedEntries) {
+function registryClaims(hass, entityId) {
   const entity = hass?.entities?.[entityId];
   const entries = hass?.devices?.[entity?.device_id]?.config_entries;
   const deviceEntries =
@@ -34,11 +34,17 @@ export function qualityEntityEntry(hass, entityId, ...reportedEntries) {
     entries.every((id) => typeof id === "string" && id)
       ? entries
       : [];
-  const candidates = [entity?.config_entry_id, ...reportedEntries].filter(
-    Boolean,
-  );
-  const entryId =
-    candidates[0] ?? (disagree(deviceEntries) ? undefined : deviceEntries[0]);
+  return {
+    direct: entity?.config_entry_id,
+    deviceEntries,
+    soleOwner: disagree(deviceEntries) ? undefined : deviceEntries[0],
+  };
+}
+
+export function qualityEntityEntry(hass, entityId, ...reportedEntries) {
+  const { direct, deviceEntries, soleOwner } = registryClaims(hass, entityId);
+  const candidates = [direct, ...reportedEntries].filter(Boolean);
+  const entryId = candidates[0] ?? soleOwner;
   // A shared device only corroborates an explicitly identified entity.
   const blocked =
     disagree(candidates) ||
@@ -68,6 +74,14 @@ function publication(plan, planning, quality) {
   };
 }
 
+// Discover registry and publication claims independently. A conflicting
+// candidate must reach read(), which vetoes contradictory assignments.
+export function claimsPlan(hass, id, attributes, entryId) {
+  if (!entryId || !hasQualityContract(attributes)) return false;
+  const { direct, soleOwner } = registryClaims(hass, id);
+  return [direct, soleOwner, attributes.quality_entry_id].includes(entryId);
+}
+
 function planSource(
   hass,
   entryId,
@@ -77,14 +91,8 @@ function planSource(
 ) {
   if (!entryId) return undefined;
   const states = hass?.states ?? {};
-  const matches = (id, entity) => {
-    const attributes = entity?.attributes;
-    if (!hasQualityContract(attributes)) return false;
-    const assigned = qualityEntityEntry(hass, id, attributes.quality_entry_id);
-    return !assigned.blocked && assigned.entryId === entryId;
-  };
-  if (matches(previousId, states[previousId])) return previousId;
-  const isMatch = (id) => matches(id, states[id]);
+  const isMatch = (id) => claimsPlan(hass, id, states[id]?.attributes, entryId);
+  if (isMatch(previousId)) return previousId;
   const candidate = candidates?.find(isMatch);
   if (candidate) return candidate;
   if (!candidates) return Object.keys(states).find(isMatch);
@@ -107,6 +115,7 @@ export class QualityDisplay {
     if (entryId !== this.applianceEntryId) {
       this.applianceEntryId = entryId;
       this.applianceSourceId = undefined;
+      this.references = undefined;
     }
     const sourceId = planSource(
       hass,
@@ -116,11 +125,25 @@ export class QualityDisplay {
       discoverUnregistered,
     );
     if (sourceId) this.applianceSourceId = sourceId;
-    return hass?.states?.[sourceId];
+    const source = hass?.states?.[this.applianceSourceId];
+    return sourceId ||
+      (absentState(source?.state) && !hasQualityContract(source?.attributes))
+      ? source
+      : undefined;
   }
 
-  read(hass, plan) {
-    const references = plan?.attributes;
+  read(hass, plan, entityId = this.applianceSourceId ?? plan?.entity_id) {
+    // Keep only links, never readings or permission, through HA placeholders.
+    const live = plan?.attributes;
+    const reuse =
+      entityId &&
+      entityId === this.referenceId &&
+      absentState(plan?.state) &&
+      !hasQualityContract(live);
+    // A standalone presence link can survive even when plan attributes
+    // disappear. The live link takes precedence over any remembered one.
+    const references = reuse ? { ...this.references, ...live } : live;
+    this.referenceId = entityId;
     const state = (key) => {
       const id = references?.[key];
       return typeof id === "string" && id ? hass?.states?.[id] : undefined;
@@ -132,6 +155,8 @@ export class QualityDisplay {
       hass?.language,
       hass?.config?.time_zone,
       plan,
+      hass?.entities,
+      hass?.devices,
       quality,
       planning,
       presence,
@@ -148,11 +173,7 @@ export class QualityDisplay {
       (quality?.state === "unknown" &&
         Object.keys(qualityAttributes ?? {}).length > 0);
     const assignments = [
-      qualityEntityEntry(
-        hass,
-        plan?.entity_id ?? this.applianceSourceId,
-        references?.quality_entry_id,
-      ),
+      qualityEntityEntry(hass, entityId, references?.quality_entry_id),
       ...[
         ["planning_status_entity", planning],
         ["quality_entity", quality],
@@ -169,6 +190,30 @@ export class QualityDisplay {
     const wrongEntry =
       modern &&
       (assignments.some(({ blocked }) => blocked) || disagree(entryIds));
+    this.references =
+      modern && !wrongEntry && assignments[0].entryId
+        ? Object.fromEntries(
+            [...QUALITY_KEYS, "presence_entity"].map((key) => [
+              key,
+              key === "quality_entry_id"
+                ? assignments[0].entryId
+                : references[key],
+            ]),
+          )
+        : undefined;
+    const owner = qualityEntityEntry(
+      hass,
+      references?.presence_entity,
+      presence?.attributes?.entry_id,
+      presence?.attributes?.quality_entry_id,
+    );
+    const presenceMismatch =
+      owner.blocked ||
+      (owner.entryId && entryIds.length && owner.entryId !== entryIds[0]);
+    const currentPresence =
+      wrongEntry || presenceMismatch || absentState(presence?.state)
+        ? undefined
+        : presence?.attributes?.presence;
     const details = wrongEntry ? {} : (qualityAttributes ?? {});
     const currentPlanning =
       planningKnown && !wrongEntry ? attrs(planning) : undefined;
@@ -197,7 +242,7 @@ export class QualityDisplay {
       ...details,
       planning: goByQuality ? qualityPlanning : currentPlanning,
       status: invalid && status === "valid" ? undefined : status,
-      presence: attrs(presence)?.presence,
+      presence: currentPresence,
     };
     return validityChanged;
   }
@@ -447,7 +492,7 @@ const HISTORY_GROUPS = [
 function renderHistory(info, selected, t, number) {
   const periods = PERIODS.includes(selected) ? [selected] : PERIODS;
   const row = (key, label, values) =>
-    `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value) => `<td>${esc(value)}</td>`).join("")}</tr>`;
+    `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value, i) => `<td data-period="${periods[i]} h">${esc(value)}</td>`).join("")}</tr>`;
   const group = (title, content) =>
     `<tbody><tr class="quality-group"><th scope="rowgroup" colspan="${periods.length + 1}">${title}</th></tr>${content}</tbody>`;
   const totals = (period, key, unit, signed) => {

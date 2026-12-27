@@ -27,6 +27,7 @@ from .core import (
     SystemConfig,
 )
 from .core.model import LoadPlan
+from .elapsed_time import elapsed, instant
 from .load_actuation import (
     LoadAction,
     end_interrupted_load_run,
@@ -299,7 +300,7 @@ def _target(
         current
         and not load.calibration_release
         and deadline is not None
-        and now >= deadline
+        and instant(now) >= instant(deadline)
     ):
         # F-SEAMLESS-RUNS: THIS refresh's plan was recomputed with
         # fresh remaining/SOC data BEFORE switching runs. If it
@@ -315,7 +316,7 @@ def _target(
             and run_h > 0.0
             and coordinator._seamless_extension_ok(subentry_id, data)
         ):
-            off_at = now + timedelta(minutes=max(1, round(run_h * 60.0)))
+            off_at = instant(now) + timedelta(minutes=max(1, round(run_h * 60.0)))
             coordinator._load_run_deadline[subentry_id] = off_at
             coordinator._arm_off_timer(subentry_id, off_at)
             # Persist the extended deadline in THIS cycle so a
@@ -379,7 +380,7 @@ def _settle_unchanged(
                     int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)),
                     round(run_h * 60.0),
                 )
-                off_at = now + timedelta(minutes=off_min)
+                off_at = instant(now) + timedelta(minutes=off_min)
                 coordinator._load_run_deadline[subentry_id] = off_at
                 coordinator._arm_off_timer(subentry_id, off_at)
         if not desired:
@@ -510,7 +511,7 @@ def _apply_dwell(
             dwell_min = 0
             reason = f"{reason} (flicker continuation)"
     last = coordinator._last_load_switch.get(subentry_id)
-    if last is not None and now - last < timedelta(minutes=dwell_min):
+    if last is not None and elapsed(now, last) < timedelta(minutes=dwell_min):
         return None
     # The dwell timestamp is stamped only on a CONFIRMED switch inside
     # the executor — not here — so a failed actuation does not consume

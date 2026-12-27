@@ -18,6 +18,11 @@ STORAGE_TARGET_TOLERANCE_PERCENT = 2.0
 MAX_MEASURED_POWER_W = 100_000
 
 
+def physical_time(value: datetime) -> datetime:
+    """Compare aware clocks across folds while retaining legacy naive times."""
+    return value.astimezone(UTC) if value.tzinfo else value
+
+
 def _require(condition: bool, message: str) -> None:
     """Fail-fast input validation for the core dataclasses (code review
     2026-07): a physically impossible parameter (eta 0, negative power) used
@@ -253,7 +258,9 @@ class SurplusLoadState:
     on: bool = False
 
     def can_start_at(self, when: datetime) -> bool:
-        return self.not_before is None or when >= self.not_before
+        return self.not_before is None or physical_time(when) >= physical_time(
+            self.not_before
+        )
 
     def __post_init__(self) -> None:
         _require(isinstance(self.on, bool), "SurplusLoadState.on must be a bool")
@@ -937,7 +944,7 @@ class HourSlot:
 
     @property
     def instant(self) -> datetime:
-        return self.start.astimezone(UTC) if self.start.tzinfo else self.start
+        return physical_time(self.start)
 
     @property
     def end_instant(self) -> datetime:
@@ -1572,6 +1579,10 @@ class HourFlows:
     interior_max_soc: float | None = None
     peak_after_hours: float | None = None
     feedin_segments: tuple[tuple[float, float], ...] = ()
+
+    # End offset (h), import/export (W), inverter state. None marks older
+    # recordings without subslot evidence, () a single uniform step.
+    grid_segments: tuple[tuple[float, float, float, bool], ...] | None = None
 
     @property
     def maximum_soc(self) -> float:

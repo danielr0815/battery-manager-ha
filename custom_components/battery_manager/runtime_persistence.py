@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
     return {
         "load_soc": self._load_soc_cache,
-        "plug_owned": self._load_plug_owned,
-        "plug_owned_entities": self._load_plug_owned_entities,
+        "plug_owned": dict(self._load_plug_owned),
+        "plug_owned_entities": dict(self._load_plug_owned_entities),
         "load_input_on_since": {
             key: value.isoformat() for key, value in self._load_input_on_since.items()
         },
@@ -75,6 +75,9 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
             k: v.isoformat() for k, v in self._appliance_started.items()
         },
         "voltage_gate": self.voltage_gate.export(),
+        "support_bindings": {
+            key: self.support_handover_binding(key)[0] for key in ("dc24", "dc48")
+        },
         "support_manual": dict(self._support_manual)
         if not self.raw_config.get(CONF_INVERTER_LIMIT_ENTITY)
         else {},

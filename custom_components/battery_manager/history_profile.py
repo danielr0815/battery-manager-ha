@@ -128,7 +128,7 @@ from .presence_history import (
     stored_spans,
     subtract_spans,
 )
-from .presence_model import valid_presence
+from .presence_model import HANDOVER_REQUEST, valid_handover_request, valid_presence
 from .support_meter import compatible_meter
 
 _LOGGER = logging.getLogger(__name__)
@@ -230,7 +230,7 @@ def _default_data() -> dict[str, Any]:
         "support_version": None,
         "profiles": {"ac": None, "dc": None},
         "samples": {"ac": None, "dc": None},
-        # Daily watchdog entries (D-C9): [{day, bias_w, mae_w, hours}]
+        # Daily watchdog entries (D-C9): [{day, bias_w, mae_w, hours, actual_wh}]
         "validation": {"ac": [], "dc": []},
         "reconstruction": {"ac": [], "dc": []},
         "forecast_hours": {},
@@ -654,9 +654,48 @@ class ProfileLearner:
                 "not be read; the window is relearned from recorder history"
             )
             return
-        if isinstance(stored, dict) and not valid_presence(stored.get("presence", {})):
-            _LOGGER.warning("Discarding malformed presence state")
-            stored = {**stored, "presence": {}}
+        if isinstance(stored, dict) and stored.get("version") == LEARNED_STORE_VERSION:
+            presence = stored.get("presence", {})
+            active = stored.get("vacation_mode_active") is True
+            if isinstance(presence, dict):
+                receipt = presence.get("handover")
+                # A known command with a damaged receipt is consumed. Removing
+                # its ID would let the unchanged options arm it again on boot.
+                if isinstance(receipt, dict) and not valid_presence(
+                    {"handover": receipt}
+                ):
+                    request = self.entry.options.get(HANDOVER_REQUEST)
+                    if valid_handover_request(receipt):
+                        presence = {
+                            **presence,
+                            "handover": {
+                                "id": receipt["id"],
+                                "door": receipt["door"],
+                                "waiting": False,
+                            },
+                        }
+                    elif (
+                        valid_handover_request(request)
+                        and receipt.get("id") == request["id"]
+                    ):
+                        presence = {
+                            **presence,
+                            "handover": {**request, "waiting": False},
+                        }
+            if not valid_presence(presence):
+                _LOGGER.warning("Discarding malformed presence state")
+                # Never turn automatic ownership into a permanent manual ON.
+                if isinstance(presence, dict):
+                    active = active and presence.get("owned", False) is False
+                    handover = {"handover": presence.get("handover")}
+                    presence = handover if valid_presence(handover) else {}
+                else:
+                    presence = {}
+            stored = {**stored, "presence": presence, "vacation_mode_active": active}
+            # Switch and detector have their own lifetime, even when the
+            # reconstructible measurement cache below has to be discarded.
+            self.data["vacation_mode_active"] = active
+            self.data["presence"] = presence
         if isinstance(stored, dict) and not _valid_absence_provenance(stored):
             _LOGGER.warning(
                 "Preserving vacation evidence without invalid correction provenance"
@@ -705,6 +744,18 @@ class ProfileLearner:
                 # Only this bounded cache is relearned, using the original epochs.
                 merged["support_hours"] = {}
             self._migrate_hour_durations(stored.get("hour_duration_version") == 1)
+            for path, rows in merged["validation"].items():
+                for row in rows:
+                    day = row["day"]
+                    if "actual_wh" not in row and day in merged["forecast_hours"]:
+                        # Only reuse a complete match. Historical pairs may
+                        # already have aged out or changed during a repair.
+                        paired = self._recorded_validation(day, path)
+                        if paired and all(
+                            paired[key] == row[key]
+                            for key in ("hours", "bias_w", "mae_w")
+                        ):
+                            row["actual_wh"] = paired["actual_wh"]
         elif stored:
             # Was silently dropped before; surface it — an unexpected inner
             # version means the data came from a different schema.
@@ -936,7 +987,30 @@ class ProfileLearner:
     def _binding_changed(self) -> bool:
         stored = self.data.get("source_entities") or {}
         sources = self._sources()
-        return any((stored.get(path) or []) != sources[path]["all"] for path in _PATHS)
+        if any((stored.get(path) or []) != sources[path]["all"] for path in _PATHS):
+            return True
+        learned = self._learned_sources()
+        return (
+            learned != sources
+            if learned is not None
+            else any(source["active"] for source in sources.values())
+        )
+
+    def _learned_sources(self) -> dict[str, Any] | None:
+        if "learned_sources" in self.data:
+            value = self.data["learned_sources"]
+            return value if isinstance(value, dict) else None
+        # The fingerprint is committed only on success. A later unsuccessful
+        # attempt may already have appended an epoch, even at the same time.
+        computed = self._computed_at()
+        for epoch in reversed(self.data["configuration_epochs"]):
+            if (
+                computed
+                and _stored_datetime(epoch["start"]) <= computed
+                and epoch["fingerprint"] == self.data.get("cleaning_fingerprint")
+            ):
+                return epoch["sources"]
+        return None
 
     def diagnostics(self) -> dict[str, Any]:
         diag = dict(self.data.get("diagnostics") or {})
@@ -1216,6 +1290,7 @@ class ProfileLearner:
                 1,
             ),
             "hours": hours,
+            "actual_wh": sum(actual for _, actual, _ in pairs),
             "learned_hours": sum(
                 duration for row, _, duration in pairs if row["source"] == "learned"
             ),
@@ -1223,12 +1298,12 @@ class ProfileLearner:
                 duration for row, _, duration in pairs if row["source"] != "learned"
             ),
             "p80_hours": sum(
-                duration for row, _, duration in pairs if row["p80_w"] is not None
+                duration for row, _, duration in pairs if row.get("p80_w") is not None
             ),
             "p80_covered_hours": sum(
                 duration
                 for row, actual, duration in pairs
-                if row["p80_w"] is not None and actual <= row["p80_w"] * duration
+                if row.get("p80_w") is not None and actual <= row["p80_w"] * duration
             ),
             "forecast_basis": "published_before_hour",
         }
@@ -1342,7 +1417,7 @@ class ProfileLearner:
             self.data["profiles"] = {"ac": None, "dc": None}
             self.data["samples"] = {"ac": None, "dc": None}
             self.data["computed_at"] = None
-            self.data["source_entities"] = {path: [] for path in _PATHS}
+            self._apply_source_binding(sources)
             self._save()
             return
 
@@ -1377,7 +1452,6 @@ class ProfileLearner:
 
         today, wanted_days = self._learning_days(cfg)
 
-        self._apply_source_binding(sources)
         daily_hours: dict[str, dict[str, Any]] = self.data["daily_hours"]
         missing: dict[str, list[str]] = {
             path: [
@@ -1525,6 +1599,7 @@ class ProfileLearner:
         )
         self.data["diagnostics"]["aggregation_policy"] = _AGGREGATION_POLICY
         self.data["support_version"] = _SUPPORT_VERSION
+        self._apply_source_binding(sources)
         self.data["computed_at"] = dt_util.now().isoformat()
         self.data["window_days"] = len(wanted_days)
         # Only now (successful run) does the fingerprint become current.
@@ -2077,26 +2152,7 @@ class ProfileLearner:
             if self.data["forecast_hours"].get(yesterday, {}).get(path):
                 if (entry := self._recorded_validation(yesterday, path)) is not None:
                     self._store_validation(path, entry)
-                    durations = (
-                        self.data["daily_durations"]
-                        .get(yesterday, {})
-                        .get(
-                            path,
-                            local_hour_durations(
-                                date.fromisoformat(yesterday),
-                                dt_util.get_default_time_zone(),
-                            ),
-                        )
-                    )
-                    alert |= self._bias_alert(
-                        path,
-                        [
-                            value / duration
-                            if value is not None and duration > 0
-                            else None
-                            for value, duration in zip(series, durations, strict=True)
-                        ],
-                    )
+                    alert |= self._bias_alert(path)
                 continue
             base_w = float(cfg.get(f"{path}_base_load_w", 50.0))
             variable_w = float(cfg.get(f"{path}_variable_load_w", 0.0))
@@ -2170,14 +2226,24 @@ class ProfileLearner:
         else:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
-    def _bias_alert(self, path: str, latest_series: list) -> bool:
+    def _bias_alert(self, path: str) -> bool:
         entries = (self.data.get("validation") or {}).get(path) or []
         if len(entries) < LEARNING_BIAS_ALERT_DAYS:
             return False
         recent = entries[-LEARNING_BIAS_ALERT_DAYS:]
         values = [float(entry["bias_w"]) for entry in recent]
-        mean_load = sum(v for v in latest_series if v is not None) / max(
-            1, sum(1 for v in latest_series if v is not None)
+        # Old rows without energy are refreshed from archived pairs during
+        # learning. Missing evidence cannot be replaced by the newest day.
+        if any(
+            type(row.get("actual_wh")) not in (int, float)
+            or not 0 <= row["actual_wh"] < math.inf
+            or type(row["hours"]) not in (int, float)
+            or not 0 < row["hours"] <= 25
+            for row in recent
+        ):
+            return False
+        mean_load = sum(row["actual_wh"] for row in recent) / sum(
+            row["hours"] for row in recent
         )
         threshold = LEARNING_BIAS_ALERT_SHARE * max(mean_load, 1.0)
         return all(v > threshold for v in values) or all(v < -threshold for v in values)
@@ -2232,6 +2298,7 @@ class ProfileLearner:
         # Cached hours describe the physical consumption observed at that time.
         # Changing today's meter must not reinterpret yesterday's measurements.
         self.data["source_entities"] = {path: sources[path]["all"] for path in _PATHS}
+        self.data["learned_sources"] = deepcopy(sources)
 
     def _cleaning_fingerprint(self, cfg: dict[str, Any]) -> str:
         """Effective attribution rules; changes apply prospectively only."""
@@ -2360,6 +2427,7 @@ class ProfileLearner:
     async def _repair_working_copy(
         self, since: date, cfg: dict[str, Any], now: datetime, previous: dict[str, Any]
     ) -> None:
+        previous_sources = self._learned_sources()
         self._capture_configuration(cfg)
         start = self._hour_start(since.isoformat(), 0)
         epoch = deepcopy(self.data["configuration_epochs"][-1])
@@ -2398,6 +2466,11 @@ class ProfileLearner:
                 elif "dc" in values:
                     replacement["dc"] = values["dc"]
         self.data["day_log"].update(previous["day_log"])
+        if previous["profiles"]["dc"]:
+            self.data["source_entities"]["dc"] = previous["source_entities"].get(
+                "dc", []
+            )
+            self.data["learned_sources"]["dc"] = (previous_sources or {}).get("dc")
         self.data["profiles"]["dc"] = previous["profiles"]["dc"]
         self.data["samples"]["dc"] = previous["samples"]["dc"]
         self.data["validation"] = previous["validation"]

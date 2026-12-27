@@ -82,7 +82,7 @@ class PresenceController:
 
     @property
     def handover_waiting(self) -> bool:
-        return bool(self.data.get("handover", {}).get("waiting"))
+        return self.data.get("handover", {}).get("waiting") is True
 
     def _restore_handover(self, now: float) -> bool:
         request = self.config.get(HANDOVER_REQUEST)
@@ -104,6 +104,7 @@ class PresenceController:
         if self.handover_waiting and (
             not eligible
             or not valid_handover_request(request)
+            or current["door"] != request["door"]
             or current["door"] != self.config.get("presence_door")
         ):
             current["waiting"] = False

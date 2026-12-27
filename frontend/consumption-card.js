@@ -167,8 +167,12 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     const stateObj = this._config?.entity
       ? hass.states[this._config.entity]
       : undefined;
-    const presenceState = hass.states[stateObj?.attributes?.presence_entity];
-    const validityChanged = this._quality.read(hass, stateObj);
+    const validityChanged = this._quality.read(
+      hass,
+      stateObj,
+      this._config?.entity,
+    );
+    const presenceState = this._quality.info.presence;
     if (
       stateObj !== this._lastState ||
       presentationChanged ||
@@ -189,13 +193,11 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
   }
 
   _presenceHTML(plan) {
-    const linked = plan?.attributes?.presence_entity;
-    const diagnostic = this._hass?.states?.[linked];
-    const presence = linked
-      ? ["unknown", "unavailable"].includes(diagnostic?.state)
-        ? undefined
-        : diagnostic?.attributes?.presence
-      : plan?.attributes?.consumption_profile?.presence;
+    const presence =
+      plan?.attributes?.presence_entity ||
+      this._quality.references?.presence_entity
+        ? this._quality.info.presence
+        : plan?.attributes?.consumption_profile?.presence;
     return this._renderPresence(presence, (key) => localize(this._hass, key));
   }
 
@@ -281,7 +283,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
-    this._quality.read(hass, liveState);
+    this._quality.read(hass, liveState, this._config.entity);
     const presence = this._presenceHTML(liveState);
     const stateObj = this._quality.plan(
       this._planDisplay.read(
@@ -509,14 +511,15 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
       );
     }
 
-    // "now" marker at the left edge of slot 0.
-    svg.push(
-      `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
+    // The retained series has no current measurement.
+    if (!this._quality.invalid)
+      svg.push(
+        `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
         y2="${margin.top + plotH}" stroke="${text}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
-      `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
+        `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
         fill="${text}">${t("now")} ${totals[0] == null ? "—" : `${Math.round(totals[0])} W`}</text>`,
-    );
+      );
 
     // Hover overlay target (events attached after innerHTML assignment)
     svg.push(
@@ -1037,13 +1040,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
           )} ${Math.round(v)} W</span>`,
       )
       .join("");
-    const when = esc(
-      selectionTime(
-        this._hass,
-        p.time,
-        meta.points.map((point) => point.time),
-      ),
-    );
+    const when = esc(selectionTime(this._hass, p.time));
     if (this._quality.invalid) {
       readout.innerHTML = [esc(t("forecast_retained_chart")), when, chips]
         .filter(Boolean)

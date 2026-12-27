@@ -77,6 +77,32 @@ async def test_power_feedback_opt_in_requires_usable_reading(hass):
     )
 
 
+async def test_required_zero_power_feedback_stays_valid_until_unavailable(
+    hass, freezer
+):
+    c, load_id, _ = await _setup(
+        hass, [], availability_entity=WITNESS, require_power_feedback=True
+    )
+    _detach_listener(c)
+    load_plan = _active_plan(load_id).load_plans[0]
+    hass.states.async_set(WITNESS, "on")
+    hass.states.async_set(POWER_FEEDBACK, "0", {"unit_of_measurement": "W"})
+    reported_at = hass.states.get(POWER_FEEDBACK).last_reported
+    assert c._get_load_states()[0].available
+    assert c._effective_load_active(load_plan, dt_util.now())
+
+    freezer.tick(86400)
+    assert (dt_util.utcnow() - reported_at).total_seconds() == 86400
+    assert hass.states.get(POWER_FEEDBACK).last_reported == reported_at
+    assert c._get_load_states()[0].available
+    assert c._effective_load_active(load_plan, dt_util.now())
+
+    hass.states.async_set(POWER_FEEDBACK, "unavailable")
+    assert hass.states.is_state(WITNESS, "on")
+    assert not c._get_load_states()[0].available
+    assert not c._effective_load_active(load_plan, dt_util.now())
+
+
 async def test_pending_on_dropped_and_foreign_or_unreachable_path_untouched(hass):
     calls = []
     c, load_id, data = await _setup(

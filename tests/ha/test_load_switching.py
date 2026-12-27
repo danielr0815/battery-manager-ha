@@ -2750,9 +2750,9 @@ def _night_plan(sub_id, hours):
 
 
 async def test_night_block_runs_exactly_planned_hours_then_force_off(hass):
-    """(a) A 3 h contiguous planned night block freezes a +180 min deadline,
-    stays on until it, and is force-switched OFF at the deadline even though the
-    plan still wants it on (F-PREDRAIN §5 T9a / F-SUBHOUR R8)."""
+    """A contiguous booking extends the initial three-hour run without an OFF.
+    The next expired deadline without a new booking forces OFF (F-SEAMLESS-RUNS).
+    """
     from types import SimpleNamespace
 
     from homeassistant.util import dt as dt_util

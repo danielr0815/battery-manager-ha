@@ -123,3 +123,39 @@
   border: 0;
   padding-block-start: 0.875rem;
 }
+.quality-body {
+  container-type: inline-size;
+}
+@container (max-width: 29rem) {
+  .quality-details [data-quality-windows],
+  .quality-details [data-quality-windows] tbody {
+    display: block;
+  }
+  .quality-details [data-quality-windows] thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .quality-details [data-quality-windows] tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));
+  }
+  .quality-details [data-quality-windows] th {
+    grid-column: 1/-1;
+    width: auto;
+    border: 0;
+    padding-bottom: 0;
+  }
+  .quality-details [data-quality-windows] td {
+    white-space: nowrap;
+    text-align: start;
+  }
+  .quality-details [data-quality-windows] td::before {
+    content: attr(data-period);
+    color: var(--bm-muted);
+    display: block;
+    font-size: 0.8125rem;
+  }
+}

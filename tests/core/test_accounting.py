@@ -124,3 +124,77 @@ def test_aux_input_boundary_has_downstream_delivery_but_no_source_input():
 
 def test_no_plan_has_no_expected_energy_or_coverage():
     assert expected_interval(None, NOW, NOW + timedelta(hours=1)) == {}
+
+
+def test_profiled_interval_preserves_grid_evidence_and_legacy_estimate():
+    from core.model import ConverterParams
+    from core.replay import recording, replay
+
+    cfg = SystemConfig(inverter=ConverterParams(0, 1, 0))
+    inputs = PlanInputs(
+        NOW,
+        95,
+        (
+            HourSlot(
+                0,
+                NOW,
+                1,
+                9,
+                300,
+                150,
+                0,
+                pv_segments=((0.5, 0), (1, 600)),
+                appliance_prefixes=((0.5, 300),),
+            ),
+        ),
+    )
+    record = recording(cfg, inputs, plan(cfg, inputs))
+    mid, end = NOW + timedelta(minutes=30), NOW + timedelta(hours=1)
+    first, second, whole = (
+        expected_interval(record, a, b) for a, b in ((NOW, mid), (mid, end), (NOW, end))
+    )
+    for key, left, right in (
+        ("pv", 0, 300),
+        ("ac", 150, 0),
+        ("grid_import", 150, 0),
+        ("grid_export", 0, 300),
+    ):
+        assert first[key] == pytest.approx(left)
+        assert second[key] == pytest.approx(right)
+        assert whole[key] == pytest.approx(left + right)
+    assert "grid_estimated_h" not in first
+    del record["result"]["fields"]["trajectory"]["fields"]["flows"]["tuple"][0][
+        "fields"
+    ]["grid_segments"]
+    assert replay(record)[1]
+    legacy = expected_interval(record, NOW, mid)
+    assert legacy["grid_estimated_h"] == 0.5
+    assert legacy["grid_import"] == pytest.approx(75)
+    assert legacy["pv"] == 0
+    assert expected_interval(record, NOW, end) == whole
+
+
+def test_accounting_uses_elapsed_time_between_repeated_local_hours():
+    from zoneinfo import ZoneInfo
+
+    from core.replay import recording
+
+    zone = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, 10, 25, 2, tzinfo=zone, fold=0)
+    end = start.replace(fold=1)
+    config = SystemConfig()
+    inputs = PlanInputs(
+        start,
+        95,
+        (HourSlot(0, start, 1, 2, 400, 0, 0, pv_segments=((0.5, 0), (1, 800))),),
+    )
+    result = plan(config, inputs)
+    record = recording(config, inputs, result)
+    for decoded in (None, (inputs, result, config)):
+        whole = expected_interval(record, start, end, decoded)
+        assert whole["coverage_h"] == 1
+        assert whole["pv"] == 400
+        assert (
+            expected_interval(record, start.replace(minute=30), end, decoded)["pv"]
+            == 400
+        )

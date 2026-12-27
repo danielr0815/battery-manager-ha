@@ -276,3 +276,47 @@ test("appliances editor ignores a delayed response after returning to a previous
     "Dryer",
   ]);
 });
+
+test("running sensor immediately withdraws start advice through late and failed refreshes", async ({
+  page,
+}) => {
+  const payload = structuredClone(applianceFixture);
+  payload.appliances[1].recommendation = { allowed: true };
+  await mount(page, payload);
+  const dryer = page.locator('[data-view-key="appliance-dryer"]');
+  await expect(dryer).toContainText("A start is currently recommended");
+  await page.evaluate(() => {
+    window.pending = [];
+    window.publishDryer = (state, revision) => {
+      window.applianceCard.hass = {
+        ...window.applianceHass,
+        states: {
+          ...window.applianceHass.states,
+          "sensor.dryer": {
+            state,
+            attributes: { entry_id: "plant", appliance_id: "dryer", revision },
+          },
+        },
+        callWS: () =>
+          new Promise((resolve, reject) =>
+            window.pending.push({ resolve, reject }),
+          ),
+      };
+    };
+    window.publishDryer("idle", 1);
+  });
+  await expect(dryer).toContainText("No current start recommendation");
+  await page.evaluate(() => window.publishDryer("running", 2));
+  await expect(dryer.locator(".status")).toHaveText("Running");
+  await page.evaluate(() => window.pending[0].resolve(window.appliancePayload));
+  await page.waitForFunction(() => window.pending.length === 2);
+  await expect(dryer).not.toContainText("A start is currently recommended");
+  await page.evaluate(() => window.pending[1].reject(new Error("offline")));
+  await expect(page.locator("#retry")).toBeVisible();
+  await expect(dryer).not.toContainText("A start is currently recommended");
+  await expect(dryer.locator("summary").first()).toBeVisible();
+  await page.locator("#retry").click();
+  await page.evaluate(() => window.pending[2].resolve(window.appliancePayload));
+  await expect(page.locator("#retry")).toHaveCount(0);
+  await expect(dryer.locator(".status")).toHaveText("Running");
+});

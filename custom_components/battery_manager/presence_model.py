@@ -365,12 +365,23 @@ def valid_presence(data: Any) -> bool:
         stamp(model.get("since")) and stamp(model.get("episode"))
     ):
         return False
+    starts = model.get("on_since", {})
+    if not isinstance(starts, dict) or not all(stamp(t) for t in starts.values()):
+        return False
+    if state == "visit" and not stamp(model.get("visit_at")):
+        return False
     return all(
         value is None or stamp(value)
         for value in (
             model.get("since"),
             model.get("return_at"),
             model.get("recent_at"),
+            model.get("episode"),
+            model.get("visit_at"),
+            model.get("entry_at"),
+            model.get("exit_at"),
+            model.get("quiet_at"),
+            model.get("opened_at"),
         )
     )
 

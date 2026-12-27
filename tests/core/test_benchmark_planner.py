@@ -32,8 +32,9 @@ def test_hourly_benchmark_keeps_work_and_physical_result_stable():
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert (report["slots"], report["loads"]) == (64, 2)
+    # Includes grid_segments. Removing only that field reproduces the previous digest.
     assert report["result_sha256"] == (
-        "9dc48709737c424db11458d16121c3d1772da117cd649b8cdd04337c3a162f8b"
+        "12c6dd208f5362fd22a3552e9a78a036bc44b6eed10bb2235e002f51631fc4e8"
     )
     runs = report["runs"]
     assert len(runs) == 2

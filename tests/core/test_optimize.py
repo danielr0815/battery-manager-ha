@@ -3438,7 +3438,8 @@ def test_merge_bounded_threshold_ignores_post_clip_hoarding():
     choice and `threshold_horizon_end` sits inside day 1 (the 04:13 jump
     20->58 came from full-horizon hoarding for the weak Tuesday). Control:
     the same geometry WITHOUT any stressed clip keeps the full horizon —
-    hoarding remains allowed there (existing behaviour)."""
+    hoarding remains allowed there (existing behaviour). Load allocation
+    still books real surplus on day 2 after the threshold cutoff (R6)."""
     config = SystemConfig(
         control=NIGHT_CONTROL,
         loads=(NIGHT_DEH,),
@@ -3447,13 +3448,28 @@ def test_merge_bounded_threshold_ignores_post_clip_hoarding():
     )
     now = datetime(2026, 7, 12, 4, 0)
 
-    clipped = plan(
-        config,
-        build_slots(config, now, 57.0, [11.9, 12.1, 2.0], load_states=NIGHT_STATE),
+    clipped_inputs = build_slots(
+        config, now, 57.0, [11.9, 12.1, 2.0], load_states=NIGHT_STATE
     )
+    clipped = plan(config, clipped_inputs)
     assert clipped.threshold_percent <= 22.0  # stays at the low-import choice
-    assert clipped.threshold_horizon_end is not None
-    assert clipped.threshold_horizon_end.date() == now.date()  # inside day 1
+    assert clipped.threshold_horizon_end == datetime(2026, 7, 12, 12, 0)
+
+    late_slot = 28
+    assert clipped_inputs.slots[late_slot].start == datetime(2026, 7, 13, 8, 0)
+    assert (late_slot, 1, 1, 426.0) in clipped.load_plans[0].allocations
+    assert clipped.trajectory.flows[late_slot].extra_ac_wh == 426.0
+
+    # Keep the decisive clip on day 1 and weaken only day 2. Allocation still
+    # sees the same later slot, but no longer has the surplus to book it.
+    weak_day_two = plan(
+        config,
+        build_slots(config, now, 57.0, [11.9, 2.0, 2.0], load_states=NIGHT_STATE),
+    )
+    assert weak_day_two.threshold_horizon_end == clipped.threshold_horizon_end
+    assert weak_day_two.threshold_percent == clipped.threshold_percent
+    assert weak_day_two.load_plans[0].run_hours[late_slot] == 0.0
+    assert weak_day_two.trajectory.flows[late_slot].extra_ac_wh == 0.0
 
     control_run = plan(
         config,
@@ -3512,7 +3528,11 @@ def test_merge_probe_uses_whole_clip_episode_not_first_slot():
     look preferable to using the battery, selecting T*=59 %.  Accumulating the
     physical episode fades that credit consistently and restores the operator's
     low-threshold/use policy.
+    The 205 Wh episode is strong enough to fade the credit, while keeping
+    the full scan horizon below the 250 Wh truncation edge.
     """
+    from core.optimize import _threshold_merge_bound
+
     support = SupportParams(
         configured=True,
         native48_base_w=35.0,
@@ -3562,16 +3582,24 @@ def test_merge_probe_uses_whole_clip_episode_not_first_slot():
     assert episode_exports[0] == pytest.approx(37.4579, abs=0.01)
     assert sum(episode_exports) == pytest.approx(205.1946, abs=0.01)
 
-    _end, margin_wh = _threshold_merge_probe(config, inputs)
+    end, margin_wh = _threshold_merge_probe(config, inputs)
+    first_export = next(
+        i for i, flow in enumerate(stressed.flows) if flow.grid_export_wh > 0
+    )
+    assert end == first_export == 28
     assert margin_wh == pytest.approx(sum(episode_exports))
-    threshold, _base = search_threshold(config, inputs)
-    assert threshold == 20.0
+    assert margin_wh < 250.0
+    assert _threshold_merge_bound(config, inputs) is None
+
+    result = plan(config, inputs)
+    assert result.threshold_percent == 20.0
+    assert result.threshold_horizon_end is None
+    assert result.threshold_merge_margin_wh == pytest.approx(margin_wh)
 
 
 def test_threshold_merge_bound_floor_and_absence():
     """R4/R5 unit: no stressed clip -> None (full horizon); a clip within the
-    first slots still leaves at least 6 scan slots; a merge at the horizon end
-    truncates nothing."""
+    first slot still leaves exactly 6 scan slots."""
     from core.optimize import _threshold_merge_bound
 
     config = SystemConfig(
@@ -3590,8 +3618,15 @@ def test_threshold_merge_bound_floor_and_absence():
     early = build_slots(
         config, datetime(2026, 7, 12, 7, 0), 94.0, [13.0, 12.0], load_states=NIGHT_STATE
     )
-    merge = _threshold_merge_bound(config, early)
-    assert merge is None or merge >= 5  # R5: at least 6 slots (indices 0..5)
+    stress_vec, _optimism, _band = _effective_uncertainty(
+        early, config.control.predrain_pv_confidence, config.control.upper_pv_reserve
+    )
+    stressed = simulate(config, early, float(_search_lo(config)), pv_scale=stress_vec)
+    assert stressed.flows[0].grid_export_wh > 0.0
+    assert stressed.flows[0].soc_end_percent == pytest.approx(
+        config.battery.soc_max_percent
+    )
+    assert _threshold_merge_bound(config, early) == 5  # inclusive indices 0..5
 
 
 def test_terminal_credit_factor_ramp_monotone_continuous():

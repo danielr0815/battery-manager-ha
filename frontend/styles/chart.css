@@ -64,7 +64,13 @@ svg:focus-visible {
   padding: 2px 4px 0;
 }
 .readout .chip {
-  margin-left: 8px;
+  display: inline-block;
+  max-width: 100%;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.readout .amount {
   white-space: nowrap;
 }
 .readout .dot {

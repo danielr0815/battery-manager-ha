@@ -218,6 +218,7 @@ var STRINGS = {
     gate_learned: "Learned from recent comparable observations; power is estimated",
     gate_configured_fallback: "Insufficient recent observations; configured SOC fallback, no assured power",
     dc_service: "additional DC supply deficit",
+    forecast_historical: "Last known plan",
     forecast_last_plan: "Last plan captured",
     forecast_retained_chart: "Chart from the last known plan",
     forecast_stale: "Forecast entity is unavailable. The last known plan is shown; current execution cannot be confirmed.",
@@ -244,6 +245,7 @@ var STRINGS = {
     report_source_value: "Value",
     report_source_reported: "Publication and coverage",
     report_source_coverage: "Coverage",
+    report_price_gap: "Price gap",
     report_source_fallback: "Fallback",
     report_market_source: "Market data source",
     source_role_support_dc24_feedback: "24 V supply \xB7 Feedback",
@@ -802,6 +804,7 @@ var STRINGS = {
     gate_learned: "Aus aktuellen vergleichbaren Beobachtungen gelernt; Leistung gesch\xE4tzt",
     gate_configured_fallback: "Zu wenig aktuelle Beobachtungen; konfigurierte SOC-Ersatzschwelle, keine gesicherte Leistung",
     dc_service: "zus\xE4tzliches DC-Versorgungsdefizit",
+    forecast_historical: "Letzter bekannter Plan",
     forecast_last_plan: "Letzter Plan erfasst",
     forecast_retained_chart: "Diagramm aus dem letzten bekannten Plan",
     forecast_stale: "Prognose-Entity ist nicht verf\xFCgbar. Der letzte bekannte Plan wird angezeigt; die aktuelle Ausf\xFChrung ist unbest\xE4tigt.",
@@ -828,6 +831,7 @@ var STRINGS = {
     report_source_value: "Wert",
     report_source_reported: "Publikation und Abdeckung",
     report_source_coverage: "Abdeckung",
+    report_price_gap: "Preisl\xFCcke",
     report_source_fallback: "Fallback",
     report_market_source: "Marktdatenquelle",
     source_role_support_dc24_feedback: "24-V-Netzteil \xB7 R\xFCckmeldung",
@@ -1787,24 +1791,30 @@ function dateTimeFormat(hass, options) {
     ...options
   });
 }
-function selectionTime(hass, time, times) {
-  const wall = dateTimeFormat(hass, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  });
-  const label = wall.format(time);
-  const ambiguous = times.some(
-    (other) => other !== time && wall.format(other) === label
-  );
+function selectionTime(hass, time) {
   return dateTimeFormat(hass, {
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
-    ...ambiguous ? { timeZoneName: "shortOffset" } : {}
+    ...repeatedTime(hass, time) ? { timeZoneName: "shortOffset" } : {}
   }).format(time);
+}
+function offsetAt(hass, time) {
+  const fmt = dateTimeFormat(hass, { timeZoneName: "shortOffset" });
+  return fmt.formatToParts(time).find((part) => part.type === "timeZoneName").value;
+}
+function repeatedTime(hass, time) {
+  const wall = dateTimeFormat(hass, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric"
+  });
+  const label = wall.format(time);
+  return [-120, -60, -30, 30, 60, 120].some(
+    (minutes) => wall.format(time + minutes * 6e4) === label
+  );
 }
 
 // frontend/presentation.js
@@ -1826,7 +1836,8 @@ function timeRange(hass, start, end) {
     hour: "2-digit",
     minute: "2-digit"
   });
-  return `${fmt.format(start)} \u2013 ${fmt.format(end)}`;
+  const endpoint = (time) => fmt.format(time) + (repeatedTime(hass, time) ? " " + offsetAt(hass, time) : "");
+  return `${endpoint(start)} \u2013 ${endpoint(end)}`;
 }
 function timeAxis(hass, t0, t1, x, height) {
   const fmt = dateTimeFormat(hass, {
@@ -1835,11 +1846,15 @@ function timeAxis(hass, t0, t1, x, height) {
     hourCycle: "h23"
   });
   const weekday = dateTimeFormat(hass, { weekday: "short" });
-  const count = Math.max(1, Math.floor((x(t1) - x(t0)) / 96));
+  const span = x(t1) - x(t0);
+  const transition = offsetAt(hass, t0) !== offsetAt(hass, t1) || repeatedTime(hass, t0) || repeatedTime(hass, t1);
+  const count = Math.max(1, Math.floor(span / (transition ? 170 : 96)));
   return Array.from({ length: count + 1 }, (_, i) => {
     const time = t0 + (t1 - t0) * i / count;
-    const label = x(t1) - x(t0) >= 155 && (count === 1 || i === 0 || i === count) ? `${weekday.format(time)} ${fmt.format(time)}` : fmt.format(time);
-    return `<text class="time-tick" x="${x(time)}" y="${height - 5}" text-anchor="${i === 0 ? "start" : i === count ? "end" : "middle"}" font-size="13">${esc(label)}</text>`;
+    const label = span >= (transition ? 240 : 155) && (count === 1 || i === 0 || i === count) ? `${weekday.format(time)} ${fmt.format(time)}` : fmt.format(time);
+    const offset = transition ? offsetAt(hass, time) : "";
+    const suffix = !offset ? "" : span < 170 ? `<tspan x="${x(time)}" dy="-13">${esc(offset)}</tspan>` : " " + esc(offset);
+    return `<text class="time-tick" x="${x(time)}" y="${height - 5}" text-anchor="${i === 0 ? "start" : i === count ? "end" : "middle"}" font-size="13">${esc(label)}${suffix}</text>`;
   }).join("");
 }
 
@@ -2426,14 +2441,20 @@ function hasQualityContract(attributes) {
     attributes && QUALITY_KEYS.some((key) => Object.hasOwn(attributes, key))
   );
 }
-function qualityEntityEntry(hass, entityId, ...reportedEntries) {
+function registryClaims(hass, entityId) {
   const entity = hass?.entities?.[entityId];
   const entries = hass?.devices?.[entity?.device_id]?.config_entries;
   const deviceEntries = Array.isArray(entries) && entries.length && entries.every((id) => typeof id === "string" && id) ? entries : [];
-  const candidates = [entity?.config_entry_id, ...reportedEntries].filter(
-    Boolean
-  );
-  const entryId = candidates[0] ?? (disagree(deviceEntries) ? void 0 : deviceEntries[0]);
+  return {
+    direct: entity?.config_entry_id,
+    deviceEntries,
+    soleOwner: disagree(deviceEntries) ? void 0 : deviceEntries[0]
+  };
+}
+function qualityEntityEntry(hass, entityId, ...reportedEntries) {
+  const { direct, deviceEntries, soleOwner } = registryClaims(hass, entityId);
+  const candidates = [direct, ...reportedEntries].filter(Boolean);
+  const entryId = candidates[0] ?? soleOwner;
   const blocked = disagree(candidates) || deviceEntries.length > 0 && !deviceEntries.includes(entryId);
   return { entryId, blocked };
 }
@@ -2456,17 +2477,16 @@ function publication(plan, planning, quality) {
     mismatch: disagree(activations) || disagree(captures) || asOf < id
   };
 }
+function claimsPlan(hass, id, attributes, entryId) {
+  if (!entryId || !hasQualityContract(attributes)) return false;
+  const { direct, soleOwner } = registryClaims(hass, id);
+  return [direct, soleOwner, attributes.quality_entry_id].includes(entryId);
+}
 function planSource(hass, entryId, previousId, candidates, discoverUnregistered) {
   if (!entryId) return void 0;
   const states = hass?.states ?? {};
-  const matches = (id, entity) => {
-    const attributes = entity?.attributes;
-    if (!hasQualityContract(attributes)) return false;
-    const assigned = qualityEntityEntry(hass, id, attributes.quality_entry_id);
-    return !assigned.blocked && assigned.entryId === entryId;
-  };
-  if (matches(previousId, states[previousId])) return previousId;
-  const isMatch = (id) => matches(id, states[id]);
+  const isMatch = (id) => claimsPlan(hass, id, states[id]?.attributes, entryId);
+  if (isMatch(previousId)) return previousId;
   const candidate = candidates?.find(isMatch);
   if (candidate) return candidate;
   if (!candidates) return Object.keys(states).find(isMatch);
@@ -2482,6 +2502,7 @@ var QualityDisplay = class {
     if (entryId !== this.applianceEntryId) {
       this.applianceEntryId = entryId;
       this.applianceSourceId = void 0;
+      this.references = void 0;
     }
     const sourceId = planSource(
       hass,
@@ -2491,10 +2512,14 @@ var QualityDisplay = class {
       discoverUnregistered
     );
     if (sourceId) this.applianceSourceId = sourceId;
-    return hass?.states?.[sourceId];
+    const source = hass?.states?.[this.applianceSourceId];
+    return sourceId || absentState(source?.state) && !hasQualityContract(source?.attributes) ? source : void 0;
   }
-  read(hass, plan) {
-    const references = plan?.attributes;
+  read(hass, plan, entityId = this.applianceSourceId ?? plan?.entity_id) {
+    const live = plan?.attributes;
+    const reuse = entityId && entityId === this.referenceId && absentState(plan?.state) && !hasQualityContract(live);
+    const references = reuse ? { ...this.references, ...live } : live;
+    this.referenceId = entityId;
     const state = (key) => {
       const id = references?.[key];
       return typeof id === "string" && id ? hass?.states?.[id] : void 0;
@@ -2506,6 +2531,8 @@ var QualityDisplay = class {
       hass?.language,
       hass?.config?.time_zone,
       plan,
+      hass?.entities,
+      hass?.devices,
       quality,
       planning,
       presence
@@ -2517,11 +2544,7 @@ var QualityDisplay = class {
     const planningKnown = PLAN_STATES.includes(planning?.state);
     const qualityKnown = percent(num(quality?.state)) || quality?.state === "unknown" && Object.keys(qualityAttributes ?? {}).length > 0;
     const assignments = [
-      qualityEntityEntry(
-        hass,
-        plan?.entity_id ?? this.applianceSourceId,
-        references?.quality_entry_id
-      ),
+      qualityEntityEntry(hass, entityId, references?.quality_entry_id),
       ...[
         ["planning_status_entity", planning],
         ["quality_entity", quality]
@@ -2536,6 +2559,20 @@ var QualityDisplay = class {
     ];
     const entryIds = assignments.map(({ entryId }) => entryId).filter(Boolean);
     const wrongEntry = modern && (assignments.some(({ blocked }) => blocked) || disagree(entryIds));
+    this.references = modern && !wrongEntry && assignments[0].entryId ? Object.fromEntries(
+      [...QUALITY_KEYS, "presence_entity"].map((key) => [
+        key,
+        key === "quality_entry_id" ? assignments[0].entryId : references[key]
+      ])
+    ) : void 0;
+    const owner = qualityEntityEntry(
+      hass,
+      references?.presence_entity,
+      presence?.attributes?.entry_id,
+      presence?.attributes?.quality_entry_id
+    );
+    const presenceMismatch = owner.blocked || owner.entryId && entryIds.length && owner.entryId !== entryIds[0];
+    const currentPresence = wrongEntry || presenceMismatch || absentState(presence?.state) ? void 0 : presence?.attributes?.presence;
     const details = wrongEntry ? {} : qualityAttributes ?? {};
     const currentPlanning = planningKnown && !wrongEntry ? attrs(planning) : void 0;
     const qualityPlanning = details.planning;
@@ -2551,7 +2588,7 @@ var QualityDisplay = class {
       ...details,
       planning: goByQuality ? qualityPlanning : currentPlanning,
       status: invalid && status === "valid" ? void 0 : status,
-      presence: attrs(presence)?.presence
+      presence: currentPresence
     };
     return validityChanged;
   }
@@ -2747,7 +2784,7 @@ var HISTORY_GROUPS = [
 ];
 function renderHistory(info, selected, t, number) {
   const periods = PERIODS.includes(selected) ? [selected] : PERIODS;
-  const row = (key, label, values) => `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value) => `<td>${esc(value)}</td>`).join("")}</tr>`;
+  const row = (key, label, values) => `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value, i) => `<td data-period="${periods[i]} h">${esc(value)}</td>`).join("")}</tr>`;
   const group = (title, content) => `<tbody><tr class="quality-group"><th scope="rowgroup" colspan="${periods.length + 1}">${title}</th></tr>${content}</tbody>`;
   const totals = (period, key, unit, signed) => {
     const window2 = info.windows?.[period];
@@ -2855,7 +2892,7 @@ function switchingDetails(lanes, hass, showSupplies, t) {
 var shared_default = ':host {\n  display: block;\n  min-width: 0;\n  --bm-text: var(--primary-text-color, CanvasText);\n  --bm-surface: var(--ha-card-background, var(--card-background-color, Canvas));\n  --bm-muted: var(\n    --secondary-text-color,\n    color-mix(in srgb, var(--bm-text) 80%, var(--bm-surface))\n  );\n  --bm-divider: var(\n    --divider-color,\n    color-mix(in srgb, var(--bm-text) 27%, var(--bm-surface))\n  );\n  --bm-control: var(\n    --secondary-background-color,\n    color-mix(in srgb, var(--bm-text) 6%, var(--bm-surface))\n  );\n  /* HA can switch surfaces independently of the browser color scheme. */\n  --bm-error: color-mix(in srgb, var(--bm-text) 72%, #cd2828);\n  color: var(--bm-text);\n  font-variant-numeric: tabular-nums;\n}\nha-card {\n  display: block;\n  box-sizing: border-box;\n  overflow-wrap: anywhere;\n  color: var(--bm-text);\n  background: var(--bm-surface);\n  font-size: 0.875rem;\n  line-height: 1.5;\n}\nha-card\n  :is(\n    .legend,\n    .muted,\n    .readout,\n    .stats,\n    .forecast-note,\n    .source,\n    .switching-controls,\n    .switching-details,\n    .presence-details,\n    .supply-learning\n  ) {\n  font-size: 0.8125rem;\n  color: var(--bm-muted);\n}\nha-card :is(button, summary, select, input:not([type="checkbox"])) {\n  box-sizing: border-box;\n  min-height: 44px;\n  max-width: 100%;\n}\nha-card summary {\n  cursor: pointer;\n  padding: 11px 4px;\n  font-weight: 500;\n}\nha-card :is(summary, button):hover {\n  text-decoration: underline;\n  text-underline-offset: 0.2em;\n}\nha-card button[aria-pressed="true"] {\n  background: color-mix(in srgb, var(--bm-text) 12%, var(--bm-surface));\n  color: var(--bm-text);\n  border-color: currentColor;\n  font-weight: 600;\n}\nha-card :is(button, summary, input, select, svg, [tabindex]):focus-visible {\n  outline: 2px solid var(--bm-text);\n  outline-offset: 2px;\n}\nha-card :is(.error, .warning, .fault) {\n  color: var(--bm-error);\n  font-weight: 600;\n}\nha-card svg {\n  max-width: 100%;\n  height: auto;\n}\nha-card svg text {\n  fill: var(--bm-muted);\n}\nha-card .heading {\n  flex-wrap: wrap;\n}\n.collection {\n  display: flex;\n  align-items: center;\n  gap: 8px 12px;\n  flex-wrap: wrap;\n  margin: 8px 0;\n}\n.collection label {\n  display: grid;\n  max-width: 100%;\n  gap: 4px;\n}\n.collection input,\n.collection button {\n  min-width: 0;\n  background: var(--bm-control);\n  color: var(--bm-text);\n  border: 1px solid var(--bm-divider);\n  border-radius: 6px;\n  padding: 8px;\n  font: inherit;\n}\n.collection button:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n.collection button:not(:disabled) {\n  cursor: pointer;\n}\n';
 
 // frontend/styles/chart.css
-var chart_default = ":host {\n  display: block;\n}\nha-card {\n  padding: 12px 12px 8px;\n}\n.header {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 4px 12px;\n  padding: 0 4px 6px;\n}\n.title {\n  font-size: 1.1em;\n  font-weight: 500;\n  color: var(--primary-text-color);\n}\n.stats {\n  font-size: 0.85em;\n  color: var(--secondary-text-color);\n}\nsvg:focus {\n  outline: none;\n}\nsvg:focus-visible {\n  outline: 2px solid var(--primary-color, #03a9f4);\n  outline-offset: 2px;\n  border-radius: 2px;\n}\n.visually-hidden {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  clip-path: inset(50%);\n  white-space: nowrap;\n  border: 0;\n}\n.legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 2px 14px;\n  padding: 6px 4px 0;\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n}\n.legend .dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  margin-right: 4px;\n}\n.readout {\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n  text-align: right;\n  min-height: 1.2em;\n  padding: 2px 4px 0;\n}\n.readout .chip {\n  margin-left: 8px;\n  white-space: nowrap;\n}\n.readout .dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  margin-right: 4px;\n}\n.plan-summary {\n  padding: 2px 4px 6px;\n}\n.stats {\n  padding: 2px 4px 6px;\n}\n.legend > span {\n  max-width: 100%;\n}\n";
+var chart_default = ":host {\n  display: block;\n}\nha-card {\n  padding: 12px 12px 8px;\n}\n.header {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 4px 12px;\n  padding: 0 4px 6px;\n}\n.title {\n  font-size: 1.1em;\n  font-weight: 500;\n  color: var(--primary-text-color);\n}\n.stats {\n  font-size: 0.85em;\n  color: var(--secondary-text-color);\n}\nsvg:focus {\n  outline: none;\n}\nsvg:focus-visible {\n  outline: 2px solid var(--primary-color, #03a9f4);\n  outline-offset: 2px;\n  border-radius: 2px;\n}\n.visually-hidden {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  clip-path: inset(50%);\n  white-space: nowrap;\n  border: 0;\n}\n.legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 2px 14px;\n  padding: 6px 4px 0;\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n}\n.legend .dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  margin-right: 4px;\n}\n.readout {\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n  text-align: right;\n  min-height: 1.2em;\n  padding: 2px 4px 0;\n}\n.readout .chip {\n  display: inline-block;\n  max-width: 100%;\n  text-align: start;\n  vertical-align: top;\n  overflow-wrap: anywhere;\n}\n.readout .amount {\n  white-space: nowrap;\n}\n.readout .dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  margin-right: 4px;\n}\n.plan-summary {\n  padding: 2px 4px 6px;\n}\n.stats {\n  padding: 2px 4px 6px;\n}\n.legend > span {\n  max-width: 100%;\n}\n";
 
 // frontend/styles/forecast.css
 var forecast_default = ".forecast-note {\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n  padding: 2px 4px 4px;\n  overflow-wrap: anywhere;\n}\n.msg {\n  padding: 24px 8px;\n  color: var(--secondary-text-color);\n}\nsvg {\n  display: block;\n}\n.legend .active {\n  color: var(--primary-color);\n  font-weight: 500;\n}\n.legend .off {\n  font-style: italic;\n  opacity: 0.8;\n}\n\n.switching-controls {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 4px 16px;\n  padding: 6px 4px;\n  font-size: 0.8em;\n  color: var(--secondary-text-color);\n}\n.switching-controls label {\n  display: flex;\n  align-items: center;\n  min-height: 36px;\n  cursor: pointer;\n}\n.switching-details {\n  padding: 4px;\n  font-size: 0.85em;\n  color: var(--secondary-text-color);\n}\n.switching-details summary {\n  cursor: pointer;\n  min-height: 32px;\n}\n.switching-details section {\n  margin: 8px 0;\n}\n.switching-details ul {\n  padding-left: 20px;\n  margin: 4px 0 12px;\n}\n.switching-dot {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  margin-right: 5px;\n}\n";
@@ -2870,7 +2907,7 @@ var cascade_default = ":host {\n  display: block;\n  min-width: 0;\n}\n* {\n  bo
 var appliances_default = ":host {\n  display: block;\n  color: var(--primary-text-color);\n}\nha-card {\n  overflow: hidden;\n}\n.wrap {\n  padding: 16px;\n}\nh2 {\n  font-size: 20px;\n  margin: 0 0 16px;\n}\nh3 {\n  font-size: 17px;\n  margin: 0;\n}\nh4 {\n  font-size: 14px;\n  margin: 12px 0 6px;\n}\n.appliance {\n  border-top: 1px solid var(--divider-color, #ddd);\n  padding: 16px 0;\n}\n.appliance:first-of-type {\n  border-top: 0;\n}\n.heading {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 12px;\n}\n.status {\n  font-size: 13px;\n  border: 1px solid var(--divider-color, #ddd);\n  border-radius: 12px;\n  padding: 2px 9px;\n}\n.muted,\n.source {\n  color: var(--secondary-text-color);\n  font-size: 13px;\n}\n.metrics {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));\n  gap: 12px;\n  margin: 14px 0;\n}\n.metric {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n.metric span {\n  font-size: 13px;\n  color: var(--secondary-text-color);\n}\n.metric strong {\n  font-size: 16px;\n  font-weight: 500;\n}\ndetails {\n  margin: 8px 0;\n}\nsummary {\n  cursor: pointer;\n  padding: 9px 0;\n  font-weight: 500;\n}\nbutton,\nselect,\ninput {\n  font: inherit;\n  color: inherit;\n}\nbutton {\n  cursor: pointer;\n  border: 1px solid var(--divider-color, #aaa);\n  border-radius: 5px;\n  padding: 6px 10px;\n  background: var(--card-background-color, #fff);\n}\n.entity {\n  border: 0;\n  background: none;\n  padding: 5px 0;\n  color: var(--primary-color, #1976d2);\n  text-align: left;\n  overflow-wrap: anywhere;\n}\nbutton:focus-visible,\nsummary:focus-visible,\nselect:focus-visible,\ninput:focus-visible {\n  outline: 2px solid var(--primary-color, #1976d2);\n  outline-offset: 3px;\n}\n.table-scroll {\n  overflow: auto;\n  max-height: 360px;\n}\ntable {\n  border-collapse: collapse;\n  width: 100%;\n  font-size: 13px;\n}\nth,\ntd {\n  text-align: left;\n  padding: 8px;\n  vertical-align: top;\n  border-bottom: 1px solid var(--divider-color, #ddd);\n}\nth {\n  font-weight: 600;\n}\ntd {\n  min-width: 90px;\n}\np {\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.warning {\n  color: var(--error-color, #b3261e);\n}\n.profile {\n  padding: 4px 0 12px;\n}\n.editor {\n  display: grid;\n  gap: 16px;\n  padding: 12px;\n}\n.editor label {\n  display: grid;\n  gap: 6px;\n}\n.editor input,\n.editor select {\n  width: 100%;\n  box-sizing: border-box;\n  padding: 8px;\n  background: var(--card-background-color, #fff);\n  border: 1px solid var(--divider-color, #888);\n  border-radius: 4px;\n}\n.editor select[multiple] {\n  min-height: 120px;\n}\n.editor small {\n  color: var(--secondary-text-color);\n}\n";
 
 // frontend/styles/quality.css
-var quality_default = '.quality-details {\n  border-block: 1px solid var(--divider-color, #b5b5b5);\n  margin-block: 0.75rem;\n  color: var(--primary-text-color, inherit);\n  font-size: 0.9375rem;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.quality-details > summary {\n  padding: 0.6875rem 0.125rem;\n  cursor: pointer;\n  font-weight: 600;\n}\n.quality-status {\n  display: inline-block;\n  margin-inline-start: 0.75rem;\n  font-weight: 400;\n}\n.quality-details > summary:focus-visible,\n.quality-details select:focus-visible {\n  outline: 2px solid var(--primary-color, #005a9e);\n  outline-offset: 2px;\n}\n.quality-handover {\n  border-inline-start: 2px solid var(--primary-color, #005a9e);\n  padding-inline-start: 0.625rem;\n  margin-block: 0.5rem 0.875rem;\n}\n.quality-body {\n  padding-block: 0 0.75rem;\n  min-width: 0;\n}\n.quality-body p {\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-section {\n  margin-block-start: 1rem;\n}\n.quality-details details.quality-section {\n  border-block-start: 1px solid var(--bm-divider);\n  margin-block-start: 0.375rem;\n}\n.quality-details details.quality-section > summary {\n  font-weight: 600;\n}\n.quality-section h3,\n.quality-section h4 {\n  font-size: 1em;\n  font-weight: 650;\n  margin-block: 0 0.375rem;\n}\n.quality-section h4 {\n  margin-block-start: 0.875rem;\n}\n.quality-details dl {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.2rem 0.75rem;\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-details dt,\n.quality-details dd {\n  margin: 0;\n  min-width: 0;\n}\n.quality-details dd,\n.quality-details td {\n  font-variant-numeric: tabular-nums;\n}\n.quality-channels {\n  display: grid;\n  gap: 0.5rem 1rem;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));\n  list-style: none;\n  margin: 0;\n  padding: 0;\n}\n.quality-channels > li {\n  min-width: 0;\n  border-block-start: 1px solid var(--divider-color, #b5b5b5);\n  padding-block-start: 0.5rem;\n}\n.quality-period {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.375rem 0.75rem;\n  margin-block: 0.5rem;\n}\n.quality-period select {\n  max-width: 100%;\n  min-height: 2.75rem;\n  min-width: 0;\n  font: inherit;\n  font-size: 1rem;\n  color: var(--primary-text-color, inherit);\n  background: var(--card-background-color, Canvas);\n  border: 1px solid var(--divider-color, #888);\n  padding: 0.375rem 0.5rem;\n}\n.quality-details table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  font-size: 0.875rem;\n}\n.quality-details th,\n.quality-details td {\n  padding: 0.375rem 0.2rem;\n  text-align: end;\n  vertical-align: top;\n  white-space: normal;\n  border-block-end: 1px solid var(--divider-color, #b5b5b5);\n}\n.quality-details th:first-child {\n  width: 43%;\n  text-align: start;\n}\n.quality-details th[scope="row"] {\n  font-weight: 400;\n}\n.quality-group th {\n  border: 0;\n  padding-block-start: 0.875rem;\n}\n';
+var quality_default = '.quality-details {\n  border-block: 1px solid var(--divider-color, #b5b5b5);\n  margin-block: 0.75rem;\n  color: var(--primary-text-color, inherit);\n  font-size: 0.9375rem;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.quality-details > summary {\n  padding: 0.6875rem 0.125rem;\n  cursor: pointer;\n  font-weight: 600;\n}\n.quality-status {\n  display: inline-block;\n  margin-inline-start: 0.75rem;\n  font-weight: 400;\n}\n.quality-details > summary:focus-visible,\n.quality-details select:focus-visible {\n  outline: 2px solid var(--primary-color, #005a9e);\n  outline-offset: 2px;\n}\n.quality-handover {\n  border-inline-start: 2px solid var(--primary-color, #005a9e);\n  padding-inline-start: 0.625rem;\n  margin-block: 0.5rem 0.875rem;\n}\n.quality-body {\n  padding-block: 0 0.75rem;\n  min-width: 0;\n}\n.quality-body p {\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-section {\n  margin-block-start: 1rem;\n}\n.quality-details details.quality-section {\n  border-block-start: 1px solid var(--bm-divider);\n  margin-block-start: 0.375rem;\n}\n.quality-details details.quality-section > summary {\n  font-weight: 600;\n}\n.quality-section h3,\n.quality-section h4 {\n  font-size: 1em;\n  font-weight: 650;\n  margin-block: 0 0.375rem;\n}\n.quality-section h4 {\n  margin-block-start: 0.875rem;\n}\n.quality-details dl {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.2rem 0.75rem;\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-details dt,\n.quality-details dd {\n  margin: 0;\n  min-width: 0;\n}\n.quality-details dd,\n.quality-details td {\n  font-variant-numeric: tabular-nums;\n}\n.quality-channels {\n  display: grid;\n  gap: 0.5rem 1rem;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));\n  list-style: none;\n  margin: 0;\n  padding: 0;\n}\n.quality-channels > li {\n  min-width: 0;\n  border-block-start: 1px solid var(--divider-color, #b5b5b5);\n  padding-block-start: 0.5rem;\n}\n.quality-period {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.375rem 0.75rem;\n  margin-block: 0.5rem;\n}\n.quality-period select {\n  max-width: 100%;\n  min-height: 2.75rem;\n  min-width: 0;\n  font: inherit;\n  font-size: 1rem;\n  color: var(--primary-text-color, inherit);\n  background: var(--card-background-color, Canvas);\n  border: 1px solid var(--divider-color, #888);\n  padding: 0.375rem 0.5rem;\n}\n.quality-details table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  font-size: 0.875rem;\n}\n.quality-details th,\n.quality-details td {\n  padding: 0.375rem 0.2rem;\n  text-align: end;\n  vertical-align: top;\n  white-space: normal;\n  border-block-end: 1px solid var(--divider-color, #b5b5b5);\n}\n.quality-details th:first-child {\n  width: 43%;\n  text-align: start;\n}\n.quality-details th[scope="row"] {\n  font-weight: 400;\n}\n.quality-group th {\n  border: 0;\n  padding-block-start: 0.875rem;\n}\n.quality-body {\n  container-type: inline-size;\n}\n@container (max-width: 29rem) {\n  .quality-details [data-quality-windows],\n  .quality-details [data-quality-windows] tbody {\n    display: block;\n  }\n  .quality-details [data-quality-windows] thead {\n    position: absolute;\n    clip-path: inset(50%);\n    width: 1px;\n    height: 1px;\n    overflow: hidden;\n  }\n  .quality-details [data-quality-windows] tr {\n    display: grid;\n    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));\n  }\n  .quality-details [data-quality-windows] th {\n    grid-column: 1/-1;\n    width: auto;\n    border: 0;\n    padding-bottom: 0;\n  }\n  .quality-details [data-quality-windows] td {\n    white-space: nowrap;\n    text-align: start;\n  }\n  .quality-details [data-quality-windows] td::before {\n    content: attr(data-period);\n    color: var(--bm-muted);\n    display: block;\n    font-size: 0.8125rem;\n  }\n}\n';
 
 // frontend/styles.js
 var style = (...rules) => `<style>${[...rules, shared_default, quality_default].join("\n")}</style>`;
@@ -3125,14 +3162,88 @@ function inverterControlReport(hass, attributes, state) {
   }
   return `<details data-view-key="inverter-control" style="padding:12px"><summary>${esc(t(stale ? "report_inverter_last_known" : "report_inverter_control"))}</summary><p>${esc(t("report_permission_not_power"))}</p><dl>${rows.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join("")}</dl></details>`;
 }
+function coverageRows(hass, row, legacyTime) {
+  const coverage = localize(hass, "report_source_coverage");
+  if (!Object.hasOwn(row, "coverage_intervals"))
+    return row.coverage_start || row.coverage_end ? [
+      [
+        coverage,
+        `${legacyTime(row.coverage_start)} \u2013 ${legacyTime(row.coverage_end)}`
+      ]
+    ] : [];
+  if (!Array.isArray(row.coverage_intervals) || !row.coverage_intervals.length)
+    return [];
+  const instant = (value) => {
+    if (typeof value !== "string") return null;
+    const match = /^(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.(\d{1,6}))?)?)(Z|[+-]\d\d:\d\d)$/.exec(
+      value
+    );
+    if (!match) return null;
+    const day = value.slice(0, 10);
+    if (new Date(day).getUTCDate() !== Number(day.slice(-2))) return null;
+    const [, local, fraction = "", zone] = match;
+    const at = Date.parse(local.split(".")[0] + zone);
+    return Number.isFinite(at) ? { at, micros: Number(fraction.padEnd(6, "0")) } : null;
+  };
+  const compare = (a, b) => a.at - b.at || a.micros - b.micros;
+  const intervals = [];
+  let seconds = false;
+  for (const item of row.coverage_intervals) {
+    const start = instant(item?.start);
+    const end = instant(item?.end);
+    if (!start || !end || compare(start, end) >= 0) return [];
+    if (start.at % 6e4 || end.at % 6e4 || start.micros || end.micros)
+      seconds = true;
+    intervals.push([start, end]);
+  }
+  intervals.sort(([a], [b]) => compare(a, b));
+  const clock = dateTimeFormat(hass, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "shortOffset",
+    ...seconds ? { second: "2-digit" } : {}
+  });
+  const format = ({ at, micros }) => {
+    if (!micros) return clock.format(at);
+    const fraction = reportNumber(hass, micros / 1e6, {
+      maximumFractionDigits: 6
+    }).slice(1);
+    return clock.formatToParts(at).map(({ type, value }) => type === "second" ? value + fraction : value).join("");
+  };
+  const span = (start, end) => `${format(start)} \u2013 ${format(end)}`;
+  const rows = [];
+  let previousEnd;
+  for (const [start, end] of intervals) {
+    const gap = previousEnd ? compare(start, previousEnd) : 0;
+    if (gap < 0) return [];
+    if (gap > 0)
+      rows.push([localize(hass, "report_price_gap"), span(previousEnd, start)]);
+    rows.push([coverage, span(start, end)]);
+    previousEnd = end;
+  }
+  return rows;
+}
 function sourceHealthReport(hass, health) {
   if (!Array.isArray(health) || !health.length) return "";
   const t = (key) => localize(hass, key);
-  const rows = health.filter((row) => row && typeof row === "object").slice(0, 100).map((row) => {
+  const sources = health.filter((row) => row && typeof row === "object");
+  const visible = sources.slice(0, 100);
+  const marketIndex = sources.findIndex((row) => row.role === "market");
+  if (marketIndex >= visible.length)
+    visible[visible.length - 1] = sources[marketIndex];
+  const rows = visible.map((row) => {
     const roleKey = `source_role_${row.role}`, role = t(roleKey);
     const statusKey = `source_status_${row.status}`, status = t(statusKey);
     const value = row.value == null ? "\u2014" : `${typeof row.value === "number" ? reportNumber(hass, row.value) : row.value}${row.unit ? ` ${row.unit}` : ""}`;
-    const coverage = row.coverage_start || row.coverage_end ? `<br>${esc(t("report_source_coverage"))}: ${esc(reportTime(hass, row.coverage_start))} \u2013 ${esc(reportTime(hass, row.coverage_end))}` : "";
+    const coverage = coverageRows(
+      hass,
+      row,
+      (value2) => reportTime(hass, value2)
+    ).map(([label, range]) => `<br>${esc(label)}: ${esc(range)}`).join("");
     const fallback = row.fallback ? `<br>${esc(t("report_source_fallback"))}: ${esc(row.fallback)}` : "";
     const entity = typeof row.entity_id === "string" && row.entity_id.length ? `<button type="button" data-entity-id="${esc(row.entity_id)}" data-focus-key="source-${esc(row.role)}-${esc(row.entity_id)}" title="${esc(t("report_open_entity"))}">${esc(row.entity_id)}</button>` : esc(t("source_status_not_configured"));
     return `<tr><th scope="row">${esc(role === roleKey ? row.role : role)}<br>${entity}</th><td>${esc(status === statusKey ? t("report_reserve_decision_unknown") : status)}${fallback}</td><td>${esc(value)}</td><td>${esc(reportTime(hass, row.reported_at))}${coverage}${row.boundary ? `<br>${esc(row.boundary)}` : ""}</td></tr>`;
@@ -3457,11 +3568,7 @@ function reserveReport(hass, reserve, support, calibration) {
     ]);
     if (market.entity_id)
       rows.push([t("report_market_source"), market.entity_id]);
-    if (market.coverage_start || market.coverage_end)
-      rows.push([
-        t("report_source_coverage"),
-        `${time(market.coverage_start)} \u2013 ${time(market.coverage_end)}`
-      ]);
+    rows.push(...coverageRows(hass, market, time));
     if (market.enabled && market.status !== "available") {
       const key = `source_status_${market.status}`;
       rows.push([
@@ -3681,7 +3788,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const presentationChanged = hass.language !== this._hass?.language || hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
     const stateObj = this._config?.entity ? hass.states[this._config.entity] : void 0;
-    const validityChanged = this._quality.read(hass, stateObj);
+    const validityChanged = this._quality.read(
+      hass,
+      stateObj,
+      this._config?.entity
+    );
     if (stateObj !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = stateObj;
       this._render();
@@ -3765,7 +3876,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
-    this._quality.read(hass, liveState);
+    this._quality.read(hass, liveState, this._config.entity);
     const stateObj = this._quality.plan(
       this._planDisplay.read(this._config.entity, liveState, isForecastEntity)
     );
@@ -4084,12 +4195,14 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         fill="none" stroke="${estimated ? "url(#soc-outlook-fade)" : expectationColor}"
         stroke-width="3" stroke-linejoin="round"/>`
     );
-    svg.push(
-      `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
+    if (!this._quality.invalid)
+      svg.push(
+        `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
-      `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
+        `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
         fill="${text2}">${t("now")} ${Math.round(points[0].soc)} %</text>`
-    );
+      );
+    const interactionPoints = new Map(forecast.map((p) => [p.time, p]));
     lanes.forEach((load, i) => {
       const laneY = margin.top + plotH + laneGap + i * (laneH + laneGap);
       const name = String(load.name ?? "?");
@@ -4101,8 +4214,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       for (const block of load.schedule) {
         const start = new Date(block.start).getTime();
         const end = new Date(block.end).getTime();
-        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= t0 || start >= t1) {
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end <= t0 || start >= t1) {
           continue;
+        }
+        for (const time of [start, end]) {
+          if (time >= t0 && time <= t1 && !interactionPoints.has(time))
+            interactionPoints.set(time, { time });
         }
         const bx = x(Math.max(start, t0));
         const bw = Math.max(
@@ -4122,15 +4239,6 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         width="${plotW}" height="${plotH + lanesH}" fill="transparent"/>`,
       `<g id="hover-marker"></g>`
     );
-    const interactionPoints = new Map(forecast.map((p) => [p.time, p]));
-    for (const lane of switchLanes) {
-      for (const b of lane.schedule) {
-        for (const time of [b.start, b.end]) {
-          if (!interactionPoints.has(time))
-            interactionPoints.set(time, { time });
-        }
-      }
-    }
     this._chartMeta = {
       points: [...interactionPoints.values()].sort((a2, b) => a2.time - b.time),
       x,
@@ -4162,6 +4270,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       maxP.time
     )})` + (showThreshold ? `, ${t("threshold")} ${Math.round(threshold)} %` : "") + `. ${lanes.map((lane) => lane.name).join(", ")}.`;
     const statsText = this._quality.invalid ? "" : this._statsLine(stateObj, t);
+    const activityLabel = this._quality.invalid ? ` \xB7 ${t("forecast_historical")}` : ` \xB7 <span class="active">${t("active")}</span>`;
     const legend = loads.map((load) => {
       const planned = num(load.planned_energy_kwh);
       const today = load.today_kwh;
@@ -4170,7 +4279,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       const detail = hasPerDay ? dailyEnergy(this._hass, today, tomorrow) : planned === 0 ? t("nothing_planned") : quantity(this._hass, planned, "kWh", 1, true);
       const planningPower = num(load.planning_power_w);
       const powerDetail = planningPower !== void 0 ? ` \xB7 ${Math.round(planningPower)} W` : "";
-      const active = load.active ? ` \xB7 <span class="active">${t("active")}</span>` : "";
+      const active = load.active ? activityLabel : "";
       const sched = load.schedule;
       const firstMs = sched.length ? new Date(sched[0].start).getTime() : NaN;
       const inWindow = sched.some((b) => {
@@ -4210,7 +4319,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const applianceLegend = appliances.map(
       (ap) => `<span><span class="dot" style="background:${ap.color}"></span>${esc(
         ap.name ?? "?"
-      )}${ap.total_wh != null ? ` (${quantity(this._hass, ap.total_wh / 1e3, "kWh", 1, true)})` : ""} \xB7 <span class="active">${t("active")}</span></span>`
+      )}${ap.total_wh != null ? ` (${quantity(this._hass, ap.total_wh / 1e3, "kWh", 1, true)})` : ""}${activityLabel}</span>`
     ).join("");
     const cascadeLegend = cascades.map((cascade) => {
       const hasPerDay = typeof cascade.today_kwh === "number" && typeof cascade.tomorrow_kwh === "number" && (cascade.today_kwh > 0 || cascade.tomorrow_kwh > 0);
@@ -4395,11 +4504,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       maximumFractionDigits: 2
     }).format((nearest.time - meta.t0) / 36e5)} h` : "";
     const when = esc(
-      `${selectionTime(
-        this._hass,
-        nearest.time,
-        meta.points.map((p) => p.time)
-      )}${forecastText}${leadTime}`
+      `${selectionTime(this._hass, nearest.time)}${forecastText}${leadTime}`
     );
     const chips = activeLanes.map((lane) => {
       const block = covering(lane);
@@ -4410,7 +4515,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       }
       if (lane.kind === "cascade") {
         const wh2 = num(block?.root_input_wh) ?? num(block?.wh);
-        const energy2 = wh2 != null ? ` ${Math.round(wh2)} Wh` : "";
+        const energy2 = wh2 != null ? ` <span class="amount">${Math.round(wh2)} Wh</span>` : "";
         return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
           lane.name ?? "?"
         )}: ${t("root")}${energy2}</span>`;
@@ -4427,11 +4532,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
           wh = booked;
         }
       }
-      const energy = wh != null ? ` ${Math.round(wh)} Wh` : "";
+      const energy = wh != null ? ` <span class="amount">${Math.round(wh)} Wh</span>` : "";
       return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
         lane.name ?? "?"
       )}${energy}</span>`;
-    }).join("");
+    }).join(" ");
     const retained = this._quality.invalid ? esc(t("forecast_retained_chart")) : "";
     readout.innerHTML = [retained, when, chips].filter(Boolean).join(" \xB7 ");
   }
@@ -4583,8 +4688,12 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const presentationChanged = hass.language !== this._hass?.language || hass.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = hass;
     const stateObj = this._config?.entity ? hass.states[this._config.entity] : void 0;
-    const presenceState = hass.states[stateObj?.attributes?.presence_entity];
-    const validityChanged = this._quality.read(hass, stateObj);
+    const validityChanged = this._quality.read(
+      hass,
+      stateObj,
+      this._config?.entity
+    );
+    const presenceState = this._quality.info.presence;
     if (stateObj !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = stateObj;
       this._lastPresenceState = presenceState;
@@ -4600,9 +4709,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     this._quality.update(this);
   }
   _presenceHTML(plan) {
-    const linked = plan?.attributes?.presence_entity;
-    const diagnostic = this._hass?.states?.[linked];
-    const presence = linked ? ["unknown", "unavailable"].includes(diagnostic?.state) ? void 0 : diagnostic?.attributes?.presence : plan?.attributes?.consumption_profile?.presence;
+    const presence = plan?.attributes?.presence_entity || this._quality.references?.presence_entity ? this._quality.info.presence : plan?.attributes?.consumption_profile?.presence;
     return this._renderPresence(presence, (key) => localize(this._hass, key));
   }
   getCardSize() {
@@ -4677,7 +4784,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
-    this._quality.read(hass, liveState);
+    this._quality.read(hass, liveState, this._config.entity);
     const presence = this._presenceHTML(liveState);
     const stateObj = this._quality.plan(
       this._planDisplay.read(
@@ -4870,13 +4977,14 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
           stroke-width="2.5" stroke-dasharray="4 3" stroke-linejoin="round"/>`
       );
     }
-    svg.push(
-      `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
+    if (!this._quality.invalid)
+      svg.push(
+        `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
         y2="${margin.top + plotH}" stroke="${text2}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
-      `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
+        `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
         fill="${text2}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
-    );
+      );
     svg.push(
       `<rect id="hover-target" x="${margin.left}" y="${margin.top}"
         width="${plotW}" height="${plotH}" fill="transparent"/>`,
@@ -5277,13 +5385,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         name
       )} ${Math.round(v)} W</span>`
     ).join("");
-    const when = esc(
-      selectionTime(
-        this._hass,
-        p.time,
-        meta.points.map((point) => point.time)
-      )
-    );
+    const when = esc(selectionTime(this._hass, p.time));
     if (this._quality.invalid) {
       readout.innerHTML = [esc(t("forecast_retained_chart")), when, chips].filter(Boolean).join(" \xB7 ");
       return;
@@ -5400,7 +5502,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const presentationChanged = value.language !== this._hass?.language || value.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value;
     const state = value.states[this._entityId()];
-    const validityChanged = this._quality.read(value, state);
+    const validityChanged = this._quality.read(value, state, this._entityId());
     if (state !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = state;
       this._render();
@@ -5495,6 +5597,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
   _time(time, date = false) {
     return new Intl.DateTimeFormat(this._hass?.language || "en", {
       timeZone: this._hass?.config?.time_zone || "UTC",
+      ...repeatedTime(this._hass, time) ? { timeZoneName: "shortOffset" } : {},
       ...date ? { weekday: "short", day: "2-digit", month: "2-digit" } : {},
       hour: "2-digit",
       hourCycle: "h23",
@@ -5854,7 +5957,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         `activity-readout-${index}`
       );
       if (!marker || !readout) return;
-      const visible = time >= track.from && time < track.until;
+      const visible = time != null && time >= track.from && time < track.until;
       marker.hidden = !visible;
       if (!visible) {
         readout.textContent = "";
@@ -5871,7 +5974,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       const marker = this.shadowRoot.getElementById(`marker-${index}`);
       const readout = this.shadowRoot.getElementById(`readout-${index}`);
       if (!marker || !readout) return;
-      if (time < chart.t0 || time > chart.t1) {
+      if (time == null || time < chart.t0 || time > chart.t1) {
         marker.innerHTML = "";
         readout.textContent = `${chart.label} \xB7 ${this._time(chart.t0, true)} \u2013 ${this._time(chart.t1, true)} \xB7 ${localize(this._hass, "card_forecast_tab")}`;
         return;
@@ -6174,7 +6277,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       ${this._quality.invalid ? "" : `<p class="next-action">${esc(next)}</p>`}
       <p class="topology">${esc([localize(this._hass, "root"), ...allMembers.map((m) => m.name || m.load_id), cascade.terminal_name || cascade.terminal_load_id || "?"].join(" \u2192 "))}</p>
       ${this._decisions(cascade)}
-      <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} \u2197</button></div>`).join("")}</div>
+      <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-focus-key="forecast-${esc(cascade.cascade_id || cascade.terminal_load_id || index)}-${kind}-${period}" aria-label="${esc(localize(this._hass, "card_open_forecast"))} \xB7 ${esc(label)} \xB7 ${esc(cascade.name || cascade.cascade_id)}" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} \u2197</button></div>`).join("")}</div>
       <p class="muted">${esc(localize(this._hass, "card_underlined_values_and_chart_clicks_open_measurement_history_output_power_also_includes_pass_through"))}</p>
       <p class="muted">${esc(localize(this._hass, "card_today_shows_the_remaining_plan_from_storage_refers_to_the_full_plan"))}</p>
       ${num(cascade.actual_aux_energy_kwh) != null ? `<p class="muted">${esc(localize(this._hass, "card_actual_used_from_storage_today"))}: ${this._number(num(cascade.actual_aux_energy_kwh))} kWh</p>` : ""}
@@ -6253,6 +6356,11 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     });
   }
   _bindCharts() {
+    const clearSelection = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      this._showTime(null);
+    };
     (this._tracks || []).forEach((track, index) => {
       const axis = this.shadowRoot.getElementById(`activity-axis-${index}`);
       if (!axis) return;
@@ -6267,6 +6375,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       };
       axis.addEventListener("pointermove", move);
       axis.addEventListener("pointerdown", move);
+      axis.addEventListener("keydown", clearSelection);
       axis.addEventListener("keydown", (event) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
           return;
@@ -6305,6 +6414,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         "click",
         () => this._openHistory(chart.historyEntity)
       );
+      svg.addEventListener("keydown", clearSelection);
       svg.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && chart.historyEntity) {
           event.preventDefault();
@@ -6336,6 +6446,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         const view = this._ui(cascade, index);
         const action = button.dataset.action;
         if (action === "detail") {
+          view.opener = button.dataset.focusKey;
           view.mode = "power";
           view.detail = { kind: button.dataset.kind, id: button.dataset.id };
           if (button.dataset.period) view.period = button.dataset.period;
@@ -6360,7 +6471,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
               ([key, value]) => b.dataset[key] === value
             )
           );
-          (next || buttons.find((b) => b.dataset.cascade === String(index)))?.focus({ preventScroll: true });
+          (action === "close" && view.opener && buttons.find((b) => b.dataset.focusKey === view.opener) || next || buttons.find((b) => b.dataset.cascade === String(index)))?.focus({ preventScroll: true });
         }
       })
     );
@@ -6371,7 +6482,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     this._charts = [];
     this._tracks = [];
     const entityId = this._entityId();
-    this._quality.read(this._hass, this._hass.states[entityId]);
+    this._quality.read(this._hass, this._hass.states[entityId], entityId);
     const state = this._displayState();
     const { shown: cascades, controls, hidden } = this._page();
     this._renderedItems = cascades;
@@ -6868,6 +6979,10 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
   }
   connectedCallback() {
     this._connected = true;
+    if (this._payload) {
+      this._recommendationsCurrent = false;
+      this._render();
+    }
     this._refresh();
   }
   disconnectedCallback() {
@@ -6911,13 +7026,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
           const registered = hass.entities?.[id];
           if (hass.entities && !registered && id.startsWith("sensor.") && (state === "unavailable" || state === "unknown"))
             return true;
-          if (!hasQualityContract(attributes)) return false;
-          const assigned = qualityEntityEntry(
-            hass,
-            id,
-            attributes.quality_entry_id
-          );
-          return !assigned.blocked && assigned.entryId === this._config?.entry_id;
+          return claimsPlan(hass, id, attributes, this._config?.entry_id);
         })
       );
       let hasEntry = false;
@@ -6930,10 +7039,8 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
         const belongs = assigned.entryId === this._config?.entry_id;
         if (unassigned) hasUnassignedSensor = true;
         else if (belongs) hasEntry = true;
-        if (unassigned || belongs) {
-          candidates.add(id);
-          quality.add(id);
-        }
+        quality.add(id);
+        if (unassigned || belongs) candidates.add(id);
       }
       this._watched = [...candidates].sort();
       this._qualityCandidates = [...quality];
@@ -6946,14 +7053,17 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
       states[id].attributes.revision,
       states[id].state
     ]);
-    if (planChanged || signal.length !== this._signal?.length || signal.some(
+    const signalChanged = planChanged || signal.length !== this._signal?.length || signal.some(
       (row, i) => row.some((value, j) => value !== this._signal[i][j])
-    )) {
+    );
+    if (signalChanged) {
       this._signal = signal;
+      this._recommendationsCurrent = false;
       this._generation++;
       this._refresh();
     }
-    if (presentationChanged || validityChanged || planChanged) this._render();
+    if (presentationChanged || validityChanged || planChanged || this._payload && signalChanged)
+      this._render();
     else this._quality.update(this);
   }
   _readQuality() {
@@ -7092,8 +7202,12 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     const observation = appliance.observation || {};
     const planning = appliance.planning || {};
     const learning = appliance.learning || {};
-    const recommendation = !this._quality.invalid && (!this._quality.applianceSourceId || this._recommendationsCurrent) && appliance.recommendation || {};
+    const live = this._signal?.find(
+      ([, id, revision]) => id === appliance.id && revision != null
+    );
+    const recommendation = !this._quality.invalid && this._recommendationsCurrent && appliance.status === "idle" && (!live || live[3] === "idle" && live[2] === appliance.revision) && appliance.recommendation || {};
     const profiles = list(learning.profiles);
+    const reported = live?.[3] ?? appliance.status;
     const status = [
       "idle",
       "running",
@@ -7102,7 +7216,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
       "finished",
       "error",
       "unknown"
-    ].includes(appliance.status) ? appliance.status : "unknown";
+    ].includes(reported) ? reported : "unknown";
     const profileBody = `${learning.device_profile && typeof learning.device_profile === "object" ? this._profile(learning.device_profile, true) : ""}${profiles.map((profile) => this._profile(profile)).join("")}`;
     return `<section class="appliance" data-view-key="appliance-${esc(appliance.id)}"><div class="heading"><h3>${esc(appliance.name || appliance.id)}</h3><span class="status">${esc(this._t(status === "error" ? "device_error" : status))}</span></div>
       <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(appliance.program || "\u2014")}</p>
@@ -7313,6 +7427,7 @@ var BatteryManagerDownload = class extends HTMLElement {
     status.setAttribute("role", "status");
     button.onclick = async () => {
       button.disabled = true;
+      status.textContent = "";
       try {
         const { name, content } = await hass.callWS({
           type: "battery_manager/download",
@@ -7327,7 +7442,11 @@ var BatteryManagerDownload = class extends HTMLElement {
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
         status.textContent = de ? "Download gestartet." : "Download started.";
-      } catch {
+      } catch (error) {
+        if (error?.code !== "not_found") {
+          status.textContent = de ? "Download fehlgeschlagen. Bitte erneut versuchen." : "Download failed. Please try again.";
+          return;
+        }
         status.textContent = de ? "Der Link ist abgelaufen oder geh\xF6rt zu einem anderen Konto." : "This link has expired or belongs to another account.";
       } finally {
         button.disabled = false;

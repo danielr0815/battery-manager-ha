@@ -405,3 +405,31 @@ def test_peak_shift_preserves_budget_without_assuming_incidental_psu_charge():
         after.psu48_battery_charge_wh <= before.psu48_battery_charge_wh + 1e-6
         for before, after in zip(baseline.flows, result.flows, strict=True)
     )
+
+
+@pytest.mark.parametrize("forgone_wh,shift", [(0, True), (10, True), (11, False)])
+def test_peak_shift_accounts_for_forgone_incidental_psu_charge(forgone_wh, shift):
+    """The same 100 Wh draw fits a 110 Wh budget only up to 10 Wh lost charge."""
+    from core.reserve_sources import SourceStep, market_sources
+    from core.simulate import step_hour
+
+    config = dc_plant()
+    high, low = priced([(0, 0, 100), (0, 0, 110)], [300, 100]).slots
+    # Model an existing incidental charge at the source-selection boundary.
+    # No voltage reading or relay state can establish this delivery.
+    supplied = replace(
+        step_hour(config, 80, high, 100, dc24_from_grid=True),
+        battery_charge_wh=forgone_wh,
+        psu48_battery_charge_wh=forgone_wh,
+    )
+    shifted = step_hour(config, 80, high, 100)
+    later = step_hour(config, 80, low, 100)
+    repaid = step_hour(config, 80, low, 100, dc24_from_grid=True)
+    assert shifted.battery_discharge_wh == pytest.approx(100)
+    assert later.battery_discharge_wh == pytest.approx(110)
+    steps = (
+        SourceStep(high, supplied, (supplied, shifted), 20),
+        SourceStep(low, later, (later, repaid), 20),
+    )
+    selected = market_sources(config, steps, [2, 1])
+    assert selected == ((not shift, False), (shift, False))

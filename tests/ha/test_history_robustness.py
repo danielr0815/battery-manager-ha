@@ -258,18 +258,21 @@ async def test_failed_source_change_preserves_committed_profile(hass, monkeypatc
     from copy import deepcopy
     from unittest.mock import AsyncMock
 
-    entry = _entry(hass, **{CONF_AC_LOAD_ENTITY: "sensor.new"})
+    entry = _entry(hass, **{CONF_AC_LOAD_ENTITY: "sensor.old"})
     learner = ProfileLearner(hass, entry)
-    learner.data["source_entities"] = {"ac": ["sensor.old"], "dc": []}
+    learner._apply_source_binding(learner._sources())
+    learner.data["profiles"]["ac"] = {"weekday": {"p50": [100.0] * 24}}
     learner.data["computed_at"] = dt_util.now().isoformat()
+    assert learner.profiles_for_planning() == learner.data["profiles"]
     before = deepcopy(learner.data)
-    hass.config.components.add("recorder")
-    monkeypatch.setattr(
-        ProfileLearner,
-        "_fetch_configuration_epochs",
-        AsyncMock(side_effect=TimeoutError),
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_AC_LOAD_ENTITY: "sensor.new"}
     )
+    hass.config.components.add("recorder")
+    fetch = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(ProfileLearner, "_fetch_configuration_epochs", fetch)
     await learner.async_run_learning()
+    fetch.assert_awaited_once()
     assert learner.data == before
     assert learner.profiles_for_planning() is None
 

@@ -2383,3 +2383,44 @@ async def test_recorder_restore_binds_only_the_exact_verified_contents(hass):
     assert await ArchiveStorage(hass, "different-restored-content").async_load() == (
         recorder_history.export()
     )
+
+
+@pytest.mark.parametrize("damage", ["metrics", "loads", "pv", "soc", "bool"])
+def test_corrupt_daily_generation_recovers_writable_report(tmp_path, damage):
+    from types import SimpleNamespace
+
+    from test_operation_history import NOW, planned, sample
+
+    hass = SimpleNamespace(config=SimpleNamespace(path=tmp_path.joinpath))
+    history = OperationArchive()
+    history.sample(NOW, sample(), {})
+    store = ArchiveStorage(hass, "daily")
+    store._write(history.snapshot())
+    store._write(history.snapshot())
+    path = store.path / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    day = manifest["segments"][0]["daily"]["2026-09-08"]
+    if damage in ("metrics", "loads"):
+        del day[damage]
+    elif damage == "pv":
+        day["metrics"]["pv"] = {}
+    elif damage == "bool":
+        day["observed_hours"] = True
+    else:
+        day["soc_min_percent"] = "bad"
+    path.write_bytes(archive_codec.compact(manifest))
+    reader = ArchiveStorage(hass, "daily")
+    restored = OperationArchive()
+    restored.restore(reader._load())
+    assert reader.generation == 1
+    assert reader.last_error == "manifest_recovery"
+    restored.activate_plan(NOW, *planned(), "test")
+    restored.sample(NOW, sample(), {})
+    later = NOW + timedelta(minutes=1)
+    restored.sample(later, sample(later), {})
+    reader._write(restored.snapshot())
+    cold = ArchiveStorage(hass, "daily")
+    checked = OperationArchive()
+    checked.restore(cold._load())
+    assert cold.last_error is None
+    assert checked.daily["2026-09-08"]["metrics"]["pv"]["actual_wh"] == 20

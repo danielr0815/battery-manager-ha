@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -45,9 +46,30 @@ class Downloads:
         self.lock = asyncio.Lock()
 
     async def restore(self) -> None:
-        self.entries = await self.store.async_load() or {}
-        for key, item in list(self.entries.items()):
-            self._schedule(key, item["expires"])
+        stored = await self.store.async_load()
+        self.entries = {}
+        if not isinstance(stored, dict):
+            return
+        now = dt_util.utcnow().timestamp()
+        for key, item in stored.items():
+            # A bounded timestamp also excludes NaN, infinity and oversized integers.
+            if not (
+                isinstance(key, str)
+                and re.fullmatch(r"[a-f0-9]{32}", key)
+                and isinstance(item, dict)
+                and isinstance(item.get("user"), str)
+                and item["user"]
+                and isinstance(item.get("name"), str)
+                and item["name"]
+                and isinstance(item.get("content"), str)
+                and isinstance(expires := item.get("expires"), (int, float))
+                and not isinstance(expires, bool)
+                and 0 < expires <= now + TTL
+            ):
+                continue
+            if expires > now:
+                self.entries[key] = item
+            self._schedule(key, expires)
 
     def _schedule(self, key: str, expires: float) -> None:
         async def cleanup(_now: Any) -> None:

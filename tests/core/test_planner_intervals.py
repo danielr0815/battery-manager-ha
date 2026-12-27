@@ -538,3 +538,45 @@ def test_invalid_physical_and_time_inputs_stop_before_dispatch():
         replace(first, duration=0)
     with pytest.raises(ValueError):
         replace(inputs, slots=(second, first))
+
+
+@pytest.mark.parametrize("coordinated", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(
+    "watts, standby, allowed",
+    [(540, 0, False), (600, 0, True), (570, 15, False), (585, 15, True)],
+)
+def test_full_slot_respects_delivered_inverter_power(
+    coordinated, split, watts, standby, allowed
+):
+    cfg = SystemConfig(
+        battery=BatteryParams(1000, 5, 95, 1, 1),
+        inverter=ConverterParams(30, 1, standby),
+        charger=ConverterParams(1000, 1, 0),
+        loads=(SurplusLoad("x", "x", 600),),
+        support=SupportParams(configured=coordinated, coordinated=coordinated),
+    )
+    profile = ((0.5, watts), (1, watts)) if split else ()
+    inputs = PlanInputs(
+        NOW,
+        95,
+        (
+            HourSlot(0, NOW, 1, 10, watts, 0, 0, pv_segments=profile),
+            HourSlot(1, NOW + timedelta(hours=1), 1, 11, 1000, 0, 0),
+        ),
+    )
+    result = plan(cfg, inputs)
+    assert result.load_plans[0].schedule == (allowed, True)
+    assert result.trajectory.total_import_wh == pytest.approx(0)
+
+
+def test_inverter_standby_does_not_attribute_psu_import_to_served_load():
+    cfg = SystemConfig(
+        inverter=ConverterParams(30, 1, 15),
+        support=SupportParams(configured=True, psu24_eta=1, psu24_max_power_w=200),
+    )
+    slot = HourSlot(0, NOW, 1, 10, 615, 0, 100)
+    flow = step_hour(cfg, 95, slot, 20, extra_ac_wh=600, dc24_from_grid=True)
+    assert flow.inverter_on
+    assert flow.grid_import_wh == flow.psu_grid_import_wh == pytest.approx(100)
+    assert not flow.load_grid_deficit

@@ -695,6 +695,18 @@ async def test_unload_stops_detector_before_final_save(hass, monkeypatch):
         {"model": {"state": "away"}},
         {"intervals": [None]},
         {"checkpoint": "never"},
+        *[
+            {"model": {"state": "home", "desired": False, field: "damaged"}}
+            for field in (
+                "visit_at",
+                "entry_at",
+                "exit_at",
+                "quiet_at",
+                "opened_at",
+                "episode",
+                "on_since",
+            )
+        ],
         {"model": {"state": "visit", "desired": True}},
     ],
 )
@@ -997,3 +1009,69 @@ async def test_reasons_and_deadlines_use_current_evidence(hass, mode):
     )
     assert deadline(event(50111, **{HALL: "on"})) == ("return", 51800)
     assert event(50112, **{HALL: "unavailable"})["reason"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "active,owned,expected",
+    [(True, False, True), ("false", False, False), (True, True, False)],
+)
+async def test_broken_profile_keeps_manual_choice_and_consumed_handover(
+    hass, active, owned, expected
+):
+    from custom_components.battery_manager.history_profile import ProfileLearner
+
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    learner = ProfileLearner(hass, entry)
+    handover = {"id": "used", "door": DOOR, "waiting": False}
+    learner.data["vacation_mode_active"] = active
+    learner.data["presence"] = {
+        "owned": owned,
+        "handover": handover,
+        "model": {"state": "home", "desired": False, "visit_at": "bad"},
+    }
+    learner.data["profiles"]["ac"] = {"weekday": {"p50": [120.0] * 23}}
+    await learner._store.async_save(learner.data)
+    for _ in range(2):
+        restored = ProfileLearner(hass, entry)
+        await restored.async_load()
+        assert restored.vacation_active is expected
+        assert restored.data["presence"] == {"handover": handover}
+        assert restored.data["profiles"]["ac"] is None
+        restored._save()
+        await restored.async_flush_presence()
+
+
+@pytest.mark.parametrize("waiting", [False, True, "false", None])
+async def test_damaged_handover_cannot_rearm_same_command_after_reload(
+    hass, hass_storage, waiting
+):
+    entry = (await setup_presence(hass, "auto")).entry
+    await _vacation_switch(hass, entry, True)
+    await _presence_options(hass, entry, presence_handover_action="arm")
+    command = entry.options[HANDOVER_REQUEST]
+    key = entry.runtime_data.learner._store.key
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    receipt = hass_storage[key]["data"]["presence"]["handover"]
+    assert receipt == {**command, "waiting": True}
+    receipt["waiting"] = waiting
+    if waiting is None:
+        del receipt["door"]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    controller = entry.runtime_data.presence
+    assert controller.manual_vacation
+    assert controller.handover_waiting is (waiting is True)
+    hass.states.async_set(DOOR, "on")
+    await hass.async_block_till_done()
+    assert controller.snapshot()["source"] == (
+        "automatic" if waiting is True else "manual"
+    )
+    if waiting is not True:
+        hass.states.async_set(DOOR, "off")
+        await hass.async_block_till_done()
+        await _presence_options(hass, entry, presence_handover_action="arm")
+        assert entry.options[HANDOVER_REQUEST]["id"] != command["id"]
+        assert entry.runtime_data.presence.handover_waiting
+        hass.states.async_set(DOOR, "on")
+        await hass.async_block_till_done()
+        assert entry.runtime_data.presence.snapshot()["source"] == "automatic"

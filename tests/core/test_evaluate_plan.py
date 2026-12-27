@@ -69,3 +69,16 @@ def test_duplicate_intervals_cannot_double_count_a_day():
     observations["slots"] *= 2
     with pytest.raises(ValueError, match="Duplicate"):
         evaluate(record, observations)
+
+
+@pytest.mark.parametrize("version", [True, 1.0])
+def test_evaluation_requires_integer_versions(version):
+    record, observations = _case()
+    for data in (record, observations):
+        data["schema_version"] = version
+        with pytest.raises(ValueError, match="schema"):
+            evaluate(record, observations)
+        data["schema_version"] = 1
+    observations["slots"][0]["start"] = "2026-09-07"
+    with pytest.raises(ValueError, match="time of day"):
+        evaluate(record, observations)

@@ -6022,6 +6022,8 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
     monkeypatch.setattr(cascade_manager_module.dt_util, "utcnow", lambda: now)
     c = _Coordinator(now)
     history = OperationHistory()
+    delete_issue = Mock()
+    monkeypatch.setattr(cascade_manager_module.ir, "async_delete_issue", delete_issue)
     c.operation_recorder = SimpleNamespace(
         event=lambda kind, data: history.event(now, kind, data)
     )
@@ -6163,6 +6165,7 @@ async def test_closed_operation_day_with_feedback_restart_and_telemetry(
             energy = max(0, energy - (last_power + 20) / 12)
         minimum = min(minimum, energy)
         assert not manager._state("chain").get("fault"), manager._state("chain")
+    delete_issue.assert_any_call(c.hass, DOMAIN, "cascade_recovery_entry_chain")
     _assert_measured_day(
         history,
         actual_leaf_wh=actual_leaf_wh,
@@ -7950,7 +7953,12 @@ async def test_disable_revokes_recovery_before_next_actor_command(final_receipt)
     assert owner.calls == [("switch.input", True), ("switch.input", False)]
     assert owner.hass.states.get("switch.input").state == "off"
     assert owner.hass.states.get("switch.gate").state == "off"
-    assert receipts == [(True, False), (False, True), (False, False)]
+    assert receipts == [
+        (True, False),
+        (False, True),
+        (False, False),
+        (False, not final_receipt),
+    ]
     assert not state["enabled"]
     assert "terminal_test_restore" not in state
     assert bool(state.get("terminal_test_safety_pending")) is not final_receipt
@@ -8438,9 +8446,13 @@ async def test_cancelled_terminal_cleanup_keeps_the_storage_only_retry():
     await initial_write.wait()
     abort = asyncio.create_task(manager.async_test_terminal("chain"))
     await cleanup_write.wait()
-    await manager.async_safety_off_active("grid unavailable", now)
-    await abort
+    assert test in manager._terminal_cleanup_writes
+    async with asyncio.timeout(2):
+        await manager.async_safety_off_active("grid unavailable", now)
+        await abort
     assert test.cancelled()
+    assert not manager._terminal_cleanup_writes
+    assert state["terminal_test_cleanup_pending"]
     assert not manager.terminal_test_available("chain")
     assert not state.get("terminal_test_safety_pending")
     assert "terminal_test_restore" not in state

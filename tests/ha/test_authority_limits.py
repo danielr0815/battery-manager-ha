@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
-from test_coordinated_actuation import DCDC, PSU24, PSU48
+from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU24, PSU48
 from test_coordinated_actuation import rig as rig
 from test_feedin import BATT_POWER, SETPOINT
 from test_plan_health import CAPTURE
@@ -40,7 +40,10 @@ from custom_components.battery_manager.core.support import support_state
 from custom_components.battery_manager.fast_updates import async_fast_update
 from custom_components.battery_manager.plan_health import RejectedPlan
 from custom_components.battery_manager.planning import feedin_inputs, planning_boundary
-from custom_components.battery_manager.voltage_gate import requested_dc48
+from custom_components.battery_manager.voltage_gate import (
+    OFF_DWELL_SECONDS,
+    requested_dc48,
+)
 
 pytestmark = pytest.mark.freeze_time(real_asyncio=True)
 
@@ -320,39 +323,79 @@ async def test_empty_source_capture_expires_immediately(rig, hass, freezer):
     assert not checked.inverter
 
 
+@pytest.mark.parametrize("change", ["soc", "voltage", "unchanged"])
 async def test_live_voltage_protection_blocks_queued_source_removal(
-    rig, hass, freezer, monkeypatch
+    rig, hass, freezer, monkeypatch, change
 ):
     c, calls, *_ = rig
     now = CAPTURE.replace(minute=0)
     edge = now + timedelta(seconds=15)
-    freezer.move_to(now)
     voltage = "sensor.test_battery_bus"
+    volts = {"unit_of_measurement": "V"}
     c.raw_config[CONF_BATTERY_VOLTAGE_ENTITY] = voltage
-    hass.states.async_set(voltage, "50", {"unit_of_measurement": "V"})
+    desired = {"dc24": False, "dc48": change != "soc"}
+    if desired["dc48"]:
+        # A requested, running PSU may be removed at the upper cutoff
+        # only after the voltage gate's normal off dwell.
+        started = now - timedelta(seconds=OFF_DWELL_SECONDS)
+        freezer.move_to(started)
+        configure(c, hass, 80, sun=8)
+        hass.states.async_set(PSU48, "on")
+        hass.states.async_set(voltage, "50", volts)
+        assert c.voltage_gate.apply(c.build_system_config(), desired, started)["dc48"]
+        assert c.voltage_gate.diagnostics["reason"] == "waiting_off_voltage"
+
+    freezer.move_to(now)
+    hass.states.async_set(voltage, "50", volts, force_update=True)
     config, inputs = _priced_source_capture(c, hass, now, edge, 80)
     assert config.support.adaptive_voltage_gate
-    hass.states.async_set(PSU48, "on")
+    hass.states.async_set(PSU48, "on", force_update=True)
     c._support_state["dc48"] = True
     result = plan(config, inputs)
     c.live_ac.set_plan(config, inputs, result)
     _publish(c, config, inputs, result)
-    desired = {"dc24": False, "dc48": False}
     request = capture_supply_request(c, desired, False, now)
     block = c._confirm_inverter_limit
+    observed_confirmation = False
 
-    async def confirm_block_then_drop_soc(*args):
-        answer = await block(*args)
-        hass.states.async_set("sensor.test_soc", "6")
+    async def confirm_block_then_change_measurement(blocked, diag):
+        nonlocal observed_confirmation
+        answer = await block(blocked, diag)
+        if not observed_confirmation:
+            assert blocked and answer
+            assert float(hass.states.get(LIMIT).state) == 0
+            assert hass.states.is_state(BLOCK, "on")
+            assert hass.states.is_state(PSU48, "on")
+            assert c._get_soc(dt_util.now()) == 80
+            assert c.voltage_gate.voltage() == 50
+            observed_confirmation = True
+            if change == "soc":
+                hass.states.async_set("sensor.test_soc", "6")
+            elif change == "voltage":
+                hass.states.async_set(voltage, "48.95", volts)
         return answer
 
-    monkeypatch.setattr(c, "_confirm_inverter_limit", confirm_block_then_drop_soc)
+    monkeypatch.setattr(
+        c, "_confirm_inverter_limit", confirm_block_then_change_measurement
+    )
     monkeypatch.setattr(c, "_schedule_replan", Mock())
     await execute_coordinated_support(c, desired, False, config, now, request=request)
 
-    assert hass.states.get(PSU48).state == "on"
+    assert observed_confirmation
+    assert hass.states.is_state(BLOCK, "on")
+    if change == "unchanged":
+        assert (PSU48, False) in calls
+        assert hass.states.is_state(PSU48, "off")
+        return
+
+    assert hass.states.is_state(PSU48, "on")
     assert (PSU48, False) not in calls
-    assert c.voltage_gate.diagnostics["reason"] == "protection_readiness"
+    if change == "soc":
+        assert c.voltage_gate.diagnostics["reason"] == "protection_readiness"
+    else:
+        assert c._get_soc(dt_util.now()) == 80
+        assert c.voltage_gate.diagnostics["voltage_v"] == 48.95
+        assert c.voltage_gate.diagnostics["reason"] == "below_on_voltage"
     assert c._coordinated_support_diag["reason"] == "voltage_gate_changed"
 
 

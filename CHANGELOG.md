@@ -5,6 +5,55 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.80.2] - 2026-12-27
+
+### Fixed
+
+- Markt- und Quellenberichte zeigen die bekannten Preisabschnitte und die
+  Lücken dazwischen getrennt an. Bei abgelaufenen Reihen bleiben die früheren
+  Zeiträume erkennbar. Für Zeiten ohne gültiges Intervall erscheint kein
+  aktueller Preis. Die wirtschaftliche Planung bleibt unverändert.
+
+## [0.80.1] - 2026-12-27
+
+### Fixed
+
+- Der Planer prüft PV-Deckung, Wechselrichtergrenzen und Ausgangsverluste
+  für die tatsächlichen Laufzeiten. Getrennte Zeitfenster erfüllen keine
+  gemeinsame Mindestlaufzeit. Bei unbekanntem Ladestand bleibt die
+  Speicherbilanz innerhalb der Kapazität.
+- Der Planvergleich berücksichtigt bekannte Teilprofile zum passenden
+  Zeitpunkt. Replay und Auswertung weisen ungültige Zeitstempel und
+  Versionsangaben zurück.
+- Entzogene Automatikfreigaben werden erst nach dem Speichern bestätigt.
+  Ein blockierter Kaskadenpfad hält unabhängige Abschaltungen nicht mehr auf.
+  Laufzeiten und Schutzfristen stimmen auch bei der Zeitumstellung.
+  Ein Ersatznetzteil übernimmt keine Schalthoheit aus der alten Zuordnung.
+- Beim Wechsel der Verbrauchsquellen bleiben Plus- und Minusrollen getrennt.
+  Die Warnung vor einseitigen Prognosefehlern berücksichtigt die mittlere
+  Last im Vergleichszeitraum. Fehlerhafte Lerndaten oder Besuchszeiten
+  beeinträchtigen die manuelle Urlaubswahl und den Start nicht mehr.
+- Beim Wiederherstellen prüft die Integration, ob das Betriebsarchiv
+  fortgeschrieben werden kann. Fehlerhafte Minuten verdrängen keine
+  vorhandenen Qualitätsdaten. Defekte Exportdaten bleiben auf den
+  betroffenen Download beschränkt.
+- Die Gerätekarte zieht veraltete Startempfehlungen bei Statuswechseln
+  und widersprüchlicher Zuordnung zurück. Bei einem Planausfall zeigen
+  die Karten weiterhin zugehörige Messwerte und kennzeichnen alte Pläne.
+  Downloadfehler bei der Übertragung lassen sich von abgelaufenen oder
+  unzugänglichen Links unterscheiden.
+- Die Diagramme unterscheiden die doppelte Herbststunde und berücksichtigen
+  Teilintervalle bei der Zeitwahl. Escape löscht die Auswahl. Der Fokus
+  bleibt bei erneuter Veröffentlichung erhalten. Lange Lastnamen und der
+  Qualitätsvergleich passen auch auf schmale Karten.
+
+### Changed
+
+- Das [Review von 0.80.0](docs/REVIEW_0.80.0.md) dokumentiert Befunde und
+  Abnahmekriterien. Anforderungs- und Entscheidungsregister verknüpfen
+  Quellcode und Tests. Die Prüfung der Testausführung gleicht das Inventar
+  mit den Laufberichten ab.
+
 ## [0.80.0] - 2026-12-27
 
 ### Added

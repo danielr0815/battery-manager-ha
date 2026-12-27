@@ -46,6 +46,7 @@ class BatteryManagerDownload extends HTMLElement {
     status.setAttribute("role", "status");
     button.onclick = async () => {
       button.disabled = true;
+      status.textContent = "";
       try {
         const { name, content } = await hass.callWS({
           type: "battery_manager/download",
@@ -62,7 +63,13 @@ class BatteryManagerDownload extends HTMLElement {
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         status.textContent = de ? "Download gestartet." : "Download started.";
-      } catch {
+      } catch (error) {
+        if (error?.code !== "not_found") {
+          status.textContent = de
+            ? "Download fehlgeschlagen. Bitte erneut versuchen."
+            : "Download failed. Please try again.";
+          return;
+        }
         status.textContent = de
           ? "Der Link ist abgelaufen oder gehört zu einem anderen Konto."
           : "This link has expired or belongs to another account.";

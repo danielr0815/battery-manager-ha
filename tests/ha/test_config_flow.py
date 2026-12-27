@@ -821,6 +821,7 @@ async def test_load_subentry_flow_shows_storage_for_energy_limited(hass):
         CONF_LOAD_CAPACITY_WH,
         CONF_LOAD_CONTROL_SWITCH,
         CONF_LOAD_INPUT_OFF_POLICY,
+        CONF_LOAD_RECOVERY_SOC,
         CONF_LOAD_SOC_ENTITY,
         CONF_LOAD_TARGET_SOC,
         SUBENTRY_TYPE_LOAD,
@@ -856,6 +857,26 @@ async def test_load_subentry_flow_shows_storage_for_energy_limited(hass):
     assert sub.data[CONF_LOAD_TARGET_SOC] == 90.0
     assert sub.data[CONF_LOAD_SOC_ENTITY] == "sensor.fossibot_soc"
     assert sub.data[CONF_LOAD_CONTROL_SWITCH] == "switch.fossibot_plug"
+    assert CONF_LOAD_RECOVERY_SOC not in sub.data
+    await hass.async_block_till_done()
+
+    # An old subentry has no recovery key. Opening its form must not turn
+    # the suggested value into a stored target without an explicit choice.
+    configure = hass.config_entries.subentries.async_configure
+    for submitted in ({}, {CONF_LOAD_RECOVERY_SOC: 50.0}):
+        basic = await entry.start_subentry_reconfigure_flow(hass, sub.subentry_id)
+        storage = await configure(basic["flow_id"], {})
+        assert storage["step_id"] == "storage"
+        result = await configure(storage["flow_id"], submitted)
+        assert result["type"] == "abort"
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        stored = entry.subentries[sub.subentry_id].data
+        assert stored[CONF_LOAD_TARGET_SOC] == 90.0
+        if submitted:
+            assert stored[CONF_LOAD_RECOVERY_SOC] == 50.0
+        else:
+            assert CONF_LOAD_RECOVERY_SOC not in stored
 
 
 async def test_load_subentry_storage_step_validates_charging_path(hass):
@@ -1186,7 +1207,12 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
         SUBENTRY_TYPE_LOAD,
     )
 
-    extra_data = {**ENTRY_DATA, "battery_min_soc_percent": 7.0, "soc_buffer_percent": 5}
+    extra_data = {
+        **ENTRY_DATA,
+        "battery_min_soc_percent": 7.0,
+        "battery_max_soc_percent": 93.0,
+        "soc_buffer_percent": 5,
+    }
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={**extra_data, "pv_forecast_mode": "auto"},
@@ -1258,6 +1284,7 @@ async def test_reconfigure_repoints_pv_and_preserves_everything_else(hass):
     assert entry.data[CONF_PV_FORECAST_DAY_AFTER] == "sensor.balcony_d2"
     assert entry.data[CONF_SOC_ENTITY] == "sensor.test_soc"
     assert entry.data["battery_min_soc_percent"] == 7.0
+    assert entry.data["battery_max_soc_percent"] == 93.0
     assert entry.data["soc_buffer_percent"] == 5
     # The load subentry is untouched by a base-entry reconfigure.
     assert [
@@ -1879,8 +1906,9 @@ async def test_options_flow_saves_feedin_section(hass):
     )
 
 
-async def test_cascade_subentry_creates_ordered_topology(hass):
-    """A complete storage plus terminal can be bound into one safe chain."""
+@pytest.mark.parametrize("order", [("B1",), ("B1", "B2"), ("B2", "B1")])
+async def test_cascade_subentry_creates_ordered_topology(hass, order):
+    """The flow must retain physical order even when it differs from registry order."""
     from homeassistant.config_entries import ConfigSubentryData
 
     from custom_components.battery_manager.const import (
@@ -1901,29 +1929,38 @@ async def test_cascade_subentry_creates_ordered_topology(hass):
         SUBENTRY_TYPE_LOAD,
     )
 
+    def storage(title):
+        key = title.lower()
+        return ConfigSubentryData(
+            data={
+                CONF_LOAD_POWER_W: 300.0,
+                CONF_LOAD_ENERGY_LIMITED: True,
+                CONF_LOAD_CAPACITY_WH: 2000.0,
+                CONF_LOAD_TARGET_SOC: 90.0,
+                CONF_LOAD_RECOVERY_SOC: 50.0,
+                CONF_LOAD_SOC_ENTITY: f"sensor.{key}_soc",
+                # Only the root has an independently controlled grid input.
+                **(
+                    {CONF_LOAD_CONTROL_SWITCH: f"switch.{key}_input"}
+                    if title == order[0]
+                    else {}
+                ),
+                CONF_LOAD_CHARGE_ENABLE: f"switch.{key}_charge",
+                CONF_LOAD_OUTPUT_SWITCH: f"switch.{key}_output",
+                CONF_LOAD_OUTPUT_POWER_ENTITY: f"sensor.{key}_output_power",
+            },
+            subentry_type=SUBENTRY_TYPE_LOAD,
+            title=title,
+            unique_id=None,
+        )
+
     entry = MockConfigEntry(
         domain=DOMAIN,
         data=ENTRY_DATA,
         title="Battery Manager",
         version=2,
         subentries_data=[
-            ConfigSubentryData(
-                data={
-                    CONF_LOAD_POWER_W: 300.0,
-                    CONF_LOAD_ENERGY_LIMITED: True,
-                    CONF_LOAD_CAPACITY_WH: 2000.0,
-                    CONF_LOAD_TARGET_SOC: 90.0,
-                    CONF_LOAD_RECOVERY_SOC: 50.0,
-                    CONF_LOAD_SOC_ENTITY: "sensor.b1_soc",
-                    CONF_LOAD_CONTROL_SWITCH: "switch.b1_input",
-                    CONF_LOAD_CHARGE_ENABLE: "switch.b1_charge",
-                    CONF_LOAD_OUTPUT_SWITCH: "switch.b1_output",
-                    CONF_LOAD_OUTPUT_POWER_ENTITY: "sensor.b1_output_power",
-                },
-                subentry_type=SUBENTRY_TYPE_LOAD,
-                title="B1",
-                unique_id=None,
-            ),
+            *(storage(name) for name in sorted(order)),
             ConfigSubentryData(
                 data={
                     CONF_LOAD_POWER_W: 300.0,
@@ -1938,20 +1975,19 @@ async def test_cascade_subentry_creates_ordered_topology(hass):
     )
     entry.add_to_hass(hass)
     hass.states.async_set("sensor.test_soc", "55")
-    hass.states.async_set("sensor.b1_soc", "90")
-    hass.states.async_set("sensor.b1_output_power", "0")
+    for name in order:
+        key = name.lower()
+        hass.states.async_set(f"sensor.{key}_soc", "90")
+        hass.states.async_set(f"sensor.{key}_output_power", "0")
+        for role in ("input", "charge", "output"):
+            hass.states.async_set(f"switch.{key}_{role}", "off")
     for entity_id in ("sensor.pv_today", "sensor.pv_tomorrow", "sensor.pv_day_after"):
         hass.states.async_set(entity_id, "10")
-    for entity_id in (
-        "switch.b1_input",
-        "switch.b1_charge",
-        "switch.b1_output",
-        "switch.dehumidifier",
-    ):
-        hass.states.async_set(entity_id, "off")
+    hass.states.async_set("switch.dehumidifier", "off")
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    storage_id = next(sid for sid, sub in entry.subentries.items() if sub.title == "B1")
+    ids = {sub.title: sid for sid, sub in entry.subentries.items()}
+    expected = [ids[name] for name in order]
     terminal_id = next(
         sid for sid, sub in entry.subentries.items() if sub.title == "Dehumidifier"
     )
@@ -1963,8 +1999,8 @@ async def test_cascade_subentry_creates_ordered_topology(hass):
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
         {
-            "name": "B1 → Dehumidifier",
-            CONF_CASCADE_MEMBER_IDS: [storage_id],
+            "name": " → ".join((*order, "Dehumidifier")),
+            CONF_CASCADE_MEMBER_IDS: list(expected),
             CONF_CASCADE_TERMINAL_LOAD_ID: terminal_id,
             CONF_CASCADE_ACTOR_TIMEOUT_S: 30,
         },
@@ -1975,7 +2011,7 @@ async def test_cascade_subentry_creates_ordered_topology(hass):
         for sub in entry.subentries.values()
         if sub.subentry_type == SUBENTRY_TYPE_CASCADE
     )
-    assert cascade.data[CONF_CASCADE_MEMBER_IDS] == [storage_id]
+    assert cascade.data[CONF_CASCADE_MEMBER_IDS] == expected
     assert cascade.data[CONF_CASCADE_TERMINAL_LOAD_ID] == terminal_id
 
 
@@ -2449,14 +2485,36 @@ async def test_live_ac_power_sources_are_saved_and_explicitly_clearable(hass):
     )
     assert result["type"] == "create_entry"
     assert all(entry.options[key] == entity for key, entity in bindings.items())
-    await hass.async_block_till_done()
-    flow = await hass.config_entries.options.async_init(entry.entry_id)
-    payload = _no_change_options_payload(flow["data_schema"].schema)
-    result = await hass.config_entries.options.async_configure(
-        flow["flow_id"], user_input=payload
-    )
-    assert result["type"] == "create_entry"
-    assert all(entry.options[key] is None for key in LIVE_AC_POWER_KEYS)
+
+    async def reopen():
+        await hass.async_block_till_done()
+        return await hass.config_entries.options.async_init(entry.entry_id)
+
+    def suggestions(form):
+        fields = _section_fields(form["data_schema"].schema, "consumption_learning")
+        return {
+            str(marker): marker.description["suggested_value"]
+            for marker in fields
+            if str(marker) in LIVE_AC_POWER_KEYS
+        }
+
+    flow = await reopen()
+    assert suggestions(flow) == bindings
+    remaining = dict(bindings)
+    for key in LIVE_AC_POWER_KEYS:
+        remaining[key] = None
+        payload = _no_change_options_payload(flow["data_schema"].schema)
+        payload["consumption_learning"].update(
+            {k: v for k, v in remaining.items() if v is not None}
+        )
+        result = await hass.config_entries.options.async_configure(
+            flow["flow_id"], user_input=payload
+        )
+        assert result["type"] == "create_entry"
+        assert {k: entry.options[k] for k in LIVE_AC_POWER_KEYS} == remaining
+        flow = await reopen()
+        assert suggestions(flow) == remaining
+    hass.config_entries.options.async_abort(flow["flow_id"])
 
 
 async def test_market_options_keep_toggle_and_clear_explicit_source(hass):
@@ -3044,3 +3102,67 @@ async def test_bad_feedback_and_meter_conflicts_remain_visible_with_bad_soc(hass
     for name in ("battery", "support_paths", "consumption_learning"):
         assert not sections[name].options["collapsed"]
     assert sections["notifications"].options["collapsed"]
+
+
+@pytest.mark.parametrize("location", ["data", "options"])
+async def test_migration_retains_all_explicit_support_thresholds(hass, location):
+    from custom_components.battery_manager import async_migrate_entry
+
+    thresholds = {
+        "support_dc24_activate_soc": 12.0,
+        "support_dc24_recovery_soc": 16.0,
+        "support_dc48_activate_soc": 8.0,
+        "support_dc48_recovery_soc": 11.0,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**ENTRY_DATA, **(thresholds if location == "data" else {})},
+        options=dict(thresholds) if location == "options" else {},
+        version=2,
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+    assert await async_migrate_entry(hass, entry)
+    for key, value in thresholds.items():
+        assert getattr(entry, location)[key] == value
+        assert entry.options.get(key, entry.data.get(key)) == value
+
+
+async def test_auto_output_requires_separate_gate_in_storage_dialog(hass):
+    from custom_components.battery_manager import const as c
+
+    entry = await _setup_entry(hass)
+    flows = hass.config_entries.subentries
+    result = await flows.async_init(
+        (entry.entry_id, c.SUBENTRY_TYPE_LOAD), context={"source": "user"}
+    )
+    result = await flows.async_configure(
+        result["flow_id"],
+        {
+            **BASIC_CONTINUOUS,
+            c.CONF_LOAD_ENERGY_LIMITED: True,
+            c.CONF_LOAD_CONTROL_SWITCH: "switch.input",
+            c.CONF_LOAD_INPUT_OFF_POLICY: c.INPUT_OFF_POLICY_AUTO,
+        },
+    )
+    storage = {
+        c.CONF_LOAD_CAPACITY_WH: 2000.0,
+        c.CONF_LOAD_TARGET_SOC: 90.0,
+        c.CONF_LOAD_OUTPUT_SWITCH: "switch.output",
+        c.CONF_LOAD_SOC_ENTITY: "sensor.storage_soc",
+    }
+    for change, error in (
+        ({}, "auto_output_requires_enable"),
+        ({c.CONF_LOAD_CHARGE_ENABLE: "switch.input"}, "control_entities_not_distinct"),
+    ):
+        result = await flows.async_configure(result["flow_id"], {**storage, **change})
+        assert result["type"] == "form" and result["step_id"] == "storage"
+        assert result["errors"]["base"] == error
+        assert not entry.subentries
+    result = await flows.async_configure(
+        result["flow_id"], {**storage, c.CONF_LOAD_CHARGE_ENABLE: "switch.charge"}
+    )
+    assert result["type"] == "create_entry"
+    (load,) = entry.subentries.values()
+    assert load.data[c.CONF_LOAD_CHARGE_ENABLE] == "switch.charge"
+    assert load.data[c.CONF_LOAD_OUTPUT_SWITCH] == "switch.output"

@@ -104,6 +104,14 @@ class RuntimeStore(Store):
 
         return await self._async_book(context_id, payload, contains_command)
 
+    async def async_book_handover(
+        self,
+        payload: Callable[[], dict[str, Any]],
+        released: Callable[[dict[str, Any]], bool],
+    ) -> bool:
+        """Verify the actual write, including HA's internally logged failures."""
+        return await self._async_book(Context().id, payload, released)
+
     async def async_book_load_calibration(
         self, binding: CalibrationBinding, payload: Callable[[], dict[str, Any]]
     ) -> bool:

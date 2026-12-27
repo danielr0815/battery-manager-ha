@@ -236,11 +236,22 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
     # the BM really did not have it on before. Flags of a PSU whose
     # switch was removed from the config are dropped — they could
     # never be cleared again and would poison the simulation.
+    coordinated = bool(coordinator.raw_config.get(CONF_INVERTER_LIMIT_ENTITY))
+    bindings = data.get("support_bindings")
+    coordinator._dc48_ctrl_caused_off = False
     for key, conf_key in (
         ("dc24", CONF_SUPPORT_DC24_SWITCH),
         ("dc48", CONF_SUPPORT_DC48_SWITCH),
     ):
-        if not coordinator.raw_config.get(conf_key):
+        entity = coordinator.raw_config.get(conf_key)
+        # BM-ENER-005: a rail label cannot identify a replacement PSU.
+        # Leave unverified legacy ownership to live feedback (F-N2).
+        if not entity or (
+            not coordinated
+            and (not isinstance(bindings, dict) or bindings.get(key) != entity)
+        ):
+            coordinator._support_manual[key] = False
+            coordinator._support_state[key] = False
             continue
         coordinator._support_manual[key] = bool(
             data.get("support_manual", {}).get(key, False)
@@ -250,7 +261,6 @@ def supply(coordinator: BatteryManagerCoordinator, data: dict[str, Any]) -> None
         )
     coordinator._support_migration = dict(data.get("support_migration") or {})
     pending = data.get("support_commands_pending", {})
-    coordinated = bool(coordinator.raw_config.get(CONF_INVERTER_LIMIT_ENTITY))
     manual_off = data.get("legacy_support_manual_off")
     if not coordinated and isinstance(manual_off, dict):
         for key in (CONF_SUPPORT_DC24_SWITCH, CONF_SUPPORT_DC48_SWITCH):

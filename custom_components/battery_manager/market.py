@@ -41,6 +41,18 @@ def price_entity(
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _coverage_intervals(prices: tuple[MarketPrice, ...]) -> list[dict[str, str]]:
+    """Coalesce adjacent instants, including across a repeated local hour."""
+    intervals: list[dict[str, str]] = []
+    previous_end = None
+    for price in prices:
+        if previous_end != price.start.timestamp():
+            intervals.append({"start": price.start.isoformat()})
+        intervals[-1]["end"] = price.end.isoformat()
+        previous_end = price.end.timestamp()
+    return intervals
+
+
 def read_prices(
     hass: HomeAssistant, config: dict[str, Any], now: datetime
 ) -> tuple[tuple[MarketPrice, ...], dict[str, Any]]:
@@ -64,6 +76,12 @@ def read_prices(
         if len(candidates) == 1
         else None
     )
+    # A sole historical publication can explain fallback without participating
+    # in discovery, listener selection or the planner's price input.
+    if not entity and len(automatic) == 1:
+        candidate, (history, _) = next(iter(automatic.items()))
+        if history:
+            entity = candidate
     diag: dict[str, Any] = {
         "enabled": bool(config.get(CONF_MARKET_ENABLED, True)),
         "entity_id": entity,
@@ -76,7 +94,7 @@ def read_prices(
             if status != "available"
         ],
     }
-    result, status = (
+    published, status = (
         automatic[entity]
         if entity in automatic
         else _read_series(hass.states.get(entity) if entity else None, now)
@@ -92,9 +110,25 @@ def read_prices(
             if "expired" in statuses
             else "unavailable"
         )
+    result = published if status == "available" else ()
+    coverage = _coverage_intervals(published)
+    diag["coverage_intervals"] = coverage
     diag["status"] = status
     health = source_health(hass, {"market": entity}, now)[0]
+    if not any(
+        price.start.timestamp() <= now.timestamp() < price.end.timestamp()
+        for price in result
+    ):
+        health["value"] = None
+    if len(coverage) == 1:
+        diag.update(
+            coverage_start=coverage[0]["start"], coverage_end=coverage[0]["end"]
+        )
+        health.update(
+            coverage_start=diag["coverage_start"], coverage_end=diag["coverage_end"]
+        )
     health.update(
+        coverage_intervals=coverage,
         status=status,
         fallback="energy_only" if not result else None,
         boundary="wholesale_spot_price",
@@ -103,13 +137,6 @@ def read_prices(
     diag["source"] = health
     if not result:
         return (), diag
-    diag.update(
-        coverage_start=result[0].start.isoformat(),
-        coverage_end=result[-1].end.isoformat(),
-    )
-    health.update(
-        coverage_start=diag["coverage_start"], coverage_end=diag["coverage_end"]
-    )
     diag["preferred_intervals"] = [
         {
             "start": price.start.isoformat(),
@@ -161,9 +188,8 @@ def _read_series(state, now: datetime) -> tuple[tuple[MarketPrice, ...], str]:
     except KeyError, TypeError, ValueError, OverflowError:
         return (), "invalid"
     # A retained yesterday series is not a zero-price forecast for tomorrow.
-    if (
-        prices[-1].end.timestamp() <= now.timestamp()
-        or prices[0].start.timestamp() > (now + timedelta(days=3)).timestamp()
-    ):
+    if prices[-1].end.timestamp() <= now.timestamp():
+        return tuple(prices), "expired"
+    if prices[0].start.timestamp() > (now + timedelta(days=3)).timestamp():
         return (), "expired"
     return tuple(prices), "available"

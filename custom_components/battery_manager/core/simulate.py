@@ -298,6 +298,12 @@ def step_hour(
         soc_start_percent=soc_percent,
         soc_end_percent=end_soc,
         grid_import_wh=grid_import,
+        grid_segments=(),
+        load_grid_deficit=(
+            extra_ac_wh > 1e-6
+            and grid_import > 1e-6
+            and pv_wh + inverter_output + 1e-6 < ac_total
+        ),
         grid_export_wh=grid_export,
         battery_charge_wh=battery_charge,
         battery_discharge_wh=battery_discharge,

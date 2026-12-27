@@ -181,21 +181,36 @@ def _validate_archive_metadata(data: dict) -> None:
             value = report.get(key)
             if (
                 not isinstance(value, (int, float))
+                or isinstance(value, bool)
                 or not -float_info.max <= value <= float_info.max
                 or value < 0
             ):
                 raise ValueError("Invalid daily counter")
+        for key in ("soc_min_percent", "soc_max_percent"):
+            if key in report and (
+                type(report[key]) not in (int, float) or not 0 <= report[key] <= 100
+            ):
+                raise ValueError("Invalid daily SOC")
         for section in ("metrics", "loads", "storage_soc"):
+            if section != "storage_soc" and section not in report:
+                raise ValueError("Missing daily measurements")
             entries = report.get(section, {})
             if not isinstance(entries, dict):
                 raise ValueError("Invalid daily measurements")
             for values in entries.values():
                 if not isinstance(values, dict) or any(
-                    not isinstance(value, (int, float))
+                    type(value) not in (int, float)
                     or not -float_info.max <= value <= float_info.max
                     for value in values.values()
                 ):
                     raise ValueError("Invalid daily measurement values")
+                if section == "metrics" and (
+                    not {"actual_wh", "planned_wh", "coverage_hours"} <= values.keys()
+                    or not 0
+                    <= values.get("grid_estimated_h", 0)
+                    <= values["coverage_hours"] + 1e-8
+                ):
+                    raise ValueError("Invalid daily metric")
 
 
 def unpack_plan(blob: str) -> dict:
@@ -506,6 +521,10 @@ class OperationHistory:
         self._previous = (at, row["data"]["measurements"], row["data"]["actors"])
         self._record_event(at, row, raw)
 
+    def _add_grid_estimate(self, day: dict, key: str, hours: float) -> None:
+        metric = day["metrics"][key]
+        metric["grid_estimated_h"] = metric.get("grid_estimated_h", 0) + hours
+
     def _interval(self, start, end, samples, actors, *, gap=False):
         start, end = start.astimezone(UTC), end.astimezone(UTC)
         observed_end = (
@@ -561,6 +580,12 @@ class OperationHistory:
                 metric["actual_wh"] += value * measured_h
                 metric["planned_wh"] += channel_expected[key]
                 metric["coverage_hours"] += measured_h
+                if key in ("grid_import", "grid_export") and channel_expected.get(
+                    "grid_estimated_h"
+                ):
+                    self._add_grid_estimate(
+                        day, key, channel_expected["grid_estimated_h"]
+                    )
                 metric["error_wh"] = metric["actual_wh"] - metric["planned_wh"]
                 if key.startswith("load:") and actors.get(key) in (True, False):
                     load = day["loads"].setdefault(key[5:], {})
@@ -724,6 +749,45 @@ def segment_identity(segment: dict) -> str:
     )
 
 
+class _ReplayHistory(OperationHistory):
+    """Keep provenance of estimated time separate from the recomputed report."""
+
+    def __init__(self, timezone: str):
+        super().__init__(timezone)
+        self._legacy_only: dict[tuple[str, str], bool] = {}
+        self._legacy_plans: dict[str | None, bool] = {}
+
+    def _add_grid_estimate(self, day: dict, key: str, hours: float) -> None:
+        super()._add_grid_estimate(day, key, hours)
+        # Inspect only plans that actually contribute estimated grid time.
+        # Observation-only replay need not decode unrelated recordings.
+        if self._plan_id not in self._legacy_plans:
+            assert self._record is not None
+            flows = self._record["result"]["fields"]["trajectory"]["fields"]["flows"][
+                "tuple"
+            ]
+            self._legacy_plans[self._plan_id] = all(
+                "grid_segments" not in flow["fields"] for flow in flows
+            )
+        channel = (day["day"], key)
+        self._legacy_only[channel] = (
+            self._legacy_only.get(channel, True) and self._legacy_plans[self._plan_id]
+        )
+
+    def matches(self, saved: dict) -> bool:
+        if self.daily == saved:
+            return True
+        # Older plans lacked the field entirely. A modern exact continuation
+        # adds energy but no estimated duration. Never hide a recorded duration
+        # or an estimate contributed by a modern plan with an explicit null.
+        compared = deepcopy(self.daily)
+        for (day, key), legacy in self._legacy_only.items():
+            stored = saved.get(day, {}).get("metrics", {}).get(key, {})
+            if legacy and "grid_estimated_h" not in stored and day in compared:
+                compared[day]["metrics"][key].pop("grid_estimated_h", None)
+        return compared == saved
+
+
 def replay_history(data: dict, *, check_plans: bool = True) -> dict:
     """Replay observations in order; never silently promise a complete truncated day."""
     if data.get("schema_version") == 2:
@@ -756,13 +820,12 @@ def replay_history(data: dict, *, check_plans: bool = True) -> dict:
                 for key, value in result["exact_plans"].items()
             },
         }
-    history = OperationHistory(data["timezone"])
     if data.get("schema_version") != SCHEMA:
         raise ValueError("Unsupported operation history schema")
-    history.restore(data)  # Same checksum and structure contract as HA persistence.
-    history = OperationHistory(data["timezone"])
+    OperationHistory(data["timezone"]).restore(data)
     exact = {}
     records = {key: unpack_plan(blob) for key, blob in data["plans"].items()}
+    history = _ReplayHistory(data["timezone"])
     if check_plans:
         exact = {key: replay(record)[1] for key, record in records.items()}
     missing = data["sequence"] - len(data["events"])
@@ -810,5 +873,5 @@ def replay_history(data: dict, *, check_plans: bool = True) -> dict:
                 or gap_start is not None
             )
         ),
-        "daily_matches": history.daily == data["daily"],
+        "daily_matches": history.matches(data["daily"]),
     }

@@ -1,6 +1,6 @@
 import { esc, num } from "./shared.js";
 import { localize } from "./translations.js";
-import { dateTimeFormat } from "./time.js";
+import { dateTimeFormat, offsetAt, repeatedTime } from "./time.js";
 
 export function quantity(hass, value, unit = "", digits = 1, fixed = false) {
   const number = num(value);
@@ -22,7 +22,10 @@ export function timeRange(hass, start, end) {
     hour: "2-digit",
     minute: "2-digit",
   });
-  return `${fmt.format(start)} – ${fmt.format(end)}`;
+  const endpoint = (time) =>
+    fmt.format(time) +
+    (repeatedTime(hass, time) ? " " + offsetAt(hass, time) : "");
+  return `${endpoint(start)} – ${endpoint(end)}`;
 }
 
 // Keep the endpoints even on narrow cards. Account for both the date and
@@ -34,13 +37,25 @@ export function timeAxis(hass, t0, t1, x, height) {
     hourCycle: "h23",
   });
   const weekday = dateTimeFormat(hass, { weekday: "short" });
-  const count = Math.max(1, Math.floor((x(t1) - x(t0)) / 96));
+  const span = x(t1) - x(t0);
+  const transition =
+    offsetAt(hass, t0) !== offsetAt(hass, t1) ||
+    repeatedTime(hass, t0) ||
+    repeatedTime(hass, t1);
+  const count = Math.max(1, Math.floor(span / (transition ? 170 : 96)));
   return Array.from({ length: count + 1 }, (_, i) => {
     const time = t0 + ((t1 - t0) * i) / count;
     const label =
-      x(t1) - x(t0) >= 155 && (count === 1 || i === 0 || i === count)
+      span >= (transition ? 240 : 155) &&
+      (count === 1 || i === 0 || i === count)
         ? `${weekday.format(time)} ${fmt.format(time)}`
         : fmt.format(time);
-    return `<text class="time-tick" x="${x(time)}" y="${height - 5}" text-anchor="${i === 0 ? "start" : i === count ? "end" : "middle"}" font-size="13">${esc(label)}</text>`;
+    const offset = transition ? offsetAt(hass, time) : "";
+    const suffix = !offset
+      ? ""
+      : span < 170
+        ? `<tspan x="${x(time)}" dy="-13">${esc(offset)}</tspan>`
+        : " " + esc(offset);
+    return `<text class="time-tick" x="${x(time)}" y="${height - 5}" text-anchor="${i === 0 ? "start" : i === count ? "end" : "middle"}" font-size="13">${esc(label)}${suffix}</text>`;
   }).join("");
 }

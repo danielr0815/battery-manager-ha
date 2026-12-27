@@ -223,6 +223,39 @@ async def test_successful_plan_opens_journal_and_uses_cascade_input_boundary(
     assert rec.summary()["sources"]["soc:b1"] == "sensor.storage_soc"
 
 
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_recorder_closes_interval_with_previous_plan_on_activation(
+    hass, coordinator, freezer
+):
+    from tests.ha.test_operation_history import NOW, planned
+
+    freezer.move_to(NOW)
+    hass.states.async_set("sensor.pv", "1200", {"unit_of_measurement": "W"})
+    rec = coordinator.operation_recorder
+    rec.plan(*planned())
+    original_plan = rec.history.events[-1]["plan_id"]
+    assert original_plan is not None
+
+    later = NOW + timedelta(minutes=5)
+    freezer.move_to(later)
+    hass.states.async_set("sensor.pv", "600", {"unit_of_measurement": "W"})
+    rec.plan(*planned(later, 600))
+    closed, activation = rec.history.events[-2:]
+    assert closed["kind"] == "sample"
+    assert closed["at"] == activation["at"] == later.isoformat()
+    assert closed["plan_id"] == original_plan
+    assert activation["kind"] == "plan"
+    replacement_plan = activation["plan_id"]
+    assert replacement_plan is not None and replacement_plan != original_plan
+    pv = rec.history.daily["2026-09-08"]["metrics"]["pv"]
+    assert (pv["actual_wh"], pv["planned_wh"]) == (100, 100)
+
+    freezer.move_to(later + timedelta(minutes=5))
+    rec.sample()
+    assert rec.history.events[-1]["plan_id"] == replacement_plan
+    assert (pv["actual_wh"], pv["planned_wh"]) == (150, 200)
+
+
 @pytest.mark.parametrize("number", [False, True])
 async def test_cancelled_services_leave_correlated_evidence(hass, coordinator, number):
     import asyncio

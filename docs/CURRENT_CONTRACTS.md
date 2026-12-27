@@ -1,5 +1,7 @@
 # Aktuelle Verträge ab 0.46.0
 
+[Aktive Architekturentscheidungen](anforderungen/entscheidungen.md) · [Regeln, Code und Tests](anforderungen/nachweise.md) · [Prüfung des Stands 0.80.0](REVIEW_0.80.0.md)
+
 ## Zielstand 0.79.0 · 26. Dezember 2026
 
 [Anforderungen](anforderungen/README.md) · [Architektur](ARCHITECTURE.md) · [Betrieb](BATTERY_MANAGER_GUIDE.md) · [Befunde](F-079.md)
@@ -126,7 +128,7 @@ geeigneter Messlage die Hauptprognose bis zur ersten Unterbrechung der
 Vergleichbarkeit, höchstens bis zum Planende. Die zeitlichen Grenzen
 für Messnachweise bleiben eigenständig. Schaltfreigaben benötigen die
 Sicherheitsplanung und aktuelle, bestätigte Zustände.
-Testverweise werden mit `python scripts/update_test_references.py` aktualisiert.
+Testverweise und Register werden nach dem [Pflegeablauf](anforderungen/pflege.md) mit `uv run python -m scripts.requirements build` aktualisiert.
 
 ## AC-Messgrenzen und Sensorversorgung ab 0.70.1 und 0.71.0
 

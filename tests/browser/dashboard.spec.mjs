@@ -636,3 +636,139 @@ test("forecast reports the hidden PSU transition and pending load confirmation e
   await expect(page.locator(".fault")).toBeVisible();
   await expect(page.getByRole("status")).toContainText("No matches");
 });
+
+test("repeated Berlin hour separates equal readings and Escape clears the shared cursor", async ({
+  page,
+}) => {
+  const times = [
+    "2026-10-25T00:00:00Z",
+    "2026-10-25T01:00:00Z",
+    "2026-10-25T02:00:00Z",
+  ];
+  await page.clock.setFixedTime(new Date("2026-10-24T23:50:00Z"));
+  const schedule = times
+    .slice(0, 2)
+    .map((start, i) => ({ start, end: times[i + 1], wh: 250 }));
+  await mount(page, "loads", {
+    forecast: times.map((t) => ({ t, soc: 45 })),
+    loads: [{ ...load(1), schedule }],
+  });
+  await page.locator(".measurements > summary").first().click();
+  const plot = page.locator("#chart-0"),
+    readout = page.locator("#readout-0");
+  await plot.press("Home");
+  await expect(readout).toContainText("GMT+2");
+  await plot.press("ArrowRight");
+  await expect(readout).toContainText("GMT+1");
+  await expect(plot.locator("#marker-0 line")).toHaveCount(1);
+  await plot.press("Escape");
+  await expect(plot.locator("#marker-0")).toBeEmpty();
+  await expect(readout).not.toContainText("250 W");
+});
+
+test("cascade forecast controls keep metric focus across reordered publications and close", async ({
+  page,
+}) => {
+  await mount(page, "cascade", {
+    ...attrs,
+    cascades: [cascade(1), cascade(2)],
+  });
+  const buttons = page
+    .locator(".cascade")
+    .filter({ hasText: "Chain 1" })
+    .locator('.metrics button[data-action="detail"]');
+  await expect(buttons).toHaveCount(3);
+  const target = buttons.nth(1);
+  await target.focus();
+  await publish(page, { ...attrs, cascades: [cascade(2), cascade(1)] });
+  await expect(target).toBeFocused();
+  expect(
+    await buttons.evaluateAll(
+      (items) =>
+        new Set(items.map((item) => item.getAttribute("aria-label"))).size,
+    ),
+  ).toBe(3);
+  await target.click();
+  await page.locator('[data-action="close"]').click();
+  await expect(target).toBeFocused();
+});
+
+test("forecast keeps long names within the frame and selects half-open load boundaries without SOC", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.addStyleTag({
+    content:
+      "body {padding:0} #host {width:100%;height:auto;overflow:visible;box-sizing:border-box}",
+  });
+  const name = "Warmwasserbereitung".repeat(4);
+  const partial = {
+    ...load(1),
+    name,
+    active: true,
+    schedule: [{ start, end: "2026-09-26T08:30:00Z", wh: 125 }],
+  };
+  await mount(page, "forecast", {
+    forecast,
+    loads: [partial],
+    switching_schedule: attrs.switching_schedule,
+  });
+  const chart = page.locator("#chart"),
+    readout = page.locator("#readout");
+  await chart.press("Home");
+  await expect(readout).toContainText(name + " 125 Wh");
+  expect(
+    await page
+      .locator("ha-card")
+      .evaluate((card) => card.scrollWidth <= card.clientWidth + 1),
+  ).toBe(true);
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("10:30");
+  await expect(readout).not.toContainText(name);
+  await expect(page.locator("#hover-marker circle")).toHaveCount(0);
+  const box = await page.locator("#hover-target").boundingBox();
+  for (const minute of [29, 45]) {
+    await page.mouse.move(
+      box.x + (box.width * minute) / 120,
+      box.y + box.height - 10,
+    );
+    if (minute === 29) await expect(readout).toContainText("125 Wh");
+    else await expect(readout).not.toContainText("125 Wh");
+  }
+  await expect(page.locator(".legend .active")).toHaveCount(1);
+  await page.evaluate(() => {
+    const card = window.card;
+    card.hass = {
+      ...card._hass,
+      states: { "sensor.plan": { state: "unavailable", attributes: {} } },
+    };
+  });
+  await expect(page.locator(".legend")).toContainText(name);
+  await expect(page.locator(".legend")).toContainText("Last known plan");
+  await expect(page.locator(".legend .active")).toHaveCount(0);
+});
+
+test("a single half-hour edge identifies its Berlin offset without a matching sample", async ({
+  page,
+}) => {
+  const start = "2026-10-25T00:00:00Z",
+    end = "2026-10-25T02:00:00Z";
+  await mount(page, "forecast", {
+    forecast: [
+      { t: start, soc: 47 },
+      { t: end, soc: 49 },
+    ],
+    loads: [
+      {
+        ...load(1),
+        schedule: [{ start, end: "2026-10-25T00:30:00Z", wh: 125 }],
+      },
+    ],
+  });
+  const chart = page.locator("#chart");
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await expect(page.locator("#readout")).toContainText(/02:30.*GMT\+2/);
+  await chart.press("End");
+  await expect(page.locator("#readout")).not.toContainText("GMT");
+});

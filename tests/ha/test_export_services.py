@@ -1,5 +1,6 @@
 """Private export boundaries, authenticated downloads and HA service results."""
 
+import json
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -104,27 +105,59 @@ async def test_export_hourly_as_table_writes_ascii_table(hass):
     """as_table=True (the default): the file holds the formatted ASCII table
     (headers + the MM-DD HH:MM datetime rendering), not raw JSON."""
     entry = await _setup_entry(hass)
-    _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
-
-    await hass.services.async_call(
-        DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, {"as_table": True}, blocking=True
-    )
-
+    coordinator = _coordinator(hass, entry)
+    export = {"entry_id": entry.entry_id, "as_table": True}
     target = (
         Path(hass.config.config_dir)
         / "battery_manager"
         / f"battery_manager_hourly_{entry.entry_id}.txt"
     )
+    coordinator.data = {"hourly_details": [{"datetime": "2026-07-29T09:00:00+00:00"}]}
+    await hass.services.async_call(
+        DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, export, blocking=True
+    )
+    assert "07-29 09:00" in target.read_text(encoding="utf-8")
+
+    coordinator.data = {
+        "hourly_details": [
+            {
+                "datetime": "2026-07-30T10:00:00+00:00",
+                "initial_soc_percent": 55.0,
+                "final_soc_percent": 61.5,
+                "pv_production_wh": 842,
+            },
+            {
+                "datetime": "2026-07-30T11:00:00+00:00",
+                "initial_soc_percent": 61.5,
+                "final_soc_percent": 58.2,
+                "pv_production_wh": 0,
+            },
+        ]
+    }
+    await hass.services.async_call(
+        DOMAIN, SERVICE_EXPORT_HOURLY_DETAILS, export, blocking=True
+    )
     content = target.read_text(encoding="utf-8")
     assert "SOC in %" in content  # table header
     assert "07-30 10:00" in content  # datetime rendered as MM-DD HH:MM
     assert "+-" in content  # ASCII frame
+    headers, *rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in content.splitlines()
+        if line.startswith("|")
+    ]
+    records = [dict(zip(headers, row, strict=True)) for row in rows]
+    assert [
+        (row["Time"], row["SOC in %"], row["SOC out %"], row["PV Wh"])
+        for row in records
+    ] == [
+        ("07-30 10:00", "55.0", "61.5", "842"),
+        ("07-30 11:00", "61.5", "58.2", "0"),
+    ]
 
 
 async def test_export_hourly_as_json_lines(hass):
     """as_table=False: one JSON document per hourly row (machine-readable)."""
-    import json
-
     entry = await _setup_entry(hass)
     _coordinator(hass, entry).data = {"hourly_details": HOURLY_DETAILS}
 
@@ -235,18 +268,21 @@ async def test_export_learned_without_profiles_raises(hass):
 
 
 async def test_export_learned_writes_json_snapshot(hass):
-    """The learned-profiles export (as JSON) lands in the subdirectory."""
+    """The selected entry exports its learned snapshot as private JSON."""
     entry = await _setup_entry(hass)
     coordinator = _coordinator(hass, entry)
-    coordinator.learner.data["profiles"] = {
-        "ac": {"workday": [1.0] * 24},
-        "dc": None,
-    }
+    ac_hours = [100.0 + hour for hour in range(24)]
+    computed_at = "2026-07-30T10:00:00+00:00"
+    coordinator.learner.data.update(
+        profiles={"ac": {"workday": ac_hours.copy()}, "dc": None},
+        computed_at=computed_at,
+        window_days=14,
+    )
 
     await hass.services.async_call(
         DOMAIN,
         SERVICE_EXPORT_LEARNED_PROFILES,
-        {"as_table": False},
+        {"entry_id": entry.entry_id, "as_table": False},
         blocking=True,
     )
 
@@ -255,7 +291,10 @@ async def test_export_learned_writes_json_snapshot(hass):
         / "battery_manager"
         / f"battery_manager_profiles_{entry.entry_id}.txt"
     )
-    assert '"workday"' in target.read_text(encoding="utf-8")
+    snapshot = json.loads(target.read_text(encoding="utf-8"))
+    assert snapshot["profiles"] == {"ac": {"workday": ac_hours}, "dc": None}
+    assert snapshot["computed_at"] == computed_at
+    assert snapshot["window_days"] == 14
 
 
 async def test_anonymous_download_stays_private_and_never_touches_legacy_tree(hass):
@@ -639,3 +678,76 @@ async def test_cancelled_download_cannot_overwrite_later_registry(hass, monkeypa
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3601))
     await hass.async_block_till_done()
     assert not restored.entries
+
+
+@pytest.mark.parametrize("root", [None, [], "bad", "mixed"])
+async def test_download_restore_isolates_invalid_private_entries(hass, root):
+    """BM-BET-026/090: broken siblings cannot grant or deny access."""
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.battery_manager.downloads import (
+        KEY,
+        Downloads,
+        read_download,
+    )
+
+    registry = Downloads(hass)
+    hass.data[KEY] = registry
+    now = dt_util.utcnow().timestamp()
+    item = {
+        "user": "owner",
+        "name": "valid.txt",
+        "content": "private",
+        "expires": now + 30,
+    }
+    valid = "a" * 32
+    if root == "mixed":
+        bad = [
+            None,
+            [],
+            {},
+            {**item, "user": ""},
+            {**item, "name": 1},
+            {**item, "content": None},
+        ]
+        bad.extend(
+            {**item, "expires": expiry}
+            for expiry in [
+                None,
+                True,
+                "bad",
+                float("nan"),
+                float("inf"),
+                10**400,
+                now + 7200,
+                now - 1,
+            ]
+        )
+        stored = {f"{index:032x}": value for index, value in enumerate(bad)}
+        stored["wrong-key"] = item
+        stored[valid] = item
+    else:
+        stored = root
+    with (
+        patch.object(registry.store, "async_load", AsyncMock(return_value=stored)),
+        patch.object(registry, "_schedule") as schedule,
+    ):
+        await registry.restore()
+    if root != "mixed":
+        assert not registry.entries
+        schedule.assert_not_called()
+        return
+    assert registry.entries == {valid: item}
+    assert schedule.call_count == 2  # valid plus immediate removal of the expired item
+    connection = Mock()
+    connection.user = SimpleNamespace(id="other", is_active=True)
+    read_download(hass, connection, {"id": 1, "key": valid})
+    connection.send_error.assert_called_once_with(
+        1, "not_found", "Download unavailable"
+    )
+    connection.send_result.assert_not_called()
+    connection.user.id = "owner"
+    read_download(hass, connection, {"id": 2, "key": valid})
+    connection.send_result.assert_called_once_with(
+        2, {"name": "valid.txt", "content": "private"}
+    )

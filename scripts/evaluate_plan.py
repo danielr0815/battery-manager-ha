@@ -17,7 +17,7 @@ import json
 import math
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +26,7 @@ sys.path.insert(
     str(Path(__file__).resolve().parents[1] / "custom_components" / "battery_manager"),
 )
 from core.accounting import expected_interval  # noqa: E402
-from core.replay import decode  # noqa: E402
+from core.replay import decode, timestamp, valid_schema  # noqa: E402
 
 
 def _number(value: Any, name: str) -> float | None:
@@ -43,7 +43,7 @@ def _number(value: Any, name: str) -> float | None:
 
 def evaluate(record: dict, observations: dict) -> dict:
     """Attribute measured differences without changing any planner tolerance."""
-    if record.get("schema_version") != 1 or observations.get("schema_version") != 1:
+    if not valid_schema(record) or not valid_schema(observations):
         raise ValueError("Unsupported evaluation schema")
     config, inputs, result = (
         decode(record[key]) for key in ("config", "inputs", "result")
@@ -54,7 +54,7 @@ def evaluate(record: dict, observations: dict) -> dict:
     daily: dict[str, dict] = {}
     plans = {item.load_id: item for item in result.load_plans}
     for measured in observations["slots"]:
-        start = datetime.fromisoformat(measured["start"])
+        start = timestamp(measured["start"])
         if start in seen or start not in slots:
             raise ValueError("Duplicate or unrecorded observation interval")
         seen.add(start)

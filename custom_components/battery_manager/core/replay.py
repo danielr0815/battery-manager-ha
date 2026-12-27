@@ -83,6 +83,21 @@ def _matches(value: Any, hint: Any) -> bool:
     return type(value) is hint
 
 
+def valid_schema(record: dict) -> bool:
+    """JSON booleans and floating-point versions are not schema identifiers."""
+    version = record.get("schema_version")
+    return type(version) is int and version == SCHEMA_VERSION
+
+
+def timestamp(value: str) -> datetime:
+    """Reject calendar dates, including compact and ISO week forms."""
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return datetime.fromisoformat(value)
+    raise ValueError("Expected timestamp with time of day")
+
+
 def decode(value: Any) -> Any:
     """Decode only the schema's explicit, non-executable type vocabulary."""
     if not isinstance(value, dict):
@@ -105,7 +120,7 @@ def decode(value: Any) -> Any:
         except (TypeError, AttributeError, ValueError) as err:
             raise ValueError(f"Invalid recording {value['type']}: {err}") from err
     if set(value) == {"datetime"} and isinstance(value["datetime"], str):
-        return datetime.fromisoformat(value["datetime"])
+        return timestamp(value["datetime"])
     if set(value) == {"date"} and isinstance(value["date"], str):
         return date.fromisoformat(value["date"])
     if set(value) == {"tuple"} and isinstance(value["tuple"], list):
@@ -138,10 +153,7 @@ def recording(
 
 def replay(record: dict[str, Any]) -> tuple[PlanResult, bool]:
     """Recompute a recording and compare every result field, including timing."""
-    if (
-        type(record.get("schema_version")) is not int
-        or record["schema_version"] != SCHEMA_VERSION
-    ):
+    if not valid_schema(record):
         raise ValueError("Unsupported planner recording schema")
     config, inputs = decode(record["config"]), decode(record["inputs"])
     if not isinstance(config, SystemConfig) or not isinstance(inputs, PlanInputs):
@@ -173,6 +185,9 @@ def replay(record: dict[str, Any]) -> tuple[PlanResult, bool]:
                 flows=tuple(
                     replace(
                         flow,
+                        grid_segments=flow.grid_segments
+                        if "grid_segments" in recorded["fields"]
+                        else None,
                         switching_schedule=flow.switching_schedule
                         if "switching_schedule" in recorded["fields"]
                         else (),

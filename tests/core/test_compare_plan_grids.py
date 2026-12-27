@@ -231,3 +231,9 @@ def test_refine_preserves_real_pv_and_appliance_boundaries_and_band():
     assert [s.ac_wh for s in refined.slots[:5]] == pytest.approx([75, 25, 0, 0, 0])
     assert [s.pv_wh for s in refined.slots[:5]] == pytest.approx([0, 0, 0, 20, 20])
     assert effective_uncertainty(refined, 0.5, 1.2)[0][3:5] == pytest.approx([0.1, 0.1])
+
+
+@pytest.mark.parametrize("version", [True, 1.0])
+def test_grid_comparison_requires_integer_version(version):
+    with pytest.raises(ValueError, match="schema"):
+        compare({"schema_version": version})

@@ -1,0 +1,494 @@
+Abschnitt	ID	Vorher	F/U	Hinweis
+1	BM-ENER-327			
+1	BM-ENER-328			
+1	BM-ENER-329			
+1	BM-ENER-330			
+1	BM-ENER-331			
+1	BM-ENER-332			
+1	BM-ENER-333			
+1	BM-ENER-334			
+1	BM-ENER-335			
+1	BM-ENER-336			
+1	BM-ENER-337			
+1	BM-ENER-338			
+1	BM-ENER-339			
+1	BM-ENER-340			
+1	BM-ENER-341			
+1	BM-ENER-342			
+1	BM-ENER-343			
+1	BM-ENER-344			
+2	BM-PLAN-100			
+2	BM-PLAN-101			
+2	BM-PLAN-102			
+2	BM-PLAN-103			
+2	BM-ENER-350			
+2	BM-ENER-351			
+2	BM-ENER-352			
+2	BM-ENER-353			
+2	BM-BET-120			
+2	BM-BET-121			
+2	BM-BET-122			
+2	BM-BET-123			
+2	BM-BET-124			
+2	BM-BET-125			
+2	BM-PRESENCE-08			
+2	BM-PRESENCE-09			
+2	BM-PRESENCE-10			
+2	BM-BET-126			
+2	BM-BET-127			
+2	BM-BET-128			
+2	BM-BET-129			
+2	BM-BET-130			
+2	BM-PLAN-104			
+2	BM-ENER-354			
+2	BM-BET-131			
+2	BM-BET-132			
+2	BM-BET-133			
+2	BM-BET-134			
+2	BM-BET-135			
+2	BM-BET-136			
+2	BM-BET-137			
+2	BM-BET-138			
+2	BM-BET-139			
+2	BM-BET-140			
+2	BM-ENER-355			
+3	BM-ANL-001	Offen	I/R	HACS-Neuinstallation und Auffindbarkeit im leeren Zielsystem separat prüfen.
+3	BM-ANL-002	Zugeordnet	I/R	
+3	BM-ANL-003	Zugeordnet	I/R	
+3	BM-ANL-004	Zugeordnet	B/R	
+3	BM-ANL-005	Zugeordnet	B/R	
+3	BM-ANL-006	Zugeordnet	B/R	
+3	BM-ANL-007	Zugeordnet	B/R	
+3	BM-ANL-008	Zugeordnet	B/R	
+3	BM-ANL-009	Zugeordnet	B/R	
+3	BM-ANL-010	Teilbeleg	B/R	
+3	BM-ANL-025	Zugeordnet	B/R	
+3	BM-ANL-011	Teilbeleg	B/R	
+3	BM-ANL-012	Teilbeleg	B/R	
+3	BM-ANL-013	Zugeordnet	B/R	
+3	BM-ANL-014	Zugeordnet	B/R	
+3	BM-ANL-015	Zugeordnet	I/R	
+3	BM-ANL-016	Zugeordnet	I/R	
+3	BM-ANL-017	Zugeordnet	I/R	
+3	BM-ANL-018	Zugeordnet	B/R	
+3	BM-ANL-019	Zugeordnet	B/R	
+3	BM-ANL-020	Zugeordnet	I/R	
+3	BM-ANL-021	Zugeordnet	I/R	
+3	BM-ANL-022	Zugeordnet	I/R	
+3	BM-ANL-023	Zugeordnet	B/R	
+3	BM-ANL-024	Zugeordnet	B/R	
+3	BM-ANL-026	Offen	B/R	
+3	BM-ANL-027	Offen	B/R	
+3	BM-ANL-028	Offen	B/R	
+3	BM-SIG-002	Zugeordnet	B/R	
+3	BM-SIG-003	Zugeordnet	B/R	
+3	BM-SIG-004	Zugeordnet	B/R	
+3	BM-SIG-005	Zugeordnet	B/R	
+3	BM-SIG-006	Zugeordnet	B/R	
+3	BM-SIG-007	Zugeordnet	B/R	
+3	BM-SIG-008	Zugeordnet	B/R	
+3	BM-SIG-009	Zugeordnet	B/R	
+3	BM-SIG-010	Zugeordnet	B/R	
+3	BM-SIG-011	Zugeordnet	B/R	
+3	BM-SIG-012	Zugeordnet	B/R	
+3	BM-SIG-013	Offen	B/R	
+3	BM-SIG-014	Zugeordnet	B/R	
+3	BM-SIG-015	Zugeordnet	B/R	
+3	BM-SIG-016	Zugeordnet	B/R	
+3	BM-SIG-017	Zugeordnet	B/R	
+3	BM-SIG-018	Zugeordnet	B/R	
+3	BM-SIG-019	Zugeordnet	B/R	
+3	BM-SIG-020	Zugeordnet	B/R	
+3	BM-SIG-021	Zugeordnet	B/R	
+3	BM-SIG-022	Zugeordnet	B/L	
+3	BM-SIG-023	Zugeordnet	B/L	
+3	BM-SIG-024	Zugeordnet	B/R	
+3	BM-SIG-025	Zugeordnet	B/R	
+3	BM-SIG-026	Zugeordnet	B/R	
+3	BM-SIG-027	Zugeordnet	B/L	
+3	BM-SIG-028	Zugeordnet	B/R	
+3	BM-SIG-029	Zugeordnet	B/R	
+3	BM-PLAN-001	Offen	B/R	
+3	BM-PLAN-002	Zugeordnet	B/R	
+3	BM-PLAN-003	Zugeordnet	B/R	
+3	BM-PLAN-006	Zugeordnet	B/R	
+3	BM-PLAN-007	Zugeordnet	B/R	
+3	BM-PLAN-008	Zugeordnet	B/R	
+3	BM-PLAN-011	Zugeordnet	B/R	
+3	BM-PLAN-013	Offen	B/R	
+3	BM-PLAN-014	Offen	B/R	
+3	BM-PLAN-015	Offen	B/R	
+3	BM-PLAN-060	Offen	B/79	AC-Evidenz hat Vorrang. Nur der konservative Rest wird verteilt.
+3	BM-PLAN-061	Zugeordnet	B/R	
+3	BM-PLAN-062	Zugeordnet	B/R	
+3	BM-PLAN-063	Offen	B/R	
+3	BM-PLAN-075	Zugeordnet	B/R	
+3	BM-PLAN-076	Zugeordnet	B/L	
+3	BM-PLAN-077	Zugeordnet	B/R	
+3	BM-PLAN-078	Zugeordnet	B/R	
+3	BM-PLAN-079	Zugeordnet	B/R	
+3	BM-PLAN-080	Zugeordnet	B/R	
+3	BM-PLAN-081	Zugeordnet	B/R	
+3	BM-PLAN-082	Zugeordnet	B/R	
+3	BM-PLAN-083	Zugeordnet	B/R	
+3	BM-PLAN-084	Zugeordnet	B/R	
+3	BM-PLAN-085	Zugeordnet	B/R	
+3	BM-PLAN-086	Zugeordnet	B/R	
+3	BM-PLAN-087	Zugeordnet	B/R	
+3	BM-PLAN-088	Zugeordnet	B/R	
+3	BM-PLAN-089	Zugeordnet	B/R	
+3	BM-PLAN-090	Offen	B/R	
+3	BM-PLAN-091	Zugeordnet	B/R	
+3	BM-PLAN-092	Zugeordnet	B/R	
+3	BM-PLAN-093	Offen	B/L	
+3	BM-PLAN-017	Zugeordnet	B/R	
+3	BM-PLAN-018	Zugeordnet	B/R	
+3	BM-PLAN-019	Zugeordnet	B/R	
+3	BM-PLAN-020	Zugeordnet	B/R	
+3	BM-PLAN-021	Zugeordnet	B/R	
+3	BM-PLAN-022	Zugeordnet	B/R	
+3	BM-PLAN-023	Zugeordnet	B/R	
+3	BM-PLAN-024	Offen	B/R	
+3	BM-PLAN-025	Zugeordnet	B/R	
+3	BM-PLAN-026	Zugeordnet	B/R	
+3	BM-PLAN-027	Zugeordnet	B/R	
+3	BM-PLAN-028	Zugeordnet	B/R	
+3	BM-PLAN-029	Zugeordnet	B/R	
+3	BM-PLAN-030	Zugeordnet	B/R	
+3	BM-PLAN-031	Zugeordnet	B/R	
+3	BM-PLAN-032	Zugeordnet	B/R	
+3	BM-PLAN-033	Offen	B/R	
+3	BM-PLAN-064	Zugeordnet	B/R	
+3	BM-PLAN-065	Zugeordnet	B/R	
+3	BM-PLAN-066	Zugeordnet	B/R	
+3	BM-PLAN-067	Zugeordnet	B/R	
+3	BM-PLAN-034	Zugeordnet	B/R	
+3	BM-PLAN-035	Zugeordnet	B/R	
+3	BM-PLAN-036	Zugeordnet	B/R	
+3	BM-PLAN-037	Zugeordnet	B/R	
+3	BM-PLAN-038	Zugeordnet	B/R	
+3	BM-PLAN-039	Zugeordnet	B/R	
+3	BM-PLAN-040	Zugeordnet	B/R	
+3	BM-PLAN-041	Zugeordnet	B/R	
+3	BM-PLAN-042	Zugeordnet	B/R	
+3	BM-PLAN-043	Zugeordnet	B/R	
+3	BM-PLAN-044	Zugeordnet	B/R	
+3	BM-PLAN-045	Offen	B/R	
+3	BM-PLAN-046	Offen	B/R	
+3	BM-PLAN-047	Zugeordnet	B/R	
+3	BM-PLAN-048	Offen	B/R	
+3	BM-PLAN-049	Zugeordnet	B/R	
+3	BM-PLAN-050	Offen	B/R	
+3	BM-PLAN-051	Offen	B/R	
+3	BM-PLAN-052	Zugeordnet	B/R	
+3	BM-PLAN-068	Offen	B/R	
+3	BM-PLAN-069	Offen	B/R	
+3	BM-PLAN-070	Offen	B/R	
+3	BM-PLAN-071	Offen	B/R	
+3	BM-PLAN-072	Zugeordnet	B/R	
+3	BM-PLAN-074	Offen	E/?	Referenzrechnung mit synthetischen Messpunkten. Reale Gerätekurve am Standort getrennt nachweisen.
+3	BM-PLAN-053	Zugeordnet	B/R	
+3	BM-PLAN-054	Zugeordnet	B/R	
+3	BM-PLAN-055	Zugeordnet	B/R	
+3	BM-PLAN-056	Zugeordnet	B/R	
+3	BM-PLAN-057	Zugeordnet	B/R	
+3	BM-PLAN-058	Zugeordnet	B/R	
+3	BM-PLAN-059	Zugeordnet	B/R	
+3	BM-PLAN-096	Zugeordnet	B/R	
+3	BM-PLAN-097	Zugeordnet	B/R	
+3	BM-PLAN-098	Zugeordnet	B/R	
+3	BM-PLAN-099	Zugeordnet	B/R	
+3	BM-ENER-321	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-001	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-002	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-301	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-302	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-003	Offen	E/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-303	Zugeordnet	B/R	
+3	BM-ENER-322	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-324	Zugeordnet	B/L	
+3	BM-ENER-325	Zugeordnet	B/L	
+3	BM-ENER-326	Zugeordnet	B/L	
+3	BM-ENER-004	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-304	Offen	E/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-305	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-306	Zugeordnet	B/R	
+3	BM-ENER-315	Zugeordnet	B/R	
+3	BM-ENER-005	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-307	Offen	E/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-006	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-007	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-308	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-309	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-008	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-310	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-009	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-311	Offen	B/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-323	Offen	B/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-312	Offen	E/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-313	Offen	E/T	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-010	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-314	Offen	E/?	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-011	Zugeordnet	B/R	
+3	BM-ENER-012	Zugeordnet	B/R	
+3	BM-ENER-013	Zugeordnet	B/R	
+3	BM-ENER-014	Zugeordnet	B/R	
+3	BM-ENER-015	Zugeordnet	B/R	
+3	BM-ENER-016	Zugeordnet	B/R	
+3	BM-ENER-017	Zugeordnet	B/R	
+3	BM-ENER-018	Zugeordnet	B/R	
+3	BM-ENER-019	Zugeordnet	B/R	
+3	BM-ENER-020	Zugeordnet	B/R	
+3	BM-ENER-021	Zugeordnet	B/R	
+3	BM-ENER-022	Zugeordnet	B/R	
+3	BM-ENER-023	Zugeordnet	B/R	
+3	BM-ENER-024	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-052	Zugeordnet	B/R	
+3	BM-ENER-053	Zugeordnet	B/R	
+3	BM-ENER-054	Zugeordnet	B/R	
+3	BM-ENER-055	Zugeordnet	B/R	
+3	BM-ENER-056	Zugeordnet	B/R	
+3	BM-ENER-057	Zugeordnet	B/R	
+3	BM-ENER-058	Zugeordnet	B/R	
+3	BM-ENER-059	Zugeordnet	B/R	
+3	BM-ENER-025	Zugeordnet	B/R	
+3	BM-ENER-026	Zugeordnet	B/R	
+3	BM-ENER-027	Zugeordnet	B/R	
+3	BM-ENER-028	Zugeordnet	B/R	
+3	BM-ENER-029	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-030	Zugeordnet	B/R	
+3	BM-ENER-031	Zugeordnet	B/R	
+3	BM-ENER-035	Zugeordnet	B/R	
+3	BM-ENER-316	Zugeordnet	B/R	
+3	BM-ENER-317	Zugeordnet	B/R	
+3	BM-ENER-318	Zugeordnet	B/R	
+3	BM-ENER-319	Zugeordnet	B/R	
+3	BM-ENER-320	Zugeordnet	B/R	
+3	BM-ENER-036	Zugeordnet	B/R	
+3	BM-ENER-037	Zugeordnet	B/R	
+3	BM-ENER-038	Zugeordnet	B/R	Positiver realer Zusatzbetrag und vollständige elektrische Übernahme offen.
+3	BM-ENER-039	Zugeordnet	B/R	
+3	BM-ENER-040	Zugeordnet	B/R	
+3	BM-ENER-041	Zugeordnet	B/R	
+3	BM-ENER-042	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-060	Zugeordnet	B/L	
+3	BM-ENER-061	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-062	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-063	Offen	B/R	Simulierte Steuerung. Standortbeleg separat.
+3	BM-ENER-043	Zugeordnet	B/R	
+3	BM-ENER-044	Zugeordnet	B/R	
+3	BM-ENER-045	Zugeordnet	B/R	
+3	BM-ENER-046	Zugeordnet	B/R	
+3	BM-ENER-047	Zugeordnet	B/R	
+3	BM-ENER-048	Zugeordnet	B/R	
+3	BM-ENER-049	Zugeordnet	B/R	
+3	BM-ENER-050	Zugeordnet	B/R	
+3	BM-ENER-051	Zugeordnet	B/R	
+3	BM-ENER-064	Zugeordnet	B/R	
+3	BM-ENER-065	Zugeordnet	B/R	
+3	BM-ENER-066	Zugeordnet	B/R	
+3	BM-LAST-001	Offen	B/L	
+3	BM-LAST-002	Zugeordnet	B/L	
+3	BM-LAST-003	Offen	B/L	
+3	BM-LAST-004	Zugeordnet	B/L	
+3	BM-LAST-005	Offen	B/L	
+3	BM-LAST-006	Zugeordnet	B/L	
+3	BM-LAST-007	Zugeordnet	B/L	
+3	BM-LAST-008	Offen	B/L	
+3	BM-LAST-009	Zugeordnet	B/L	
+3	BM-LAST-010	Zugeordnet	B/L	
+3	BM-LAST-011	Zugeordnet	B/L	
+3	BM-LAST-012	Zugeordnet	B/L	
+3	BM-LAST-013	Offen	B/L	
+3	BM-LAST-014	Zugeordnet	B/L	
+3	BM-LAST-015	Zugeordnet	B/L	
+3	BM-LAST-016	Zugeordnet	B/R	
+3	BM-LAST-017	Zugeordnet	B/R	
+3	BM-LAST-018	Zugeordnet	B/R	
+3	BM-LAST-094	Zugeordnet	B/R	
+3	BM-LAST-020	Zugeordnet	B/R	
+3	BM-LAST-021	Zugeordnet	B/R	
+3	BM-LAST-022	Zugeordnet	B/R	
+3	BM-LAST-023	Zugeordnet	B/R	
+3	BM-LAST-024	Zugeordnet	B/R	
+3	BM-LAST-025	Zugeordnet	B/R	
+3	BM-LAST-026	Zugeordnet	B/R	
+3	BM-LAST-027	Zugeordnet	B/R	
+3	BM-LAST-028	Zugeordnet	B/R	
+3	BM-LAST-029	Zugeordnet	B/R	
+3	BM-LAST-030	Zugeordnet	B/R	
+3	BM-LAST-031	Zugeordnet	B/R	
+3	BM-LAST-032	Zugeordnet	B/R	
+3	BM-LAST-033	Zugeordnet	B/R	
+3	BM-LAST-034	Zugeordnet	B/R	
+3	BM-LAST-093	Offen	B/R	
+3	BM-LAST-095	Zugeordnet	B/R	
+3	BM-LAST-035	Zugeordnet	B/R	
+3	BM-LAST-036	Zugeordnet	B/R	
+3	BM-LAST-037	Zugeordnet	B/R	
+3	BM-LAST-038	Zugeordnet	B/R	
+3	BM-LAST-039	Zugeordnet	B/R	
+3	BM-LAST-040	Zugeordnet	B/R	
+3	BM-LAST-041	Zugeordnet	B/R	
+3	BM-LAST-042	Zugeordnet	B/R	
+3	BM-LAST-043	Zugeordnet	B/R	
+3	BM-LAST-044	Zugeordnet	B/R	
+3	BM-LAST-045	Zugeordnet	B/R	
+3	BM-LAST-046	Zugeordnet	B/R	
+3	BM-LAST-047	Zugeordnet	B/R	
+3	BM-LAST-048	Zugeordnet	B/R	
+3	BM-LAST-049	Zugeordnet	B/R	
+3	BM-LAST-050	Zugeordnet	B/R	
+3	BM-LAST-051	Zugeordnet	B/R	
+3	BM-LAST-052	Zugeordnet	B/R	
+3	BM-LAST-053	Zugeordnet	B/R	
+3	BM-LAST-054	Zugeordnet	B/R	
+3	BM-LAST-055	Zugeordnet	B/R	
+3	BM-LAST-056	Zugeordnet	B/R	
+3	BM-LAST-057	Zugeordnet	B/R	
+3	BM-LAST-058	Zugeordnet	B/R	
+3	BM-LAST-059	Zugeordnet	B/R	
+3	BM-LAST-060	Zugeordnet	B/R	
+3	BM-LAST-061	Zugeordnet	B/R	
+3	BM-LAST-062	Zugeordnet	B/L	
+3	BM-LAST-063	Zugeordnet	B/L	
+3	BM-LAST-064	Zugeordnet	B/L	
+3	BM-LAST-065	Zugeordnet	B/R	
+3	BM-LAST-070	Zugeordnet	B/R	
+3	BM-LAST-072	Zugeordnet	B/R	
+3	BM-LAST-073	Zugeordnet	B/R	
+3	BM-LAST-074	Zugeordnet	B/R	
+3	BM-LAST-075	Zugeordnet	B/R	
+3	BM-LAST-076	Zugeordnet	B/R	
+3	BM-LAST-077	Zugeordnet	B/R	
+3	BM-LAST-078	Zugeordnet	B/R	
+3	BM-LAST-079	Zugeordnet	B/R	
+3	BM-LAST-080	Zugeordnet	B/R	
+3	BM-LAST-081	Zugeordnet	B/R	
+3	BM-LAST-082	Zugeordnet	B/R	
+3	BM-LAST-083	Zugeordnet	B/R	
+3	BM-LAST-085	Zugeordnet	B/R	
+3	BM-LAST-086	Zugeordnet	B/R	
+3	BM-LAST-087	Zugeordnet	B/R	
+3	BM-LAST-088	Zugeordnet	B/R	
+3	BM-LAST-089	Zugeordnet	B/R	
+3	BM-LAST-090	Zugeordnet	B/R	
+3	BM-LAST-091	Zugeordnet	B/R	
+3	BM-BET-001	Zugeordnet	B/R	
+3	BM-BET-002	Zugeordnet	B/R	
+3	BM-BET-003	Zugeordnet	B/R	
+3	BM-BET-004	Zugeordnet	B/R	
+3	BM-BET-005	Zugeordnet	B/R	
+3	BM-BET-006	Zugeordnet	B/R	
+3	BM-BET-007	Zugeordnet	B/R	
+3	BM-BET-008	Zugeordnet	B/R	
+3	BM-BET-009	Zugeordnet	B/R	
+3	BM-BET-010	Zugeordnet	B/R	
+3	BM-BET-011	Zugeordnet	B/R	
+3	BM-BET-012	Zugeordnet	B/R	
+3	BM-BET-013	Zugeordnet	B/R	
+3	BM-BET-014	Zugeordnet	B/R	
+3	BM-BET-015	Zugeordnet	B/R	
+3	BM-BET-016	Zugeordnet	B/R	
+3	BM-BET-017	Zugeordnet	B/R	
+3	BM-BET-018	Zugeordnet	B/R	
+3	BM-BET-019	Zugeordnet	B/R	
+3	BM-BET-020	Zugeordnet	B/R	
+3	BM-BET-093	Zugeordnet	B/R	
+3	BM-BET-094	Offen	B/R	
+3	BM-BET-095	Zugeordnet	B/R	
+3	BM-BET-096	Offen	B/R	
+3	BM-BET-021	Zugeordnet	B/R	
+3	BM-BET-022	Zugeordnet	B/R	
+3	BM-BET-023	Offen	B/R	
+3	BM-BET-024	Zugeordnet	B/R	
+3	BM-BET-025	Zugeordnet	B/79	Abgelöst durch geschützten Download mit Kontobindung.
+3	BM-BET-026	Zugeordnet	B/79	Abgelöst durch geschützten Download mit Kontobindung.
+3	BM-BET-027	Zugeordnet	B/R	
+3	BM-BET-028	Zugeordnet	B/R	
+3	BM-BET-029	Zugeordnet	B/R	
+3	BM-BET-030	Zugeordnet	B/R	
+3	BM-BET-031	Zugeordnet	B/R	
+3	BM-BET-032	Zugeordnet	B/R	
+3	BM-BET-033	Zugeordnet	I/R	
+3	BM-BET-034	Offen	B/R	Ergänzende Inspektion der lokalen Datenwege im Prüfregister.
+3	BM-BET-089	Offen	B/R	
+3	BM-BET-090	Offen	B/79	Abgelöst durch geschützten Download mit Kontobindung.
+3	BM-BET-091	Offen	B/79	Abgelöst durch geschützten Download mit Kontobindung.
+3	BM-BET-092	Zugeordnet	B/R	
+3	BM-BET-035	Zugeordnet	B/R	
+3	BM-BET-036	Zugeordnet	B/R	
+3	BM-BET-037	Offen	B/R	
+3	BM-BET-038	Zugeordnet	B/R	
+3	BM-BET-039	Zugeordnet	B/R	
+3	BM-BET-040	Zugeordnet	B/R	
+3	BM-BET-041	Zugeordnet	B/R	
+3	BM-BET-042	Zugeordnet	B/R	
+3	BM-BET-043	Zugeordnet	B/R	
+3	BM-BET-044	Zugeordnet	B/R	
+3	BM-BET-045	Zugeordnet	B/R	
+3	BM-BET-046	Zugeordnet	B/R	
+3	BM-BET-047	Zugeordnet	B/R	
+3	BM-BET-048	Zugeordnet	B/R	
+3	BM-BET-049	Zugeordnet	B/R	
+3	BM-BET-050	Zugeordnet	B/R	
+3	BM-BET-051	Zugeordnet	B/R	
+3	BM-BET-052	Zugeordnet	B/R	
+3	BM-BET-053	Zugeordnet	B/R	
+3	BM-BET-054	Zugeordnet	B/R	
+3	BM-BET-055	Zugeordnet	B/R	
+3	BM-BET-056	Zugeordnet	B/R	
+3	BM-BET-057	Zugeordnet	B/R	
+3	BM-BET-058	Zugeordnet	B/R	
+3	BM-BET-059	Zugeordnet	B/R	
+3	BM-BET-060	Zugeordnet	B/R	
+3	BM-BET-061	Zugeordnet	B/R	
+3	BM-BET-062	Zugeordnet	B/R	
+3	BM-BET-063	Teilbeleg	B/R	
+3	BM-BET-064	Zugeordnet	B/R	
+3	BM-BET-065	Zugeordnet	B/R	
+3	BM-BET-066	Offen	B/R	
+3	BM-BET-067	Zugeordnet	B/R	
+3	BM-BET-068	Zugeordnet	B/R	
+3	BM-BET-069	Zugeordnet	B/R	
+3	BM-BET-070	Zugeordnet	B/R	
+3	BM-BET-071	Offen	B/R	
+3	BM-BET-072	Offen	B/R	
+3	BM-BET-073	Zugeordnet	B/R	
+3	BM-BET-074	Zugeordnet	B/R	
+3	BM-BET-075	Zugeordnet	B/R	
+3	BM-BET-076	Offen	B/R	
+3	BM-BET-077	Offen	B/R	
+3	BM-BET-097	Offen	B/R	
+3	BM-BET-098	Offen	B/R	
+3	BM-BET-101	Zugeordnet	B/R	
+3	BM-BET-102	Offen	B/R	
+3	BM-BET-103	Offen	B/R	Wird während der Lücke gespeichert, entfällt der alte Bezugsstand. Die erste gültige Meldung wird dann zur Basis.
+3	BM-BET-104	Offen	B/R	
+3	BM-BET-105	Zugeordnet	B/R	
+3	BM-BET-106	Offen	B/R	
+3	BM-BET-107	Zugeordnet	B/R	
+3	BM-BET-108	Offen	B/R	
+3	BM-BET-109	Offen	B/R	
+3	BM-BET-110	Zugeordnet	B/R	
+3	BM-BET-111	Zugeordnet	B/R	
+3	BM-BET-078	Zugeordnet	B/R	
+3	BM-BET-079	Zugeordnet	B/R	
+3	BM-BET-080	Zugeordnet	B/R	
+3	BM-BET-081	Zugeordnet	B/79	Abgelöst durch geschützten Download mit Kontobindung.
+3	BM-BET-082	Zugeordnet	B/R	
+3	BM-BET-083	Offen	B/R	
+3	BM-BET-084	Offen	B/R	
+3	BM-BET-085	Zugeordnet	B/R	
+3	BM-BET-086	Offen	B/R	
+3	BM-BET-087	Zugeordnet	B/R	
+3	BM-BET-088	Zugeordnet	B/R	
+3	BM-BET-099	Zugeordnet	B/R	
+3	BM-BET-100	Zugeordnet	B/R	
+3	BM-PRESENCE-01	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-02	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-03	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-04	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-05	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-06	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.
+3	BM-PRESENCE-07	Neu	B/79	Neuer Vertrag zur Anwesenheitserkennung.

@@ -1,5 +1,7 @@
 # Architecture & developer onboarding
 
+[Active decisions and code symbols](anforderungen/entscheidungen.md) · [Trace a rule or test](anforderungen/nachweise.md) · [Review of 0.80.0](REVIEW_0.80.0.md)
+
 > Start here if you want to work on the code. This is the map; the other docs in
 > `docs/` are the detailed design records for individual subsystems.
 >

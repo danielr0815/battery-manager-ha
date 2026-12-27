@@ -147,4 +147,4 @@ class SurplusLoadInputTakeoverButton(BatteryManagerEntity, ButtonEntity):
         return True
 
     async def async_press(self) -> None:
-        self.coordinator.take_over_load_input(self._subentry_id)
+        await self.coordinator.async_release_load(self._subentry_id, input_only=True)

@@ -3,12 +3,11 @@
 ## Abnahmestand 0.80.0
 
 Die [Matrix](../anforderungen/pruefregister.md#fassung-13-für-0800) verknüpft
-Anforderungen mit benannten Tests. Verweiszeilen über
-`python scripts/update_test_references.py --check` prüfen. Die drei
-JUnit-Berichte von pytest, Node und Playwright müssen zum selben
-Quellstand gehören. Mit `python -m scripts.check_test_execution --pytest
-all.xml --node frontend.xml --browser browser.xml --csv abnahme.csv`
-werden ausgeführte Nachweise je Anforderung zusammengeführt. Logs,
+Anforderungen mit benannten Tests. Den [Pflegeablauf](../anforderungen/pflege.md)
+für die Register beachten. Mit `uv run python -m scripts.requirements check`
+alle Verweise und erzeugten Ansichten prüfen. Der [gemeinsame Laufbeleg](../anforderungen/nachweise.md#gemeinsamer-laufbeleg)
+führt JUnit und die vollständigen Identitätsbelege desselben Quellstands
+für pytest, Node und Playwright zusammen. Logs,
 Quellhashes und private Messdaten verbleiben in den vorgesehenen lokalen
 Arbeitsnachweisen. Bekannte Standortgrenzen erscheinen separat in der
 [Abnahme](../anforderungen/abnahme.md).

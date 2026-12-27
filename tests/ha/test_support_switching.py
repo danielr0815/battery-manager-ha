@@ -514,6 +514,7 @@ async def test_stale_flags_of_removed_switch_are_not_restored(hass):
     # fall back to defaults even if the store carries stale values.
     await coordinator._store.async_save(
         {
+            "support_bindings": {"dc24": PSU, "dc48": DC48},
             "support_manual": {"dc24": True, "dc48": True},
             "support_state": {"dc24": True, "dc48": True},
         }
@@ -1980,3 +1981,36 @@ async def test_psu_off_requires_both_converter_stop_contexts(hass, freezer):
         assert [entity for entity, _ in stops] == [DCDC, DCDC, PSU]
     finally:
         await c.async_cancel_actuation_tasks()
+
+
+@pytest.mark.parametrize("binding", [DC48, "switch.previous_psu", None])
+@pytest.mark.parametrize("feedback", ["on", "off", "unknown"])
+async def test_legacy_ownership_requires_matching_psu_binding(hass, binding, feedback):
+    """BM-ENER-005: never grant ownership by a voltage label alone."""
+    from custom_components.battery_manager import runtime_restore
+
+    calls = []
+    c = await _setup(hass, calls, extra_data={CONF_SUPPORT_DC48_SWITCH: DC48})
+    c._listeners_setup = False
+    c._support_state["dc48"] = True
+    c._support_manual["dc48"] = False
+    saved = c._persistent_payload()
+    assert saved["support_bindings"]["dc48"] == DC48
+    if binding is None:
+        saved.pop("support_bindings")
+    else:
+        saved["support_bindings"]["dc48"] = binding
+    saved["dc48_ctrl_caused_off"] = True
+    runtime_restore.supply(c, saved)
+    assert c._support_state["dc48"] is (binding == DC48)
+    assert not c._dc48_ctrl_caused_off
+    hass.states.async_set(DC48, feedback)
+    calls.clear()
+    c._update_support_modes()
+    assert c._support_manual["dc48"] is (feedback == "on" and binding != DC48)
+    if feedback != "on" and binding != DC48:
+        assert not c._support_state["dc48"]
+        hass.states.async_set(DC48, "on")
+        c._update_support_modes()
+        assert c._support_manual["dc48"]
+    assert ("turn_off", DC48) not in calls

@@ -348,3 +348,23 @@ def test_near_full_weak_pv_must_not_be_displaced_by_grid_support():
     # fits. Holding the SOC is the goal; prohibiting those transfers is not.
     assert r.end_soc_percent == pytest.approx(94.2)
     assert all(f.inverter_output_wh == 0 for f in r.flows)
+
+
+def test_replay_preserves_energy_without_separate_psu_import():
+    """Only the newer attribution is optional in the historical recording."""
+    from core.replay import decode, recording, replay
+
+    c = config()
+    i = inputs(80, [(0, 100, 60)])
+    original = plan(c, i)
+    record = recording(c, i, original)
+    (flow,) = record["result"]["fields"]["trajectory"]["fields"]["flows"]["tuple"]
+    fields = flow["fields"]
+    assert fields.pop("psu_grid_import_wh") > 0
+    historical = decode(flow)
+    assert historical.psu_grid_import_wh is None
+    assert historical == replace(original.trajectory.flows[0], psu_grid_import_wh=None)
+    result, matches = replay(record)
+    assert matches and result.trajectory == original.trajectory
+    fields["grid_import_wh"] += 1
+    assert not replay(record)[1]

@@ -25,16 +25,23 @@ If warranted, a GitHub Security Advisory accompanies the release. Reporters are 
 
 ## Security-relevant design
 
-- **Local only** — the integration is meant for a trusted local network; access
-  control is Home Assistant's. No data leaves the instance.
-- **Export path containment** — the `export_hourly_details` service resolves the
-  target path and rejects anything outside the Home Assistant config directory
-  (and `/local/`), and rejects null bytes in the filename.
-- **Input validation** — config and service inputs are validated with
-  voluptuous schemas; numeric ranges and cross-field constraints are enforced in
-  the config flow.
-- **No secrets at rest beyond HA norms** — configuration is stored by Home
-  Assistant like any other integration; nothing extra is persisted in plaintext.
+- **Local processing** — planning runs in Home Assistant. Access to the
+  instance, connected data sources and backups depends on your HA deployment.
+- **File exports** — `export_hourly_details` and `export_learned_profiles`
+  restrict resolved targets to `<config>/battery_manager/`. They accept
+  `.txt` and `.json` files and reject public targets, a symlinked export
+  root, paths through HA's `.storage`, hidden filenames and null bytes.
+  An action without a user context writes a private file even when it
+  requests a download.
+- **Account-bound downloads** — with `download: true` and a user context,
+  HA stores the export in a private registry. The authenticated WebSocket
+  handler checks the requesting account is active and owns the export.
+  Access expires one hour after creation. Restarting HA or signing in again
+  does not extend that deadline. Legacy download paths are remapped away
+  from `www/battery_manager`. Review existing files there separately.
+- **Sensitive data** — plans and learned profiles can reveal household
+  routines. Protect HA storage, [exports](README.md#debug-export), backups
+  and downloaded copies. The download deadline does not delete copies.
 
 ## What this project does *not* have
 
@@ -48,4 +55,8 @@ the GitHub Actions current.
 - Keep Home Assistant updated and do not expose it directly to the internet
   (use a VPN or Nabu Casa).
 - Keep regular configuration backups.
-- Uninstalling the integration removes its stored data.
+- Remove the configuration entry in Home Assistant before deleting integration
+  files. Entry removal clears its runtime and learning stores, quality counters,
+  feed-in booking, supply handover and operating archive. Account-bound downloads
+  have their own expiry. Review exported files, Recorder history, backups and
+  copies separately. See the [storage inventory](docs/anforderungen/01-anlage.md#ablagen-und-eigentümer).

@@ -221,6 +221,7 @@ export const STRINGS = {
       "Insufficient recent observations; configured SOC fallback, no assured power",
 
     dc_service: "additional DC supply deficit",
+    forecast_historical: "Last known plan",
     forecast_last_plan: "Last plan captured",
     forecast_retained_chart: "Chart from the last known plan",
     forecast_stale:
@@ -250,6 +251,7 @@ export const STRINGS = {
     report_source_value: "Value",
     report_source_reported: "Publication and coverage",
     report_source_coverage: "Coverage",
+    report_price_gap: "Price gap",
     report_source_fallback: "Fallback",
     report_market_source: "Market data source",
     source_role_support_dc24_feedback: "24 V supply · Feedback",
@@ -929,6 +931,7 @@ export const STRINGS = {
       "Zu wenig aktuelle Beobachtungen; konfigurierte SOC-Ersatzschwelle, keine gesicherte Leistung",
 
     dc_service: "zusätzliches DC-Versorgungsdefizit",
+    forecast_historical: "Letzter bekannter Plan",
     forecast_last_plan: "Letzter Plan erfasst",
     forecast_retained_chart: "Diagramm aus dem letzten bekannten Plan",
     forecast_stale:
@@ -961,6 +964,7 @@ export const STRINGS = {
     report_source_value: "Wert",
     report_source_reported: "Publikation und Abdeckung",
     report_source_coverage: "Abdeckung",
+    report_price_gap: "Preislücke",
     report_source_fallback: "Fallback",
     report_market_source: "Marktdatenquelle",
     source_role_support_dc24_feedback: "24-V-Netzteil · Rückmeldung",

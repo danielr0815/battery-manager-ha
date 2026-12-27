@@ -278,3 +278,36 @@ async def test_future_actuals_cannot_claim_fresh_measurements(learner):
     freshness = learner.diagnostics()["measurement_freshness"]["ac"]
     assert freshness["last_usable_at"] is None
     assert freshness["stale"]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+async def test_legacy_energy_recovery_without_p80_preserves_manual_choice(
+    learner, hass, missing
+):
+    publish(learner, [prediction(watts=130)])
+    day = "2026-10-09"
+    forecast = learner.data["forecast_hours"][day]["ac"]["6"]
+    if missing:
+        del forecast["p80_w"]
+    else:
+        forecast["p80_w"] = None
+    learner.data["vacation_mode_active"] = True
+    learner.data["daily_hours"][day] = {"ac": [100.0] * 24}
+    learner.data["validation"]["ac"] = [
+        {
+            "day": day,
+            "forecast_basis": "published_before_hour",
+            "bias_w": 30,
+            "mae_w": 30,
+            "hours": 1,
+        }
+    ]
+    for _ in range(2):
+        await learner._store.async_save(learner.data)
+        learner = ProfileLearner(hass, learner.entry)
+        await learner.async_load()
+        assert learner.vacation_active
+        assert learner.data["validation"]["ac"][0]["actual_wh"] == 100
+        row = learner._recorded_validation(day, "ac")
+        assert row["bias_w"] == 30
+        assert row["p80_hours"] == row["p80_covered_hours"] == 0

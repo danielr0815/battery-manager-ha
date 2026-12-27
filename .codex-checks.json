@@ -96,7 +96,10 @@
             "--dist=loadscope",
             "--cov",
             "--cov-report=json:{artifact_dir}/coverage.json",
-            "--junitxml={artifact_dir}/all.xml"
+            "--junitxml={artifact_dir}/all.xml",
+            "-p",
+            "scripts.requirements.execution_pytest",
+            "--execution-collection={artifact_dir}/all-collection.json"
           ],
           "kind": "tests",
           "timeout_seconds": 1200,
@@ -138,7 +141,10 @@
             "--cov-branch",
             "--cov-fail-under=0",
             "--cov-report=json:{artifact_dir}/branches.json",
-            "--junitxml={artifact_dir}/branches.xml"
+            "--junitxml={artifact_dir}/branches.xml",
+            "-p",
+            "scripts.requirements.execution_pytest",
+            "--execution-collection={artifact_dir}/branches-collection.json"
           ],
           "kind": "tests",
           "timeout_seconds": 1200,
@@ -166,7 +172,13 @@
             "-m",
             "scripts.check_test_execution",
             "--pytest",
-            "{artifact_dir}/all.xml"
+            "{artifact_dir}/all.xml",
+            "--pytest-collection",
+            "{artifact_dir}/all-collection.json",
+            "--branches",
+            "{artifact_dir}/branches.xml",
+            "--branches-collection",
+            "{artifact_dir}/branches-collection.json"
           ]
         }
       ],
@@ -225,6 +237,18 @@
             "mypy"
           ],
           "timeout_seconds": 600
+        },
+        {
+          "name": "requirements",
+          "argv": [
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "scripts.requirements",
+            "check"
+          ]
         }
       ],
       "version_probes": [
@@ -278,10 +302,15 @@
         {
           "name": "frontend-tests",
           "argv": [
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "scripts.requirements.execution_frontend",
             "node",
-            "--test",
-            "--test-reporter=junit",
-            "--test-reporter-destination={artifact_dir}/frontend.xml"
+            "{artifact_dir}/frontend.xml",
+            "{artifact_dir}/frontend-execution.jsonl"
           ],
           "kind": "tests",
           "reports": [
@@ -295,11 +324,15 @@
         {
           "name": "browser-tests",
           "argv": [
-            "npx",
-            "--no-install",
-            "playwright",
-            "test",
-            "--reporter=junit"
+            "uv",
+            "run",
+            "--locked",
+            "python",
+            "-m",
+            "scripts.requirements.execution_frontend",
+            "browser",
+            "{artifact_dir}/browser.xml",
+            "{artifact_dir}/browser-execution.json"
           ],
           "kind": "tests",
           "reports": [
@@ -308,9 +341,6 @@
               "path": "{artifact_dir}/browser.xml"
             }
           ],
-          "env": {
-            "PLAYWRIGHT_JUNIT_OUTPUT_FILE": "{artifact_dir}/browser.xml"
-          },
           "timeout_seconds": 600
         },
         {
@@ -325,7 +355,11 @@
             "--node",
             "{artifact_dir}/frontend.xml",
             "--browser",
-            "{artifact_dir}/browser.xml"
+            "{artifact_dir}/browser.xml",
+            "--node-execution",
+            "{artifact_dir}/frontend-execution.jsonl",
+            "--browser-execution",
+            "{artifact_dir}/browser-execution.json"
           ]
         }
       ],

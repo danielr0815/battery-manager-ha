@@ -87,7 +87,15 @@ Die Reserveplanung berücksichtigt den vollständigen verfügbaren Prognosehoriz
 Alle enthaltenen Tage können benötigten PV-Speicherraum begründen. DC-Versorgung,
 Batterieschutz und physische Ausführbarkeit begrenzen wirtschaftliche Entscheidungen.
 Zusatzlasten dürfen keinen zusätzlichen Netzbezug verursachen. Marktpreise
-verteilen verfügbare Energie; sie erzeugen kein zusätzliches Entnahmebudget.
+verteilen verfügbare Energie. Sie erzeugen kein zusätzliches Entnahmebudget.
+
+Marktbericht und Quellenübersicht zeigen die bekannten Preiszeiträume in
+der Zeitzone von Home Assistant. Liegen Preise für 09 bis 10 Uhr und für
+11 bis 12 Uhr vor, steht die Stunde dazwischen als Preislücke in beiden
+Berichten. Ein Strich beim aktuellen Wert bedeutet in dieser Lücke, dass
+kein Preis für diesen Zeitpunkt vorliegt. Er steht nicht für einen Preis
+von null. Nach Ablauf einer gültigen Reihe bleiben die früheren Zeiträume
+sichtbar. Die Planung fällt auf die reine Energiebetrachtung zurück.
 
 Die erste Planung startet nach Einrichtung der Entities im Hintergrund.
 Telemetrie wird über schnelle Aktualisierungen verarbeitet; relevante Änderungen

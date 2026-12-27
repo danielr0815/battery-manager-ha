@@ -3,6 +3,7 @@ import {
   bindCollections,
   protectionNotices,
 } from "./collection.js";
+import { repeatedTime } from "./time.js";
 import { quantity, timeRange } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
 import { QualityDisplay } from "./quality.js";
@@ -92,7 +93,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       value.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value;
     const state = value.states[this._entityId()];
-    const validityChanged = this._quality.read(value, state);
+    const validityChanged = this._quality.read(value, state, this._entityId());
     if (state !== this._lastState || presentationChanged || validityChanged) {
       this._lastState = state;
       this._render();
@@ -222,6 +223,9 @@ export class BatteryManagerCascadeCard extends HTMLElement {
   _time(time, date = false) {
     return new Intl.DateTimeFormat(this._hass?.language || "en", {
       timeZone: this._hass?.config?.time_zone || "UTC",
+      ...(repeatedTime(this._hass, time)
+        ? { timeZoneName: "shortOffset" }
+        : {}),
       ...(date ? { weekday: "short", day: "2-digit", month: "2-digit" } : {}),
       hour: "2-digit",
       hourCycle: "h23",
@@ -710,7 +714,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
         `activity-readout-${index}`,
       );
       if (!marker || !readout) return;
-      const visible = time >= track.from && time < track.until;
+      const visible = time != null && time >= track.from && time < track.until;
       marker.hidden = !visible;
       if (!visible) {
         readout.textContent = "";
@@ -731,7 +735,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       const marker = this.shadowRoot.getElementById(`marker-${index}`);
       const readout = this.shadowRoot.getElementById(`readout-${index}`);
       if (!marker || !readout) return;
-      if (time < chart.t0 || time > chart.t1) {
+      if (time == null || time < chart.t0 || time > chart.t1) {
         marker.innerHTML = "";
         readout.textContent = `${chart.label} · ${this._time(chart.t0, true)} – ${this._time(chart.t1, true)} · ${localize(this._hass, "card_forecast_tab")}`;
         return;
@@ -1154,7 +1158,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       ${this._quality.invalid ? "" : `<p class="next-action">${esc(next)}</p>`}
       <p class="topology">${esc([localize(this._hass, "root"), ...allMembers.map((m) => m.name || m.load_id), cascade.terminal_name || cascade.terminal_load_id || "?"].join(" → "))}</p>
       ${this._decisions(cascade)}
-      <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} ↗</button></div>`).join("")}</div>
+      <h3>${esc(localize(this._hass, "card_plan_overview"))}</h3><div class="metrics">${metrics.map(([label, value, kind, period]) => `<div class="metric"><span>${esc(label)}</span><strong>${this._historyButton(this._historyEntity(cascade, kind), `${this._number(value)} kWh`)}</strong><button type="button" data-cascade="${index}" data-action="detail" data-focus-key="forecast-${esc(cascade.cascade_id || cascade.terminal_load_id || index)}-${kind}-${period}" aria-label="${esc(localize(this._hass, "card_open_forecast"))} · ${esc(label)} · ${esc(cascade.name || cascade.cascade_id)}" data-kind="${kind}" data-period="${period}" aria-controls="details-${index}" aria-expanded="${view.detail?.kind === kind && view.period === period}">${esc(localize(this._hass, "card_open_forecast"))} ↗</button></div>`).join("")}</div>
       <p class="muted">${esc(localize(this._hass, "card_underlined_values_and_chart_clicks_open_measurement_history_output_power_also_includes_pass_through"))}</p>
       <p class="muted">${esc(localize(this._hass, "card_today_shows_the_remaining_plan_from_storage_refers_to_the_full_plan"))}</p>
       ${num(cascade.actual_aux_energy_kwh) != null ? `<p class="muted">${esc(localize(this._hass, "card_actual_used_from_storage_today"))}: ${this._number(num(cascade.actual_aux_energy_kwh))} kWh</p>` : ""}
@@ -1249,6 +1253,11 @@ export class BatteryManagerCascadeCard extends HTMLElement {
   }
 
   _bindCharts() {
+    const clearSelection = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      this._showTime(null);
+    };
     (this._tracks || []).forEach((track, index) => {
       const axis = this.shadowRoot.getElementById(`activity-axis-${index}`);
       if (!axis) return;
@@ -1263,6 +1272,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       };
       axis.addEventListener("pointermove", move);
       axis.addEventListener("pointerdown", move);
+      axis.addEventListener("keydown", clearSelection);
       axis.addEventListener("keydown", (event) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
           return;
@@ -1307,6 +1317,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
       svg.addEventListener("click", () =>
         this._openHistory(chart.historyEntity),
       );
+      svg.addEventListener("keydown", clearSelection);
       svg.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && chart.historyEntity) {
           event.preventDefault();
@@ -1350,6 +1361,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
         const view = this._ui(cascade, index);
         const action = button.dataset.action;
         if (action === "detail") {
+          view.opener = button.dataset.focusKey;
           view.mode = "power";
           view.detail = { kind: button.dataset.kind, id: button.dataset.id };
           if (button.dataset.period) view.period = button.dataset.period;
@@ -1375,7 +1387,11 @@ export class BatteryManagerCascadeCard extends HTMLElement {
             ),
           );
           (
-            next || buttons.find((b) => b.dataset.cascade === String(index))
+            (action === "close" &&
+              view.opener &&
+              buttons.find((b) => b.dataset.focusKey === view.opener)) ||
+            next ||
+            buttons.find((b) => b.dataset.cascade === String(index))
           )?.focus({ preventScroll: true });
         }
       }),
@@ -1388,7 +1404,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
     this._charts = [];
     this._tracks = [];
     const entityId = this._entityId();
-    this._quality.read(this._hass, this._hass.states[entityId]);
+    this._quality.read(this._hass, this._hass.states[entityId], entityId);
     const state = this._displayState();
     const { shown: cascades, controls, hidden } = this._page();
     this._renderedItems = cascades;

@@ -136,7 +136,11 @@ export class BatteryManagerForecastCard extends HTMLElement {
     const stateObj = this._config?.entity
       ? hass.states[this._config.entity]
       : undefined;
-    const validityChanged = this._quality.read(hass, stateObj);
+    const validityChanged = this._quality.read(
+      hass,
+      stateObj,
+      this._config?.entity,
+    );
     if (
       stateObj !== this._lastState ||
       presentationChanged ||
@@ -242,7 +246,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
     let body;
     let header = this._config.title;
     const liveState = hass?.states?.[this._config.entity];
-    this._quality.read(hass, liveState);
+    this._quality.read(hass, liveState, this._config.entity);
     const stateObj = this._quality.plan(
       this._planDisplay.read(this._config.entity, liveState, isForecastEntity),
     );
@@ -688,14 +692,17 @@ export class BatteryManagerForecastCard extends HTMLElement {
         stroke-width="3" stroke-linejoin="round"/>`,
     );
 
-    // "now" marker: the curve starts at the current SOC
-    svg.push(
-      `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
+    // The retained series has no current measurement.
+    if (!this._quality.invalid)
+      svg.push(
+        `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
-      `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
+        `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
         fill="${text}">${t("now")} ${Math.round(points[0].soc)} %</text>`,
-    );
+      );
 
+    // Select all visible boundaries without interpolating SOC samples.
+    const interactionPoints = new Map(forecast.map((p) => [p.time, p]));
     // Load lanes below the plot
     lanes.forEach((load, i) => {
       const laneY = margin.top + plotH + laneGap + i * (laneH + laneGap);
@@ -712,10 +719,15 @@ export class BatteryManagerForecastCard extends HTMLElement {
         if (
           !Number.isFinite(start) ||
           !Number.isFinite(end) ||
+          end <= start ||
           end <= t0 ||
           start >= t1 // schedule may extend past the plotted horizon
         ) {
           continue;
+        }
+        for (const time of [start, end]) {
+          if (time >= t0 && time <= t1 && !interactionPoints.has(time))
+            interactionPoints.set(time, { time });
         }
         const bx = x(Math.max(start, t0));
         const bw = Math.max(
@@ -738,17 +750,6 @@ export class BatteryManagerForecastCard extends HTMLElement {
       `<g id="hover-marker"></g>`,
     );
 
-    // Keyboard and hover visit every switch edge without inventing SOC values
-    // between the hourly samples. Energy curves retain their original samples.
-    const interactionPoints = new Map(forecast.map((p) => [p.time, p]));
-    for (const lane of switchLanes) {
-      for (const b of lane.schedule) {
-        for (const time of [b.start, b.end]) {
-          if (!interactionPoints.has(time))
-            interactionPoints.set(time, { time });
-        }
-      }
-    }
     this._chartMeta = {
       points: [...interactionPoints.values()].sort((a, b) => a.time - b.time),
       x,
@@ -794,6 +795,9 @@ export class BatteryManagerForecastCard extends HTMLElement {
         `. ${lanes.map((lane) => lane.name).join(", ")}.`;
     const statsText = this._quality.invalid ? "" : this._statsLine(stateObj, t);
 
+    const activityLabel = this._quality.invalid
+      ? ` · ${t("forecast_historical")}`
+      : ` · <span class="active">${t("active")}</span>`;
     const legend = loads
       .map((load) => {
         const planned = num(load.planned_energy_kwh);
@@ -816,9 +820,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
           planningPower !== undefined
             ? ` · ${Math.round(planningPower)} W`
             : "";
-        const active = load.active
-          ? ` · <span class="active">${t("active")}</span>`
-          : "";
+        const active = load.active ? activityLabel : "";
         // A load can be scheduled OUTSIDE the plotted window (e.g. a horizon
         // longer than `hours`): it shows planned energy but no lane block, which
         // looks contradictory. Flag it with when the first block runs.
@@ -896,7 +898,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
             ap.total_wh != null
               ? ` (${quantity(this._hass, ap.total_wh / 1000, "kWh", 1, true)})`
               : ""
-          } · <span class="active">${t("active")}</span></span>`,
+          }${activityLabel}</span>`,
       )
       .join("");
 
@@ -1149,11 +1151,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
           }).format((nearest.time - meta.t0) / 3600000)} h`
         : "";
     const when = esc(
-      `${selectionTime(
-        this._hass,
-        nearest.time,
-        meta.points.map((p) => p.time),
-      )}${forecastText}${leadTime}`,
+      `${selectionTime(this._hass, nearest.time)}${forecastText}${leadTime}`,
     );
     const chips = activeLanes
       .map((lane) => {
@@ -1169,7 +1167,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
         }
         if (lane.kind === "cascade") {
           const wh = num(block?.root_input_wh) ?? num(block?.wh);
-          const energy = wh != null ? ` ${Math.round(wh)} Wh` : "";
+          const energy =
+            wh != null
+              ? ` <span class="amount">${Math.round(wh)} Wh</span>`
+              : "";
           return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
             lane.name ?? "?",
           )}: ${t("root")}${energy}</span>`;
@@ -1191,12 +1192,13 @@ export class BatteryManagerForecastCard extends HTMLElement {
             wh = booked;
           }
         }
-        const energy = wh != null ? ` ${Math.round(wh)} Wh` : "";
+        const energy =
+          wh != null ? ` <span class="amount">${Math.round(wh)} Wh</span>` : "";
         return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
           lane.name ?? "?",
         )}${energy}</span>`;
       })
-      .join("");
+      .join(" ");
     const retained = this._quality.invalid
       ? esc(t("forecast_retained_chart"))
       : "";

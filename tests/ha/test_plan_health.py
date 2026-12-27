@@ -1214,7 +1214,7 @@ async def test_presence_or_profile_change_discards_inflight_plan(
 
     async def publish_profile(watts):
         worker = c.learner._working_copy()
-        worker.data["source_entities"] = {"ac": [power_entity], "dc": []}
+        worker._apply_source_binding(worker._sources())
         worker.data["computed_at"] = dt_util.utcnow().isoformat()
         worker.data["profiles"]["ac"] = {
             day: {"p50": [watts] * 24, "p80": [watts] * 24}

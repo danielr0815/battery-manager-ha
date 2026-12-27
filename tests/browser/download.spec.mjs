@@ -40,3 +40,48 @@ test("Downloads are discarded across logout even for the same account", async ({
   await expect(page.getByRole("status")).toHaveText("Download gestartet.");
   expect(await page.evaluate(() => window.downloads)).toEqual(["sample.txt"]);
 });
+
+test("Download retries distinguish transport failures from private not_found responses", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/harness.html");
+  await page.waitForFunction(() => window.ready);
+  await page.evaluate(() => {
+    window.panel = document.createElement("battery-manager-download");
+    document.body.append(window.panel);
+    window.session = {
+      language: "de",
+      user: { id: "owner" },
+      connection: {},
+      callWS: () =>
+        new Promise((resolve, reject) => {
+          window.failDownload = reject;
+        }),
+    };
+    window.panel.hass = window.session;
+  });
+  const button = page.getByRole("button"),
+    status = page.getByRole("status");
+  for (const language of ["de", "en"]) {
+    await page.evaluate((language) => {
+      window.panel.hass = { ...window.session, language };
+    }, language);
+    await button.click();
+    await page.evaluate(() => window.failDownload(new Error("private data")));
+    await expect(status).toHaveText(
+      language === "de"
+        ? "Download fehlgeschlagen. Bitte erneut versuchen."
+        : "Download failed. Please try again.",
+    );
+    await button.click();
+    await expect(status).toBeEmpty();
+    await page.evaluate(() =>
+      window.failDownload({ code: "not_found", message: "private data" }),
+    );
+    await expect(status).toHaveText(
+      language === "de"
+        ? "Der Link ist abgelaufen oder gehört zu einem anderen Konto."
+        : "This link has expired or belongs to another account.",
+    );
+  }
+});

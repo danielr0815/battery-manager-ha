@@ -181,10 +181,19 @@ def aggregate_flows(
     peak = max(parts, key=lambda flow: flow.soc_end_percent) if profiled else None
     peak_after = None
     segments: list[tuple[float, float]] = []
-    if peak is not None or energies["feedin_wh"] > 0:
-        elapsed = 0.0
-        for (small, _), part in zip(steps, parts, strict=True):
-            elapsed += small.duration
+    grid = []
+    elapsed = 0.0
+    for (small, _), part in zip(steps, parts, strict=True):
+        elapsed += small.duration
+        grid.append(
+            (
+                elapsed,
+                part.grid_import_wh / small.duration,
+                part.grid_export_wh / small.duration,
+                part.inverter_on,
+            )
+        )
+        if peak is not None or energies["feedin_wh"] > 0:
             if part is peak and peak_after is None:
                 peak_after = elapsed
             if energies["feedin_wh"] > 0:
@@ -204,14 +213,8 @@ def aggregate_flows(
         interior_max_soc=peak.soc_end_percent if peak else None,
         peak_after_hours=peak_after,
         feedin_segments=tuple(segments) if len(segments) > 1 else (),
-        load_grid_deficit=profiled
-        and any(
-            part.extra_ac_wh > 1e-6
-            and part.grid_import_wh > 1e-6
-            and small.pv_wh + part.inverter_output_wh + 1e-6
-            < small.ac_wh + part.extra_ac_wh
-            for (small, _), part in zip(steps, parts, strict=True)
-        ),
+        load_grid_deficit=any(part.load_grid_deficit for part in parts),
+        grid_segments=tuple(grid),
         inverter_on=all(part.inverter_on for part in parts)
         if coordinated
         else first.inverter_on,

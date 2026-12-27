@@ -22,7 +22,7 @@ sys.path.insert(
 )
 from core.model import PlanInputs, SystemConfig  # noqa: E402
 from core.optimize import plan  # noqa: E402
-from core.replay import SCHEMA_VERSION, decode, encode  # noqa: E402
+from core.replay import decode, encode, valid_schema  # noqa: E402
 from core.simulation_steps import split_slot  # noqa: E402
 from core.uncertainty import quantile_band_slots  # noqa: E402
 
@@ -147,7 +147,7 @@ def metrics(config, inputs, result):
 
 
 def compare(record):
-    if record.get("schema_version") != SCHEMA_VERSION:
+    if not valid_schema(record):
         raise ValueError("Unsupported planner recording schema")
     config, inputs = decode(record["config"]), decode(record["inputs"])
     if not isinstance(config, SystemConfig) or not isinstance(inputs, PlanInputs):

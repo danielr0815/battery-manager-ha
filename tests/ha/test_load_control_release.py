@@ -723,3 +723,100 @@ async def test_restart_releases_unissued_calibration_without_assuming_plug_off(
     finally:
         await restored.async_cancel_actuation_tasks()
         restored.cleanup()
+
+
+@pytest.mark.parametrize("input_only", [False, True])
+async def test_handover_is_durable_before_delayed_save(hass, input_only):
+    """BM-LAST-024/034: a fresh reader must see the acknowledged release."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
+    from homeassistant.util.file import WriteError
+
+    from custom_components.battery_manager.button import SurplusLoadInputTakeoverButton
+    from custom_components.battery_manager.switch import SurplusLoadControlSwitch
+
+    calls = []
+    c, lid, _ = await _setup(hass, calls)
+    c._listeners_setup = False
+    old = "switch.previous_plug"
+    c._load_plug_owned[lid] = True
+    c._load_plug_owned_entities[lid] = PLUG if input_only else old
+    c._load_input_on_since[lid] = dt_util.now()
+    c._load_actor_requests[PLUG] = ActorRequest(
+        True, dt_util.now(), owner="load:" + lid
+    )
+    await c._store.async_save(c._persistent_payload())
+    calls.clear()
+    entity = SimpleNamespace(
+        coordinator=c, _subentry_id=lid, async_write_ha_state=Mock()
+    )
+
+    async def release():
+        if input_only:
+            await SurplusLoadInputTakeoverButton.async_press(entity)
+        else:
+            await SurplusLoadControlSwitch.async_turn_off(entity)
+
+    async def read():
+        return await Store(hass, c._store.version, c._store.key).async_load()
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def failing_write(data):
+        entered.set()
+        await finish.wait()
+        raise WriteError("simulated failure")
+
+    with patch.object(c, "async_request_refresh", AsyncMock()):
+        with patch.object(c._store, "_async_write_data", failing_write):
+            task = asyncio.create_task(release())
+            await entered.wait()
+            assert not c._load_plug_owned[lid] and not task.done()
+            assert c.load_bm_enabled(lid) is input_only
+            with pytest.raises(HomeAssistantError, match="unconfirmed"):
+                c.set_load_enabled(lid, True)
+            finish.set()
+            with pytest.raises(HomeAssistantError, match="handover"):
+                await task
+        assert (await read())["plug_owned"][lid]
+        assert not await c._switch_load_entity(PLUG, True, actor_owner="load:" + lid)
+        with pytest.raises(HomeAssistantError, match="unconfirmed"):
+            c.set_load_enabled(lid, True)
+        await release()
+    saved = await read()
+    assert not saved["plug_owned"][lid]
+    assert lid not in saved["plug_owned_entities"]
+    assert lid not in saved["load_input_on_since"]
+    assert PLUG not in saved["load_actor_requests"]
+    assert saved["load_bm_enabled"].get(lid, True) is input_only
+    if not input_only:
+        assert {PLUG, old} <= set(saved["load_released_actors"][lid])
+        assert saved["load_control_generation"][lid] == c._load_control_generation[lid]
+    c.set_load_enabled(lid, True)
+    assert c.load_bm_enabled(lid)
+    assert calls == []
+
+
+async def test_cascade_disable_requires_written_snapshot_before_reactivation(hass):
+    """ADR-058: retry the disabled chain after an unacknowledged write."""
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
+
+    c, _, _ = await _setup(hass, [])
+    manager = c.cascade_manager
+    manager._state("chain")["enabled"] = True
+    with patch.object(manager, "async_safe_off", AsyncMock(return_value=True)):
+        with (
+            patch.object(c._store, "async_save", AsyncMock()),
+            pytest.raises(HomeAssistantError, match="handover"),
+        ):
+            await manager.async_set_enabled("chain", False)
+        assert not manager.enabled("chain")
+        with pytest.raises(HomeAssistantError, match="Retry"):
+            await manager.async_set_enabled("chain", True)
+        assert await manager.async_set_enabled("chain", False)
+    saved = await Store(hass, c._store.version, c._store.key).async_load()
+    assert saved["cascade_state"]["chain"]["enabled"] is False

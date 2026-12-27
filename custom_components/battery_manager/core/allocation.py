@@ -17,6 +17,8 @@ from .dc_service import preserves_dc_service
 from .model import (
     STORAGE_ACTION_MINUTES,
     STORAGE_TARGET_TOLERANCE_WH,
+    HourFlows,
+    HourSlot,
     LoadPlan,
     PlanInputs,
     SurplusLoad,
@@ -49,6 +51,7 @@ from .planning_rules import (
 from .policy import FULL_SOC_TOLERANCE_PERCENT
 from .reserve import recharge_preserved
 from .simulate import simulate
+from .simulation_steps import split_slot, step_extra
 from .uncertainty import (
     effective_uncertainty as _effective_uncertainty,
 )
@@ -641,7 +644,7 @@ class _Allocation:
             reject("storage_action_too_small")
             return None
         if not _respects_path_power_limits(
-            load_id, covered, self.run_h, self.path_power_limits
+            load_id, covered, self.run_h, self.path_power_limits, self.path_overheads
         ):
             reject("path_power_limit")
             return None
@@ -1623,6 +1626,42 @@ class _Allocation:
                 self.remaining[key] = max(0.0, target - item.planned_energy_wh)
 
 
+def _direct_storage_supply(
+    slot: HourSlot,
+    before: HourFlows,
+    trial_wh: float,
+    standby_w: float,
+    export_only: bool,
+) -> bool:
+    """BM-LAST-037/038. Only simultaneous surplus can supply additional charging."""
+    previous = replace(slot, load_prefixes=before.load_prefixes)
+    grid = before.grid_segments or (
+        (slot.duration, 0.0, before.grid_export_wh / slot.duration, before.inverter_on),
+    )
+    # Keep both the previous end of a run and its proposed extension as cuts.
+    boundaries = replace(
+        slot,
+        load_prefixes=slot.load_prefixes + before.load_prefixes,
+        feedin_segments=tuple((end, 0.0) for end, *_ in grid),
+    )
+    elapsed = 0.0
+    for part, ratio in split_slot(boundaries, coordinated=False):
+        trial = step_extra(slot, part, trial_wh, ratio)
+        delta = trial - step_extra(previous, part, before.extra_ac_wh, ratio)
+        elapsed += part.duration
+        if delta <= _EPS:
+            continue
+        _, _, export_w, inverter = next(
+            item for item in grid if item[0] + 1e-10 >= elapsed
+        )
+        standby = standby_w * part.duration if inverter else 0.0
+        if part.pv_wh + _EPS < part.ac_wh + trial + standby:
+            return False
+        if export_only and export_w * part.duration + _EPS < delta:
+            return False
+    return True
+
+
 def _allocate_recovery_after_continuous_loads(
     config: SystemConfig,
     inputs: PlanInputs,
@@ -1804,7 +1843,7 @@ def _allocate_recovery_after_continuous_loads(
                     trial_extra, load.load_id, covered, path_runs, path_overheads
                 )
                 if not _respects_path_power_limits(
-                    load.load_id, covered, path_runs, path_power_limits
+                    load.load_id, covered, path_runs, path_power_limits, path_overheads
                 ):
                     continue
                 if not _respects_cumulative_energy_cap(
@@ -1813,23 +1852,6 @@ def _allocate_recovery_after_continuous_loads(
                     run_hours,
                     covered,
                     cumulative_energy_caps_wh,
-                ):
-                    continue
-                if visible_export_only and any(
-                    current.flows[j].grid_export_wh + _EPS < trial_extra[j] - extra[j]
-                    for j, take in covered
-                ):
-                    continue
-                if any(
-                    inputs.slots[j].pv_wh + _EPS
-                    < inputs.slots[j].ac_wh
-                    + trial_extra[j]
-                    + (
-                        config.inverter.standby_power_w * inputs.slots[j].duration
-                        if current.flows[j].inverter_on
-                        else 0.0
-                    )
-                    for j, take in covered
                 ):
                     continue
                 actual = physical_inputs(
@@ -1841,6 +1863,17 @@ def _allocate_recovery_after_continuous_loads(
                     load_id,
                     covered,
                 )
+                if not all(
+                    _direct_storage_supply(
+                        actual.slots[j],
+                        current.flows[j],
+                        trial_extra[j],
+                        config.inverter.standby_power_w,
+                        visible_export_only,
+                    )
+                    for j, _ in covered
+                ):
+                    continue
                 trial = simulate(
                     config,
                     actual,

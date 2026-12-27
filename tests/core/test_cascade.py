@@ -692,14 +692,15 @@ def test_preexisting_recovery_debt_outranks_member_topup_and_early_feedin() -> N
     assert sum(flow.feedin_wh for flow in result.trajectory.flows) == 0.0
 
 
-def test_recovery_uses_parallel_direct_pv_before_early_feedin() -> None:
+@pytest.mark.parametrize("watts, parallel", [(1500, False), (1515, True)])
+def test_recovery_uses_parallel_direct_pv_before_early_feedin(watts, parallel) -> None:
     """Terminal-created headroom is offered to recovery before feed-in.
 
     The house battery is still charging in the first slots, so the old
     grid-export-only member gate scheduled almost no Fossibot charging.  The
     terminal's later pass-3 block then created refill headroom, but only the
     still-later feed-in pass could see it and exported roughly 0.9 kWh while
-    B1/B2 ended at 45/20 %.  Both 500 W inputs fit concurrently in direct PV;
+    B1/B2 ended at 45/20 %.  Two 500 W inputs plus the terminal need another 15 W for standby;
     the full-day proof still refills the house battery from later clipping.
     """
     config, inputs = _system(members=2, socs=(20.0, 20.0))
@@ -716,7 +717,7 @@ def test_recovery_uses_parallel_direct_pv_before_early_feedin() -> None:
     inputs = replace(
         inputs,
         start_soc_percent=50.0,
-        slots=_slots(1500, 1500, 1500, 700, 700, 700, 700),
+        slots=_slots(watts, watts, watts, 700, 700, 700, 700),
     )
 
     result = plan(config, inputs)
@@ -731,7 +732,10 @@ def test_recovery_uses_parallel_direct_pv_before_early_feedin() -> None:
     )
     assert b1.planned_energy_wh + b2.planned_energy_wh == pytest.approx(1100)
     _assert_storage_blocks_respect_start_minima(config, inputs, (b1, b2))
-    assert any(on1 and on2 for on1, on2 in zip(b1.schedule, b2.schedule, strict=True))
+    assert (
+        any(on1 and on2 for on1, on2 in zip(b1.schedule, b2.schedule, strict=True))
+        is parallel
+    )
     assert sum(flow.feedin_wh for flow in result.trajectory.flows) < 200.0
     assert result.grid_import_kwh == 0.0
 
@@ -1546,13 +1550,16 @@ def test_root_passthrough_caps_bound_simultaneous_power(cap):
             )
 
 
-@pytest.mark.parametrize("pv, hours", [(165.0, 0.5), (315.0, 1.0)])
-def test_charge_timeline_retains_planned_duration(pv, hours):
+@pytest.mark.parametrize(
+    "pv, profile, hours",
+    [(165.0, (), 0.0), (165.0, ((0.5, 315), (1, 15)), 0.5), (315.0, (), 1.0)],
+)
+def test_charge_timeline_retains_planned_duration(pv, profile, hours):
     config, inputs = _system(socs=(50.0,))
     inputs = replace(
         inputs,
         start_soc_percent=95.0,
-        slots=_slots(pv),
+        slots=(replace(_slots(pv)[0], pv_segments=profile),),
         load_states=(
             SurplusLoadState("b1", soc_percent=50.0),
             SurplusLoadState("leaf", available=False),
@@ -2054,3 +2061,203 @@ def test_unavailable_cascade_terminal_keeps_independent_member_recovery():
     assert result.cascade_plans[0].planned_aux_energy_wh == 0
     assert result.load_plans[0].planned_energy_wh > 0
     assert result.load_plans[1].planned_energy_wh == 0
+
+
+@pytest.mark.parametrize("initial", [35, 50])
+@pytest.mark.parametrize("first, expected", [(300, 0), (800, 300)])
+def test_cascade_charge_requires_simultaneous_pv(initial, first, expected):
+    cfg, inputs = _system(socs=(initial,))
+    slot = replace(
+        inputs.slots[0], pv_wh=800, pv_segments=((0.5, first), (1, 1600 - first))
+    )
+    result = plan(cfg, replace(inputs, start_soc_percent=95, slots=(slot,)))
+    assert result.load_plans[0].planned_energy_wh == pytest.approx(expected)
+    assert result.load_plans[-1].planned_energy_wh == pytest.approx(300)
+
+
+@pytest.mark.parametrize("cap,expected", [(310, 0), (320, 300), (620, 600)])
+def test_root_limit_includes_only_active_downstream_losses(cap, expected):
+    cfg, inputs = _system(members=2, socs=(90, 35))
+    chain = cfg.cascades[0]
+    cfg = replace(
+        cfg,
+        cascades=(
+            replace(
+                chain,
+                members=(
+                    replace(
+                        chain.members[0],
+                        max_passthrough_power_w=cap,
+                        output_overhead_w=15,
+                    ),
+                    replace(chain.members[1], output_overhead_w=20),
+                ),
+            ),
+        ),
+    )
+    result = plan(cfg, replace(inputs, start_soc_percent=95, slots=_slots(1200)))
+    assert sum(p.planned_energy_wh for p in result.load_plans[1:]) == pytest.approx(
+        expected
+    )
+    assert result.load_plans[-1].planned_energy_wh == (300 if cap >= 320 else 0)
+
+
+@pytest.mark.parametrize("gap", [0, 60])
+def test_aux_dwell_uses_contiguous_instants_across_fold(gap):
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    cfg, inputs = _system()
+    zone = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, 10, 25, 0, 40, tzinfo=UTC)
+    times = (
+        start.astimezone(zone),
+        (start + timedelta(minutes=20 + gap)).astimezone(zone),
+    )
+    slots = tuple(HourSlot(i, t, 1 / 3, t.hour, 0, 0, 0) for i, t in enumerate(times))
+    inputs = replace(
+        inputs,
+        now=times[0],
+        slots=slots,
+        load_states=(
+            replace(inputs.load_states[0], soc_observed_at=times[0]),
+            inputs.load_states[1],
+        ),
+    )
+    result = plan(cfg, inputs)
+    assert result.cascade_plans[0].planned_aux_energy_wh == pytest.approx(
+        0 if gap else 200
+    )
+
+
+def test_unknown_member_soc_preserves_physical_charge_identity():
+    cfg, inputs = _system()
+    inputs = replace(
+        inputs,
+        load_states=(
+            replace(inputs.load_states[0], soc_percent=None, soc_source="missing"),
+            inputs.load_states[1],
+        ),
+        start_soc_percent=95,
+        slots=_slots(*([1200] * 9), 0),
+    )
+    result = plan(cfg, inputs)
+    storage = result.load_plans[0].storage
+    assert storage.initial_deficit_wh == storage.recovery_planned_wh == 1000
+    assert storage.topup_planned_wh == 800
+    assert storage.day_end_energy_wh == ((NOW.date(), 1800),)
+    chain = result.cascade_plans[0]
+    assert chain.planned_aux_energy_wh == 0
+    assert all(not f.member_flows[0].soc_known for f in chain.flows)
+    assert chain.flows[-1].member_flows[0].soc_end_percent == pytest.approx(90)
+
+
+@pytest.mark.parametrize("soc,expected", [(53, 0), (60, 200)])
+def test_interrupted_aux_must_pay_new_start_and_dwell(soc, expected):
+    cfg, inputs = _system(socs=(soc,))
+    cfg = replace(cfg, cascades=(replace(cfg.cascades[0], startup_transition_s=600),))
+    inputs = replace(
+        inputs,
+        slots=_slots(0, 0),
+        cascade_runtime_states=(
+            CascadeRuntimeState(
+                "chain",
+                NOW.date(),
+                "running",
+                active_source_id="b1",
+                aux_path_releases=(NOW + timedelta(hours=1),),
+            ),
+        ),
+    )
+    result = plan(cfg, inputs)
+    chain = result.cascade_plans[0]
+    assert chain.planned_aux_energy_wh == pytest.approx(expected)
+    assert sum(s.transition_hours for s in chain.flows[1].segments) == pytest.approx(
+        1 / 6 if expected else 0
+    )
+
+
+@pytest.mark.parametrize("cap,expected", [(319, 0), (320, 300)])
+def test_aux_passthrough_excludes_own_and_upstream_losses(cap, expected):
+    cfg, inputs = _system(members=3, socs=(90, 50, 50))
+    chain = cfg.cascades[0]
+    cfg = replace(
+        cfg,
+        cascades=(
+            replace(
+                chain,
+                members=(
+                    replace(chain.members[0], output_overhead_w=5),
+                    replace(
+                        chain.members[1],
+                        output_overhead_w=10,
+                        max_passthrough_power_w=cap,
+                    ),
+                    replace(chain.members[2], output_overhead_w=20),
+                ),
+            ),
+        ),
+    )
+    result = plan(cfg, replace(inputs, slots=_slots(0)))
+    assert result.cascade_plans[0].planned_aux_energy_wh == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_aux_and_load_release_wait_until_second_autumn_hour(fixed):
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    from core.series import fixed_local_time
+
+    zone = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, 10, 25, 0, 45, tzinfo=UTC)
+
+    def local(minutes):
+        value = (start + timedelta(minutes=minutes)).astimezone(zone)
+        return fixed_local_time(value) if fixed else value
+
+    cfg, inputs = _system()
+    now, release = local(0), local(30)
+    slots = tuple(HourSlot(i, local(15 * i), 0.25, 2, 0, 0, 0) for i in range(4))
+    state = replace(inputs.load_states[0], soc_observed_at=now, not_before=release)
+    assert [state.can_start_at(slot.start) for slot in slots] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    inputs = replace(
+        inputs,
+        now=now,
+        slots=slots,
+        load_states=(state, inputs.load_states[1]),
+        cascade_runtime_states=(
+            CascadeRuntimeState(
+                "chain",
+                now.date(),
+                "running",
+                active_source_id="b1",
+                aux_path_releases=(release,),
+            ),
+        ),
+    )
+    result = plan(cfg, inputs)
+    assert [f.aux_terminal_wh for f in result.cascade_plans[0].flows] == pytest.approx(
+        [0, 0, 75, 75]
+    )
+
+
+@pytest.mark.parametrize("age_hours,usable", [(168, True), (168.5, False)])
+def test_cached_aux_soc_expires_after_elapsed_week_across_fold(age_hours, usable):
+    from datetime import UTC
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 10, 25, 1, 15, tzinfo=UTC)
+    observed = (now - timedelta(hours=age_hours)).astimezone(zone)
+    state = SurplusLoadState(
+        "b1", soc_percent=90, soc_source="cache", soc_observed_at=observed
+    )
+    assert cascade_core._usable_soc(state, now.astimezone(zone)) == (
+        (90, True) if usable else (None, False)
+    )

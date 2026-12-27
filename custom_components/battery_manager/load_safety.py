@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from asyncio import Task
+from asyncio import Task, gather
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal
@@ -41,6 +42,16 @@ class GridStopEvidence:
     decided_at: datetime
     path: Literal["plan", "fast", "confirmation"]
     observation: dict[str, Any]
+
+
+async def await_independent_stops(*stops: Awaitable[None]) -> None:
+    """Drain all safety paths even if another fails before its confirmation."""
+    results = await gather(*stops, return_exceptions=True)
+    failures = [result for result in results if isinstance(result, BaseException)]
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        raise BaseExceptionGroup("Independent safety shutdowns failed", failures)
 
 
 def availability_reported(state: State | None) -> bool:

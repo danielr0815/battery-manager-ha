@@ -227,6 +227,7 @@ from .core.series import fixed_local_time
 from .core.support import support_state
 from .daily_pv import DailyPVCache, forecast_energy_wh
 from .dc24_stability import Dc24Stability
+from .elapsed_time import elapsed, instant
 from .execution import execution_attributes, load_execution
 from .feedin_actuation import FeedInStop as _FeedInStop
 from .feedin_actuation import FeedInWrite as _FeedInWrite
@@ -255,6 +256,7 @@ from .load_safety import (
     POWER_MEASUREMENT_MAX_AGE_SECONDS,
     GridStopEvidence,
     availability_reported,
+    await_independent_stops,
     load_sources_available,
     queue_unavailable_load_stop,
     start_blocked,
@@ -379,6 +381,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._load_on_edges: dict[str, LoadOnEdge] = {}
         self._pause_tasks: dict[str, asyncio.Task] = {}
         self._stale_shed_task: asyncio.Task | None = None
+        self._shed_groups: set[asyncio.Task[None]] = set()
+        self._shedding_loads: set[str] = set()
         # House-SOC stale watchdog (energy-based, banded sibling of the G2
         # load guard): evidence tuple (frozen value, last accumulation time,
         # accumulated battery throughput in Wh) while power flow is measured
@@ -673,6 +677,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # and actuates the load; False holds it UNAVAILABLE (planner drops it,
         # executor switches it off) without touching the control-switch config.
         self._load_bm_enabled: dict[str, bool] = {}
+        self._unconfirmed_releases: dict[str, object] = {}
         self._load_released_actors: dict[str, list[str]] = {}
         self._load_control_generation: dict[str, int] = {}
         # F-CASCADE-STORAGE: the manager owns every actor in configured
@@ -1353,7 +1358,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             flow_proof = "the plan expected"
         _value, last, accumulated_wh = evidence
         if power_w is not None and abs(power_w) >= HOUSE_SOC_STALE_POWER_W:
-            accumulated_wh += abs(power_w) * (now - last).total_seconds() / 3600.0
+            accumulated_wh += (
+                abs(power_w) * (elapsed(now, last)).total_seconds() / 3600.0
+            )
         # Advance the cursor on pause cycles too, so a later above-bar cycle
         # is only charged the time actually spent with significant flow.
         self._house_soc_frozen = (raw, now, accumulated_wh)
@@ -1564,6 +1571,19 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # D-A8 stage 2: fail-safe load shed after a sustained data loss
     # ------------------------------------------------------------------
 
+    def _queue_load_shed(self, reason: str = "stale-data load shed") -> None:
+        """Track every batch until drained. Only individual actors exclude retries."""
+        if self._actuation_shutdown:
+            return
+        task = self.entry.async_create_background_task(
+            self.hass,
+            self._execute_stale_load_shed(reason),
+            name="battery_manager_stale_load_shed",
+        )
+        self._stale_shed_task = task
+        self._shed_groups.add(task)
+        task.add_done_callback(self._shed_groups.discard)
+
     async def _note_data_loss(self, now: datetime) -> None:
         """Stamp the data-loss clock; fire the fail-safe load shed once the
         outage persists >= STALE_LOAD_SHED_HOURS.
@@ -1585,14 +1605,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._data_stale_since = now
             self._save_persistent_state()
         if self._stale_shed_active:
-            if self._stale_shed_task is None or self._stale_shed_task.done():
-                self._stale_shed_task = self.entry.async_create_background_task(
-                    self.hass,
-                    self._execute_stale_load_shed(),
-                    name="battery_manager_stale_retry",
-                )
+            self._queue_load_shed()
             return
-        if now - self._data_stale_since < timedelta(hours=STALE_LOAD_SHED_HOURS):
+        if elapsed(now, self._data_stale_since) < timedelta(
+            hours=STALE_LOAD_SHED_HOURS
+        ):
             return
         if not any(
             subentry.subentry_type == SUBENTRY_TYPE_LOAD
@@ -1629,11 +1646,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             message(self.hass, "data_lost_title"),
             message(self.hass, "data_lost", hours=STALE_LOAD_SHED_HOURS),
         )
-        self._stale_shed_task = self.entry.async_create_background_task(
-            self.hass,
-            self._execute_stale_load_shed(),
-            name="battery_manager_stale_load_shed",
-        )
+        self._queue_load_shed()
 
     async def _note_data_recovered(self) -> None:
         """End a data-loss episode on the first valid update: reset the
@@ -1991,9 +2004,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 count, first_seen = 1, now
             self._predrain_block_evidence[load_id] = (signature, count, first_seen)
-            if count >= PREDRAIN_BLOCK_STABLE_PLANS and now - first_seen >= timedelta(
-                minutes=PREDRAIN_BLOCK_STABLE_MINUTES
-            ):
+            if count >= PREDRAIN_BLOCK_STABLE_PLANS and elapsed(
+                now, first_seen
+            ) >= timedelta(minutes=PREDRAIN_BLOCK_STABLE_MINUTES):
                 stable.add(load_id)
         # Loads whose block vanished lose the evidence (and the stability).
         for load_id in list(self._predrain_block_evidence):
@@ -2071,7 +2084,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     f"{load.name} {block_start.strftime('%Y-%m-%d %H:%M')}"
                     f" -> {block_end.strftime('%H:%M')} ({wh:.0f} Wh)"
                 )
-                if prev is not None and now - prev[3] < timedelta(
+                if prev is not None and elapsed(now, prev[3]) < timedelta(
                     minutes=PREDRAIN_BLOCK_LOG_RATE_LIMIT_MIN
                 ):
                     _LOGGER.debug(
@@ -2164,7 +2177,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             since = self._load_deviation_since.setdefault(subentry_id, now)
             self._load_warning_diag[subentry_id]["since"] = since
-            if now - since >= timedelta(minutes=dwell):
+            if elapsed(now, since) >= timedelta(minutes=dwell):
                 await self._set_power_warning(
                     subentry_id,
                     subentry.title,
@@ -2527,6 +2540,47 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Whether BM may plan/actuate this load (the per-load control switch)."""
         return self._load_bm_enabled.get(load_id, True)
 
+    async def async_release_load(
+        self, load_id: str, *, input_only: bool = False
+    ) -> None:
+        """BM-LAST-024: revoke immediately, acknowledge only durable authority."""
+        if input_only:
+            self.take_over_load_input(load_id)
+        else:
+            self.set_load_enabled(load_id, False)
+        generation = self._load_control_generation.get(load_id, 0)
+        actors = self._load_released_actors.get(load_id)
+        plug = self.entry.subentries[load_id].data.get(CONF_LOAD_CONTROL_SWITCH)
+        token = self._unconfirmed_releases[load_id] = object()
+
+        def released(data: dict[str, Any]) -> bool:
+            marker = data.get("load_power_calibration_active")
+            return (
+                not data["plug_owned"].get(load_id)
+                and load_id not in data["plug_owned_entities"]
+                and not data["load_actor_requests"].get(plug, {}).get("desired")
+                and not (
+                    isinstance(marker, dict)
+                    and marker.get("load_id") == load_id
+                    and marker.get("stop_plug")
+                )
+                and data["load_control_generation"].get(load_id, 0) == generation
+                and (
+                    input_only
+                    or (
+                        data["load_bm_enabled"].get(load_id) is False
+                        and data["load_released_actors"].get(load_id) == actors
+                    )
+                )
+            )
+
+        if not self._control_ready or not await self._store.async_book_handover(
+            self._persistent_payload, released
+        ):
+            raise HomeAssistantError("Could not save load handover. Retry the release.")
+        if self._unconfirmed_releases.get(load_id) is token:
+            self._unconfirmed_releases.pop(load_id)
+
     def take_over_load_input(self, load_id: str) -> None:
         """Relinquish BM input ownership without changing relays or planning."""
         sub = self.entry.subentries.get(load_id)
@@ -2630,6 +2684,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def set_load_enabled(self, load_id: str, enabled: bool) -> None:
         """OFF immediately hands actors to the operator; ON permits fresh plans."""
+        if enabled and load_id in self._unconfirmed_releases:
+            raise HomeAssistantError(
+                "Retry the unconfirmed load release before enabling control"
+            )
         self._load_bm_enabled[load_id] = bool(enabled)
         previous = self._pause_tasks.pop(load_id, None)
         if previous is not None:
@@ -2649,7 +2707,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         grid_stop: GridStopEvidence | None = None,
     ) -> bool:
         """Confirm physical feedback and limit retries, including service failures."""
-        if desired and not coordinate_request_current(self):
+        if desired and (
+            not coordinate_request_current(self)
+            or (
+                actor_owner
+                and actor_owner.removeprefix("load:") in self._unconfirmed_releases
+            )
+        ):
             return False
         if entity_id in self.released_load_actors():
             return False
@@ -2669,7 +2733,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # A confirmed command is complete. If the device subsequently
             # reports the opposite state, stopping it again is a new action,
             # not a retry of the old request subject to the failure backoff.
-            if (now - previous.requested_at).total_seconds() < LOAD_RETRY_INTERVAL_S:
+            if (
+                elapsed(now, previous.requested_at)
+            ).total_seconds() < LOAD_RETRY_INTERVAL_S:
                 return False
             if state is None or state.state not in ("on", "off"):
                 return False
@@ -2681,7 +2747,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         remember_displaced_start(self, entity_id, previous)
         self._load_actor_requests[entity_id] = request
         self._save_persistent_state()
-        if desired and not coordinate_request_current(self):
+        if desired and (
+            not coordinate_request_current(self)
+            or (
+                actor_owner
+                and actor_owner.removeprefix("load:") in self._unconfirmed_releases
+            )
+        ):
             request.state = "coordinate_changed"
             coordinate_request_revoked(self, entity_id, request)
             return False
@@ -2744,7 +2816,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and reject_foreign_load_on(self, entity_id)
         ):
             return False
-        if desired and not coordinate_request_current(self):
+        if desired and (
+            not coordinate_request_current(self)
+            or (
+                actor_owner
+                and actor_owner.removeprefix("load:") in self._unconfirmed_releases
+            )
+        ):
             request.state = "coordinate_changed"
             coordinate_request_revoked(self, entity_id, request)
             return False
@@ -2767,7 +2845,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and reject_foreign_load_on(self, entity_id)
         ):
             return False
-        if desired and not coordinate_request_current(self):
+        if desired and (
+            not coordinate_request_current(self)
+            or (
+                actor_owner
+                and actor_owner.removeprefix("load:") in self._unconfirmed_releases
+            )
+        ):
             request.state = "coordinate_changed"
             coordinate_request_revoked(self, entity_id, request)
             return False
@@ -2889,7 +2973,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._load_plan_active.get(load_id, False):
             return False
         deadline = self._load_run_deadline.get(load_id)
-        return deadline is None or now < deadline
+        return deadline is None or instant(now) < instant(deadline)
 
     def _update_load_runtime(self, now: datetime) -> None:
         """Accumulate real active runtime per load with a capped tick.
@@ -2909,7 +2993,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             running = self._load_is_running(subentry_id, subentry.data, now)
             last = self._load_run_since.get(subentry_id)
             if last is not None:
-                delta = (now - last).total_seconds()
+                delta = (elapsed(now, last)).total_seconds()
                 if 0.0 < delta <= LOAD_RUNTIME_TICK_MAX_S:
                     self._load_runtime_seconds[subentry_id] = (
                         self._load_runtime_seconds.get(subentry_id, 0.0) + delta
@@ -3614,7 +3698,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # for hours and must not stay "running" (and must not hide a
                 # fresh run once it comes back).
                 since = self._appliance_dropout_since.setdefault(subentry_id, now)
-                if block or now - since >= timedelta(
+                if block or elapsed(now, since) >= timedelta(
                     minutes=APPLIANCE_DETECTION_MAX_DROPOUT_MIN
                 ):
                     self._appliance_learning.discard(
@@ -3658,7 +3742,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._appliance_observed_idle.discard(subentry_id)
                 started = self._appliance_started.setdefault(subentry_id, now)
                 duration = self._appliance_duration(data, now, subentry_id)
-                elapsed_h = (now - started).total_seconds() / 3600.0
+                elapsed_h = (elapsed(now, started)).total_seconds() / 3600.0
                 # H1 restart-boundary re-anchor: a persisted start restored across
                 # a restart may belong to a run that finished during downtime
                 # while a NEW run is now active. Only at the first post-restart
@@ -4134,12 +4218,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.data["floor_guard_active"] = True
                 self.async_update_listeners()
             await self._feedin_force_zero("G4 floor guard during planning")
-            if self._stale_shed_task is None or self._stale_shed_task.done():
-                self._stale_shed_task = self.entry.async_create_background_task(
-                    self.hass,
-                    self._execute_stale_load_shed("G4 floor guard"),
-                    name="battery_manager_planning_floor_guard",
-                )
+            self._queue_load_shed("G4 floor guard")
         if not config.support.coordinated:
             await self._restore_needed_legacy_sources(config)
 
@@ -4397,7 +4476,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if (
                 soc is None
                 and not self._first_success_done
-                and now - self._startup_at < timedelta(seconds=STARTUP_SOC_GRACE_S)
+                and elapsed(now, self._startup_at)
+                < timedelta(seconds=STARTUP_SOC_GRACE_S)
             ):
                 _LOGGER.debug(
                     "SOC source %s not ready yet; waiting out the startup grace"
@@ -4740,11 +4820,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         threshold = self._apply_threshold_inertia(result.threshold_percent, config)
         if config.reserve.enabled:
             # Stopping is immediate; release still observes the existing dwell.
-            release_ready = (
-                self._last_inverter_switch is None
-                or now - self._last_inverter_switch
-                >= timedelta(seconds=config.control.min_switch_interval_s)
-            )
+            release_ready = self._last_inverter_switch is None or elapsed(
+                now, self._last_inverter_switch
+            ) >= timedelta(seconds=config.control.min_switch_interval_s)
             recommendation = bool(
                 result.inverter_on
                 and self._reserve_inverter_limit_w
@@ -4986,7 +5064,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             interval = timedelta(seconds=config.control.min_switch_interval_s)
             if (
                 self._last_inverter_switch is None
-                or now - self._last_inverter_switch >= interval
+                or elapsed(now, self._last_inverter_switch) >= interval
             ):
                 self._inverter_recommendation = desired
                 self._last_inverter_switch = now
@@ -5080,7 +5158,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 grace = timedelta(
                     seconds=int(self.raw_config.get("min_switch_interval_s", 60))
                 )
-                if cmd is not None and cmd[0] and dt_util.now() - cmd[1] < grace:
+                if (
+                    cmd is not None
+                    and cmd[0]
+                    and elapsed(dt_util.now(), cmd[1]) < grace
+                ):
                     # We commanded THIS PSU on just now: late confirmation,
                     # not a manual override.
                     self._support_state[key] = True
@@ -5261,7 +5343,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # the PSU on regardless.
             if self._dc48_invalid_since is None:
                 self._dc48_invalid_since = now
-            invalid_for = now - self._dc48_invalid_since
+            invalid_for = elapsed(now, self._dc48_invalid_since)
             if invalid_for >= timedelta(minutes=DC48_CTRL_FAILSAFE_MIN):
                 diag.update(
                     active=True,
@@ -5289,7 +5371,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._dc48_above_since = None
             if self._dc48_below_since is None:
                 self._dc48_below_since = now
-            held = now - self._dc48_below_since
+            held = elapsed(now, self._dc48_below_since)
             if held >= timedelta(seconds=DC48_CTRL_DWELL_ON_S):
                 diag.update(
                     active=True,
@@ -5311,7 +5393,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._dc48_below_since = None
             if self._dc48_above_since is None:
                 self._dc48_above_since = now
-            held = now - self._dc48_above_since
+            held = elapsed(now, self._dc48_above_since)
             if held >= timedelta(seconds=DC48_CTRL_DWELL_OFF_S):
                 diag.update(
                     active=True,
@@ -6310,7 +6392,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         interval = timedelta(seconds=config.control.min_switch_interval_s)
         if (
             self._last_support_switch is not None
-            and now - self._last_support_switch < interval
+            and elapsed(now, self._last_support_switch) < interval
         ):
             return
 
@@ -6999,7 +7081,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             off_min = max(
                 floor_min, round(plan.active_run_hours(slot_durations) * 60.0)
             )
-            off_at = now + timedelta(minutes=max(1, off_min))
+            off_at = instant(now) + timedelta(minutes=max(1, off_min))
             self._load_run_deadline[load_id] = off_at
             self._arm_off_timer(load_id, off_at)
 
@@ -7007,7 +7089,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if deadline is None:
             _anchor(min_runtime)  # OFF->ON edge: freeze the first run window
             return
-        if now >= deadline and self._seamless_extension_ok(load_id, data):
+        if instant(now) >= instant(deadline) and self._seamless_extension_ok(
+            load_id, data
+        ):
             # F-SEAMLESS-RUNS: still booked at the boundary — re-anchor now,
             # no min_runtime floor (already served), `active` never dips.
             _anchor(1)
@@ -7015,7 +7099,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Extension-ineligible fallback (FIX-5): re-anchor once the min_off
         # dwell (since the deadline) has elapsed.
         min_off = int(data.get(CONF_LOAD_MIN_OFF_MIN, min_runtime))
-        if now >= deadline + timedelta(minutes=min_off):
+        if instant(now) >= instant(deadline) + timedelta(minutes=min_off):
             _anchor(min_runtime)
 
     def _guard_running_load_power(
@@ -7169,7 +7253,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return False
         deadline = self._load_run_deadline.get(load_plan.load_id)
-        return bool(load_plan.active_now) and (deadline is None or now < deadline)
+        return bool(load_plan.active_now) and (
+            deadline is None or instant(now) < instant(deadline)
+        )
 
     def _flicker_continuation_ok(
         self, load_id: str, now: datetime, off_time: datetime, *, record: bool = True
@@ -7184,12 +7270,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         short-cycle a compressor. Each distinct off episode (keyed by its
         timestamp) counts once, so a retried ON in the same episode — e.g. a
         failed actuation re-attempted next cycle — is not double-charged."""
-        if now - off_time > timedelta(minutes=REC_FLICKER_CONTINUATION_MIN):
+        if elapsed(now, off_time) > timedelta(minutes=REC_FLICKER_CONTINUATION_MIN):
             return False
         recent = [
             t
             for t in self._load_flicker_hist.get(load_id, [])
-            if now - t < timedelta(minutes=REC_FLICKER_PINGPONG_WINDOW_MIN)
+            if elapsed(now, t) < timedelta(minutes=REC_FLICKER_PINGPONG_WINDOW_MIN)
         ]
         if off_time in recent:
             # Same off episode retried within the window: already granted.
@@ -7434,7 +7520,6 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         cannot delay another load's safety shutdown.
         """
         now = dt_util.now()
-        await self.cascade_manager.async_safety_off_active(reason, now)
         managed = self.cascade_manager.managed_load_ids()
         actions = []
         for load_id, subentry in self.entry.subentries.items():
@@ -7459,17 +7544,32 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     False,
                     self._entity_is_on(plug),
                     reason=reason,
+                    protection_shed=True,
+                    control_generation=self._load_control_generation.get(load_id, 0),
                 )
             )
         self._save_persistent_state()
-        if actions:
-            await self._execute_load_switching(actions, now)
-        for action in actions:
+        # BM-SIG-029: a cascade lock must not delay an independent gate.
+        # The actor dispatcher still enforces exclusive cascade ownership.
+        await await_independent_stops(
+            self.cascade_manager.async_safety_off_active(reason, now),
+            *(self._shed_one_load(action, now) for action in actions),
+        )
+
+    async def _shed_one_load(self, action: LoadAction, now: datetime) -> None:
+        load_id = action.load_id
+        if load_id in self._shedding_loads:
+            return
+        self._shedding_loads.add(load_id)
+        try:
+            await self._execute_load_switching([action], now)
+        finally:
+            self._shedding_loads.discard(load_id)
             if self._charging_is_active(
                 action.data
-            ) is False and not self._load_plug_owned.get(action.load_id, False):
-                self._stale_shed_pending.discard(action.load_id)
-        self._save_persistent_state()
+            ) is False and not self._load_plug_owned.get(load_id, False):
+                self._stale_shed_pending.discard(load_id)
+            self._save_persistent_state()
 
     # ------------------------------------------------------------------
     # F-FEEDIN early grid feed-in executor (docs/F-FEEDIN.md)
@@ -7665,7 +7765,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if (
             self._feedin_last_write_at is not None
-            and now - self._feedin_last_write_at
+            and elapsed(now, self._feedin_last_write_at)
             < timedelta(seconds=FEEDIN_MANUAL_GRACE_S)
             and self._feedin_prev_written_w is not None
             and abs(actual - self._feedin_prev_written_w) <= 1.0
@@ -8656,7 +8756,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         minimum = int(
             data.get(CONF_LOAD_MIN_OFF_MIN, data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30))
         )
-        release = last + timedelta(minutes=minimum)
+        release = instant(last) + timedelta(minutes=minimum)
         return fixed_local_time(dt_util.as_local(release)) if release > now else None
 
     def _arm_off_timer(self, load_id: str, off_at: datetime) -> None:
@@ -8735,7 +8835,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._load_switch_task,
             *self._load_safety_tasks.values(),
             self._dcdc_restore_task,
-            self._stale_shed_task,
+            *self._shed_groups,
             self._feedin_task,
             self._load_power_calibration_task,
             *self._pause_tasks.values(),

@@ -202,6 +202,7 @@ async def test_caused_off_flag_persists_across_reload(hass):
     coordinator = await _setup(hass, calls)
     await coordinator._store.async_save(
         {
+            "support_bindings": {"dc48": DC48},
             "support_manual": {"dc24": False, "dc48": True},
             "support_state": {"dc24": False, "dc48": False},
             "dc48_ctrl_caused_off": True,

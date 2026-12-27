@@ -17,6 +17,7 @@ from .const import (
     SUBENTRY_TYPE_CASCADE,
 )
 from .core.series import fixed_local_time
+from .elapsed_time import instant
 
 
 def load_execution(coordinator, load_id, data, now):
@@ -109,7 +110,7 @@ def load_execution(coordinator, load_id, data, now):
             and load_id not in c._load_power_calibration_release
             and c._load_power_calibration_id != load_id
         ):
-            until = last + timedelta(
+            until = instant(last) + timedelta(
                 minutes=int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30))
             )
             if until > now:
@@ -118,7 +119,7 @@ def load_execution(coordinator, load_id, data, now):
         evidence = c._predrain_block_evidence.get(load_id)
         count, first_seen = (evidence[1], evidence[2]) if evidence else (0, now)
         result["stable_plans"] = count
-        until = first_seen + timedelta(minutes=PREDRAIN_BLOCK_STABLE_MINUTES)
+        until = instant(first_seen) + timedelta(minutes=PREDRAIN_BLOCK_STABLE_MINUTES)
         if until > now:
             result["predrain_not_before"] = fixed_local_time(dt_util.as_local(until))
         if load_id not in c._predrain_block_stable:

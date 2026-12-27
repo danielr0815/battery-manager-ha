@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 const attributes = {
   soc_threshold_percent: 20,
@@ -109,6 +110,135 @@ test("the published operating forecast stays flat to the measured endpoint", asy
   await expect(note).toContainText("Minimum measured 48 V DC output 35.5 W");
   await expect(note).toContainText("Measurement span 30 min 37 s");
   await expect(note).not.toContainText("Net battery discharge");
+});
+
+test("the published partial-hour SOC stays consistent across inputs until supply is revoked", async ({
+  page,
+}) => {
+  const { entity_id, before, after } = JSON.parse(
+    readFileSync(
+      new URL("../fixtures/soc-partial-snapshot.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const primary = before[entity_id];
+  const safety = after[entity_id];
+  const estimated = primary.attributes.soc_outlook;
+  const cutoff = estimated.end_at * 1000;
+  const cutoffHover = new Date(cutoff + 5 * 60_000).toISOString();
+  const eligible =
+    /Supply estimate valid until.*09:15:00 PM.*The qualified observation ends here/;
+  const expectedSoc = (value) => `Expected SOC ${Number(value)} %`;
+
+  await mount(page, "forecast", {});
+  await page.evaluate(
+    (entity) => window.card.setConfig({ entity, hours: 96 }),
+    entity_id,
+  );
+  const publish = (states) =>
+    page.evaluate((states) => {
+      const card = window.card;
+      card.hass = {
+        ...card._hass,
+        config: { time_zone: "UTC" },
+        states,
+      };
+    }, states);
+
+  await publish(before);
+  const chart = page.locator("#chart");
+  const readout = page.locator("#readout");
+  const explanation = page.locator("[data-soc-curve-explanation]");
+  const curve = await singleSocCurve(page);
+  await expect(explanation).toBeVisible();
+  await expect(explanation).toContainText(eligible);
+  await expect(chart).toHaveAccessibleDescription(eligible);
+  await expect(curve).toHaveAttribute("stroke", "url(#soc-outlook-fade)");
+  expect((await curve.getAttribute("points")).split(" ")).toHaveLength(
+    primary.attributes.forecast.length + 1,
+  );
+  // The validity boundary falls inside the second slot, between samples.
+  const endPoint = await curve.evaluate((line, at) => {
+    const meta = window.card._chartMeta;
+    const point = line.points.getItem(2);
+    return {
+      x: point.x,
+      expectedX: meta.x(at),
+      soc: 100 * (1 - (point.y - meta.margin.top) / meta.plotH),
+    };
+  }, cutoff);
+  expect(endPoint.x).toBeCloseTo(endPoint.expectedX, 1);
+  expect(endPoint.soc).toBeCloseTo(Number(primary.state), 1);
+
+  const pointer = await pointAt(page, cutoffHover);
+  await page.mouse.move(pointer.x, pointer.y);
+  await expect(readout).toContainText("09:15 PM");
+  await expect(readout).toContainText(expectedSoc(primary.state));
+  await expect(readout).toContainText("Forecast lead time 1 h");
+  await chart.focus();
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("Forecast lead time 0.75 h");
+  await expect(readout).toContainText(
+    expectedSoc(primary.attributes.forecast[1].soc),
+  );
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("09:15 PM");
+  await expect(readout).toContainText(expectedSoc(estimated.end_soc));
+  await chart.press("End");
+  await expect(readout).toContainText("Forecast lead time 51.75 h");
+  await expect(readout).toContainText(
+    expectedSoc(primary.attributes.forecast.at(-1).soc),
+  );
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await chart.press("ArrowRight");
+
+  await publish(after);
+  await expect(chart).toBeFocused();
+  await expect(explanation).toContainText("Conservative forecast.");
+  await expect(chart).toHaveAccessibleDescription(
+    /Conservative forecast.*Sensor unavailable/,
+  );
+  await expect(explanation).not.toContainText(
+    /Supply estimate valid until|Residual battery demand|09:15:00 PM/,
+  );
+  await expect(chart).not.toHaveAccessibleDescription(eligible);
+  await expect(readout).not.toContainText("09:15 PM");
+  await singleSocCurve(page);
+  await expect(curve).not.toHaveAttribute("stroke", "url(#soc-outlook-fade)");
+  expect((await curve.getAttribute("points")).split(" ")).toHaveLength(
+    safety.attributes.forecast.length,
+  );
+  // The safety line crosses the one-hour instant between two cursor slots.
+  const plottedOneHourSoc = await curve.evaluate((line, at) => {
+    const meta = window.card._chartMeta;
+    const left = line.points.getItem(1);
+    const right = line.points.getItem(2);
+    const fraction = (meta.x(at) - left.x) / (right.x - left.x);
+    const height = left.y + (right.y - left.y) * fraction;
+    return 100 * (1 - (height - meta.margin.top) / meta.plotH);
+  }, cutoff);
+  // SVG coordinates are rounded to tenths of a pixel.
+  expect(plottedOneHourSoc).toBeCloseTo(Number(safety.state), 1);
+
+  const sameTime = await pointAt(page, cutoffHover);
+  await page.mouse.move(sameTime.x, sameTime.y);
+  await expect(readout).toContainText("09:00 PM");
+  await expect(readout).toContainText(
+    expectedSoc(safety.attributes.forecast[1].soc),
+  );
+  await expect(readout).not.toContainText(expectedSoc(primary.state));
+  await chart.press("Home");
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText(
+    expectedSoc(safety.attributes.forecast[1].soc),
+  );
+  await chart.press("ArrowRight");
+  await expect(readout).toContainText("10:00 PM");
+  await expect(readout).toContainText(
+    expectedSoc(safety.attributes.forecast[2].soc),
+  );
 });
 
 test("legacy grid-import overlays keep the complete published forecast", async ({
@@ -1178,4 +1308,45 @@ test("one SOC line explains a low-import fallback and its recovery", async ({
   await expect(note).toContainText("recent comparable measurements");
   await expect(note).not.toContainText("Conservative forecast");
   await singleSocCurve(page);
+});
+
+test("forecast shows the same localized market gap and expiry in both reports", async ({
+  page,
+}) => {
+  const { expired } = JSON.parse(
+    readFileSync(
+      new URL("../fixtures/market-coverage.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const market = {
+    entity_id: "sensor.prices",
+    status: "expired",
+    coverage_intervals: expired,
+  };
+  await mount(page, "forecast", {
+    ...attributes,
+    reserve: { mode: "active", market: { enabled: true, ...market } },
+    source_health: [{ role: "market", ...market }],
+  });
+  const reports = ["reserve-policy", "source-health"].map((key) =>
+    page.locator(`[data-view-key="${key}"]`),
+  );
+  for (const report of reports) {
+    await report.locator("summary").click();
+    await expect(report).toContainText("Coverage expired");
+    await expect(report).toContainText(
+      /Coverage.*09:00.*10:00.*Price gap.*10:00.*11:00.*Coverage.*11:00.*12:00/s,
+    );
+  }
+  await page.evaluate(() => {
+    window.card.hass = { ...window.card._hass, language: "de" };
+  });
+  for (const report of reports) {
+    await expect(report).toContainText("Abdeckung abgelaufen");
+    await expect(report).toContainText(
+      /Abdeckung.*09:00.*10:00.*Preislücke.*10:00.*11:00.*Abdeckung.*11:00.*12:00/s,
+    );
+    await expect(report.getByText(/Preislücke/).first()).toBeVisible();
+  }
 });

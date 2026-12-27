@@ -478,6 +478,82 @@ test("missing or rejected diagnostics label retained charts for screen readers i
   }
 });
 
+test("a linked foreign diagnosis leaves only the last known plan in both languages", async ({
+  page,
+}) => {
+  for (const [kind, language, valid, retained, warning] of [
+    [
+      "forecast",
+      "de",
+      "Gültig",
+      "Diagramm aus dem letzten bekannten Plan",
+      "die aktuelle Ausführung ist unbestätigt",
+    ],
+    [
+      "consumption",
+      "en",
+      "Valid",
+      "Chart from the last known plan",
+      "current execution cannot be confirmed",
+    ],
+  ]) {
+    await test.step(kind, async () => {
+      await page.evaluate(() =>
+        document.getElementById("host").replaceChildren(),
+      );
+      const panel = await addCard(page, kind, language);
+      const chart = page.locator("#chart");
+      const planWarning = page.locator("#plan-state-warning");
+      const status = panel.locator("[data-quality-status]");
+      const hiddenSummary = page.locator(".visually-hidden");
+      const currentSamples = /\b(now|jetzt)\b|\b(51 %|120 W|777 W)/i;
+
+      const assignDiagnosis = (entryId) =>
+        page.evaluate((config_entry_id) => {
+          const card = window.card;
+          card.hass = {
+            ...card._hass,
+            entities: {
+              "sensor.quality": {
+                entity_id: "sensor.quality",
+                platform: "battery_manager",
+                config_entry_id,
+              },
+            },
+          };
+        }, entryId);
+
+      await assignDiagnosis("target-entry");
+      await expect(status).toHaveText(valid);
+      await expect(planWarning).toHaveCount(0);
+      await chart.focus();
+
+      // The linked diagnostic payload still says "valid". Only its owner
+      // changes, while the plan and its separate status remain in place.
+      await assignDiagnosis("other-entry");
+      await expect(status).not.toHaveText(valid);
+      await expect(planWarning).toBeVisible();
+      await expect(planWarning).toContainText(warning);
+      await expect(chart).toBeFocused();
+      await expect(chart).toHaveAccessibleName(new RegExp(retained));
+      await expect(chart).toHaveAccessibleDescription(new RegExp(warning));
+      await expect(hiddenSummary).toContainText(retained);
+      await expect(hiddenSummary).not.toContainText(currentSamples);
+      await expect(page.locator("[data-soc-curve-explanation]")).toHaveCount(0);
+      await expect(
+        panel.locator('[data-view-key="quality-supply"]'),
+      ).toHaveCount(0);
+      await chart.press("ArrowRight");
+      await expect(page.locator("#readout")).toContainText(retained);
+
+      await assignDiagnosis("target-entry");
+      await expect(status).toHaveText(valid);
+      await expect(planWarning).toHaveCount(0);
+      await expect(chart).not.toHaveAccessibleName(new RegExp(retained));
+    });
+  }
+});
+
 test("quality comparison fits all cards at 320, 390, 768 and 1200 px and 200 percent zoom", async ({
   page,
 }, testInfo) => {
@@ -825,3 +901,261 @@ async function verifyLatePlan(page, language, labels, protocol) {
   );
   await expect(page.getByText(labels.declined, { exact: true })).toBeVisible();
 }
+
+test("empty plan placeholders retain independent evidence only for their own entry", async ({
+  page,
+}) => {
+  for (const kind of kinds) {
+    await page.evaluate(() =>
+      document.querySelector("#host").replaceChildren(),
+    );
+    const panel = await addCard(page, kind);
+    await page.evaluate(() => {
+      const card = window.card;
+      card.hass = {
+        ...card._hass,
+        states: {
+          ...card._hass.states,
+          "sensor.plan": { state: "unavailable", attributes: {} },
+          "sensor.quality": {
+            state: "95",
+            attributes: {
+              planning: { status: "expired" },
+              supply: {
+                measurements: {
+                  pv: {
+                    entity_id: "sensor.pv",
+                    status: "valid",
+                    power_w: 155,
+                    unit: "W",
+                  },
+                },
+              },
+            },
+          },
+          "sensor.planning": {
+            state: "expired",
+            attributes: { reason: "price_boundary" },
+          },
+        },
+      };
+    });
+    await expect(panel.locator("[data-quality-status]")).toHaveText("Expired");
+    await expect(panel).toContainText("155 W");
+    await expect(page.locator("[data-quality-handover]")).toHaveCount(1);
+    await expect(page.locator("ha-card")).not.toContainText(
+      "A start is currently recommended",
+    );
+    await page.evaluate(() => {
+      const card = window.card;
+      card.hass = {
+        ...card._hass,
+        entities: {
+          "sensor.plan": {
+            platform: "battery_manager",
+            config_entry_id: "foreign",
+          },
+        },
+      };
+    });
+    await expect(panel).not.toContainText("155 W");
+    await expect(page.locator("[data-quality-handover]")).toHaveCount(0);
+  }
+});
+
+test("conflicting plan device blocks advice on the first appliance publication", async ({
+  page,
+}) => {
+  for (const [reported, device, allowed, direct] of [
+    ["target-entry", "foreign", false],
+    ["foreign", "target-entry", false],
+    ["foreign", "target-entry", false, "foreign"],
+    ["unrelated", "target-entry", false, "foreign"],
+    ["foreign", ["target-entry", "foreign"], true, "foreign"],
+    ["foreign", "foreign", true],
+    ["target-entry", "target-entry", true],
+    [null, "target-entry", true],
+  ]) {
+    await page.evaluate(
+      ({ attributes, quality, idleAppliance, reported, device, direct }) => {
+        const card = document.createElement("battery-manager-appliances-card");
+        card.setConfig({ entry_id: "target-entry" });
+        card.hass = {
+          language: "en",
+          states: {
+            "sensor.plan": {
+              state: "51",
+              attributes: reported
+                ? { ...attributes, quality_entry_id: reported }
+                : {},
+            },
+            "sensor.planning": { state: "valid", attributes: quality.planning },
+            "sensor.quality": { state: "unknown", attributes: quality },
+          },
+          entities: {
+            "sensor.plan": {
+              platform: "battery_manager",
+              device_id: "other",
+              config_entry_id: direct,
+            },
+          },
+          devices: {
+            other: {
+              config_entries: Array.isArray(device) ? device : [device],
+            },
+          },
+          callWS: async () => ({
+            entry_id: "target-entry",
+            revision: 1,
+            appliances: [idleAppliance],
+          }),
+        };
+        document.querySelector("#host").replaceChildren(card);
+      },
+      { attributes, quality, idleAppliance, reported, device, direct },
+    );
+    await expect(page.locator(".appliance")).toContainText(
+      allowed
+        ? "A start is currently recommended"
+        : "No current start recommendation",
+    );
+  }
+});
+
+test("narrow quality comparison keeps every window value with its unit at double zoom", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.addStyleTag({
+    content:
+      "body {padding:0} #host {width:100%;height:auto;overflow:visible;box-sizing:border-box}",
+  });
+  const panel = await addCard(page, "forecast", "de");
+  await pressVisibleSummary(panel.locator(":scope > summary"));
+  await pressVisibleSummary(
+    panel.locator('[data-view-key="quality-history"] > summary'),
+  );
+  const row = panel.locator('[data-quality-metric="availability_pct"]');
+  for (const zoom of [1, 2]) {
+    await page.evaluate((zoom) => {
+      document.documentElement.style.zoom = String(zoom);
+    }, zoom);
+    await expect(row).toBeVisible();
+    await expect(row.locator("td")).toHaveCount(3);
+    await expect
+      .poll(() =>
+        row.evaluate((row) => {
+          const table = row.closest("table");
+          return (
+            table.scrollWidth <= table.clientWidth + 1 &&
+            [...row.cells].slice(1).every((cell) => {
+              const range = document.createRange();
+              range.selectNodeContents(cell);
+              return (
+                range.getClientRects().length === 1 &&
+                cell.scrollWidth <= cell.clientWidth + 1 &&
+                getComputedStyle(cell, "::before").content.includes(
+                  cell.dataset.period,
+                )
+              );
+            })
+          );
+        }),
+      )
+      .toBe(true);
+  }
+});
+
+test("consumption presence follows entry assignment changes without a new sensor sample", async ({
+  page,
+}) => {
+  const panel = await addCard(page, "consumption");
+  const presence = page.locator("#live-presence");
+  await page.evaluate(() => {
+    const card = window.card;
+    window.assignPresence = (entry) => {
+      card.hass = {
+        ...card._hass,
+        entities: { "sensor.presence": { device_id: "presence" } },
+        devices: { presence: { config_entries: [entry] } },
+      };
+    };
+    card.hass = {
+      ...card._hass,
+      states: {
+        ...card._hass.states,
+        "sensor.presence": {
+          state: "vacation",
+          attributes: {
+            entry_id: "foreign",
+            presence: {
+              state: "vacation",
+              handover: "waiting",
+              active: ["sensor.foreign_test"],
+            },
+          },
+        },
+      },
+    };
+  });
+  await expect(presence).toBeEmpty();
+  await expect(page.locator("[data-quality-handover]")).toHaveCount(0);
+  await page.evaluate(() => {
+    const card = window.card;
+    window.assignPresence("target-entry");
+    card.hass = {
+      ...card._hass,
+      states: {
+        ...card._hass.states,
+        "sensor.presence": {
+          state: "vacation",
+          attributes: {
+            presence: {
+              state: "vacation",
+              handover: "waiting",
+              active: ["sensor.local_test"],
+            },
+          },
+        },
+      },
+    };
+  });
+  for (const owner of ["target-entry", "foreign", "target-entry"]) {
+    await page.evaluate((owner) => window.assignPresence(owner), owner);
+    if (owner === "foreign") await expect(presence).toBeEmpty();
+    else await expect(presence).toContainText("sensor.local_test");
+    await expect(page.locator("[data-quality-handover]")).toHaveCount(
+      owner === "foreign" ? 0 : 1,
+    );
+    await expect(panel.locator("[data-quality-status]")).toHaveText("Valid");
+  }
+});
+
+test("expired charts retain the forecast without a current measurement label", async ({
+  page,
+}) => {
+  for (const kind of ["forecast", "consumption"]) {
+    await page.evaluate(() =>
+      document.querySelector("#host").replaceChildren(),
+    );
+    await addCard(page, kind);
+    const chart = page.locator("svg#chart");
+    await expect(chart).toContainText(/now \d+/);
+    await page.evaluate(() => {
+      const card = window.card;
+      card.hass = {
+        ...card._hass,
+        states: {
+          ...card._hass.states,
+          "sensor.planning": { state: "expired", attributes: {} },
+        },
+      };
+    });
+    await expect(chart).toBeVisible();
+    await expect(chart).toHaveAttribute(
+      "aria-describedby",
+      "plan-state-warning",
+    );
+    await expect(chart).not.toContainText(/now \d+/);
+  }
+});

@@ -187,3 +187,12 @@ def test_replay_type_confusion_never_reaches_solver(monkeypatch):
 def test_malformed_json_containers_are_not_empty_observations(damaged):
     with pytest.raises(ValueError):
         decode(damaged)
+
+
+@pytest.mark.parametrize("value", ["2026-01-01", "20260101", "2026-W01-1"])
+def test_timestamp_requires_time_of_day(value):
+    with pytest.raises(ValueError, match="time of day"):
+        decode({"datetime": value})
+    for zone in (None, UTC):
+        midnight = datetime(2026, 1, 1, tzinfo=zone)
+        assert decode(encode(midnight)) == midnight

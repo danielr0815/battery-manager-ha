@@ -1,20 +1,28 @@
 """Qualified support reaches the primary HA forecast while dispatch stays conservative."""
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.components.sensor import DATA_COMPONENT
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockEntityPlatform
 from test_coordinated_actuation import BLOCK, DCDC, LIMIT, PSU24, PSU48
 from test_coordinated_actuation import rig as rig
 from test_voltage_gate_runtime import fresh
 from test_voltage_gate_runtime import gate as gate
 
+from custom_components.battery_manager.const import DOMAIN
 from custom_components.battery_manager.core.optimize import plan
-from custom_components.battery_manager.sensor import BatteryManagerSocForecastSensor
+from custom_components.battery_manager.quality_sensor import QualitySensor
+from custom_components.battery_manager.sensor import (
+    BatteryManagerSocForecastSensor,
+    PlanningStatusSensor,
+)
 from custom_components.battery_manager.supply_forecast import (
     published_supply_forecast,
     read_supply_evidence,
@@ -619,6 +627,183 @@ def _one_hour(attrs):
         + (points[right] - points[left]) * ((target - left) / (right - left)),
         1,
     )
+
+
+async def test_partial_hour_soc_sensor_snapshot_reverts_on_supply_loss(
+    forecast_sensor, hass, freezer, monkeypatch
+):
+    c, sensor = forecast_sensor
+    await hass.config.async_set_time_zone("UTC")
+    freezer.move_to("2026-12-15T19:44:30Z")
+    grid_power = "sensor.synthetic_grid_import"
+    grid_setpoint = "number.synthetic_grid_setpoint"
+    c.raw_config.update(
+        ac_base_load_w=250,
+        psu48_output_voltage_v=49.56,
+        psu48_efficiency=0.89,
+        soc_expectation_grid_power_entity=grid_power,
+        soc_expectation_grid_setpoint_entity=grid_setpoint,
+    )
+    planning, quality = PlanningStatusSensor(c), QualitySensor(c, "quality")
+    platform = MockEntityPlatform(hass, domain="sensor", platform_name=DOMAIN)
+    platform.config_entry = c.entry
+    await platform.async_add_entities([planning, quality])
+    c.voltage_gate.start_observing()
+
+    for _ in range(61):
+        freezer.tick(timedelta(seconds=30))
+        for entity, state in ((PSU24, "on"), (PSU48, "on"), (DCDC, "off")):
+            hass.states.async_set(entity, state)
+        hass.states.async_set("binary_sensor.synthetic_grid", "on")
+        for entity, watts in ((AC_INPUT, 66.4), (grid_power, 400), (grid_setpoint, 0)):
+            hass.states.async_set(entity, str(watts), {"unit_of_measurement": "W"})
+        fresh(hass, voltage=49.56, soc=11, power=0)
+        await hass.async_block_till_done()
+
+    for period in ("today", "tomorrow", "day_after"):
+        hass.states.async_set(
+            f"sensor.synthetic_pv_{period}",
+            "0",
+            {"unit_of_measurement": "kWh"},
+            force_update=True,
+        )
+
+    start = dt_util.utcnow()
+    deadline = start + timedelta(hours=1)
+    capture = c.voltage_gate.outlook.capture
+
+    def bounded_capture(inputs, support, now):
+        estimate = capture(inputs, support, now)
+        # Retain the real qualification and inject only an earlier validity limit.
+        if estimate is not None:
+            assert estimate.valid_until > deadline.timestamp()
+            return replace(estimate, valid_until=deadline.timestamp())
+        return None
+
+    monkeypatch.setattr(c.voltage_gate.outlook, "capture", bounded_capture)
+    c.async_set_updated_data(await c._async_update_data())
+    _, inputs, result = c._last_planner_recording
+    assert inputs.slots[0].duration == 0.75
+    assert result.estimate_until == deadline.timestamp()
+
+    def selected(attrs, keys):
+        return {key: attrs[key] for key in keys if key in attrs}
+
+    def snapshot():
+        plan_state = hass.states.get(sensor.entity_id)
+        status_state = hass.states.get(planning.entity_id)
+        quality_state = hass.states.get(quality.entity_id)
+        attrs = plan_state.attributes
+        assert attrs["quality_entry_id"] == c.entry.entry_id
+        assert attrs["quality_entity"] == quality.entity_id
+        assert attrs["planning_status_entity"] == planning.entity_id
+        # Normalize the generated registry IDs. Keep all curve points and both
+        # diagnostic publications that the card checks before using the plan.
+        forecast = {
+            "quality_entry_id": "synthetic-entry",
+            "quality_entity": "sensor.synthetic_forecast_quality",
+            "planning_status_entity": "sensor.synthetic_planning_status",
+        }
+        forecast["forecast"] = [
+            selected(point, ("t", "soc", "safety_soc")) for point in attrs["forecast"]
+        ]
+        forecast["soc_expectation"] = selected(
+            attrs["soc_expectation"],
+            (
+                "status",
+                "basis",
+                "operating_forecast",
+                "end_at",
+                "end_soc",
+                "stop_reason",
+                "reason",
+            ),
+        )
+        forecast["soc_outlook"] = selected(
+            attrs["soc_outlook"],
+            (
+                "status",
+                "basis",
+                "soc",
+                "end_at",
+                "end_soc",
+                "residual_w",
+                "observed_seconds",
+                "reason",
+                "last_stop",
+                "last_stop_at",
+                "last_channel",
+                "last_issue",
+            ),
+        )
+        forecast["plan_metadata"] = selected(
+            attrs["plan_metadata"], ("captured_at", "activated_at")
+        )
+        status_fields = ("captured_at", "last_valid_at", "phase", "status")
+        assert (
+            status_state.state
+            == quality_state.attributes["planning"]["status"]
+            == "valid"
+        )
+        return {
+            "sensor.synthetic_soc_forecast": {
+                "state": plan_state.state,
+                "attributes": forecast,
+            },
+            "sensor.synthetic_planning_status": {
+                "state": status_state.state,
+                "attributes": selected(status_state.attributes, status_fields),
+            },
+            "sensor.synthetic_forecast_quality": {
+                "state": quality_state.state,
+                "attributes": {
+                    "as_of": quality_state.attributes["as_of"],
+                    "planning": selected(
+                        quality_state.attributes["planning"], status_fields
+                    ),
+                },
+            },
+        }
+
+    entity_id = "sensor.synthetic_soc_forecast"
+    before = snapshot()
+    primary = before[entity_id]
+    attrs = primary["attributes"]
+    assert attrs["soc_outlook"]["status"] == "estimated"
+    assert attrs["soc_outlook"]["end_at"] == deadline.timestamp()
+    assert [point["soc"] for point in attrs["forecast"]] == attrs["soc_outlook"]["soc"]
+    assert datetime.fromisoformat(attrs["forecast"][1]["t"]) < deadline
+    assert deadline < datetime.fromisoformat(attrs["forecast"][2]["t"])
+    assert datetime.fromisoformat(attrs["forecast"][-1]["t"]) > start + timedelta(
+        hours=24
+    )
+    assert (
+        float(primary["state"]) == _one_hour(attrs) == attrs["soc_outlook"]["end_soc"]
+    )
+
+    freezer.tick(timedelta(seconds=1))
+    hass.states.async_set(AC_INPUT, "unavailable")
+    await hass.async_block_till_done()
+    after = snapshot()
+    safety = after[entity_id]
+    assert safety["attributes"]["soc_outlook"]["status"] == "unavailable"
+    assert "end_at" not in safety["attributes"]["soc_outlook"]
+    assert "soc" not in safety["attributes"]["soc_outlook"]
+    assert not safety["attributes"]["soc_expectation"].get("operating_forecast")
+    assert [point["soc"] for point in safety["attributes"]["forecast"]] == [
+        inputs.start_soc_percent,
+        *(round(flow.soc_end_percent, 1) for flow in result.trajectory.flows),
+    ]
+    assert (
+        float(safety["state"])
+        == _one_hour(safety["attributes"])
+        < float(primary["state"])
+    )
+    assert c._last_planner_recording[2] is result
+
+    actual = {"entity_id": entity_id, "before": before, "after": after}
+    fixture_path = Path(__file__).parents[1] / "fixtures" / "soc-partial-snapshot.json"
+    assert actual == json.loads(fixture_path.read_text(encoding="utf-8"))
 
 
 async def test_psu_snapshot_is_withdrawn_before_first_ha_publication(

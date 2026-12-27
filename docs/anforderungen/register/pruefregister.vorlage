@@ -1,0 +1,29 @@
+# Prüfregister
+
+## Ergänzte Nachweise zur 24-V-Quellenwahl
+
+Die 18 bereits freigegebenen [Zusatzverträge](04-energie.md#live-prüfung-der-24-v-quellenwahl) ergänzen die zuvor 475 Kapitelzeilen auf 493. Einzelne Grenzen der simulierten Nachweise stehen in den Abnahmekriterien. Die historische Einstufung der 90 früher offenen oder teilweise belegten Zeilen bleibt unverändert.
+
+| Regel | Prüfsuite | Testdefinitionen |
+|---|---|---:|
+<!-- Regeln 1 -->
+
+## Fassung 1.3 für 0.80.0
+
+Die folgende Ergänzung ordnet die neuen Regeln ihren Prüfsuiten zu. Die Anzahl zählt benannte Testdefinitionen. Für Leistungsziele, veröffentlichte Artefakte und Anlagenbeobachtung gilt die [Abnahme](abnahme.md).
+
+| Regel | Prüfsuite | Testdefinitionen |
+|---|---|---:|
+<!-- Regeln 2 -->
+
+## Fassung 1.2 für 0.79.0
+
+Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen je Regel zur konkreten Anforderung, ihrem Abnahmekriterium und den automatisierten Prüffällen. Dieses Register führt die 433 bisherigen und sieben neuen Regeln zusammen und kennzeichnet die 90 früher offenen oder nur teilweise belegten Zeilen einzeln. Der frühere Status beschreibt die Prüfung von 0.78.0.
+
+**Lesart.** F/U gibt die Einstufung am jeweiligen Bezugsstand wieder. 79 kennzeichnet die neuen und abgelösten Regeln der Fassung 1.2. Die Anzahl gibt benannte Testdefinitionen an, einschließlich parametrisierter Fälle jeweils einmal. Sie belegt die Zuordnung. Erfolg, Quellstand und unabhängige Prüfung werden pro Lauf im Abnahmeprotokoll festgehalten. Ein Simulator kann elektrische Übernahme, ein reales positives Zusatzbudget oder eine Installation auf einem frischen HA-System nicht bestätigen. Die [Entscheidungen D1 bis D3](abnahme.md) gelten weiterhin. Die fachliche Freigabe der restlichen Gesamtausgabe bleibt separat.
+
+**Betriebsdaten.** Bei BET-034 ergänzt eine Inspektion der Kommunikationswege den Exporttest. `OperationRecorder` liest die konfigurierten Quellen aus der HA-Zustandsverwaltung. `OperationArchive` und `ArchiveStorage` speichern das eintragsbezogene Journal lokal. HA veröffentlicht die Zusammenfassung am Prognosesensor. Die Eintragsdiagnose enthält den vollständigen Auszug erst beim ausdrücklichen Abruf. Bei BET-103 setzt ein Speichern während einer Messlücke den Bezugsstand zurück. BET-104 behandelt den davon getrennten Fall eines tatsächlich wiederhergestellten Werts ohne Zeitstempel.
+
+| Regel und Testverweise | Vorher | F/U | Prüfstand 0.79.0 | Tests | Zusätzliche Prüfung oder Änderung |
+|---|---|---|---|---:|---|
+<!-- Regeln 3 -->

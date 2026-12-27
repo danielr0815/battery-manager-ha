@@ -112,6 +112,15 @@ under WSL (or let CI run them on your PR).
 The test-to-requirement traceability and the rules against coverage-only tests
 are documented in [docs/TEST_QUALITY_AUDIT.md](docs/TEST_QUALITY_AUDIT.md).
 
+## Requirements and test evidence
+
+Follow the [contract maintenance guide](docs/anforderungen/pflege.md) for
+stable test IDs, expectation review and migration. With Python and Node
+dependencies installed, run `uv run python -m scripts.requirements build`
+to refresh the derived views and `uv run python -m scripts.requirements check`
+for read-only validation. The [execution guide](docs/anforderungen/nachweise.md)
+explains how to reconcile collected cases and their runner reports.
+
 ## Linting, formatting & type checking
 
 CI enforces [ruff](https://docs.astral.sh/ruff/) (the project moved off

@@ -214,8 +214,10 @@ class SurplusLoadControlSwitch(BatteryManagerEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self.coordinator.set_load_enabled(self._subentry_id, False)
-        self.async_write_ha_state()
+        try:
+            await self.coordinator.async_release_load(self._subentry_id)
+        finally:
+            self.async_write_ha_state()
         await self.coordinator.async_request_refresh()
 
 

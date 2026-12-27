@@ -79,10 +79,11 @@ Die Korrektur benötigt keine zusätzliche Such- oder Simulationsrunde. Die
 vollständige Nachsimulation und alle bestehenden Schutz-, Import-/Export-,
 End-SOC- und Ladeabschnittsprüfungen bleiben unverändert. `dc_budget_wh` und
 `dc_shifted_wh` behalten ihre physische Bedeutung ohne den Allokationsrückhalt.
-Der synthetische Test
-`test_peak_shift_accounts_for_forgone_incidental_psu_charge` beweist die
-Peak-Abschaltung bei späterer Quellenversorgung, geringerem Gesamtimport,
-erhaltener Endenergie und unveränderten Entnahme-/Versorgungsgrenzen.
+Die [Budgetprobe](anforderungen/03-planung.md#bm-plan-026) trennt den
+synthetischen Verlust einer bereits belegten Netzteilladung von der
+End-SOC-Prüfung. Das Modell einer realen Versorgung darf solche Ladung
+nicht allein aus der Spannung ableiten. Die vollständige Verschiebung
+ohne unterstellte Ladung ist eine eigene Gegenprobe.
 
 ## R3 — Gemessener PV-Vorrang
 

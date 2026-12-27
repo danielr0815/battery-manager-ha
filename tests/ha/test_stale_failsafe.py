@@ -151,6 +151,8 @@ async def _refresh_at(hass, coordinator, moment):
     # would otherwise fire immediately, racing this explicitly pinned update.
     with _at(moment), patch.object(coordinator, "_arm_plan_boundary"):
         await coordinator.async_refresh()
+        if coordinator._stale_shed_task is not None:
+            await coordinator._stale_shed_task
         await hass.async_block_till_done()
     _cancel_debounce(coordinator)
 
@@ -973,3 +975,195 @@ async def test_support_unconfirmed_make_before_break_counts(hass):
     assert coordinator._support_pending_confirm["dc24"] is True
     assert coordinator._support_fail_count == 1
     assert _issue_id(coordinator, "support_switch_failed") not in registry.issues
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        datetime(2026, 3, 29, 0, 58, tzinfo=UTC),
+        datetime(2026, 10, 25, 0, 58, tzinfo=UTC),
+        datetime(2026, 10, 25, 1, 15, tzinfo=UTC),
+    ],
+)
+async def test_elapsed_runtime_deadline_and_shed_across_berlin_clock_change(
+    hass, start
+):
+    """BM-LAST-027, BM-SIG-029: physical durations include both autumn hours."""
+    from zoneinfo import ZoneInfo
+
+    from custom_components.battery_manager import runtime_restore
+    from custom_components.battery_manager.load_actuation import (
+        LoadAction,
+        _set_run_deadline,
+    )
+
+    zone = ZoneInfo("Europe/Berlin")
+    entry, c = await _setup(hass, [], [])
+    lid = next(iter(entry.subentries))
+    data = entry.subentries[lid].data
+    local = start.astimezone(zone)
+    c._load_run_since[lid] = local
+    before = c._load_runtime_seconds.get(lid, 0)
+    c._update_load_runtime((start + timedelta(minutes=5)).astimezone(zone))
+    assert c._load_runtime_seconds[lid] == before + 300
+    with patch.object(c, "_arm_off_timer") as timer:
+        _set_run_deadline(c, LoadAction(lid, data, True, False, run_h=0.5), local)
+    expected = start + timedelta(minutes=30)
+    timer.assert_called_once_with(lid, expected)
+    saved = c._persistent_payload()
+    c._load_run_deadline.clear()
+    runtime_restore.load_ownership(c, saved)
+    assert c._load_run_deadline[lid].astimezone(UTC) == expected
+    c._last_load_switch[lid] = local
+    hass.states.async_set(ENABLE, "off")
+    hass.states.async_set(PLUG, "off")
+    assert c._load_not_before(lid, data, local).astimezone(UTC) == expected
+    assert c._load_not_before(lid, data, expected.astimezone(zone)) is None
+    await c._note_data_loss(local)
+    threshold = start + timedelta(hours=2)
+    await c._note_data_loss((threshold - timedelta(seconds=1)).astimezone(zone))
+    assert not c._stale_shed_active
+    await c._note_data_loss(threshold.astimezone(zone))
+    assert c._stale_shed_active
+    await c._stale_shed_task
+
+
+@pytest.mark.parametrize("failure", ["blocked", "cascade", "both", "cancel"])
+async def test_independent_shed_drains_paths_despite_blocked_cascade(hass, failure):
+    """BM-LAST-023, BM-SIG-029: independent OFF bypasses cascade confirmation."""
+    import asyncio
+
+    calls = []
+    entry, c = await _setup(hass, calls, [])
+    lid = next(iter(entry.subentries))
+    hass.states.async_set(PLUG, "on")
+    hass.states.async_set(ENABLE, "on")
+    c._load_plug_owned[lid] = True
+    c._load_plug_owned_entities[lid] = PLUG
+    gate_off, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def blocked(*_):
+        try:
+            await release.wait()
+            if failure in ("cascade", "both"):
+                raise RuntimeError("cascade confirmation")
+        finally:
+            completed.set()
+
+    async def turn_off(call):
+        entity = call.data["entity_id"]
+        calls.append(entity)
+        hass.states.async_set(entity, "off")
+        if entity == ENABLE:
+            gate_off.set()
+
+    async def broken(*_):
+        gate_off.set()
+        raise ValueError("load confirmation")
+
+    hass.services.async_register("homeassistant", "turn_off", turn_off)
+    if failure == "both":
+        c._execute_load_switching = broken
+    with patch.object(c.cascade_manager, "async_safety_off_active", blocked):
+        task = asyncio.create_task(c._execute_stale_load_shed())
+        try:
+            async with asyncio.timeout(2):
+                await gate_off.wait()
+            assert not task.done()
+            if failure == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                release.set()
+                if failure == "both":
+                    with pytest.raises(ExceptionGroup) as exc:
+                        await task
+                    assert {type(e) for e in exc.value.exceptions} == {
+                        ValueError,
+                        RuntimeError,
+                    }
+                    assert lid in c._stale_shed_pending
+                elif failure == "cascade":
+                    with pytest.raises(RuntimeError, match="cascade confirmation"):
+                        await task
+                else:
+                    await task
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+    assert completed.is_set()
+    if failure in ("blocked", "cascade"):
+        assert calls == [ENABLE, PLUG]
+        assert lid not in c._stale_shed_pending
+
+
+@pytest.mark.parametrize("floor", [False, True])
+@pytest.mark.parametrize("unload", [False, True])
+async def test_shed_retries_new_load_edge_while_cascade_lock_is_held(
+    hass, monkeypatch, floor, unload
+):
+    """BM-SIG-029, BM-LAST-023: only the still-busy path excludes a retry."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from tests.ha.test_cascade_manager import CascadeManager, _Coordinator
+
+    calls = []
+    entry, c = await _setup(hass, calls, [])
+    lid = next(iter(entry.subentries))
+    manager = CascadeManager(_Coordinator(MIDDAY))
+    manager._state("chain")["enabled"] = True
+    monkeypatch.setattr(c, "cascade_manager", manager)
+    manager.async_safety_off = AsyncMock(return_value=True)
+    waiting = asyncio.Event()
+
+    class ObservedLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    lock = manager._locks["chain"] = ObservedLock()
+    c._stale_shed_active = not floor
+    if floor:
+        monkeypatch.setattr(c, "_get_soc", lambda now: 19)
+        monkeypatch.setattr(c, "_coordinated_data_loss", AsyncMock())
+    else:
+        c._data_stale_since = MIDDAY - timedelta(hours=3)
+
+    async def protect():
+        if floor:
+            await c._async_planning_protection()
+        else:
+            await c._note_data_loss(MIDDAY)
+        return c._stale_shed_task
+
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(ENABLE, "off")
+    async with asyncio.timeout(3), lock:
+        first = await protect()
+        await waiting.wait()
+        assert not first.done()
+        for _ in range(2):
+            hass.states.async_set(PLUG, "on")
+            hass.states.async_set(ENABLE, "on")
+            c._load_plug_owned[lid] = True
+            c._load_plug_owned_entities[lid] = PLUG
+            calls.clear()
+            await (await protect())
+            assert calls == [("turn_off", ENABLE), ("turn_off", PLUG)]
+            assert lid not in c._stale_shed_pending
+            await (await protect())
+            assert len(calls) == 2
+            assert not first.done()
+        manager.async_safety_off.assert_not_awaited()
+        if unload:
+            await c.async_cancel_actuation_tasks()
+            assert first.cancelled()
+            assert not manager._safety_stops and not c._shedding_loads
+            assert all(task.done() for task in c._shed_groups)
+            return
+    await first
+    manager.async_safety_off.assert_awaited_once()
+    assert not manager._safety_stops and not c._shedding_loads

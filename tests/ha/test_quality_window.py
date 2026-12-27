@@ -415,9 +415,13 @@ def test_invalid_live_totals_cannot_change_a_reloadable_minute():
     before = history.dump()
     with pytest.raises(ValueError, match="Invalid comparison total"):
         history.add(6000, ac_wh=1e10, ac_abs_wh=1e10)
+    with pytest.raises(ValueError, match="Invalid observed duration"):
+        history.add(6000 + 8 * 86400, observed_s=65, unavailable_s=0)
     assert history.dump() == before
-    assert QualityWindow.load(history.dump(), 6000).snapshot(6000) == history.snapshot(
-        6000
+    history.add(6060, requests=1)
+    assert history.dump() == {**before, "101": {"requests": 1}}
+    assert QualityWindow.load(history.dump(), 6060).snapshot(6060) == history.snapshot(
+        6060
     )
 
 

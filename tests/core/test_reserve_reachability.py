@@ -87,6 +87,8 @@ def test_third_day_deadline_can_use_the_preceding_evening():
         ),
     )
     result = simulate(plant(), inputs, 20)
+    short = simulate(plant(), replace(inputs, slots=inputs.slots[:2]), 20)
+    assert short.flows[0].inverter_output_wh == 0
     assert result.flows[0].inverter_output_wh == pytest.approx(200)
     # The same PV deadline is visible before midnight, using both opportunities.
     assert result.flows[1].inverter_output_wh == pytest.approx(200)

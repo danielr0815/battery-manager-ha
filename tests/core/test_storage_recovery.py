@@ -1309,3 +1309,48 @@ def test_new_storage_action_can_span_three_five_minute_forecast_slots():
     assert len(booking.allocations) == 1
     assert booking.allocations[0][:3] == (0, 3, 1)
     assert result.trajectory.total_import_wh == 0
+
+
+@pytest.mark.parametrize("first,expected", [(0, 0), (600, 300)])
+def test_storage_prefix_requires_concurrent_generation(first, expected):
+    load = replace(_storage(capacity_wh=600), nominal_power_w=600)
+    config = _config(loads=(load,))
+    inputs = _inputs(300)
+    slot = replace(inputs.slots[0], pv_segments=((0.5, first), (1, 600 - first)))
+    inputs = replace(
+        inputs, slots=(slot,), load_states=(SurplusLoadState("storage", soc_percent=0),)
+    )
+    result = plan(config, inputs)
+    assert result.load_plans[0].planned_energy_wh == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "pause,reason", [(True, "runtime_or_pause"), (False, "soc_reserve")]
+)
+def test_direct_storage_supply_still_requires_pause_and_reserve(pause, reason):
+    from core.allocation import _allocate_recovery_after_continuous_loads
+    from core.simulate import simulate
+
+    load = _storage(min_off_min=90)
+    config = _config(loads=(load,))
+    config = replace(config, control=replace(config.control, soc_buffer_percent=50))
+    inputs = _inputs(0, 600) if pause else _inputs(300, 0)
+    inputs = replace(
+        inputs,
+        start_soc_percent=50,
+        slots=(inputs.slots[0], replace(inputs.slots[1], ac_wh=0 if pause else 500)),
+        load_states=(SurplusLoadState("storage", soc_percent=0, on=pause),),
+    )
+    baseline = simulate(config, inputs, 20)
+    plans, extra, result = _allocate_recovery_after_continuous_loads(
+        config,
+        inputs,
+        20,
+        [LoadPlan("storage", (False, False), 0, run_hours=(0, 0))],
+        (0, 0),
+        baseline,
+        {"storage": 300},
+    )
+    assert plans[0].rejected_candidates == ((1 if pause else 0, reason),)
+    assert extra == (0, 0)
+    assert result is baseline

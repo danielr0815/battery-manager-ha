@@ -1,8 +1,9 @@
 """Physical interval accounting shared by recorder and offline evaluation."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from .replay import decode
+from .simulation_steps import split_slot
 
 
 def expected_interval(
@@ -14,6 +15,8 @@ def expected_interval(
     inputs, result, config = decoded or tuple(
         decode(record[key]) for key in ("inputs", "result", "config")
     )
+    if start.tzinfo is not None:
+        start, end = start.astimezone(UTC), end.astimezone(UTC)
     expected: dict[str, float] = {}
     load_map = {load.load_id: load for load in config.loads}
     state_map = {state.load_id: state for state in inputs.load_states}
@@ -29,18 +32,28 @@ def expected_interval(
         return max(0.0, (min(end, b) - max(start, a)).total_seconds() / 3600)
 
     for i, slot in enumerate(inputs.slots):
-        hours = overlap(slot.start, slot.start + timedelta(hours=slot.duration))
+        hours = overlap(slot.instant, slot.instant + timedelta(hours=slot.duration))
         if not hours:
             continue
         add("coverage_h", hours)
         flow = result.trajectory.flows[i]
-        for name, value in (
-            ("pv", slot.pv_wh),
-            ("ac", slot.ac_wh),
-            ("grid_import", flow.grid_import_wh),
-            ("grid_export", flow.grid_export_wh),
-        ):
-            add(name, value * hours / slot.duration)
+        for part, _ in split_slot(slot, coordinated=False):
+            fraction = overlap(part.instant, part.end_instant) / part.duration
+            add("pv", part.pv_wh * fraction)
+            add("ac", part.ac_wh * fraction)
+        if flow.grid_segments:
+            a = slot.instant
+            for offset, imported, exported, _ in flow.grid_segments:
+                b = slot.instant + timedelta(hours=offset)
+                used = overlap(a, b)
+                add("grid_import", imported * used)
+                add("grid_export", exported * used)
+                a = b
+        else:
+            add("grid_import", flow.grid_import_wh * hours / slot.duration)
+            add("grid_export", flow.grid_export_wh * hours / slot.duration)
+            if flow.grid_segments is None and hours + 1e-9 < slot.duration:
+                add("grid_estimated_h", hours)
         for plan in result.load_plans:
             if plan.load_id in cascade_loads:
                 continue
@@ -59,7 +72,7 @@ def expected_interval(
                 if plan.run_hours
                 else slot.duration * plan.schedule[i]
             )
-            used_h = overlap(slot.start, slot.start + timedelta(hours=run_h))
+            used_h = overlap(slot.instant, slot.instant + timedelta(hours=run_h))
             key = f"load:{plan.load_id}"
             add(key, used_h * power)
             add(key + ":run_h", used_h)
@@ -79,7 +92,7 @@ def expected_interval(
             add(terminal, 0)
             add(terminal + ":run_h", 0)
             for segment in cascade_flow.segments:
-                a = slot.start + timedelta(hours=segment.start_offset_h)
+                a = slot.instant + timedelta(hours=segment.start_offset_h)
                 used = overlap(a, a + timedelta(hours=segment.run_hours))
                 if segment.terminal_energy_wh > 0 and segment.run_hours > 0:
                     add(terminal, segment.terminal_energy_wh * used / segment.run_hours)
@@ -101,7 +114,7 @@ def expected_interval(
                     if run_h
                     else load_map[member.load_id].nominal_power_w
                 )
-                used = overlap(slot.start, slot.start + timedelta(hours=run_h))
+                used = overlap(slot.instant, slot.instant + timedelta(hours=run_h))
                 own_charge[member.load_id] = power * used
                 add(key, power * used)
                 add(key + ":run_h", used)
@@ -126,12 +139,14 @@ def expected_interval(
                         *(charge_hours[lid] for lid in ids[output_index + 1 :]),
                         0,
                     )
-                    used = overlap(slot.start, slot.start + timedelta(hours=output_h))
+                    used = overlap(
+                        slot.instant, slot.instant + timedelta(hours=output_h)
+                    )
                     incoming += cascade.members[output_index].output_overhead_w * used
                 for segment in cascade_flow.segments:
                     if segment.run_hours <= 0:
                         continue
-                    a = slot.start + timedelta(hours=segment.start_offset_h)
+                    a = slot.instant + timedelta(hours=segment.start_offset_h)
                     fraction = (
                         overlap(a, a + timedelta(hours=segment.run_hours))
                         / segment.run_hours

@@ -41,20 +41,20 @@ vm.runInContext(
 const Card = definitions.get("battery-manager-appliances-card");
 const flush = () => new Promise(setImmediate);
 const clone = (value) => JSON.parse(JSON.stringify(value));
-const state = (revision, extra = {}) => ({
+const state = (revision, extra = {}, status = "running") => ({
   "sensor.washer_status": {
-    state: "running",
+    state: status,
     attributes: { entry_id: "plant", appliance_id: "washer", revision },
   },
   ...extra,
 });
-function card(callWS, config = {}, language = "en") {
+function card(callWS, config = {}, language = "en", status = "running") {
   const value = new Card();
   value.setConfig({ entry_id: "plant", ...config });
   value.hass = {
     language,
     config: { time_zone: "Europe/Berlin" },
-    states: state(1),
+    states: state(1, {}, status),
     callWS,
   };
   value.connectedCallback();
@@ -315,7 +315,12 @@ test("only idle appliances offer a start even if the previous plan still include
   for (const status of ["running", "paused", "finished", "unknown", "idle"]) {
     const payload = clone(applianceFixture);
     payload.appliances[0].status = status;
-    const c = card(async () => payload, { appliance_ids: ["washer"] }, "de");
+    const c = card(
+      async () => payload,
+      { appliance_ids: ["washer"] },
+      "de",
+      status,
+    );
     await flush();
     const html = c.shadowRoot.innerHTML;
     assert.equal(
@@ -368,6 +373,8 @@ test("late and renamed appliance signals follow entry registry changes without w
   assert.equal(requests, 3);
 });
 
+const idleState = (extra) => state(1, extra, "idle");
+
 test("an assigned registry ignores immutable unrelated updates and picks up a newly registered plan", async () => {
   const payload = {
     ...applianceFixture,
@@ -392,7 +399,7 @@ test("an assigned registry ignores immutable unrelated updates and picks up a ne
       { state: "0", attributes: {} },
     ]),
   );
-  c.hass = { ...c._hass, entities, states: state(1, otherStates) };
+  c.hass = { ...c._hass, entities, states: idleState(otherStates) };
   await flush();
   const before = c.shadowRoot.innerHTML;
   assert.match(before, /A start is currently recommended/);
@@ -405,7 +412,7 @@ test("an assigned registry ignores immutable unrelated updates and picks up a ne
     render();
   };
   for (let index = 0; index < 100; index++) {
-    const updated = state(1, {
+    const updated = idleState({
       ...otherStates,
       [`sensor.other_${index}`]: { state: "1", attributes: {} },
     });
@@ -431,7 +438,7 @@ test("an assigned registry ignores immutable unrelated updates and picks up a ne
   assert.equal(requests, 1);
   assert.equal(c.shadowRoot.innerHTML, before);
 
-  const planStates = state(1, {
+  const planStates = idleState({
     "sensor.renamed_plan": {
       state: "51",
       attributes: {
@@ -640,7 +647,7 @@ test("a foreign or ambiguous device diagnosis cannot justify start advice", asyn
     "sensor.health": entity("own"),
     "sensor.quality": entity("observed"),
   };
-  const states = state(1, diagnosticStates());
+  const states = idleState(diagnosticStates());
   const update = (entries, explicitlyAssigned, reported) => {
     const published = { ...states["sensor.quality"].attributes };
     if (reported) published.entry_id = reported;
@@ -688,7 +695,7 @@ test("a foreign or ambiguous device diagnosis cannot justify start advice", asyn
 test("a first plan arriving in place invalidates a pending advice response once", async () => {
   const replies = [];
   const c = card(() => new Promise((resolve) => replies.push(resolve)));
-  const states = state(1, {
+  const states = idleState({
     "sensor.plan": { state: "unavailable", attributes: {} },
   });
   const entities = Object.fromEntries(
@@ -716,4 +723,76 @@ test("a first plan arriving in place invalidates a pending advice response once"
   await flush();
   assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
   assert.equal(replies.length, 2);
+});
+
+test("foreign plan claims are rechecked with a stable registry without refreshing on unrelated publications", async () => {
+  for (const change of ["publication", "device", "pending publication"]) {
+    const replies = [];
+    const c = card(
+      () => new Promise((resolve) => replies.push(resolve)),
+      {},
+      "en",
+      "idle",
+    );
+    const states = idleState(diagnosticStates());
+    states["sensor.plan"].attributes.quality_entry_id = "foreign";
+    const entities = {
+      "sensor.washer_status": {
+        platform: "battery_manager",
+        config_entry_id: "plant",
+      },
+      "sensor.plan": {
+        platform: "battery_manager",
+        config_entry_id: "foreign",
+        device_id: "planner",
+      },
+    };
+    const devices = { planner: { config_entries: ["plant", "foreign"] } };
+    c.hass = { ...c._hass, states, entities, devices };
+    await flush();
+    assert.equal(replies.length, 1);
+    const pending = change === "pending publication";
+    if (!pending) {
+      replies[0](positiveAdvice());
+      await flush();
+      assert.match(c.shadowRoot.innerHTML, /A start is currently recommended/);
+    }
+    const publish = () => {
+      c.hass = { ...c._hass, states: { ...states } };
+    };
+    publish();
+    await flush();
+    assert.equal(replies.length, 1);
+    if (change === "device")
+      c.hass = {
+        ...c._hass,
+        devices: { planner: { config_entries: ["plant"] } },
+      };
+    else {
+      states["sensor.plan"] = {
+        ...states["sensor.plan"],
+        attributes: {
+          ...states["sensor.plan"].attributes,
+          quality_entry_id: "plant",
+        },
+      };
+      if (pending) {
+        // Legacy HA adapters can extend the current snapshot before the
+        // request settles, without invoking the card's hass setter again.
+        Object.assign(c._hass.states, states);
+        replies[0](positiveAdvice());
+      } else publish();
+    }
+    await flush();
+    assert.equal(replies.length, 2, change);
+    assert.doesNotMatch(
+      c.shadowRoot.innerHTML,
+      /A start is currently recommended/,
+    );
+    publish();
+    replies[1](positiveAdvice());
+    await flush();
+    assert.match(c.shadowRoot.innerHTML, /No current start recommendation/);
+    assert.equal(replies.length, 2);
+  }
 });

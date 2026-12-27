@@ -1,0 +1,22 @@
+Test	ADR	Begründung
+TEST-00048	ADR-072	Der geöffnete Verlauf gehört zusätzlich zum ursprünglichen Bedienkontext der Publikationsmessung.
+TEST-00087	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebsprognose aus ADR-017. Dieser Zusammenhang belegt keine Aktorfreigabe.
+TEST-00088	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebsprognose aus ADR-017. Dieser Zusammenhang belegt keine Aktorfreigabe.
+TEST-00089	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebsprognose aus ADR-017. Dieser Zusammenhang belegt keine Aktorfreigabe.
+TEST-00090	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebsprognose aus ADR-017. Dieser Zusammenhang belegt keine Aktorfreigabe.
+TEST-00480	ADR-033	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-00494	ADR-027	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-00693	ADR-017	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-00881	ADR-028	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-00895	ADR-031	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-01896	ADR-048	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-01907	ADR-048	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02133	ADR-099	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02448	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02449	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02451	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02661	ADR-019	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02729	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebsprognose aus ADR-017. Dieser Zusammenhang belegt keine Aktorfreigabe.
+TEST-03010	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-03011	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-03088	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.

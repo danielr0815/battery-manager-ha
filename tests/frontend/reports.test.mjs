@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -292,6 +293,24 @@ test("inverter permission distinguishes the captured plan, command and physical 
   assert.match(html, /not measured inverter power/);
   const stale = inverterControlReport(hass, attributes, "unavailable");
   assert.match(stale, /Last known inverter/);
+
+  const confirmed = inverterControlReport(
+    hass,
+    {
+      ...attributes,
+      inverter_control: {
+        ...attributes.inverter_control,
+        observed_limit_w: 2300,
+        confirmed: true,
+      },
+    },
+    "50",
+  );
+  assert.match(confirmed, /Inverter permission in the plan<\/dt><dd>0 W<\/dd>/);
+  assert.match(confirmed, /Requested inverter limit<\/dt><dd>2,300 W<\/dd>/);
+  assert.match(confirmed, /Reported device limit<\/dt><dd>2,300 W<\/dd>/);
+  assert.match(confirmed, /Device confirmation<\/dt><dd>Confirmed<\/dd>/);
+  assert.doesNotMatch(confirmed, /Device confirmation pending/);
 });
 
 test("SOC coordinate hold is explained as waiting for a fresh plan in both languages", () => {
@@ -361,6 +380,16 @@ test("source roles retain unavailable, stale and unconfigured distinctions witho
       fallback: "static",
     },
     { role: "pv", entity_id: null, status: "not_configured" },
+    {
+      role: "grid_import",
+      entity_id: "sensor.grid_import",
+      status: "unavailable",
+    },
+    {
+      role: "grid_export",
+      entity_id: "sensor.grid_export",
+      status: "stale",
+    },
     { role: "market", entity_id: "sensor.missing", status: "not_found" },
     {
       role: "washer_power",
@@ -376,9 +405,22 @@ test("source roles retain unavailable, stale and unconfigured distinctions witho
     },
     { role: "<img>", status: "invalid", error: "<script>" },
   ]);
-  assert.match(html, /Stale publication/);
-  assert.match(html, /0 W/);
-  assert.match(html, /Not configured/);
+  assert.match(
+    html,
+    /Stale publication<br>Fallback: static<\/td><td>0 W<\/td>/,
+  );
+  assert.match(
+    html,
+    /PV power<br>Not configured<\/th><td>Not configured<\/td><td>—<\/td>/,
+  );
+  assert.match(
+    html,
+    /Grid import<br>[^<]*<button[^>]*>sensor\.grid_import<\/button><\/th><td>Unavailable<\/td><td>—<\/td>/,
+  );
+  assert.match(
+    html,
+    /Grid export<br>[^<]*<button[^>]*>sensor\.grid_export<\/button><\/th><td>Stale publication<\/td><td>—<\/td>/,
+  );
   assert.match(html, /Entity not found/);
   assert.match(html, /Power reported while the supply is off/);
   assert.match(html, /30 W/);
@@ -388,17 +430,31 @@ test("source roles retain unavailable, stale and unconfigured distinctions witho
 });
 
 test("market fallback includes source and coverage while unavailable forecasts are marked stale", () => {
-  const html = reserveReport(hass, {
+  const fallback = {
     mode: "active",
     market: {
       enabled: true,
       status: "expired",
       entity_id: "sensor.prices",
+      coverage_start: "2026-10-02T05:30:00Z",
       coverage_end: "2026-10-02T07:00:00Z",
     },
-  });
-  assert.match(html, /sensor.prices/);
+  };
+  const html = reserveReport(hass, fallback);
+  assert.match(html, /Market data source<\/dt><dd>sensor\.prices<\/dd>/);
   assert.match(html, /Coverage expired/);
+  assert.match(
+    html,
+    /Coverage<\/dt><dd>10\/02\/2026, 07:30 GMT\+2 – 10\/02\/2026, 09:00 GMT\+2<\/dd>/,
+  );
+  const endOnly = reserveReport(hass, {
+    ...fallback,
+    market: { ...fallback.market, coverage_start: null },
+  });
+  assert.match(
+    endOnly,
+    /Coverage<\/dt><dd>— – 10\/02\/2026, 09:00 GMT\+2<\/dd>/,
+  );
   assert.match(stateNotice(hass, { state: "unavailable" }), /role="status"/);
   assert.equal(stateNotice(hass, { state: "50" }), "");
   assert.match(
@@ -412,9 +468,11 @@ test("repeated DST readouts disclose distinct offsets while ordinary hours stay 
     Date.parse("2026-10-25T02:00:00+02:00"),
     Date.parse("2026-10-25T02:00:00+01:00"),
   ];
-  assert.match(selectionTime(hass, times[0], times), /GMT\+2/);
-  assert.match(selectionTime(hass, times[1], times), /GMT\+1/);
-  assert.doesNotMatch(selectionTime(hass, times[0], [times[0]]), /GMT/);
+  assert.match(selectionTime(hass, times[0]), /GMT\+2/);
+  assert.match(selectionTime(hass, times[1]), /GMT\+1/);
+  assert.match(selectionTime(hass, times[0] + 30 * 60000), /GMT\+2/);
+  assert.match(selectionTime(hass, times[1] + 30 * 60000), /GMT\+1/);
+  assert.doesNotMatch(selectionTime(hass, times[1] + 3600000), /GMT/);
 });
 
 test("DC reserve reports PV and peak decisions with finite discharge budgets", () => {
@@ -886,5 +944,139 @@ test("the SOC note distinguishes carried support from fresh grid evidence", () =
       outlookExplanation(de, { ...estimate, status: "unavailable" }),
       /Prognose unsicherer/,
     );
+  }
+});
+
+const marketCoverage = JSON.parse(
+  readFileSync(
+    new URL("../fixtures/market-coverage.json", import.meta.url),
+    "utf8",
+  ),
+);
+
+function marketReports(row, language = "en") {
+  const ha = { ...hass, language };
+  return [
+    reserveReport(ha, { mode: "active", market: { enabled: true, ...row } }),
+    sourceHealthReport(ha, [{ role: "market", ...row }]),
+  ].map((html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "));
+}
+
+test("both market reports order price coverage and gaps in HA time and retain expired periods", () => {
+  for (const [status, periods, day] of [
+    ["available", marketCoverage.gap, "02"],
+    ["expired", marketCoverage.expired, "01"],
+  ]) {
+    const reports = marketReports({
+      status,
+      entity_id: "sensor.prices",
+      coverage_intervals: [...periods].reverse(),
+    });
+    for (const text of reports) {
+      const at = (hour) => `10/${day}/2026, ${hour}:00 GMT+2`;
+      assert.ok(text.includes(`${at("09")} – ${at("10")}`));
+      assert.ok(text.includes(`${at("10")} – ${at("11")}`));
+      assert.ok(text.includes(`${at("11")} – ${at("12")}`));
+      assert.match(text, /Coverage.*09:00.*Price gap.*10:00.*Coverage.*11:00/);
+      assert.ok(!text.includes(`${at("09")} – ${at("12")}`));
+      assert.match(text, /sensor\.prices/);
+      if (status === "expired") assert.match(text, /Coverage expired/);
+    }
+    if (status === "expired") assert.match(reports[0], /No usable EPEX series/);
+  }
+});
+
+test("market reports distinguish the repeated hour by offset and absolute order", () => {
+  for (const text of marketReports(
+    {
+      status: "available",
+      coverage_intervals: [
+        {
+          start: "2026-10-25T02:00:00+01:00",
+          end: "2026-10-25T03:00:00+01:00",
+        },
+        {
+          start: "2026-10-25T02:15:00+02:00",
+          end: "2026-10-25T02:45:00+02:00",
+        },
+      ],
+    },
+    "de",
+  )) {
+    assert.match(
+      text,
+      /Abdeckung.*02:15 GMT\+2.*Preislücke.*02:45 GMT\+2.*02:00 GMT\+1.*Abdeckung.*03:00 GMT\+1/,
+    );
+  }
+});
+
+test("invalid market coverage never falls back to legacy outer bounds", () => {
+  const [first, last] = marketCoverage.gap;
+  const legacy = { coverage_start: first.start, coverage_end: last.end };
+  for (const text of marketReports(legacy))
+    assert.match(text, /Coverage.*09:00.*12:00/);
+  for (const coverage_intervals of [
+    null,
+    {},
+    [],
+    [null],
+    [first, first],
+    [first, { ...last, end: "<script>" }],
+    [{ ...first, start: "2026-10-02T07:00:00" }],
+    [{ ...first, start: "2026-02-30T07:00:00Z" }],
+    [{ ...first, end: first.start }],
+  ]) {
+    for (const text of marketReports({ ...legacy, coverage_intervals }))
+      assert.doesNotMatch(text, /Coverage|Price gap|09:00|12:00/);
+  }
+});
+
+test("market reports preserve subsecond gaps down to a microsecond in HA time", () => {
+  for (const [language, fraction, expected] of [
+    ["de", "000500", "10:00:00,0005"],
+    ["en", "500000", "10:00:00.5"],
+    ["en", "000001", "10:00:00.000001"],
+  ]) {
+    const [first, last] = marketCoverage.gap;
+    for (const text of marketReports(
+      {
+        status: "available",
+        coverage_intervals: [
+          { ...last, start: `2026-10-02T08:00:00.${fraction}Z` },
+          first,
+        ],
+      },
+      language,
+    )) {
+      const gap = text.split(language === "de" ? "Preislücke" : "Price gap")[1];
+      assert.ok(gap);
+      const range = gap.split(language === "de" ? "Abdeckung" : "Coverage")[0];
+      assert.ok(range.includes("10:00:00 GMT+2 – "));
+      assert.ok(range.endsWith(`${expected} GMT+2 `));
+    }
+  }
+});
+
+test("source report retains a late market diagnosis within the 100 row limit", () => {
+  const sources = Array.from({ length: 100 }, (_, i) => ({
+    role: "ac",
+    entity_id: `sensor.ac_${i}`,
+  }));
+  const market = {
+    role: "market",
+    entity_id: "sensor.prices",
+    status: "expired",
+    coverage_intervals: marketCoverage.expired,
+  };
+  for (const health of [
+    Object.freeze([...sources, market]),
+    Object.freeze([market, ...sources]),
+  ]) {
+    const html = sourceHealthReport(hass, health);
+    assert.equal(html.match(/<tr><th scope="row">/g).length, 100);
+    assert.equal(html.match(/data-entity-id="sensor.prices"/g).length, 1);
+    assert.match(html, /Coverage expired.*Price gap.*10:00.*11:00/);
+    assert.match(html, /sensor\.ac_98/);
+    assert.doesNotMatch(html, /sensor\.ac_99/);
   }
 });

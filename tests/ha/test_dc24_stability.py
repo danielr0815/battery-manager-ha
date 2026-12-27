@@ -1381,3 +1381,139 @@ async def test_ess_knx_true_off_qualifies_and_on_revokes_inflight_admission(
     hass.states.async_set(PSU48, "unavailable")
     assert stability.knx48 is None
     stability.stop()
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+@pytest.mark.parametrize(
+    ("psu", "pv", "battery", "admitted"),
+    [
+        (True, 99, 180, False),
+        (True, 100, 180, True),
+        (False, 200, -49, False),
+        (False, 200, -50, True),
+    ],
+)
+async def test_unplanned_rail_window_exact_power_thresholds(
+    rig, hass, freezer, psu, pv, battery, admitted
+):
+    """BM-ENER-328/330: isolate one watt across a complete simple window."""
+    c, calls, _, _ = rig
+    configure(c, hass, psu=psu)
+    c._get_soc = lambda _: 64
+    tick(freezer, MIN_RUN)
+    for second in (0, 60, 60, 60, 60, 60):
+        tick(freezer, second)
+        hass.states.async_set(GRID, "on")
+        powers(hass, pv=pv, battery=battery)
+        c.dc24_stability.observe()
+    assert c.dc24_stability.enabled and c.dc24_stability.power_plan is None
+    await propose(c, not psu, PV_REASON if psu else HOLD_REASON)
+    expected = [(DCDC, True), (PSU24, False)] if psu else [(PSU24, True), (DCDC, False)]
+    assert [call for call in calls if call[0] in (PSU24, DCDC)] == (
+        expected if admitted else []
+    )
+    assert c._support_state["dc24"] is (not psu if admitted else psu)
+
+
+@pytest.mark.parametrize("extra_w", [0, 151, 152])
+async def test_ess_import_reduces_effective_converter_headroom(rig, hass, extra_w):
+    """BM-ENER-341: 260 W charge less 9 W import leaves 151 W above 100 W."""
+    c, *_ = rig
+    ess_config(c, hass)
+    ess_power(hass, ac_in=-250, ac_out=-500, grid=9)
+    c.raw_config[RAIL_UPPER_W] = 100 + extra_w
+    stability = c.dc24_stability
+    assert stability.power_plan is None
+    valid = stability.pv_valid_until(dt_util.utcnow().timestamp())
+    assert (valid is not None) is (extra_w <= 151)
+    assert stability.qualification == (
+        "qualified" if extra_w <= 151 else "battery_margin"
+    )
+
+
+@pytest.mark.freeze_time(real_asyncio=True)
+async def test_unmetered_economic_request_survives_migration_but_not_signal_loss(
+    rig, hass, freezer
+):
+    """BM-ENER-333/331: only absent configuration retains legacy admission."""
+    from custom_components.battery_manager import async_migrate_entry
+
+    original, calls, _, _ = rig
+    entry = original.entry
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_RESERVE_MODE: "active",
+            CONF_RESERVE_GRID_ENTITY: GRID,
+            CONF_RESERVE_TRANSFER_VERIFIED: True,
+            CONF_SOC_ENTITY: SOC,
+        },
+    )
+
+    async def switch(call):
+        actor = call.data["entity_id"]
+        on = call.service == "turn_on"
+        calls.append((actor, on))
+        hass.states.async_set(actor, "on" if on else "off")
+
+    for service in ("turn_on", "turn_off"):
+        hass.services.async_register("homeassistant", service, switch)
+    hass.services.async_register("switch", "turn_off", switch)
+
+    async def transfer(*, measured=False):
+        for entity, state in (
+            (PSU24, "on"),
+            (DCDC, "off"),
+            (GRID, "on"),
+            (SOC, "64"),
+            (BLOCK, "on"),
+            (LIMIT, "0"),
+        ):
+            hass.states.async_set(entity, state)
+        c = BatteryManagerCoordinator(hass, entry)
+        c._support_state["dc24"] = True
+        c.data = {"valid": True}
+        calls.clear()
+        try:
+            assert c.dc24_stability.enabled is measured
+            assert c.dc24_stability.power_plan is None
+            if measured:
+                c.dc24_stability.observe()
+                tick(freezer, MIN_RUN)
+                for second in (0, 60, 60, 60, 60, 60):
+                    tick(freezer, second)
+                    hass.states.async_set(GRID, "on")
+                    powers(hass, pv=200, battery=180)
+                    c.dc24_stability.observe()
+                assert (
+                    c.dc24_stability.block(False, PV_REASON, c.live_ac.plan_revision)
+                    is None
+                )
+                hass.states.async_set(PV, "unavailable")
+                c.dc24_stability.observe()
+            await propose(c, False, PV_REASON)
+            if measured:
+                assert c.dc24_stability.qualification == "missing_measurement"
+                assert hass.states.is_state(PSU24, "on")
+                assert hass.states.is_state(DCDC, "off")
+            return [call for call in calls if call[0] in (PSU24, DCDC)]
+        finally:
+            await c.async_cancel_actuation_tasks()
+
+    before = await transfer()
+    assert before == [(DCDC, True), (PSU24, False)]
+    assert entry.version == 1
+    assert await async_migrate_entry(hass, entry)
+    assert (entry.version, entry.minor_version) == (2, 5)
+    assert await transfer() == before
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            **entry.options,
+            PV_ENTITY: PV,
+            BATTERY_ENTITY: BATTERY,
+            IMPORT_ENTITY: IMPORT,
+            RAIL_UPPER_W: 100,
+        },
+    )
+    assert await transfer(measured=True) == []

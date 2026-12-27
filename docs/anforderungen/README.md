@@ -1,10 +1,16 @@
 # Battery Manager · Anforderungsspezifikation
 
+[Gesamtansicht](gesamt.md) · [Migrationsbilanz](migration.md) · [Pflege](pflege.md) · [Offene Punkte](offene-punkte.md) · [Fachstatus klären](quellen.md#klärung-der-fachlichen-geltung)
+
+[Architekturentscheidungen](entscheidungen.md) · [Regeln, Code und Tests in beide Richtungen verfolgen](nachweise.md) · [Gesamtprüfung](../REVIEW_0.80.0.md)
+
+Die sechs Kapitel enthalten 498 Regeln einschließlich der [18 freigegebenen Zusatzverträge zur 24-V-Quellenwahl](04-energie.md#live-prüfung-der-24-v-quellenwahl). Die [Prüfsuiten](pruefregister.md#ergänzte-nachweise-zur-24-v-quellenwahl) führen diese Ergänzung gesondert. Die [Entfernung eintragsgebundener Speicher](01-anlage.md#bm-anl-029) und die [bedingte SOC-Hauptanzeige](06-betrieb.md#bm-bet-141) führen zwei bereits dokumentierte Fachverträge auf eigene BM-IDs zurück.
+
 **Fassung 1.3 · Zielstand 0.80.0.** Ergänzt werden die [Verträge zur Planstabilität, Archivübernahme, Urlaubsübergabe und Betriebsqualität](../F-080.md). Die neuen Prüfverweise und ihre Zuordnung zu den Fachkapiteln stehen im [Prüfregister](pruefregister.md#fassung-13-für-0800). Die [Abnahme](abnahme.md) dokumentiert die Bedingungen der gemeinsamen Freigabe und die getrennten Standortnachweise. D1 bis D3 gelten weiter.
 
 **Fassung 1.2 · 26. Dezember 2026 · Stand 0.79.0.** Die sechs Kapitel enthielten 433 fortgeführte Anforderungen und sieben neue Präsenzverträge. Die [Umsetzungsübersicht](../F-079.md) führt die 73 damaligen Befunde. Die Downloadverträge lösten die frühere öffentliche Bereitstellung ab.
 
-Die Spalte F/U behält bei unveränderten Zeilen die historische Einstufung des Quellenstands 0.70/0.71. Maßgeblich für die aktuelle Nachweislage sind die verlinkten Tests und das [Prüfregister](pruefregister.md). Ein genannter Test dokumentiert seinen Zweck. Sein Erfolg gehört zusammen mit dem geprüften Quellstand ins Abnahmeprotokoll.
+Die Spalte F/U erhält bei fortgeführten Regeln die historische Einstufung. Der allgemeine Vergleichsstand ist 0.70/0.71. Für die spätere 24-V-Quellenwahl BM-ENER-327 bis BM-ENER-344 bezieht sich R auf den [eigenen Quellen- und Nachweisstand ab 0.73/0.74](quellen.md#welcher-stand-ist-beschrieben). Maßgeblich für die aktuelle Nachweislage sind die verlinkten Tests und das [Prüfregister](pruefregister.md). Ein genannter Test dokumentiert seinen Zweck. Sein Erfolg gehört zusammen mit dem geprüften Quellstand ins Abnahmeprotokoll.
 
 ## Zweck, Beteiligte und Grenzen
 
@@ -63,6 +69,19 @@ Ein automatischer Auftrag ist nur für einen vorhandenen, zugeordneten und vom M
 | [6 · Bedienung, Schnittstellen und Betrieb](06-betrieb.md) | Wie bediene, beobachte und prüfe ich die Anlage und ihre Aufzeichnung? |
 | [Quellenregister](quellen.md) und [Abnahme](abnahme.md) | Woher kommt die jeweilige Regel, welche Konflikte sind geklärt und was ist noch zu entscheiden? |
 
+## Anwendungsfälle
+
+| Einstieg | Typische Abläufe |
+|---|---|
+| [Anlage und Konfiguration](anwendungsfaelle/01-anlage.md) | Installieren, Quellen ändern, migrieren und einen Eintrag entfernen |
+| [Signale und Messnachweise](anwendungsfaelle/02-signale.md) | Tageswerte, Signalqualität, AC-Restlast und Lieferung beurteilen |
+| [Planung, Prognosen und Reserven](anwendungsfaelle/03-planung.md) | Verbrauch lernen, Reserve schützen und Überschuss buchen |
+| [Energie, Schutz und Schalthoheit](anwendungsfaelle/04-energie.md) | 24-V-Quellen wechseln, Export stoppen und Inverterfreigabe belegen |
+| [Verbraucher und Programme](anwendungsfaelle/05-verbraucher.md) | Messstellen bewerten, Lasten führen und Programme beobachten |
+| [Bedienung, Schnittstellen und Betrieb](anwendungsfaelle/06-betrieb.md) | Exportieren, Archive erhalten, Qualität und SOC lesen |
+
+Die Anwendungsfälle verbinden Voraussetzungen, Auslöser, Normalablauf, Fehlerpfad und beobachtbares Ergebnis mit den einzelnen BM-Regeln. Die [offenen Punkte](offene-punkte.md) geben je ausstehender Aussage das Verfahren und das erwartete Ergebnis an. [Kontext und Alternativen nach ADR](adr-kontext.md)
+
 ## Betriebsarten und Schalthoheit
 
 - **Empfehlung.** Der Manager veröffentlicht eine geplante Aktion. Ohne zugehörigen automatisch geführten Aktor liegt die physische Umsetzung beim Betreiber oder seiner HA-Automation.
@@ -99,7 +118,7 @@ Jede Tabellenzeile enthält eine dauerhafte ID, einen fachlichen Satz, ein beoba
 | Feld | Bedeutung |
 |---|---|
 | **F · Fachlicher Ursprung/Freigabe** | **B** = aus einem verbindlichen Fachvertrag übernommen oder vom Betreiber ausdrücklich freigegeben. **I** = aus beobachtbarem Verhalten rekonstruiert, fachliche Validierung ausstehend. **E** = vorgeschlagener oder in Klärung befindlicher Vertrag. Für eine neu erteilte Freigabe nennt das Entscheidungsprotokoll Anlass und Umfang. Die formale Freigabe der neuen Gesamtfassung wird im Abnahmedokument geführt. |
-| **U · Umsetzung** | **79** = neuer oder ersetzter Vertrag für 0.79.0. **R** = Umsetzung dem Bezugsrelease zugeordnet. **L** = im lokalen Nachfolgestand vorhanden. **T** = bekannte Teilumsetzung oder Abweichung. **?** = Umsetzung noch offen oder nicht festgestellt. R und L benennen einen Stand, kein erfolgreiches Prüfergebnis. |
+| **U · Umsetzung** | **79** = neuer oder ersetzter Vertrag für 0.79.0. **80** = im Zielstand 0.80.0 dokumentierte Umsetzung oder Zuordnung. **R** = Umsetzung dem Bezugsrelease zugeordnet. **L** = im lokalen Nachfolgestand vorhanden. **T** = bekannte Teilumsetzung oder Abweichung. **?** = Umsetzung noch offen oder nicht festgestellt. R und L benennen einen Stand, kein erfolgreiches Prüfergebnis. |
 | **Nachweis** | Benannter Test = vorhandener Prüffall für die genannte Aussage. „Teilnachweis“ bzw. „Prüffall offen“ grenzt die belegte Aussage ein. Bei Inspektion ist die zu prüfende Fundstelle angegeben. Tatsächlich durchgeführte Prüfungen und deren Stand stehen in der Abnahme. |
 
 Die Redaktionsregeln orientieren sich an ISO/IEC/IEEE 29148, dem INCOSE *Guide to Writing Requirements* und dem IREB-Lehrstoff. Jede normative Aussage soll für ihren Adressaten verständlich sein und sich unabhängig widerlegen lassen. Grenzwerte stammen aus einem belegten Vertrag. Prüfbedingungen, Beispiele und Entwurfsentscheidungen stehen außerhalb des Anforderungssatzes. Bei fachlichen Änderungen gilt **Spezifikation → Design → Implementierung**. [ISO/IEC/IEEE 29148](https://www.iso.org/standard/72089.html) · [INCOSE, Guide to Writing Requirements v4](https://www.incose.org/wp-content/uploads/legacy/working-groups/requirements-wg/guidetowritingrequirements/incose_rwg_gtwr_v4_summary_sheet.pdf) · [IREB Foundation Level](https://cpre.ireb.org/en/process/level-1) · [Projektregeln](../../AGENTS.md)

@@ -285,14 +285,44 @@ async def test_delayed_release_cannot_survive_new_psu_request(live, hass):
     assert calls == [(LIMIT, 2300), (LIMIT, 0)]
 
 
-async def test_fast_path_waits_for_source_owner_and_rechecks(live, hass):
+@pytest.mark.parametrize("source_activates", [False, True], ids=["clear", "dc24-on"])
+async def test_fast_path_waits_for_source_owner_and_rechecks(
+    live, hass, monkeypatch, source_activates
+):
     c, calls, *_ = live
-    async with c._switch_lock:
-        task = asyncio.create_task(c.live_ac.run())
-        hass.states.async_set(PSU24, "on")
-    await task
-    assert calls == []
-    assert c.live_ac.diagnostics["reason"] == "dc_supply"
+    lock = c._switch_lock
+    acquire = lock.acquire
+    waiting = asyncio.Event()
+
+    async def observed_acquire():
+        assert lock.locked()
+        waiting.set()
+        return await acquire()
+
+    task = None
+    try:
+        async with lock:
+            monkeypatch.setattr(lock, "acquire", observed_acquire)
+            task = asyncio.create_task(c.live_ac.run())
+            # The waiter cannot run until observed_acquire yields to the real,
+            # occupied lock.
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            assert not task.done()
+            assert calls == []
+            assert hass.states.is_state(PSU24, "off")
+            if source_activates:
+                hass.states.async_set(PSU24, "on")
+    finally:
+        if task is not None:
+            await task
+    if source_activates:
+        assert calls == []
+        assert hass.states.is_state(LIMIT, "0")
+        assert c.live_ac.diagnostics["reason"] == "dc_supply"
+    else:
+        assert calls == [(LIMIT, 2300)]
+        assert float(hass.states.get(LIMIT).state) == 2300
+        assert c.live_ac.diagnostics["reason"] == "measured_ac_demand"
 
 
 async def test_plan_permission_survives_missing_optional_live_meter(live, hass):
@@ -890,6 +920,67 @@ async def test_price_boundary_expires_permission_and_schedules_replanning(
     # retaining the exact price-boundary expiry for existing permission.
     assert timer.call_args.args[2] == dt_util.as_utc(now) + timedelta(seconds=5)
     assert c.live_ac.envelope.expires == dt_util.as_utc(boundary)
+
+
+@pytest.mark.parametrize(
+    ("slot_seconds", "expiry_seconds"), [(3600, 300), (120, 120)], ids=["age", "slot"]
+)
+async def test_live_ac_cannot_reuse_permission_after_age_or_source_slot(
+    live, hass, freezer, slot_seconds, expiry_seconds
+):
+    from custom_components.battery_manager.core.model import HourSlot, PlanInputs
+    from custom_components.battery_manager.core.optimize import plan
+
+    c, calls, *_ = live
+    now = dt_util.utcnow()
+    duration = slot_seconds / 3600
+    config = c.build_system_config()
+    config = replace(
+        config,
+        battery=replace(
+            config.battery, capacity_wh=1000, eta_charge=1, eta_discharge=1
+        ),
+        inverter=replace(config.inverter, max_power_w=1000, eta=1, standby_power_w=0),
+        charger=replace(config.charger, max_power_w=2000, eta=1, standby_power_w=0),
+        reserve=replace(config.reserve, upper_pv_factor=1),
+        support=replace(config.support, native48_base_w=0),
+    )
+    second_slot = now + timedelta(seconds=slot_seconds)
+    third_slot = second_slot + timedelta(hours=1)
+    inputs = PlanInputs(
+        now,
+        80,
+        (
+            HourSlot(0, now, duration, now.hour, 0, 100 * duration, 0),
+            HourSlot(1, second_slot, 1, second_slot.hour, 0, 600, 0),
+            HourSlot(2, third_slot, 1, third_slot.hour, 300, 0, 0),
+        ),
+    )
+    c.raw_config["inverter_max_power_w"] = 1000
+    c.live_ac.set_plan(config, inputs, plan(config, inputs))
+    expiry = now + timedelta(seconds=expiry_seconds)
+    assert c.live_ac.envelope.expires == expiry
+
+    freezer.move_to(expiry - timedelta(microseconds=1))
+    fresh(hass)
+    await c.live_ac.run()
+    assert calls == [(LIMIT, 1000)], c.live_ac.diagnostics
+    assert float(hass.states.get(LIMIT).state) == 1000
+
+    freezer.move_to(expiry)
+    fresh(hass)
+    await c.live_ac.run()
+    assert calls == [(LIMIT, 1000), (LIMIT, 0)]
+    assert hass.states.is_state(BLOCK, "on")
+    assert c.live_ac.diagnostics["reason"] == "plan_expired"
+
+    freezer.tick(timedelta(seconds=1))
+    fresh(hass)
+    assert c.live_ac.measured_demand() == 1500
+    await c.live_ac.run()
+    assert calls == [(LIMIT, 1000), (LIMIT, 0)]
+    assert float(hass.states.get(LIMIT).state) == 0
+    assert not c.data["inverter_recommendation"]
 
 
 async def test_expected_forecast_withdraws_permission_despite_high_p90_and_missing_meters(

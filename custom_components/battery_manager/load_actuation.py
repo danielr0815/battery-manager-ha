@@ -35,6 +35,7 @@ from .const import (
     SUBENTRY_TYPE_LOAD,
 )
 from .core.model import PlanInputs, SocCoordinateSnapshot, SystemConfig
+from .elapsed_time import elapsed, instant
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
@@ -166,6 +167,7 @@ class LoadAction:
     report_only_changes: bool = False
     availability_stop: bool = False
     calibration_confirmation: CalibrationConfirmation | None = None
+    protection_shed: bool = False
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -754,7 +756,7 @@ def restore_confirmed_load_runs(c: BatteryManagerCoordinator) -> None:
             and c._charging_is_active(sub.data) is True
         ):
             c._load_charging_active[load_id] = True
-            if deadline > dt_util.now():
+            if instant(deadline) > instant(dt_util.now()):
                 c._arm_off_timer(load_id, deadline)
 
 
@@ -1415,7 +1417,7 @@ def input_off_allowed(
     return not (
         output
         and since is not None
-        and dt_util.now() < since + timedelta(minutes=minimum_runtime)
+        and elapsed(dt_util.now(), since) < timedelta(minutes=minimum_runtime)
     )
 
 
@@ -1688,7 +1690,7 @@ def _set_run_deadline(
         int(command.data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30)),
         round(command.run_h * 60.0),
     )
-    deadline = edge + timedelta(minutes=minutes)
+    deadline = instant(edge) + timedelta(minutes=minutes)
     c._load_run_deadline[command.load_id] = deadline
     c._arm_off_timer(command.load_id, deadline)
 
@@ -1706,7 +1708,7 @@ def _start_awaits_retry(c: BatteryManagerCoordinator, command: LoadAction) -> bo
             and request.owner == "load:" + command.load_id
             and request.state != "confirmed"
             and (
-                (dt_util.now() - request.requested_at).total_seconds()
+                (elapsed(dt_util.now(), request.requested_at)).total_seconds()
                 < LOAD_RETRY_INTERVAL_S
                 or c._entity_tristate(entity) is None
             )
@@ -2253,7 +2255,11 @@ async def _execute_load_switching(
                 plan.update(diagnostics)
         if publish_unchanged or changed:
             self.async_update_listeners()
-    if self._floor_guard_active:
+    if self._floor_guard_active and not any(
+        LoadAction.from_legacy(action).protection_shed for action in actions
+    ):
+        # An explicit shed already checks each path independently. Recursively
+        # requesting a plan here would race the rejected plan's one retry.
         # G4, in-flight race (part 2): a refresh that tripped the guard
         # while this task was running returned early and could not queue
         # its forced OFFs. Re-run the cycle now so any load that this

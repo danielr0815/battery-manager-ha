@@ -423,7 +423,8 @@ class ApplianceRuntime:
                 remaining = max(
                     0.0,
                     planning["duration_minutes"] / 60
-                    - (now - started).total_seconds() / 3600,
+                    - (dt_util.as_utc(now) - dt_util.as_utc(started)).total_seconds()
+                    / 3600,
                 )
                 remaining_source = "estimated"
         expected_end = (

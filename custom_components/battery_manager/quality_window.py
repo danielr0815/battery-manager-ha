@@ -136,12 +136,12 @@ class QualityWindow:
 
     def add(self, at: float, **metrics: float) -> None:
         minute = int(at // 60)
-        cutoff = self._trim(minute)
-        if minute < cutoff:
-            return
         candidate = Counter(self.minutes.get(minute, {}))
         candidate.update(metrics)
         _validate_minute(candidate)
+        cutoff = self._trim(minute)
+        if minute < cutoff:
+            return
         if minute not in self.minutes:
             heappush(self._ordered_minutes, minute)
         self._saved_rows.pop(minute, None)

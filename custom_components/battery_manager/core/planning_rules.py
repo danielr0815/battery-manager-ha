@@ -395,6 +395,7 @@ def _respects_path_power_limits(
     covered: list[tuple[int, float]],
     run_hours: Mapping[str, Sequence[float]],
     limits: tuple[tuple[tuple[tuple[str, float], ...], float], ...],
+    overheads: tuple[tuple[tuple[str, ...], float], ...],
 ) -> bool:
     """All runs start at the slot boundary: their simultaneous W must fit.
 
@@ -404,16 +405,18 @@ def _respects_path_power_limits(
     for participants, cap in limits:
         if not any(key == load_id for key, _power in participants):
             continue
+        path = dict(participants)
         for index, take in covered:
-            if (
-                take > _EPS
-                and sum(
-                    power
-                    for key, power in participants
-                    if key == load_id or run_hours[key][index] > _EPS
-                )
-                > cap + _EPS
-            ):
+            active = {
+                key for key in path if key == load_id or run_hours[key][index] > _EPS
+            }
+            # Only outputs strictly downstream draw through this boundary.
+            watts = sum(path[key] for key in active) + sum(
+                loss
+                for downstream, loss in overheads
+                if set(downstream) < path.keys() and not active.isdisjoint(downstream)
+            )
+            if take > _EPS and watts > cap + _EPS:
                 return False
     return True
 

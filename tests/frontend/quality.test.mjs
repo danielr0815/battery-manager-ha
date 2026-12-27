@@ -39,7 +39,7 @@ test("quality invalidates a numeric plan using the linked status before the nume
   assert.doesNotMatch(display.content(hass), /240 W|50 Wh/);
   assert.match(
     display.content(hass),
-    /data-quality-metric="availability_pct"[^\n]*<td>—<\/td>/,
+    /data-quality-metric="availability_pct"[^\n]*<td data-period="24 h">—<\/td>/,
   );
 });
 
@@ -369,4 +369,56 @@ test("quality translates rejected price and consumption profile inputs in both l
       );
     }
   }
+});
+
+test("appliance discovery checks published and registry ownership independently before fallback", () => {
+  const ids = [undefined, "plant", "foreign", "unrelated"];
+  const devices = [[], ["plant"], ["foreign"], ["foreign", "plant"]];
+  let checked = 0;
+  for (const reported of ids)
+    for (const direct of ids)
+      for (const entries of devices) {
+        const own =
+          reported === "plant" ||
+          direct === "plant" ||
+          (entries.length === 1 && entries[0] === "plant");
+        const foreign =
+          reported && reported === direct && entries.includes(reported);
+        if (!own && !foreign) continue;
+        checked++;
+        const hass = {
+          states: {
+            "sensor.plan": {
+              state: "51",
+              attributes: {
+                quality_entry_id: reported,
+                quality_entity: "sensor.quality",
+                planning_status_entity: "sensor.planning",
+              },
+            },
+            "sensor.quality": {
+              state: "95",
+              attributes: { planning: { status: "expired" } },
+            },
+            "sensor.planning": { state: "expired", attributes: {} },
+          },
+          entities: {
+            "sensor.plan": { device_id: "owner", config_entry_id: direct },
+          },
+          devices: { owner: { config_entries: entries } },
+        };
+        for (const index of [undefined, ["sensor.plan"]]) {
+          const display = new QualityDisplay();
+          const plan = display.applianceSource(hass, "plant", index);
+          const context = JSON.stringify({ reported, direct, entries, index });
+          assert.equal(
+            plan,
+            own ? hass.states["sensor.plan"] : undefined,
+            context,
+          );
+          display.read(hass, plan);
+          assert.equal(display.invalid, own, context);
+        }
+      }
+  assert.equal(checked, 39);
 });

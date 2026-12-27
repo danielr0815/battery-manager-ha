@@ -49,21 +49,33 @@ def sample(at=NOW, power=300):
 def test_replan_closes_previous_interval_and_replay_is_exact():
     history = OperationHistory()
     history.sample(NOW, sample(), {"load:load": True})
-    history.activate_plan(NOW, *planned(), "test")
+    original_plan = history.activate_plan(NOW, *planned(), "test")
     later = NOW + timedelta(minutes=5)
     history.sample(later, sample(later, 600), {"load:load": True})
     first = deepcopy(history.daily)
-    history.activate_plan(later, *planned(later, 600), "test2")
+    replacement_plan = history.activate_plan(later, *planned(later, 600), "test2")
     end = later + timedelta(minutes=5)
     history.sample(end, sample(end), {"load:load": False})
     report = history.daily["2026-09-08"]
     assert first["2026-09-08"]["metrics"]["load:load"]["actual_wh"] == 25
+    assert first["2026-09-08"]["metrics"]["load:load"]["planned_wh"] == 25
     assert report["metrics"]["load:load"]["actual_wh"] == 75
+    assert report["metrics"]["load:load"]["planned_wh"] == 75
     assert report["loads"]["load"]["actual_run_hours"] == pytest.approx(1 / 6)
     assert report["loads"]["load"]["execution_error_wh"] + report["loads"]["load"][
         "power_error_wh"
     ] == pytest.approx(report["metrics"]["load:load"]["error_wh"])
-    replayed = replay_history(history.export())
+    archive = history.export()
+    assert original_plan != replacement_plan
+    assert set(archive["plans"]) == {original_plan, replacement_plan}
+    assert [(row["kind"], row["at"], row["plan_id"]) for row in archive["events"]] == [
+        ("sample", NOW.isoformat(), None),
+        ("plan", NOW.isoformat(), original_plan),
+        ("sample", later.isoformat(), original_plan),
+        ("plan", later.isoformat(), replacement_plan),
+        ("sample", end.isoformat(), replacement_plan),
+    ]
+    replayed = replay_history(archive)
     assert replayed["daily_matches"] and all(replayed["exact_plans"].values())
     assert replayed["complete_event_history"]
 
@@ -480,3 +492,81 @@ def test_soc_units_in_raw_events_daily_extrema_and_replay(unit, minimum):
     if unit == "V":
         data["daily"]["2026-09-08"]["soc_min_percent"] = 52
         assert not replay_history(data)["daily_matches"]
+
+
+def test_legacy_grid_estimates_follow_each_fresh_channel_through_reload():
+    from dataclasses import replace
+
+    config, inputs, result = planned()
+    (flow,) = result.trajectory.flows
+    legacy = replace(
+        result,
+        trajectory=replace(
+            result.trajectory, flows=(replace(flow, grid_segments=None),)
+        ),
+    )
+    history = OperationHistory()
+    history.activate_plan(NOW, config, inputs, legacy, "legacy")
+    measurements = sample()
+    measurements["grid_import"] = sample()["pv"]
+    measurements["grid_export"] = sample(NOW - timedelta(seconds=270))["pv"]
+    history.sample(NOW, measurements, {})
+    later = NOW + timedelta(minutes=1)
+    history.sample(later, sample(later), {})
+    restored = OperationHistory()
+    restored.restore(history.export())
+    metrics = restored.daily["2026-09-08"]["metrics"]
+    assert metrics["grid_import"]["grid_estimated_h"] == pytest.approx(1 / 60)
+    assert metrics["grid_export"]["grid_estimated_h"] == pytest.approx(1 / 120)
+    assert "grid_estimated_h" not in metrics["pv"]
+    # Explicit null is a modern recording. Its estimated duration is required.
+    saved = restored.export()
+    assert replay_history(saved, check_plans=False)["daily_matches"]
+    del saved["daily"]["2026-09-08"]["metrics"]["grid_import"]["grid_estimated_h"]
+    assert not replay_history(saved, check_plans=False)["daily_matches"]
+
+
+@pytest.mark.parametrize("check_plans", [True, False])
+def test_legacy_grid_replay_preserves_exact_values_after_followup(
+    monkeypatch, check_plans
+):
+    original = module.recording
+
+    def old_recording(*args):
+        record = original(*args)
+        for flow in record["result"]["fields"]["trajectory"]["fields"]["flows"][
+            "tuple"
+        ]:
+            del flow["fields"]["grid_segments"]
+        return record
+
+    history = OperationHistory()
+    with monkeypatch.context() as legacy:
+        legacy.setattr(module, "recording", old_recording)
+        history.activate_plan(NOW, *planned(), "0.80.0")
+    history.sample(NOW, {"grid_import": sample()["pv"]}, {})
+    later = NOW + timedelta(minutes=1)
+    history.sample(later, {}, {})
+    history.break_observation(later, "restart")
+    archive = history.export()
+    day = "2026-09-08"
+    assert "grid_estimated_h" not in archive["daily"][day]["metrics"]["grid_import"]
+    restored = OperationHistory()
+    restored.restore(archive)
+    restored.activate_plan(later, *planned(later), "current")
+    restored.sample(later, {"grid_import": sample(later)["pv"]}, {})
+    restored.sample(later + timedelta(minutes=2), {}, {})
+    for saved in (archive, restored.export()):
+        before = deepcopy(saved)
+        result = replay_history(saved, check_plans=check_plans)
+        assert result["daily_matches"] and result["complete_event_history"]
+        assert all(result["exact_plans"].values())
+        assert result["daily"][day]["metrics"]["grid_import"][
+            "grid_estimated_h"
+        ] == pytest.approx(1 / 60)
+        assert saved == before
+        for field in ("actual_wh", "planned_wh", "grid_estimated_h"):
+            changed = deepcopy(saved)
+            metric = changed["daily"][day]["metrics"]["grid_import"]
+            metric[field] = metric.get(field, 0) + 1 / 120
+            assert not replay_history(changed, check_plans=check_plans)["daily_matches"]
