@@ -654,8 +654,9 @@
       "grid_charge_measurements": "Assign site grid power and battery power.",
       "grid_charge_guard": "Assign the charge inhibit switch and live AC output power for the handover.",
       "grid_charge_protection": "Assign grid availability and a numeric inverter discharge limit.",
+      "grid_charge_baseline": "Enter whole watts from 0. The base setpoint must fit the helper range and step and stay below the site limit when grid charging is enabled.",
       "grid_charge_limit": "Set positive limits for site import and, when applicable, main battery charging power.",
-      "grid_charge_setpoint": "Assign the feed-in AC setpoint and separate effective ESS readback."
+      "grid_charge_setpoint": "Assign the feed-in AC setpoint. Use an ESS readback separate from both the setpoint helper and the optional correction measurement."
     },
     "step": {
       "init": {
@@ -1013,6 +1014,7 @@
             "data": {
               "grid_charge_enabled": "Allow one-time grid charging orders",
               "grid_charge_takeover": "Confirm sole control of the Victron charge inhibit",
+              "grid_charge_baseline_w": "Base grid import setpoint (W)",
               "grid_charge_limit_w": "Maximum site import (W)",
               "grid_charge_power_w": "Maximum main battery AC charging power (W)",
               "grid_charge_disable_switch": "Victron DisableCharge (on blocks charging)",
@@ -1021,6 +1023,7 @@
               "grid_charge_bms": "Additional BMS charge permission (optional, on permits)"
             },
             "data_description": {
+              "grid_charge_baseline_w": "Import already set on the helper, for example 20 W in winter. The manager restores this value after charging. A matching positive setpoint prevents automatic export. The default is 0 W.",
               "grid_charge_correction": "Select the sensor whose power the external controller subtracts from the setpoint. If the reading is missing, invalid or more than 30 seconds old, the correction is 0 W. The ESS must still confirm the effective setpoint."
             }
           }

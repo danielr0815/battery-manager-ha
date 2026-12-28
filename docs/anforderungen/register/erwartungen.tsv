@@ -3966,3 +3966,28 @@ TEST-03403.E01	BM-PLAN-109 BM-PLAN-110	direkt	*	Bei 1000 W Grenze und aktuell 60
 TEST-03404.E01	BM-PLAN-109	direkt	*	Bei 3000 W Grenze plant der Manager anhand des AC-Profils 400 und 2300 W sowie in einer Lücke mit 800 W Grundlast 2200 W. Die bekannten Kosten betragen 0,117 EUR und 1100 Wh bleiben offen.	TEST-03306
 TEST-03405.E01	BM-PLAN-109	direkt	*	Die doppelte lokale 02-Uhr-Stunde im Herbst bleibt als zwei UTC-Abschnitte erhalten. Nur die AC-Hauslast einschließlich 0 W zählt. Ungültige, überlappende und leere Abschnitte entfallen.	TEST-03306
 TEST-03406.E01	BM-PLAN-109 BM-PLAN-112	direkt	*	Mit 740 W Budget werden beide 300-W-Speicher in der Prognose und der anschließenden Lücke vollständig bedient. Bei 739 W bleiben für B3 genau 150 Wh offen.	TEST-03306
+TEST-03407.E01	BM-ENER-360	direkt	*	Der passende Grundwert hebt eine bestehende manuelle Sperre nicht auf.	TEST-01894
+TEST-03408.E01	BM-ENER-360	direkt	*	Eine während der Buchung eingestellte positive Vorgabe verhindert den vorbereiteten Export.	TEST-01894
+TEST-03409.E01	BM-ENER-360	direkt	*	Ein verspäteter eigener Export bleibt trotz positiver Grundwertkonfiguration rückstellpflichtig.	TEST-01894
+TEST-03410.E01	BM-ENER-360	direkt	*	Die Einspeisesteuerung überschreibt die positive Vorgabe auch beim Tageswechsel nicht.	TEST-01894
+TEST-03411.E01	BM-ENER-359 BM-ENER-361	direkt	*	Ein Hauptauftrag übernimmt den passenden Grundwert und schließt dessen Rückgabe erst mit ESS-Bestätigung ab.	TEST-03392
+TEST-03412.E01	BM-ENER-362	direkt	*	Eine geänderte Grundwertbindung verhindert die Wiederaufnahme des gespeicherten Auftrags.	TEST-03392
+TEST-03413.E01	BM-ENER-360 BM-ENER-361	direkt	*	Haupt- und Zusatzaufträge beachten Grundwert und manuelle Sperre, ohne den Leerlaufwert passend zu schreiben.	TEST-03392
+TEST-03414.E01	BM-ENER-360	direkt	*	Ein nach Rundung höchstens 20 W hoher Bedarf löst bei 20 W Grundwert weder Freigabe noch Sollwertänderung aus.	TEST-03392
+TEST-03415.E01	BM-ENER-359 BM-ENER-361	direkt	*	Auch bei fehlender ESS-Meldung sinkt die eigene Vorgabe auf 20 W, die Schutzsperre bleibt bis zur Bestätigung bestehen.	TEST-03392
+TEST-03416.E01	BM-ENER-361	direkt	*	Ein während der Buchung extern geänderter Helfer bleibt auch bei der Rückgabe unverändert.	TEST-03392
+TEST-03417.E01	BM-ENER-359 BM-ENER-362	direkt	*	Nach Neustart werden die übernommenen 0,02 kW mit korrigierter Rückmeldung zurückgegeben, ein Einheitenwechsel sperrt die Ausgabe.	TEST-03392
+TEST-03418.E01	BM-ANL-031	direkt	*	Die Eignung des Helfers hängt von Einheit, Wertebereich und Schrittweite des Grundwerts ab.	TEST-03378
+TEST-03419.E01	BM-ANL-031	direkt	*	Nur nichtnegative ganze Watt sind zulässig, bei aktiver Netzladung muss der Grundwert unter der Hausgrenze liegen.	TEST-03378
+TEST-03420.E01	BM-ANL-031	direkt	*	Die Optionen weisen einen unpassenden Grundwert zurück und speichern den passenden Wert.	TEST-03378
+TEST-03421.E01	BM-ENER-360	direkt	*	Die Steuerung stoppt das belegte Echo eines widerrufenen Exports auch während eines eigenen Bezugs, schont aber einen fremden Kontext.	TEST-01894
+TEST-03422.E01	BM-ANL-031	direkt	*	Die Vorschau sperrt die Ladung, wenn ESS-Rückmeldung und optionale Korrekturmessung identisch sind.	TEST-03392
+TEST-03423.E01	BM-ANL-031 BM-ENER-359	direkt	*	Die Laufzeit verweigert die Bestätigung, wenn dasselbe Signal zugleich Abzug und wirksamen ESS-Sollwert liefern soll.	TEST-03392
+TEST-03424.E01	BM-ENER-361	direkt	*	Eine bestätigte externe Rücknahme auf 0 W wird nicht eigenmächtig auf den positiven Grundwert angehoben.	TEST-03392
+TEST-03425.E01	BM-ENER-361	direkt	*	Nach bestätigter Leistungsänderung gilt eine Rückkehr zum vorherigen Wert nicht als eigene Vorgabe und löst keine Überschreibung aus.	TEST-03392
+TEST-03426.E01	BM-ENER-360	direkt	*	Ein neuer Exportstopp oder ein inkompatibler Helferschritt während der Buchung verhindert den vorbereiteten Bezug.	TEST-03392
+TEST-03427.E01	BM-ENER-362	direkt	*	Bei entfallener ESS-Zuordnung senkt der Manager den eigenen Bezug am gebundenen Helfer ab und behält die Schutzpflicht bei.	TEST-03392
+TEST-03428.E01	BM-ENER-361	direkt	*	Nach einem noch nicht sichtbaren Bezug bestätigt ein alter Nullwert die Rücknahme nicht. Beide Stellrollen müssen erneut melden.	TEST-03392
+TEST-03429.E01	BM-ENER-362	direkt	*	Ein Wechsel des Grundwerts entzieht dem alten Auftrag die Freigabe auch während eines blockierten Neuladens.	TEST-03378
+TEST-03430.E01	BM-ANL-031	direkt	*	Die Optionen lehnen eine gemeinsame Entität für Korrektur und ESS-Rückmeldung ab.	TEST-03378
+TEST-03431.E01	BM-ENER-361	direkt	*	Ein noch nicht gemeldeter Wechsel lässt die Rücknahme des bisherigen eigenen Sollwerts zu. Erst die ESS-Bestätigung schließt die Rückgabe ab.	TEST-03392

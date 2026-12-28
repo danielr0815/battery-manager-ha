@@ -10,7 +10,9 @@
 
 <a id="fassung-15-für-0811"></a>
 
-## Fassung 1.6 für 0.81.2
+<a id="fassung-16-für-0812"></a>
+
+## Fassung 1.7 für 0.82.0
 
 [Gezielte Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 

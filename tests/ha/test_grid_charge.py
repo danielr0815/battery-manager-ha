@@ -983,6 +983,93 @@ async def test_existing_foreign_import_setpoint_is_neither_replaced_nor_zeroed(
     assert not rig.grid.control.owns_import
 
 
+async def test_positive_baseline_allows_main_order_and_restores_after_ess_confirmation(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(data={gs.BASELINE: 20})
+    rig.watts(READBACK, 20)
+    hass.states.async_set(ACTOR, "20", dict(hass.states.get(ACTOR).attributes))
+
+    started = await rig.action(gc.START, target_soc=65)
+    assert started["status"] == "starting"
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 600)]
+
+    rig.current_readback = False
+    stopped = await rig.action(gc.CANCEL)
+    assert stopped["status"] == "stopping"
+    assert rig.calls[-2:] == [(ACTOR, 20), (INHIBIT, True)]
+    assert rig.grid.block_export and rig.grid.control.owns_import
+
+    rig.watts(READBACK, 0)
+    await rig.grid.tick()
+    assert rig.grid.block_export
+    rig.watts(READBACK, 20)
+    await rig.grid.tick()
+    assert not rig.grid.block_export and not rig.grid.control.owns_import
+    assert hass.states.get(ACTOR).state == "20.0"
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 600), (ACTOR, 20), (INHIBIT, True)]
+
+
+@pytest.mark.parametrize("storage_id", [gs.MAIN, PORTABLE])
+@pytest.mark.parametrize(
+    ("idle", "manual", "status", "reason"),
+    [
+        (0, False, "blocked", "setpoint"),
+        (21, False, "blocked", "manual"),
+        (20, False, "scheduled", None),
+        (20, True, "blocked", "manual"),
+    ],
+)
+async def test_positive_baseline_gates_orders_without_rewriting_idle_setpoint(
+    make_grid_charge, hass, storage_id, idle, manual, status, reason
+):
+    rig = await make_grid_charge(data={gs.BASELINE: 20})
+    rig.watts(READBACK, idle)
+    hass.states.async_set(ACTOR, str(idle), dict(hass.states.get(ACTOR).attributes))
+    if manual:
+        rig.c._feedin_manual_until = NOW.date() + timedelta(days=1)
+
+    preview = await rig.action(
+        gc.START, storage_id=storage_id, target_soc=65, preview=True
+    )
+    assert preview["status"] == status and preview["reason"] == reason
+    assert rig.calls == []
+
+    await rig.action(gc.START, storage_id=storage_id, target_soc=65)
+    if reason:
+        assert rig.calls == []
+    elif storage_id == PORTABLE:
+        assert (GATE, True) in rig.calls
+    else:
+        assert (ACTOR, 600) in rig.calls
+    await rig.action(gc.CANCEL, storage_id=storage_id)
+    assert float(hass.states.get(ACTOR).state) == idle
+    if storage_id == PORTABLE:
+        assert not any(entity == ACTOR for entity, _ in rig.calls)
+
+
+async def test_positive_baseline_binding_change_discards_stored_order(make_grid_charge):
+    rig = await make_grid_charge(data={gs.BASELINE: 20})
+    previous = {**rig.grid.binding(), gs.BASELINE: 25}
+    await rig.store_main_order(previous)
+
+    await rig.grid.start()
+
+    assert gs.MAIN not in rig.grid.orders
+    assert rig.calls == []
+
+
+async def test_preview_blocks_charge_if_ess_feedback_is_also_the_correction(
+    make_grid_charge,
+):
+    rig = await make_grid_charge(data={gs.CORRECTION: READBACK})
+
+    preview = await rig.action(gc.START, target_soc=65, preview=True)
+
+    assert preview["status"] == "blocked" and preview["reason"] == "setpoint"
+    assert rig.calls == []
+
+
 async def test_revocation_after_durable_booking_preserves_prior_request_for_recovery(
     make_grid_charge, hass, monkeypatch
 ):

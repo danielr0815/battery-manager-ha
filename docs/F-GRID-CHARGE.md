@@ -1,4 +1,4 @@
-# Gezielte Netzladung · 0.81.2
+# Gezielte Netzladung · 0.82.0
 
 ## Spezifikation und Abnahme
 
@@ -13,6 +13,8 @@ Der Betreiber kann die reguläre Steuerung der AC-Ladesperre separat übergeben.
 Zusatzspeicher dürfen mit PV und Netzstrom laden. Für den gesamten aktiven Ladeweg ist die bestätigte Sperre der AC-Entladung des Hauptspeichers erforderlich. Wer B2 auswählt, darf B1 als Durchleitung benötigen, jedoch dessen Ladung nicht mitbeauftragen. Handschaltung, Gerätegrenzen, geschützte Endlasten, fehlende Bestätigung und Netzverlust haben Vorrang. Gewöhnliche Überschusslasten erhalten keine zusätzliche Netzfreigabe. Bei Widerruf, Ablauf, Datenverlust, Neustart und Rückgabe müssen ausstehende eigene Befehle sicher abgearbeitet werden.
 
 Die Karten und HA-Aktionen teilen die gleichen Aufträge. Die Vorschau trennt geplante Energie, Preise, Kosten und Zeiten von Messwerten, meldet Sperrgründe und kennzeichnet unerreichbare Ziele. Ohne aktivierte Freigaben bleibt das Verhalten unverändert.
+
+Für eine bestehende kleine Bezugsvorgabe kann der Betreiber einen [Grundsollwert](#grundsollwert-bei-netzbezug) festlegen. Diese Ausnahme gilt nur für den passenden Helferwert. Eine belegte manuelle Übernahme hat Vorrang.
 
 ## Entwurf
 
@@ -46,6 +48,19 @@ Prüfen Sie vor dem Update auch die offenen Aufträge. Wenn Sie den AC-Ausgangss
 | Zusatzspeicher | Energielimit, Kapazität, Ladeleistung, SOC und Eingangsstecker einrichten. Für Durchleitung und Aufwecken werden unabhängig schaltbare Freigaben benötigt. Bei Kaskaden auch Ausgänge, Verluste und Durchleitungsgrenzen prüfen. Ein aktiver fremder Ladeweg oder eine geschützte Endlast kann den Start verhindern. |
 | Bezugspreise | Ohne eigene Quelle gilt die vorhandene Marktpreisreihe. Eine eingetragene eigene HA-Reihe ersetzt diese auch bei Lücken. Das Attribut `data` enthält je Intervall `start_time` und `end_time` mit UTC-Versatz sowie `price_eur_per_mwh`, `price_ct_per_kwh` oder `price_per_kwh` in EUR/kWh. Intervalle dürfen sich nicht überlappen und höchstens eine Stunde dauern. |
 
+### Grundsollwert bei Netzbezug
+
+Wer im regulären Betrieb beispielsweise +20 W Bezug einstellt, trägt unter **Netzladung und Victron-Ladesperre** als **Grundsollwert** 20 W ein. Die Option beschreibt den bereits am Helfer eingestellten Wert. Das Speichern allein fordert keinen Strom an. Ohne Vorgabe bleiben 0 W der Rückgabewert. Die Steuerung der regulären Ladesperre ist unabhängig davon.
+
+1. Vor dem ersten Auftrag prüfen, dass der Helfer die gewählte Vorgabe in W oder kW darstellen kann und auf diesem Wert steht. Bei abweichender Vorgabe oder manueller Übernahme zuerst die Steuerhoheit klären. Der Grundsollwert muss bei aktivierten Aufträgen unter der Hausgrenze liegen.
+2. Bei 400 W Hauslast und 1000 W Ladeleistung beträgt der angeforderte Gesamtbezug 1400 W. Die 20 W werden nicht addiert. Ein alleiniger Zusatzspeicherauftrag verändert die Vorgabe nicht.
+3. Am Ende des Hauptauftrags den Helfer und das ESS kontrollieren. Bei 20 W Grundsollwert und 5 W externer Korrektur sind 20 W am Helfer und 15 W am ESS zu erwarten. Fällt die Korrekturmessung aus, sind es jeweils 20 W. Fehlt die Bestätigung, bleibt die Rückgabe offen.
+4. Zum Wechsel der Vorgabe zuerst laufende Aufträge beenden und die Rückgabe abwarten. Bei einem Neustart gilt für eine ausstehende Rückgabe der ursprünglich übernommene Wert. Ein geänderter Helfer darf keine alte Vorgabe erhalten.
+
+Wird ein widerrufener eigener Export verspätet gemeldet, darf der Manager diesen auf 0 W stoppen. Eine extern bestätigte Rücknahme auf 0 W hebt er nicht von sich aus auf den Winterwert an. Vor dem nächsten Auftrag muss der Helfer wieder zur Konfiguration passen.
+
+Ein positiver Grundsollwert dient als Bezugsvorgabe für das ESS. Kurzzeitige Einspeisung bei Lastwechseln bleibt möglich. Während diese Vorgabe am Helfer anliegt, darf die automatische Einspeisesteuerung sie nicht überschreiben.
+
 ### Hausverbrauch bei Planung und Ladung
 
 Die Vorschau übernimmt aus der Verbrauchsprognose das AC-Profil mit erwarteten Geräteläufen. Separat geplante Überschusslasten werden dabei nicht pauschal als Hausbedarf reserviert. Für Lücken gilt die AC-Grundlast aus den Einstellungen einschließlich ihres Standardwerts. Nur wenn sowohl die Grundlast als auch das gesamte Profil fehlen, verwendet die Planung ersatzweise die gemessene Hauslast. Nutzen zwei Aufträge gleichzeitig denselben Kaskadenausgang, geht seine Leistung nur einmal ins Budget ein.
@@ -54,9 +69,9 @@ Beispiel mit 3.000 W Hausgrenze, 400 W erwartetem Hausverbrauch und einem Ladege
 
 ### Korrektur des AC-Sollwerts prüfen
 
-Zieht die externe Steuerung eine gemessene Leistung vom Helferwert ab, wählen Sie unter **Vom AC-Sollwert abgezogene Leistung** genau diesen Leistungssensor. Ohne externen Abzug bleibt das Feld leer.
+Zieht die externe Steuerung eine gemessene Leistung vom Helferwert ab, wählen Sie unter **Vom AC-Sollwert abgezogene Leistung** genau diesen Leistungssensor. Ohne externen Abzug bleibt das Feld leer. Die Korrektur und die unabhängige ESS-Rückmeldung brauchen unterschiedliche Entitäten.
 
-Ab 0.81.2 rechnet der Manager bei fehlender, ungültiger oder mehr als 30 Sekunden alter Korrekturmessung mit 0 W. Der nächste gültige Wert gilt wieder mit seinem Vorzeichen. Bei einem Helferwert von 500 W und einem Abzug von 120 W erwartet der Manager 380 W am ESS. Bei Ausfall des Korrektursensors erwartet er 500 W und bei Rücknahme des Helferwerts 0 W.
+Ab 0.81.2 rechnet der Manager bei fehlender, ungültiger oder mehr als 30 Sekunden alter Korrekturmessung mit 0 W. Der nächste gültige Wert gilt wieder mit seinem Vorzeichen. Bei einem Grundsollwert von 0 W, einem Helferwert von 500 W und einem Abzug von 120 W erwartet der Manager 380 W am ESS. Bei Ausfall des Korrektursensors erwartet er 500 W und bei Rücknahme des Helferwerts 0 W.
 
 Das ESS muss den jeweils erwarteten Wert mit höchstens 1 W Abweichung bestätigen. Seine Rückmeldung darf höchstens 65 Sekunden alt sein. Zieht die externe Steuerung weiterhin einen alten Messwert ab, kann der Abgleich scheitern. Eine unbestätigte Rücknahme bleibt offen. Für die übrigen Schutzsignale gibt es keinen Ersatzwert.
 

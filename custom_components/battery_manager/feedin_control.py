@@ -254,6 +254,11 @@ async def apply(
     if self._feedin_task is not None and not self._feedin_task.done():
         return
     current = self._feedin_read_power_w()
+    if self._feedin_import_protected(current):
+        # Retire any previous export permission while preserving the import
+        # target. A pending export report can still require a later stop.
+        self._request_feedin_stop("protected import setpoint")
+        return
     if current is None:
         # Entity dropout: steer against the last value we wrote.
         current = self._feedin_last_written_w
@@ -407,9 +412,7 @@ async def execute(self: BatteryManagerCoordinator, order: FeedInOrder) -> None:
         )
 
     async with self._feedin_lock:
-        if self.grid_charge.control.owns_import:
-            return
-        if await self._settle_feedin_stop():
+        if await self._settle_feedin_stop() or self.grid_charge.control.owns_import:
             return
         entities = self._feedin_entities()
         if entities is None or booked_entity not in (None, entities[0]):

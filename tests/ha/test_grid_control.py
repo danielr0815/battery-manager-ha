@@ -556,3 +556,259 @@ async def test_restart_preserves_unconfirmed_ess_zero_across_successive_restarts
     rig.report(READBACK, 0)
     assert await restarted_again.stop()
     assert not restarted_again.owns_import
+
+
+@pytest.mark.parametrize("changed_scale", [False, True])
+async def test_positive_baseline_returns_exact_kw_after_restart(rig, changed_scale):
+    c = rig.c
+    c.raw_config.update({gs.BASELINE: 20, gs.CORRECTION: CORRECTION})
+    rig.report(CORRECTION, 10)
+    rig.report(ACTOR, 0.02, unit_of_measurement="kW", min=-1, max=1, step=0.01)
+    rig.report(READBACK, 10)
+    assert await rig.control.drive(300) == "starting"
+    rig.report(READBACK, 290)
+    assert await rig.control.drive(300) is None
+    snapshot = rig.control.snapshot()
+    assert (snapshot["baseline_w"], snapshot["baseline_scale"]) == (20, 1000)
+    # The acquired idle value belongs to the old request even after reconfiguration.
+    c.raw_config[gs.BASELINE] = 0
+    restarted = ChargeControl(c)
+    restarted.restore(snapshot)
+    if changed_scale:
+        rig.report(ACTOR, 300, unit_of_measurement="W", min=-1000, max=1000, step=10)
+    assert not await restarted.stop()
+    if changed_scale:
+        c._set_number_value.assert_awaited_once_with(ACTOR, 0.3, actor_owner="feedin")
+        assert rig.read_number(ACTOR) == 300
+        assert restarted.owns_import and rig.states.is_state(INHIBIT, "on")
+    else:
+        c._set_number_value.assert_awaited_with(ACTOR, 0.02, actor_owner="feedin")
+        rig.report(READBACK, 10)
+        assert await restarted.stop()
+        assert not restarted.owns_import and rig.states.is_state(INHIBIT, "on")
+
+
+async def test_positive_baseline_keeps_protection_until_independent_feedback(rig):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+    assert await rig.control.drive(300) == "starting"
+    # The ESS is unavailable after the helper took the 300 W request.
+    rig.report(READBACK, "unavailable")
+
+    assert not await rig.control.stop()
+    c._set_number_value.assert_awaited_with(ACTOR, 20, actor_owner="feedin")
+    assert rig.states.is_state(INHIBIT, "on") and rig.control.owns_import
+
+    rig.report(READBACK, 20)
+    assert await rig.control.stop()
+    assert not rig.control.owns_import
+
+
+@pytest.mark.parametrize(
+    ("stage", "result"), [("release", "starting"), ("import", "protection")]
+)
+async def test_positive_baseline_preserves_setpoint_changed_during_booking(
+    rig, stage, result
+):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+
+    async def external_write():
+        if rig.control.unseen_release if stage == "release" else rig.control.request_w:
+            rig.report(ACTOR, 300, min=-1000, max=1000, step=1)
+            rig.report(READBACK, 300)
+
+    c.grid_charge.save.side_effect = external_write
+    assert await rig.control.drive(300) == result
+    if stage == "release":
+        c._switch_entity.assert_not_awaited()
+    assert await rig.control.stop()
+    c._set_number_value.assert_not_awaited()
+    assert rig.read_number(ACTOR) == 300
+    assert rig.states.is_state(INHIBIT, "on")
+
+
+@pytest.mark.parametrize("demand", [10, 20, 29])
+async def test_positive_baseline_does_not_dispatch_at_or_below_baseline(rig, demand):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=10)
+    rig.report(READBACK, 20)
+
+    assert await rig.control.drive(demand) == "limit"
+
+    c._switch_entity.assert_not_awaited()
+    c._set_number_value.assert_not_awaited()
+    assert not rig.control.owns_import and not rig.control.override
+
+
+@pytest.mark.parametrize("stage", ["immediate", "next_tick", "restart"])
+async def test_positive_baseline_does_not_restore_confirmed_modulation_predecessor(
+    rig, stage
+):
+    c = rig.c
+    control = rig.control
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+
+    async def confirm(entity, value, *, actor_owner):
+        written = await rig.set_number(entity, value, actor_owner=actor_owner)
+        rig.report(READBACK, value)
+        return written
+
+    c._set_number_value.side_effect = confirm
+    assert await control.drive(300) == "starting"
+    assert await control.drive(600) == "starting"
+    if stage == "next_tick":
+        assert await control.drive(600) is None
+    if stage == "restart":
+        snapshot = control.snapshot()
+        control = ChargeControl(c)
+        control.restore(snapshot)
+
+    rig.report(ACTOR, 300, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 300)
+    assert await control.drive(600) == "manual"
+    assert not await control.stop()
+    assert rig.read_number(ACTOR) == 300
+    assert c._set_number_value.await_count == 2
+    assert rig.states.is_state(INHIBIT, "on")
+
+
+async def test_positive_baseline_countermands_unseen_modulation_before_releasing_ess(
+    rig,
+):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    attrs = {"min": -1000, "max": 1000, "step": 1}
+    rig.report(ACTOR, 20, **attrs)
+    rig.report(READBACK, 20)
+    assert await rig.control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    c._set_number_value.side_effect = None
+    c._set_number_value.return_value = True
+    assert await rig.control.drive(600) == "starting"
+    assert rig.control.unseen_import
+
+    assert not await rig.control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.report(ACTOR, 20, **attrs)
+    assert not await rig.control.stop()
+    rig.report(READBACK, 20)
+    assert await rig.control.stop()
+    assert not rig.control.owns_import
+    assert c._set_number_value.await_args_list == [
+        ((ACTOR, 300), {"actor_owner": "feedin"}),
+        ((ACTOR, 600), {"actor_owner": "feedin"}),
+        ((ACTOR, 20), {"actor_owner": "feedin"}),
+    ]
+
+
+@pytest.mark.parametrize("stage", ["release", "import"])
+@pytest.mark.parametrize("change", ["export_stop", "step"])
+async def test_positive_baseline_rechecks_export_stop_and_helper_steps_during_booking(
+    rig, stage, change
+):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+
+    async def change_device():
+        if rig.control.unseen_release if stage == "release" else rig.control.request_w:
+            if change == "export_stop":
+                c._pending_feedin_stops.return_value = True
+            else:
+                # The idle setpoint remains an admissible step, but 300 W is not.
+                rig.report(ACTOR, 20, min=-1000, max=1000, step=60)
+
+    c.grid_charge.save.side_effect = change_device
+    result = await rig.control.drive(300)
+    assert result == ("starting" if stage == "release" else "protection")
+    if stage == "release":
+        c._switch_entity.assert_not_awaited()
+    else:
+        assert await rig.control.stop()
+    c._set_number_value.assert_not_awaited()
+    assert rig.read_number(ACTOR) == 20
+    assert rig.states.is_state(INHIBIT, "on")
+
+
+async def test_positive_baseline_accepts_confirmed_external_zero_without_raising_it(
+    rig,
+):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+    assert await rig.control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await rig.control.drive(300) is None
+
+    rig.report(ACTOR, 0, min=-1000, max=1000, step=1)
+    assert not await rig.control.stop()
+    assert rig.states.is_state(INHIBIT, "on") and rig.control.owns_import
+    rig.report(READBACK, 0)
+    assert await rig.control.stop()
+    assert not rig.control.owns_import
+    assert rig.read_number(ACTOR) == 0
+    c._set_number_value.assert_awaited_once_with(ACTOR, 300, actor_owner="feedin")
+
+
+async def test_positive_baseline_waits_for_new_zero_reports_after_unseen_import(rig):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    attrs = {"min": -1000, "max": 1000, "step": 1}
+    rig.report(ACTOR, 20, **attrs)
+    rig.report(READBACK, 20)
+    c._set_number_value.side_effect = None
+    c._set_number_value.return_value = True
+    assert await rig.control.drive(300) == "starting"
+    assert rig.control.unseen_import
+
+    rig.report(ACTOR, 0, **attrs)
+    rig.report(READBACK, 0)
+    assert not await rig.control.stop()
+    assert rig.states.is_state(INHIBIT, "on")
+    rig.report(ACTOR, 0, **attrs)
+    assert not await rig.control.stop()
+    rig.report(READBACK, 0)
+    assert await rig.control.stop()
+    assert not rig.control.owns_import
+    assert c._set_number_value.await_args_list == [
+        ((ACTOR, 300), {"actor_owner": "feedin"}),
+        ((ACTOR, 0), {"actor_owner": "feedin"}),
+    ]
+
+
+async def test_positive_baseline_restart_reduces_owned_setpoint_without_configured_readback(
+    rig,
+):
+    c = rig.c
+    c.raw_config[gs.BASELINE] = 20
+    rig.report(ACTOR, 20, min=-1000, max=1000, step=1)
+    rig.report(READBACK, 20)
+    assert await rig.control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await rig.control.drive(300) is None
+
+    c.raw_config.pop(gs.READBACK)
+    restarted = ChargeControl(c)
+    restarted.restore(rig.control.snapshot())
+    assert not await restarted.stop()
+    c._set_number_value.assert_awaited_with(ACTOR, 20, actor_owner="feedin")
+    assert restarted.owns_import and rig.states.is_state(INHIBIT, "on")
+
+
+async def test_ess_readback_cannot_also_confirm_its_own_correction(rig):
+    rig.c.raw_config[gs.CORRECTION] = READBACK
+    rig.report(READBACK, 0)
+
+    assert await rig.control.drive(300) == "setpoint"
+    rig.c._switch_entity.assert_not_awaited()
+    rig.c._set_number_value.assert_not_awaited()

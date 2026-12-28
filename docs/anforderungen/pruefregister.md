@@ -524,7 +524,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 |---|---|---:|
 | [BM-ANL-029 · Löschung der Laufzeit- und Lernprofilspeicher](01-anlage.md#bm-anl-029) | HA | 2 |
 | [BM-ANL-030 · Separate Freigaben](01-anlage.md#bm-anl-030) | HA | 1 |
-| [BM-ANL-031 · Bindungen vor Aktivierung prüfen](01-anlage.md#bm-anl-031) | HA | 3 |
+| [BM-ANL-031 · Bindungen vor Aktivierung prüfen](01-anlage.md#bm-anl-031) | HA | 9 |
 | [BM-ANL-032 · Bestätigte Übergabe der regulären Sperre](01-anlage.md#bm-anl-032) | HA | 4 |
 | [BM-ANL-033 · Bestandsbetrieb ohne Freigabe](01-anlage.md#bm-anl-033) | HA | 3 |
 | [BM-BET-141 · Bedingte SOC-Kurve als Hauptanzeige](06-betrieb.md#bm-bet-141) | HA und Browser | 8 |
@@ -545,10 +545,10 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |
-| [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 7 |
-| [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 4 |
-| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 10 |
-| [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 11 |
+| [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 11 |
+| [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 12 |
+| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 18 |
+| [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 15 |
 | [BM-ENER-363 · Einmaliges Ziel am bestätigten SOC](04-energie.md#bm-ener-363) | HA | 1 |
 | [BM-ENER-364 · Vorrang bestehender Hauptspeicherschutzregeln](04-energie.md#bm-ener-364) | HA | 1 |
 | [BM-ENER-365 · Bestätigte Entladesperre beim Zusatzspeicher](04-energie.md#bm-ener-365) | HA | 3 |

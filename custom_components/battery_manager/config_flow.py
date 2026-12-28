@@ -1396,6 +1396,8 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             data = _flatten_sections(user_input)
             current = {**self.config_entry.data, **self.config_entry.options}
             data.pop(HANDOVER_REQUEST, None)
+            if grid_settings.BASELINE in current:
+                data.setdefault(grid_settings.BASELINE, current[grid_settings.BASELINE])
             if grid_settings.SECTION in user_input:
                 for key in grid_settings.OPTIONAL:
                     data.setdefault(key, None)
@@ -1459,6 +1461,11 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                     errors[CONF_FEEDIN_SETPOINT_ENTITY] = "invalid_export_unit"
             if issue := grid_settings.error(data):
                 errors.setdefault("base", issue)
+            elif not grid_settings.baseline_supported(
+                data, self.hass.states.get(helper) if helper else None
+            ):
+                errors.setdefault("base", "grid_charge_baseline")
+                errors[grid_settings.BASELINE] = "grid_charge_baseline"
             proposed = {**self.config_entry.data, **self.config_entry.options, **data}
             for key in (
                 *SUPPLY_ACTOR_KEYS,

@@ -654,8 +654,9 @@
       "grid_charge_measurements": "Saldierte Netzleistung und Batterieleistung zuordnen.",
       "grid_charge_guard": "Für die Übernahme die Ladesperre und die aktuelle AC-Ausgangsleistung zuordnen.",
       "grid_charge_protection": "Netzverfügbarkeit und numerisches Inverter-Entladelimit zuordnen.",
+      "grid_charge_baseline": "Gib ganze Watt ab 0 ein. Der Grundsollwert muss zum Bereich und zur Schrittweite des Sollwerthelfers passen und bei Netzladung unter der Hausgrenze liegen.",
       "grid_charge_limit": "Positive Grenzen für Netzbezug und bei Hauptspeicherbetrieb auch Ladeleistung angeben.",
-      "grid_charge_setpoint": "AC-Sollwert der Einspeisung und separate wirksame ESS-Rückmeldung zuordnen."
+      "grid_charge_setpoint": "Ordne den AC-Sollwert der Einspeisung zu. Die ESS-Rückmeldung muss vom Sollwerthelfer und von der optionalen Korrekturmessung unabhängig sein."
     },
     "step": {
       "init": {
@@ -1013,6 +1014,7 @@
             "data": {
               "grid_charge_enabled": "Einmalige Netzladeaufträge zulassen",
               "grid_charge_takeover": "Alleinige Steuerung der Victron-Ladesperre bestätigen",
+              "grid_charge_baseline_w": "Grundsollwert für Netzbezug (W)",
               "grid_charge_limit_w": "Maximaler Netzbezug des Hauses (W)",
               "grid_charge_power_w": "Maximale AC-Ladeleistung des Hauptspeichers (W)",
               "grid_charge_disable_switch": "Victron DisableCharge (Ein sperrt das Laden)",
@@ -1021,6 +1023,7 @@
               "grid_charge_bms": "Zusätzliche BMS-Ladefreigabe (optional, Ein erlaubt)"
             },
             "data_description": {
+              "grid_charge_baseline_w": "Bereits am Helfer eingestellter Netzbezug, z. B. 20 W im Winter. Nach dem Laden stellt der Manager diesen Wert wieder her. Ein passender positiver Grundsollwert verhindert die automatische Einspeisung. Ohne Vorgabe gelten 0 W.",
               "grid_charge_correction": "Wähle den Sensor, dessen Leistung die externe Steuerung vom Sollwert abzieht. Fehlt ein gültiger Messwert oder ist er älter als 30 Sekunden, gilt eine Korrektur von 0 W. Das ESS muss den wirksamen Sollwert weiterhin bestätigen."
             }
           }

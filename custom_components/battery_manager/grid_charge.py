@@ -172,6 +172,11 @@ class GridCharge:
                     for k, sub in self.c.entry.subentries.items()
                 },
             },
+            **(
+                {gs.BASELINE: value}
+                if (value := gs.baseline(cfg)) > 0 and value.is_integer()
+                else {}
+            ),
         }
 
     def _matches_binding(self, stored: Any) -> bool:
@@ -435,11 +440,20 @@ class GridCharge:
         ):
             return "measurements"
         helper = self.cfg.get(gs.ACTOR)
-        if helper and (
-            c._feedin_manual_owns(helper)
-            or (not self.control.owns_import and (c._feedin_read_power_w() or 0) < 0)
-        ):
+        if helper and c._feedin_manual_owns(helper):
             return "manual"
+        if (correction := self.cfg.get(gs.CORRECTION)) and correction == self.cfg.get(
+            gs.READBACK
+        ):
+            return "setpoint"
+        if not self.control.owns_import:
+            baseline = gs.baseline(self.cfg)
+            if baseline:
+                return self.control.baseline_problem(
+                    c.hass.states.get(helper) if helper else None, baseline
+                )
+            if helper and (c._feedin_read_power_w() or 0) < 0:
+                return "manual"
         return None
 
     def _bms_allows(self) -> bool:

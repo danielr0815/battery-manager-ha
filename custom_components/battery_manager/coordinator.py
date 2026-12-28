@@ -40,6 +40,7 @@ from . import (
     feedin_actuation,
     feedin_control,
     grid_charge,
+    grid_settings,
     grid_storage,
     load_decision,
     plan_publication,
@@ -7710,6 +7711,17 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return 1.0
         return 1000.0 if unit == "kW" else None
 
+    def _feedin_import_protected(self, actual: float | None) -> bool:
+        """A baseline opt-in needs a known non-import value before export."""
+        return (actual is None or actual < 0.0) and grid_settings.baseline(
+            self.raw_config
+        ) > 0.0
+
+    def _feedin_matches_baseline(self, actual: float) -> bool:
+        return self._feedin_import_protected(actual) and math.isclose(
+            -actual, grid_settings.baseline(self.raw_config), rel_tol=0, abs_tol=1e-9
+        )
+
     def _feedin_tick(self, now: datetime) -> float:
         """Integrate the applied setpoint into today's delivered feed-in energy
         and return the Wh delivered so far today (drives the upward-trim cap).
@@ -7722,6 +7734,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the forgotten amount — benign either way, since the day's total export
         is invariant (docs/F-FEEDIN.md)."""
         applied_w = self._feedin_last_written_w or 0.0
+        if self._feedin_import_protected(applied_w):
+            applied_w = 0.0
         today = now.date()
         state = self._feedin_delivered
         if state is not None and now.timestamp() <= state[2].timestamp():
@@ -7769,6 +7783,15 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if feedin_actuation.revoke_on_unit_change(
             self, entity_id, self.hass.states.get(entity_id), actual
         ):
+            return
+        if self._feedin_matches_baseline(actual) and self._feedin_manual_until is None:
+            # A matching idle target is deliberate. Keep its actual value
+            # for later override detection and for grid-charge admission.
+            self._feedin_adopted = True
+            if self._feedin_last_written_w != actual:
+                self._feedin_last_written_w = actual
+                self._feedin_last_write_at = None
+                self._save_persistent_state()
             return
         if not self._feedin_adopted:
             self._feedin_adopted = True
@@ -7931,7 +7954,13 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             actual = self._feedin_actual_power_w(state)
             if (
                 actual is None
-                or abs(actual) > 0.5
+                or (
+                    abs(actual) > 0.5
+                    and (
+                        not self._feedin_import_protected(actual)
+                        or self._feedin_owned_entity == entity_id
+                    )
+                )
                 or self._feedin_open_exports
                 or self._feedin_write_pending
                 or (self._feedin_task is not None and not self._feedin_task.done())
@@ -7965,11 +7994,21 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _settle_feedin_stop(self) -> bool:
         """Called under the feed-in lock, after the older service returns."""
         tried: set[str] = set()
+        import_helper = self.grid_charge.control.helper
         while stop := next(
             (
                 stop
                 for stop in self._pending_feedin_stops()
                 if stop.entity_id not in tried
+                and (
+                    import_helper is None
+                    or (
+                        import_helper == stop.entity_id
+                        and feedin_actuation.visible_revoked_export(
+                            self, stop.entity_id
+                        )
+                    )
+                )
             ),
             None,
         ):
@@ -7991,9 +8030,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             self._observe_feedin_feedback(entity_id, state)
         pending = self._feedin_entity_export_open(entity_id)
-        if abs(actual) > 0.5 or (
-            stop.needs_zero_report
-            and (not pending or entity_id not in self._feedin_zero_contexts)
+        if not self._feedin_import_protected(actual) and (
+            abs(actual) > 0.5
+            or (
+                stop.needs_zero_report
+                and (not pending or entity_id not in self._feedin_zero_contexts)
+            )
         ):
             await self._write_feedin_setpoint(entity_id, 0.0, stop.reason)
         self._complete_feedin_stop(stop)
@@ -8006,13 +8048,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return
         actual = self._feedin_actual_power_w(self.hass.states.get(stop.entity_id))
-        if actual is None or abs(actual) > 0.5:
+        protected = self._feedin_import_protected(actual)
+        if actual is None or (abs(actual) > 0.5 and not protected):
             return
         was_owned = self._feedin_owned_entity == stop.entity_id
         if was_owned:
             self._feedin_owned_entity = None
         if stop.entity_id == self.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY):
-            self._feedin_last_written_w = 0.0
+            self._feedin_last_written_w = actual if protected else 0.0
             self._feedin_permission = None
         elif was_owned:
             self._feedin_last_written_w = None

@@ -86,6 +86,11 @@ async def _book(
                 "feedin",
             )
             or coordinator._feedin_manual_owns(entity_id)
+            or coordinator._feedin_import_protected(
+                coordinator._feedin_actual_power_w(
+                    coordinator.hass.states.get(entity_id)
+                )
+            )
             or coordinator._pending_feedin_stops()
             or (authorized is not None and not authorized())
         ):
@@ -112,11 +117,17 @@ async def write(
     """True only for an attributable acknowledgement in the original unit."""
     # A service may publish before async_create_background_task returns.
     # Task identity alone cannot distinguish that own write.
-    if entity_id in coordinator.released_load_actors() or not command_allowed(
-        actor_claims(coordinator.raw_config, coordinator.entry.subentries),
-        entity_id,
-        desired_w > 0.0,
-        "feedin",
+    if (
+        entity_id in coordinator.released_load_actors()
+        or coordinator._feedin_import_protected(
+            coordinator._feedin_actual_power_w(coordinator.hass.states.get(entity_id))
+        )
+        or not command_allowed(
+            actor_claims(coordinator.raw_config, coordinator.entry.subentries),
+            entity_id,
+            desired_w > 0.0,
+            "feedin",
+        )
     ):
         return False
     context = Context()
@@ -270,6 +281,25 @@ def _revoked_matches(
     )
 
 
+def visible_revoked_export(
+    coordinator: BatteryManagerCoordinator, entity_id: str
+) -> bool:
+    """Prove the current value is a revoked export before overriding import ownership."""
+    state = coordinator.hass.states.get(entity_id)
+    if state is None or state.context.user_id is not None:
+        return False
+    actual = coordinator._feedin_actual_power_w(state)
+    if actual is None or actual <= 0.0:
+        return False
+    return any(
+        key is not None
+        and (write := coordinator._feedin_revoked_exports.get(key)) is not None
+        and write.entity_id == entity_id
+        and abs(write.power_w - actual) <= 0.5
+        for key in (state.context.id, state.context.parent_id)
+    )
+
+
 def revoke_on_unit_change(
     coordinator: BatteryManagerCoordinator,
     entity_id: str,
@@ -360,9 +390,19 @@ def observe(
     if revoke_on_unit_change(coordinator, entity_id, state, actual, previous):
         return
     context = state.context
-    if context.user_id is not None and not coordinator._feedin_manual_owns(entity_id):
+    configured = entity_id == coordinator.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY)
+    idle_baseline = (
+        configured
+        and not coordinator.grid_charge.control.owns_import
+        and coordinator._feedin_matches_baseline(actual)
+    )
+    if (
+        context.user_id is not None
+        and not idle_baseline
+        and not coordinator._feedin_manual_owns(entity_id)
+    ):
         now = dt_util.now()
-        if entity_id == coordinator.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY):
+        if configured:
             coordinator._feedin_enter_manual(
                 now, f"setpoint externally set to {actual:.0f} W"
             )

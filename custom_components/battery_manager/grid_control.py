@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import Context
+from homeassistant.core import Context, State
 from homeassistant.util import dt as dt_util
 
 from . import grid_settings as gs
@@ -20,6 +20,15 @@ if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
 
 
+def _matches_helper(actual: float | None, request: float, baseline: float) -> bool:
+    if not baseline:
+        return actual == -request
+    # Conversion from kW can introduce rounding even for an exact helper step.
+    return actual is not None and math.isclose(
+        actual, -request, rel_tol=0, abs_tol=1e-9
+    )
+
+
 class ChargeControl:
     """Track ordinary hysteresis even while temporarily allowing grid charging."""
 
@@ -29,6 +38,8 @@ class ChargeControl:
         self.guard: ChargeGuard | None = None
         self.override = False
         self.request_w = 0.0
+        self.baseline_w = 0.0
+        self.baseline_scale = 1.0
         self.helper: str | None = None
         self.readback: str | None = None
         self.pending_since: datetime | None = None
@@ -54,6 +65,11 @@ class ChargeControl:
             "request_w": self.request_w,
             "switch": self.cfg.get(gs.SWITCH),
             **({"readback": self.readback} if self.helper else {}),
+            **(
+                {"baseline_w": self.baseline_w, "baseline_scale": self.baseline_scale}
+                if self.helper and self.baseline_w
+                else {}
+            ),
             **(
                 {"protective_context": self.protective_context}
                 if self.override and self.protective_context
@@ -89,6 +105,8 @@ class ChargeControl:
             self.readback = raw.get("readback", self.cfg.get(gs.READBACK))
             self.request_w = float(raw["request_w"])
             self.previous_w = float(raw.get("previous_w", 0))
+            self.baseline_w = float(raw.get("baseline_w", 0))
+            self.baseline_scale = float(raw.get("baseline_scale", 1))
             self.unseen_import = raw.get("unseen_import") is True
             self._awaiting_ess = raw.get("awaiting_ess") is True
             if self._awaiting_ess and self.readback:
@@ -148,6 +166,21 @@ class ChargeControl:
     def _matching_readback(self) -> str | None:
         return self.readback if self.readback == self.cfg.get(gs.READBACK) else None
 
+    def baseline_problem(self, state: State | None, baseline: float) -> str | None:
+        """Only the currently configured helper can attest the idle setting."""
+        actual = self.c._feedin_actual_power_w(state)
+        if (
+            actual is not None
+            and actual < 0
+            and not _matches_helper(actual, baseline, baseline)
+        ):
+            return "manual"
+        if not _matches_helper(actual, baseline, baseline) or not gs.baseline_supported(
+            self.cfg, state
+        ):
+            return "setpoint"
+        return None
+
     def _retain_manual_block(self) -> bool:
         state = self.c.hass.states.get(self.cfg[gs.SWITCH])
         if (
@@ -180,7 +213,13 @@ class ChargeControl:
         state = self.c.hass.states.get(entity)
         self._counter[entity] = (state, state.last_reported if state else None)
 
-    async def set_block(self, blocked: bool, *, restoring: bool = False) -> bool:
+    async def set_block(
+        self,
+        blocked: bool,
+        *,
+        restoring: bool = False,
+        may_release: Callable[[], bool] | None = None,
+    ) -> bool:
         switch = self.cfg[gs.SWITCH]
         if self.charge_blocked() is blocked and (
             not blocked
@@ -222,9 +261,8 @@ class ChargeControl:
         if not blocked:
             if restoring:
                 self._retain_manual_block()
-            if not (
-                self.active_allowed_regular() if restoring else self.active_allowed()
-            ):
+            allowed = self.active_allowed_regular if restoring else self.active_allowed
+            if not allowed() or (may_release and not may_release()):
                 if booked_release:
                     self.unseen_release = was_unseen
                 return False
@@ -238,9 +276,12 @@ class ChargeControl:
             may_dispatch=lambda: (
                 blocked
                 or (
-                    self.active_allowed_regular()
-                    if restoring
-                    else self.active_allowed()
+                    (
+                        self.active_allowed_regular()
+                        if restoring
+                        else self.active_allowed()
+                    )
+                    and (may_release is None or may_release())
                 )
             ),
         )
@@ -253,11 +294,19 @@ class ChargeControl:
 
     def active_allowed(self) -> bool:
         valid = self.observe(dt_util.utcnow())
-        return valid and (
-            self.c.grid_charge.authorized(gs.MAIN)
-            if self.override
-            else self.guard is not None and not self.guard.blocked
-        )
+        if not valid:
+            return False
+        if not self.override:
+            return self.guard is not None and not self.guard.blocked
+        if not self.c.grid_charge.authorized(gs.MAIN):
+            return False
+        baseline = gs.baseline(self.cfg)
+        if baseline and not self.owns_import:
+            helper = self.cfg[gs.ACTOR]
+            return self.baseline_problem(
+                self.c.hass.states.get(helper), baseline
+            ) is None and self.effective(baseline)
+        return True
 
     def effective(self, request: float) -> bool:
         """The external controller subtracts a separate measured AC correction."""
@@ -268,7 +317,10 @@ class ChargeControl:
         entity = (
             self._matching_readback() if self.owns_import else self.cfg.get(gs.READBACK)
         )
-        if not entity:
+        if not entity or entity in (
+            self.cfg.get(gs.ACTOR),
+            self.cfg.get(gs.CORRECTION),
+        ):
             return False
         actual = self.c._feedin_actual_power_w(self.c.hass.states.get(entity))
         return (
@@ -281,25 +333,80 @@ class ChargeControl:
         c = self.c
         if c._feedin_manual_owns(helper):
             return True
-        actual = c._feedin_actual_power_w(c.hass.states.get(helper))
-        if actual not in (0, -self.request_w, -self.previous_w):
-            return False
+        state = c.hass.states.get(helper)
+        actual = c._feedin_actual_power_w(state)
+        baseline = self.baseline_w
         readback = self._matching_readback()
-        if actual != 0:
-            # Positive feedback became visible. A new zero command, followed
+        if baseline and self.cfg.get(gs.ACTOR) != helper:
+            return False
+        if baseline and actual == 0:
+            # A separate stop can already have removed the request. Do not
+            # raise the helper, even if the acquired idle value was positive.
+            if self.unseen_import and helper not in self._counter:
+                self._witness(helper)
+                if readback:
+                    self._witness(readback)
+                await c._set_number_value(helper, 0, actor_owner="feedin")
+            withdrawn = bool(
+                readback
+                and (not self.unseen_import or self._reported_since_counter(helper))
+                and (
+                    readback not in self._counter
+                    or self._reported_since_counter(readback)
+                )
+                and c._feedin_actual_power_w(c.hass.states.get(helper)) == 0
+                and self.effective(0)
+            )
+            if withdrawn:
+                c._feedin_last_written_w = 0
+            return withdrawn
+        at_baseline = _matches_helper(actual, baseline, baseline)
+        at_request = _matches_helper(actual, self.request_w, baseline)
+        if not at_baseline and not (
+            at_request
+            or (
+                _matches_helper(actual, self.previous_w or baseline, baseline)
+                and (
+                    not baseline
+                    or self.unseen_import
+                    and not self.effective(self.request_w)
+                )
+            )
+        ):
+            return False
+        value = 0.0
+        if baseline:
+            if (
+                c._feedin_setpoint_factor(state) != self.baseline_scale
+                or not gs.baseline_supported({gs.BASELINE: baseline}, state)
+                or actual is None
+                or (not at_baseline and -actual <= baseline)
+            ):
+                return False
+            value = baseline / self.baseline_scale
+        if not at_baseline:
+            # Positive feedback became visible. A new withdrawal, followed
             # by both confirmations, is required even if we sent one earlier.
-            self.unseen_import = False
-            if readback and self.pending_since and self.effective(0):
+            self.unseen_import = bool(
+                baseline and self.unseen_import and not at_request
+            )
+            if self.unseen_import:
+                # The earlier request is still visible. The newer write may
+                # follow the countermand, so both publications must advance.
+                self._witness(helper)
+            if readback and (
+                baseline or self.pending_since and self.effective(baseline)
+            ):
                 self._witness(readback)
-            await c._set_number_value(helper, 0, actor_owner="feedin")
+            await c._set_number_value(helper, value, actor_owner="feedin")
         elif self.unseen_import:
-            # The old zero is no receipt for the cancellation of an in-flight
+            # The old idle value is no receipt for cancellation of an in-flight
             # import. Snapshot both publications before countermanding it.
             if helper not in self._counter:
                 self._witness(helper)
                 if readback:
                     self._witness(readback)
-                await c._set_number_value(helper, 0, actor_owner="feedin")
+                await c._set_number_value(helper, value, actor_owner="feedin")
             if not readback or not all(
                 self._reported_since_counter(e) for e in (helper, readback)
             ):
@@ -309,17 +416,19 @@ class ChargeControl:
             or (
                 readback in self._counter and not self._reported_since_counter(readback)
             )
-            or c._feedin_actual_power_w(c.hass.states.get(helper)) != 0
-            or not self.effective(0)
+            or not _matches_helper(
+                c._feedin_actual_power_w(c.hass.states.get(helper)), baseline, baseline
+            )
+            or not self.effective(baseline)
         ):
             return False
-        c._feedin_last_written_w = 0
+        c._feedin_last_written_w = -baseline
         return True
 
     async def stop(
         self, on_manual: Callable[[], Awaitable[None]] | None = None
     ) -> bool:
-        """Protect independently while waiting for the ESS to return to zero."""
+        """Protect independently while waiting for ESS to confirm withdrawal."""
         async with self.c._feedin_lock:
             if self.helper:
                 await self._report_manual_stop(on_manual)
@@ -334,7 +443,8 @@ class ChargeControl:
                 self.readback = None
                 self._awaiting_ess = False
                 self.unseen_import = False
-                self.request_w = self.previous_w = 0
+                self.request_w = self.previous_w = self.baseline_w = 0
+                self.baseline_scale = 1.0
                 self.pending_since = None
             if self.override:
                 self._retain_manual_block()
@@ -361,6 +471,21 @@ class ChargeControl:
         ):
             await self.set_block(bool(self.guard and self.guard.blocked))
 
+    def _demand(
+        self, state: State, scale: float, requested: float, baseline: float
+    ) -> float | None:
+        try:
+            ceiling = float(state.attributes.get("max", 0)) * scale
+            step = float(state.attributes.get("step", 1 / scale)) * scale
+        except TypeError, ValueError, OverflowError:
+            return None
+        if not math.isfinite(step) or step <= 0 or not math.isfinite(ceiling):
+            return None
+        # The idle value lies on the helper step grid, including a shifted minimum.
+        maximum = min(requested, ceiling, self.cfg[gs.LIMIT])
+        steps = (maximum - baseline) / step
+        return baseline + math.floor(steps) * step if math.isfinite(steps) else None
+
     async def drive(self, requested: float) -> str | None:
         c = self.c
         cfg = self.cfg
@@ -372,16 +497,27 @@ class ChargeControl:
             actual = c._feedin_actual_power_w(value)
             if value is None or actual is None or c._pending_feedin_stops():
                 return "setpoint"
+            baseline = self.baseline_w if self.owns_import else gs.baseline(cfg)
+            scale = c._feedin_setpoint_factor(value) or 1
+            if baseline:
+                if self.owns_import:
+                    if scale != self.baseline_scale:
+                        return "setpoint"
+                elif problem := self.baseline_problem(value, baseline):
+                    return problem
             if self.owns_import and self._retain_manual_block():
                 # The operator reinstated the inhibit. Retain the more
                 # restrictive ordinary state until a new full export dwell.
                 return "manual"
-            if actual != -self.request_w:
-                if self.unseen_import and actual == -self.previous_w:
+            expected = self.request_w if self.owns_import else baseline
+            if not _matches_helper(actual, expected, baseline):
+                if self.unseen_import and _matches_helper(
+                    actual, self.previous_w or baseline, baseline
+                ):
                     return "starting"
                 return "manual"
             self.unseen_import = False
-            if not self.effective(self.request_w):
+            if not self.effective(expected):
                 if (
                     self.pending_since
                     and (dt_util.utcnow() - self.pending_since).total_seconds()
@@ -389,22 +525,44 @@ class ChargeControl:
                 ):
                     return "starting"
                 return "setpoint"
+            demand = self._demand(value, scale, requested, baseline)
+            if demand is None:
+                return "setpoint"
+            if demand <= baseline or _matches_helper(-demand, baseline, baseline):
+                return "limit"
+
+            def ready() -> bool:
+                current = c.hass.states.get(helper)
+                return (
+                    cfg.get(gs.ACTOR) == helper
+                    and not c._feedin_manual_owns(helper)
+                    and not c._pending_feedin_stops()
+                    and _matches_helper(
+                        c._feedin_actual_power_w(current), expected, baseline
+                    )
+                    and (
+                        not baseline
+                        or (
+                            current is not None
+                            and c._feedin_setpoint_factor(current) == scale
+                            and gs.baseline_supported(cfg, current)
+                            and self._demand(current, scale, requested, baseline)
+                            == demand
+                            and self.effective(expected)
+                        )
+                    )
+                )
+
             self.pending_since = None
             if not self.override:
                 self.override = True
                 await c.grid_charge.save()
-            if not self.active_allowed():
+            if not self.active_allowed() or not ready():
                 return "protection"
-            if not await self.set_block(False):
+            if not await self.set_block(False, may_release=ready):
                 return "starting"
-            scale = c._feedin_setpoint_factor(value) or 1
-            ceiling = float(value.attributes.get("max", 0)) * scale
-            step = float(value.attributes.get("step", 1 / scale)) * scale
-            if not math.isfinite(step) or step <= 0 or not math.isfinite(ceiling):
-                return "setpoint"
-            demand = math.floor(min(requested, ceiling, cfg[gs.LIMIT]) / step) * step
-            if demand <= 0:
-                return "limit"
+            if not ready():
+                return "protection"
             if demand == self.request_w:
                 return None
             # Until the new value is confirmed either the last or the new
@@ -412,6 +570,8 @@ class ChargeControl:
             self.previous_w = self.request_w
             self.helper = helper
             self.readback = cfg[gs.READBACK]
+            self.baseline_w = baseline
+            self.baseline_scale = scale
             self.request_w = demand
             self.pending_since = dt_util.utcnow()
             self.unseen_import = True
@@ -421,17 +581,22 @@ class ChargeControl:
             if (
                 not self.active_allowed()
                 or self.charge_blocked() is not False
-                or c._feedin_manual_owns(helper)
-                or c._feedin_actual_power_w(c.hass.states.get(helper))
-                != -self.previous_w
+                or not ready()
             ):
                 self.unseen_import = False
+                if baseline:
+                    # The reservation did not reach the service. In particular,
+                    # a coincident operator write must not become ours to undo.
+                    self.request_w, self.previous_w = self.previous_w, 0
+                    self.pending_since = None
+                    if not self.request_w:
+                        self.helper = self.readback = None
                 return "protection"
             if not await c._set_number_value(
                 helper, demand / scale, actor_owner="feedin"
             ):
                 return "setpoint"
-            self.unseen_import = (
-                c._feedin_actual_power_w(c.hass.states.get(helper)) != -demand
+            self.unseen_import = not _matches_helper(
+                c._feedin_actual_power_w(c.hass.states.get(helper)), demand, baseline
             )
             return "starting"

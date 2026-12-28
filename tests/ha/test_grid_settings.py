@@ -1,11 +1,20 @@
 """Opt-in validation for grid charging and its independent interlock."""
 
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
 import pytest
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from test_config_flow import _no_change_options_payload
+from test_config_flow import _no_change_options_payload, _setup_entry
 
 from custom_components.battery_manager import grid_settings as gs
+from custom_components.battery_manager.config_flow import (
+    SECTION_FEEDIN,
+    SECTION_LEARNING,
+)
 from custom_components.battery_manager.const import DOMAIN
+from custom_components.battery_manager.grid_inputs import Order
 
 LEGACY_KEY = "grid_charge_automation"
 LEGACY_PHASES = "grid_charge_phases"
@@ -92,3 +101,110 @@ def test_form_preserves_settings_and_constrains_power_and_switch_selection():
     switch_selector = by_name[gs.SWITCH][1]
     assert switch_selector.config["domain"] == ["switch"]
     assert switch_selector.config["multiple"] is False
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (0, None),
+        (20, None),
+        (1250, "grid_charge_baseline"),
+        (-1, "grid_charge_baseline"),
+        (20.5, "grid_charge_baseline"),
+        (float("inf"), "grid_charge_baseline"),
+        (True, "grid_charge_baseline"),
+        ("bad", "grid_charge_baseline"),
+    ],
+)
+def test_grid_charge_baseline_requires_whole_watts_below_enabled_limit(value, error):
+    assert gs.error(SETTINGS | {gs.BASELINE: value}) == error
+
+
+@pytest.mark.parametrize(
+    ("unit", "limits", "supported"),
+    [
+        ("W", {"min": -1000, "max": 1000, "step": 5}, True),
+        ("W", {"min": -1000, "max": 19, "step": 5}, False),
+        ("W", {"min": 21, "max": 1000, "step": 1}, False),
+        ("W", {"min": -999, "max": 1000, "step": 5}, False),
+        ("W", {"min": -1000, "max": 1000, "step": 0}, False),
+        ("W", {"min": -1000, "max": 1000}, False),
+        ("W", {"min": -1000, "max": float("inf"), "step": 1}, False),
+        ("kW", {"min": -1, "max": 1, "step": 0.001}, True),
+        ("kW", {"min": -1, "max": 1, "step": 0.1}, False),
+        ("VA", {"min": -1000, "max": 1000, "step": 1}, False),
+    ],
+)
+async def test_grid_charge_baseline_must_fit_helper(hass, unit, limits, supported):
+    actor = SETTINGS[gs.ACTOR]
+    hass.states.async_set(actor, "0", limits | {"unit_of_measurement": unit})
+    assert gs.baseline_supported({}, None)
+    assert not gs.baseline_supported({gs.BASELINE: 20}, None)
+    assert gs.baseline_supported({gs.BASELINE: 20}, hass.states.get(actor)) == supported
+
+
+async def test_grid_charge_options_validate_and_preserve_baseline(hass):
+    actor = "input_number.grid_setpoint"
+    entry = MockConfigEntry(domain=DOMAIN, options={gs.BASELINE: 20, gs.ACTOR: actor})
+    entry.add_to_hass(hass)
+    hass.states.async_set(
+        actor, "0.02", {"min": -1, "max": 1, "step": 0.1, "unit_of_measurement": "kW"}
+    )
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    schema = form["data_schema"].schema
+    payload = _no_change_options_payload(schema)
+    assert payload[gs.SECTION][gs.BASELINE] == 20
+    payload[SECTION_FEEDIN][gs.ACTOR] = actor
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["type"] == "form"
+    assert result["errors"]["base"] == "grid_charge_baseline"
+
+    hass.states.async_set(
+        actor, "0.02", {"min": -1, "max": 1, "step": 0.005, "unit_of_measurement": "kW"}
+    )
+    payload.pop(gs.SECTION)  # Legacy clients retain fields absent from their form.
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["type"] == "create_entry"
+    assert entry.options[gs.BASELINE] == 20
+
+
+async def test_grid_charge_options_reject_shared_correction_and_ess_readback(hass):
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    payload = _no_change_options_payload(form["data_schema"].schema)
+    payload[SECTION_LEARNING][gs.READBACK] = "sensor.shared_power"
+    payload[gs.SECTION][gs.CORRECTION] = "sensor.shared_power"
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["type"] == "form"
+    assert result["errors"]["base"] == "grid_charge_setpoint"
+
+
+async def test_grid_charge_baseline_change_cancels_order_when_reload_waits(
+    hass, monkeypatch
+):
+    entry = await _setup_entry(hass)
+    c = entry.runtime_data
+    c.raw_config.update({gs.ENABLE: True, gs.BASELINE: 20})
+    grid = c.grid_charge
+    now = dt_util.utcnow()
+    grid.orders[gs.MAIN] = Order(gs.MAIN, 80, now, now + timedelta(hours=1), False)
+    # The pending ESS receipt makes the old coordinator survive unload.
+    grid.block_export = True
+    release = AsyncMock(return_value=False)
+    monkeypatch.setattr(grid, "_release", release)
+
+    hass.config_entries.async_update_entry(
+        entry, options={gs.ENABLE: True, gs.BASELINE: 35}
+    )
+    await hass.async_block_till_done()
+
+    release.assert_awaited_once()
+    assert entry.runtime_data is c
+    assert not grid.closed
+    assert grid.invalidated
+    assert not grid.orders
+    assert grid.last[gs.MAIN] == "cancelled"
+    assert (await grid.store.async_load())["orders"] == []

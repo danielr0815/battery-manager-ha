@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from test_stale_failsafe import _publish_pv
 
+from custom_components.battery_manager import grid_settings as gs
 from custom_components.battery_manager.const import (
     CONF_FEEDIN_BATTERY_POWER_ENTITY,
     CONF_FEEDIN_DEADLINE_HOUR,
@@ -2567,3 +2568,172 @@ async def test_existing_export_reduces_to_independent_plan_when_future_evidence_
     assert c._feedin_read_power_w() == 500
     assert not c._feedin_open_exports
     assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize(
+    ("unit", "raw", "watts"),
+    [("W", "20", 20), ("kW", "1.001", 1001), ("W", "21", 20)],
+)
+async def test_positive_grid_baseline_protects_setpoint_from_feedin(
+    hass, unit, raw, watts
+):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    c.raw_config[gs.BASELINE] = watts
+    hass.states.async_set(
+        SETPOINT,
+        raw,
+        {"unit_of_measurement": unit},
+        context=Context(user_id="operator"),
+    )
+    with patch.object(dt_util, "now", return_value=MORNING):
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        c._update_feedin_mode(MORNING)
+        assert c.feedin_manual() is (raw == "21")
+        assert c._feedin_read_power_w() == pytest.approx(
+            -float(raw) * (1000 if unit == "kW" else 1)
+        )
+    next_day = MORNING + timedelta(days=1)
+    with patch.object(dt_util, "now", return_value=next_day):
+        c._update_feedin_mode(next_day)
+        assert not c.feedin_manual()
+        await _executor_pass(hass, c, _result(0), moment=next_day)
+        await _executor_pass(hass, c, _result(500), moment=next_day)
+        c.grid_charge.block_export = True
+        c._check_live_feedin_stop(55)
+        await _executor_pass(hass, c, _result(500), moment=next_day)
+        c.grid_charge.block_export = False
+        await c._execute_feedin(500, "already queued export")
+        await c._execute_feedin(0, "already queued zero")
+    assert calls == []
+    assert hass.states.get(SETPOINT).state == raw
+    assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+async def test_matching_grid_baseline_preserves_existing_manual_hold(hass):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    c.raw_config[gs.BASELINE] = 20
+    # Explicitly setting the baseline during a charge is a manual takeover.
+    with patch.object(dt_util, "now", return_value=MORNING):
+        c.grid_charge.control.helper = SETPOINT
+        try:
+            hass.states.async_set(SETPOINT, "20", context=Context(user_id="operator"))
+            c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+            assert c.feedin_manual()
+        finally:
+            c.grid_charge.control.helper = None
+        c._update_feedin_mode(MORNING)
+        assert c.feedin_manual()
+    await _executor_pass(hass, c, _result(500))
+    assert calls == []
+    assert c._feedin_read_power_w() == -20
+
+
+async def test_positive_grid_baseline_keeps_delayed_export_stop(hass):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    c.raw_config[gs.BASELINE] = 20
+
+    async def delayed_setpoint(call):
+        calls.append((call.data["entity_id"], call.data["value"]))
+
+    hass.services.async_register("input_number", "set_value", delayed_setpoint)
+    await _executor_pass(hass, c, _result(500))
+    assert calls == [(SETPOINT, -500)]
+    request = next(iter(c._feedin_open_exports.values()))
+    hass.states.async_set(SETPOINT, "20", context=Context(user_id="operator"))
+    with patch.object(dt_util, "now", return_value=MORNING):
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        assert not c.feedin_manual()
+        c.grid_charge.block_export = True
+        c._check_live_feedin_stop(55)
+        await c._feedin_task
+        assert calls == [(SETPOINT, -500)]
+        assert c._feedin_read_power_w() == -20
+        assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+
+        _register_setpoint_service(hass, calls)
+        hass.states.async_set(SETPOINT, "-500", context=Context(id=request.context_id))
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        await c._feedin_task
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+    assert not c._feedin_open_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+
+
+@pytest.mark.parametrize("assumed", [False, True])
+async def test_positive_grid_baseline_blocks_export_after_durable_booking(
+    hass, assumed
+):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    c.raw_config[gs.BASELINE] = 20
+    original = c._feedin_booking_store.async_book_feedin
+
+    async def set_baseline_during_booking(*args):
+        durable = await original(*args)
+        hass.states.async_set(
+            SETPOINT,
+            "20",
+            {"assumed_state": assumed},
+            context=Context(user_id="operator"),
+        )
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        return durable
+
+    with patch.object(
+        c._feedin_booking_store, "async_book_feedin", set_baseline_during_booking
+    ):
+        await _executor_pass(hass, c, _result(500))
+    assert calls == []
+    assert hass.states.get(SETPOINT).state == "20"
+    assert c._feedin_read_power_w() == (None if assumed else -20)
+    assert not c._feedin_open_exports
+
+
+@pytest.mark.parametrize("old_report_remains", [True, False])
+async def test_revoked_export_echo_stops_during_owned_import(hass, old_report_remains):
+    calls = []
+    c, _ = await _setup_feedin(hass, calls)
+    c.raw_config[gs.BASELINE] = 20
+    await _executor_pass(hass, c, _result(500))
+    old = c._feedin_last_export
+    assert old is not None
+    await _executor_pass(hass, c, _result(0))
+    assert old.context_id in c._feedin_revoked_exports
+    assert c.feedin_stop_diagnostic()["stop"] is None
+    assert calls == [(SETPOINT, -500), (SETPOINT, 0)]
+    calls.clear()
+
+    hass.states.async_set(SETPOINT, "600")
+    c.grid_charge.control.helper = SETPOINT
+    c.grid_charge.control.request_w = 600
+    try:
+        # A late report arrives after a newer import has taken the helper.
+        async with c._feedin_lock:
+            hass.states.async_set(
+                SETPOINT, "-500", context=Context(parent_id=old.context_id)
+            )
+            c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+            assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+            if not old_report_remains:
+                # The same wattage from an unrelated context proves no ownership.
+                foreign = Context()
+                hass.states.async_set(
+                    SETPOINT, "-500", force_update=True, context=foreign
+                )
+                assert hass.states.get(SETPOINT).context.id == foreign.id
+        await c._feedin_task
+        assert c.grid_charge.control.owns_import
+        if old_report_remains:
+            assert calls == [(SETPOINT, 0)]
+            assert c._feedin_read_power_w() == 0
+            assert hass.states.get(SETPOINT).context.id in c._feedin_zero_history
+            assert c.feedin_stop_diagnostic()["stop"] is None
+        else:
+            assert calls == []
+            assert c._feedin_read_power_w() == 500
+            assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
+    finally:
+        c.grid_charge.control.helper = None

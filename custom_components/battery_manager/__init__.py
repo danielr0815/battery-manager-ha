@@ -25,7 +25,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import grid_charge
+from . import grid_charge, grid_settings
 from .const import (
     CONF_AC_BALANCE_IN,
     CONF_AC_BALANCE_OUT,
@@ -409,6 +409,7 @@ async def async_setup_entry(
 _FORM_DEFAULTS = {
     "grid_charge_enabled": False,
     "grid_charge_takeover": False,
+    grid_settings.BASELINE: 0,
     CONF_MARKET_ENABLED: True,
     CONF_AC_BALANCE_IN: [],
     CONF_AC_BALANCE_OUT: [],
@@ -515,11 +516,11 @@ async def _async_setup_coordinator(
             coordinator.raw_config.update({key: effective[key] for key in changed})
             return
         # Entry subentries already contain the new bindings. Never transfer an
-        # outstanding purchase to a replacement device or across a disable.
+        # outstanding purchase across a device, authority or baseline change.
         if (
             loaded_subentries != bindings()
             or not effective.get("grid_charge_enabled")
-            or "grid_charge_takeover" in changed
+            or changed.intersection((grid_settings.TAKEOVER, grid_settings.BASELINE))
         ):
             coordinator.grid_charge.invalidated = True
         await hass.config_entries.async_reload(updated_entry.entry_id)
