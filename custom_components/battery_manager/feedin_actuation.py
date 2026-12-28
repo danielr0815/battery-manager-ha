@@ -373,9 +373,12 @@ def observe(
     """Apply only current, attributable setpoint feedback to the stop."""
     if state is not coordinator.hass.states.get(entity_id):
         return  # A newer report already replaced this queued event.
+    setpoint = coordinator.grid_charge.setpoint
+    direct = setpoint.observe(entity_id, state, previous)
     stop = coordinator._feedin_stops.get(entity_id)
+    configured = entity_id == coordinator.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY)
     watched = (
-        entity_id == coordinator.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY)
+        configured
         or (stop is not None and stop.entity_id == entity_id)
         or any(
             w.entity_id == entity_id
@@ -390,14 +393,32 @@ def observe(
     if revoke_on_unit_change(coordinator, entity_id, state, actual, previous):
         return
     context = state.context
-    configured = entity_id == coordinator.raw_config.get(CONF_FEEDIN_SETPOINT_ENTITY)
+    if direct and configured:
+        # A newer direct edit replaces an earlier override at this binding.
+        if coordinator._feedin_manual_entity in (None, entity_id):
+            coordinator._feedin_manual_until = None
+            coordinator._feedin_manual_entity = None
+        coordinator._feedin_other_manual.pop(entity_id, None)
+        if not setpoint.manual_owns(entity_id):
+            coordinator._feedin_adopted = True
+            coordinator._feedin_last_written_w = actual
+            coordinator._feedin_last_write_at = None
+            if actual < 0.0 and (
+                coordinator._feedin_owned_entity == entity_id
+                or coordinator._feedin_entity_export_open(entity_id)
+            ):
+                # Preserve the new import target and retain evidence of any
+                # export that could still report after this operator edit.
+                coordinator._latch_feedin_stop(entity_id, "operator import setpoint")
+        coordinator._save_persistent_state()
     idle_baseline = (
         configured
         and not coordinator.grid_charge.control.owns_import
         and coordinator._feedin_matches_baseline(actual)
     )
     if (
-        context.user_id is not None
+        not direct
+        and context.user_id is not None
         and not idle_baseline
         and not coordinator._feedin_manual_owns(entity_id)
     ):

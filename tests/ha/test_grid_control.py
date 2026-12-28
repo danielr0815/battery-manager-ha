@@ -47,7 +47,10 @@ class ControlRig:
             },
             hass=SimpleNamespace(states=self.states),
             grid_charge=SimpleNamespace(
-                save=AsyncMock(), authorized=Mock(return_value=True)
+                save=AsyncMock(),
+                authorized=Mock(return_value=True),
+                enabled=False,
+                setpoint=self,
             ),
             _feedin_lock=asyncio.Lock(),
             _feedin_last_written_w=0,
@@ -75,6 +78,13 @@ class ControlRig:
         self.report(ACTOR, 0, unit_of_measurement="kW", max=1, step=0.1)
         self.report(READBACK, 0)
         self.control = ChargeControl(self.c)
+
+    @property
+    def baseline_w(self):
+        return gs.baseline(self.c.raw_config)
+
+    def applies(self, entity):
+        return False
 
     def report(self, entity, value, *, context=None, **attributes):
         if entity in (GRID, AC, BATTERY, CORRECTION):

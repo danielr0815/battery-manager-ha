@@ -88,7 +88,12 @@ def baseline_supported(cfg: Mapping[str, Any], state: State | None) -> bool:
     watts = baseline(cfg)
     if watts == 0:
         return True
-    if not (watts > 0 and watts.is_integer()) or state is None:
+    return whole_watt_target(watts, state)
+
+
+def whole_watt_target(watts: float, state: State | None) -> bool:
+    """Validate a helper target, including zero on the configured step grid."""
+    if not (watts >= 0 and watts.is_integer()) or state is None:
         return False
     attrs = state.attributes
     unit = attrs.get("unit_of_measurement")

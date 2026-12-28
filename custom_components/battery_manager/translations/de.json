@@ -1023,7 +1023,7 @@
               "grid_charge_bms": "Zusätzliche BMS-Ladefreigabe (optional, Ein erlaubt)"
             },
             "data_description": {
-              "grid_charge_baseline_w": "Bereits am Helfer eingestellter Netzbezug, z. B. 20 W im Winter. Nach dem Laden stellt der Manager diesen Wert wieder her. Ein passender positiver Grundsollwert verhindert die automatische Einspeisung. Ohne Vorgabe gelten 0 W.",
+              "grid_charge_baseline_w": "Ausgangswert vor der ersten direkten Änderung am AC-Eingabehelfer. Bei übernommener Ladesperre oder erlaubten Aufträgen speichert der Manager gültige manuelle Änderungen ab 0 W. Negative Werte gelten vorübergehend. Eine Änderung am Helfer beendet laufende Netzladungen.",
               "grid_charge_correction": "Wähle den Sensor, dessen Leistung die externe Steuerung vom Sollwert abzieht. Fehlt ein gültiger Messwert oder ist er älter als 30 Sekunden, gilt eine Korrektur von 0 W. Das ESS muss den wirksamen Sollwert weiterhin bestätigen."
             }
           }

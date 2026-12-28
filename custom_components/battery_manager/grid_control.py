@@ -10,10 +10,12 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import Context, State
 from homeassistant.util import dt as dt_util
 
+from . import grid_setpoint
 from . import grid_settings as gs
 from .const import ACTOR_CONFIRM_TIMEOUT_S
 from .core.grid_charge import ChargeGuard
 from .grid_inputs import fresh, watts
+from .grid_setpoint import OperatorValue, journal_timestamp, signed_watts
 from .load_safety import POWER_MEASUREMENT_MAX_AGE_SECONDS
 
 if TYPE_CHECKING:
@@ -49,6 +51,16 @@ class ChargeControl:
         self.unseen_release = False
         self.protective_context: str | None = None
         self._awaiting_ess = False
+        self._request_context: str | None = None
+        self._withdraw_context: str | None = None
+        self._withdraw_w = 0.0
+        self._withdraw_pending = False
+        self._withdraw_failed_at: datetime | None = None
+        self._withdraw_owner: str | None = None
+        self._operator: OperatorValue | None = None
+        self._operator_valid = False
+        self._restoring_operator = False
+        self._operator_process: str | None = None
         self._counter: dict[str, tuple[Any, datetime | None]] = {}
         self._reports: dict[str, datetime] = {}
         self._last_observed_at: datetime | None = None
@@ -67,7 +79,12 @@ class ChargeControl:
             **({"readback": self.readback} if self.helper else {}),
             **(
                 {"baseline_w": self.baseline_w, "baseline_scale": self.baseline_scale}
-                if self.helper and self.baseline_w
+                if self.helper
+                and (
+                    self.baseline_w
+                    or self._request_context
+                    and self.baseline_scale != 1
+                )
                 else {}
             ),
             **(
@@ -77,6 +94,37 @@ class ChargeControl:
             ),
             **({"previous_w": self.previous_w} if self.previous_w else {}),
             **({"unseen_import": True} if self.unseen_import else {}),
+            **(
+                {"request_context": self._request_context}
+                if self._request_context
+                else {}
+            ),
+            **(
+                {
+                    "withdraw_context": self._withdraw_context,
+                    "withdraw_w": self._withdraw_w,
+                    "withdraw_pending": self._withdraw_pending,
+                    "withdraw_owner": self._withdraw_owner,
+                    "withdraw_failed_at": self._withdraw_failed_at.isoformat()
+                    if self._withdraw_failed_at
+                    else None,
+                }
+                if self._withdraw_context
+                else {}
+            ),
+            **(
+                {
+                    "operator": {
+                        "watts": operator.watts,
+                        "scale": operator.scale,
+                        "context": operator.context,
+                    },
+                    "operator_valid": self._operator_valid,
+                    "operator_process": self._operator_process,
+                }
+                if (operator := self._operator)
+                else {}
+            ),
             **(
                 {"awaiting_ess": True}
                 if self.helper
@@ -108,7 +156,20 @@ class ChargeControl:
             self.baseline_w = float(raw.get("baseline_w", 0))
             self.baseline_scale = float(raw.get("baseline_scale", 1))
             self.unseen_import = raw.get("unseen_import") is True
-            self._awaiting_ess = raw.get("awaiting_ess") is True
+            self._request_context = raw.get("request_context")
+            self._withdraw_context = raw.get("withdraw_context")
+            self._withdraw_w = float(raw.get("withdraw_w", 0))
+            self._withdraw_pending = raw.get("withdraw_pending") is True
+            self._withdraw_owner = raw.get("withdraw_owner")
+            self._withdraw_failed_at = journal_timestamp(raw.get("withdraw_failed_at"))
+            self._operator = OperatorValue.load(raw.get("operator"))
+            self._operator_valid = raw.get("operator_valid") is True
+            self._restoring_operator = self._operator is not None
+            process = raw.get("operator_process")
+            self._operator_process = process if isinstance(process, str) else None
+            self._awaiting_ess = (
+                self._restoring_operator or raw.get("awaiting_ess") is True
+            )
             if self._awaiting_ess and self.readback:
                 # A cached zero can predate the positive write or its
                 # countermand. Require a post-recovery ESS publication.
@@ -175,8 +236,14 @@ class ChargeControl:
             and not _matches_helper(actual, baseline, baseline)
         ):
             return "manual"
-        if not _matches_helper(actual, baseline, baseline) or not gs.baseline_supported(
-            self.cfg, state
+        if (
+            not _matches_helper(actual, baseline, baseline)
+            or not gs.baseline_supported({gs.BASELINE: baseline}, state)
+            or (
+                baseline
+                and self.c.grid_charge.enabled
+                and baseline >= self.cfg[gs.LIMIT]
+            )
         ):
             return "setpoint"
         return None
@@ -300,7 +367,7 @@ class ChargeControl:
             return self.guard is not None and not self.guard.blocked
         if not self.c.grid_charge.authorized(gs.MAIN):
             return False
-        baseline = gs.baseline(self.cfg)
+        baseline = self.c.grid_charge.setpoint.baseline_w
         if baseline and not self.owns_import:
             helper = self.cfg[gs.ACTOR]
             return self.baseline_problem(
@@ -329,8 +396,178 @@ class ChargeControl:
             and abs(-actual - (request - value)) <= 1.0
         )
 
+    def manual_input(self, entity: str, operator: OperatorValue, valid: bool) -> None:
+        if entity == self.helper:
+            self._operator = operator
+            self._operator_process = grid_setpoint.HA_PROCESS_ID
+            self._operator_valid = valid
+            self._restoring_operator = False
+            if self.readback:
+                self._witness(self.readback)
+
+    def _own_report(
+        self, state: State | None, context: str | None, watts: float
+    ) -> bool:
+        scale = self.c._feedin_setpoint_factor(state)
+        value = signed_watts(state, scale)
+        return (
+            state is not None
+            and context is not None
+            and context in (state.context.id, state.context.parent_id)
+            and scale == self.baseline_scale
+            and value is not None
+            and math.isclose(value, watts, rel_tol=0, abs_tol=1e-9)
+        )
+
+    def observe_operator_feedback(self, entity: str, state: State | None) -> None:
+        if entity != self.helper:
+            return
+        own_request, own_withdraw = self._observe_own_commands(state)
+        if (
+            self._operator
+            and not own_request
+            and not own_withdraw
+            and not self._operator.matches(state, self.c._feedin_setpoint_factor(state))
+        ):
+            self._operator_valid = False
+
+    def _observe_own_commands(self, state: State | None) -> tuple[bool, bool]:
+        request = self._own_report(state, self._request_context, self.request_w)
+        withdraw = self._own_report(state, self._withdraw_context, self._withdraw_w)
+        if request:
+            self.unseen_import = False
+        if withdraw:
+            self._withdraw_pending = False
+            self._withdraw_failed_at = None
+        return request, withdraw
+
+    async def _withdraw_operator(self, helper: str, operator: OperatorValue) -> bool:
+        """A newer operator command supersedes the captured idle value."""
+        c = self.c
+        state = c.hass.states.get(helper)
+        scale = c._feedin_setpoint_factor(state)
+        own_request, own_withdraw = self._observe_own_commands(state)
+        allowed = (
+            self._operator_valid
+            and c.grid_charge.setpoint.applies(helper)
+            and not c.actuation_stopped()
+            and not c.grid_charge.closed
+            and c.grid_charge.setpoint.supports(operator.watts, state)
+        )
+        current = signed_watts(state, scale)
+        target = operator.watts if allowed else 0.0
+        retry = (
+            self._withdraw_failed_at is not None
+            and math.isclose(self._withdraw_w, target, rel_tol=0, abs_tol=1e-9)
+            and (dt_util.utcnow() - self._withdraw_failed_at).total_seconds()
+            >= ACTOR_CONFIRM_TIMEOUT_S
+        )
+        if (
+            (own_request or own_withdraw)
+            and not self.unseen_import
+            and (not self._withdraw_pending or retry)
+            and self.cfg.get(gs.ACTOR) == helper
+            and scale == operator.scale
+            and current is not None
+            and not math.isclose(current, target, rel_tol=0, abs_tol=1e-9)
+            and gs.whole_watt_target(target, state)
+        ):
+            readback = self._matching_readback()
+            if readback:
+                self._witness(readback)
+            await self._withdraw_write(helper, target / operator.scale, state, operator)
+            state = c.hass.states.get(helper)
+            scale = c._feedin_setpoint_factor(state)
+        current = signed_watts(state, scale)
+        readback = self._matching_readback()
+        if (
+            self._operator is not operator
+            or current is None
+            or readback is None
+            or not self._reported_since_counter(readback)
+        ):
+            return False
+        if (
+            self._restoring_operator
+            and (
+                self._operator_process is not None
+                and self._operator_process != grid_setpoint.HA_PROCESS_ID
+                or not self.unseen_import
+                and not self._withdraw_pending
+            )
+            and (
+                current == 0
+                or scale == operator.scale
+                and math.isclose(current, operator.watts, rel_tol=0, abs_tol=1e-9)
+            )
+        ):
+            # A new ESS report can confirm a stable handoff after HA lost the
+            # helper's context. A process restart also ends local service calls.
+            return self.effective(current)
+        _, own_withdraw = self._observe_own_commands(state)
+        return (
+            not self.unseen_import
+            and not self._withdraw_pending
+            and (
+                operator.matches(state, scale)
+                or own_withdraw
+                and (self._withdraw_owner == operator.context or current == 0)
+            )
+            and self.effective(current)
+        )
+
+    async def _withdraw_write(
+        self,
+        helper: str,
+        value: float,
+        state: State | None,
+        operator: OperatorValue | None = None,
+    ) -> None:
+        c = self.c
+        if operator is None and not c.grid_charge.setpoint.applies(helper):
+            await c._set_number_value(helper, value, actor_owner="feedin")
+            return
+        watts = value * self.baseline_scale
+        if self._withdraw_pending and not math.isclose(
+            self._withdraw_w, watts, rel_tol=0, abs_tol=1e-9
+        ):
+            return
+        pending = self._withdraw_pending
+        failed_at = self._withdraw_failed_at
+        context = Context(id=self._withdraw_context if pending else None)
+        self._withdraw_context = context.id
+        self._withdraw_w = watts
+        self._withdraw_pending = True
+        self._withdraw_failed_at = None
+        self._withdraw_owner = operator.context if operator else None
+        await c.grid_charge.save()
+        if (
+            self._operator is operator
+            and self.cfg.get(gs.ACTOR) == helper
+            and state is c.hass.states.get(helper)
+            and (
+                operator is None
+                or value == 0
+                or self._operator_valid
+                and c.grid_charge.setpoint.applies(helper)
+                and not c.grid_charge.closed
+                and not c.actuation_stopped()
+            )
+        ):
+            if not await c._set_number_value(
+                helper, value, actor_owner="feedin", context=context
+            ):
+                self._withdraw_failed_at = dt_util.utcnow()
+        else:
+            self._withdraw_pending = pending and self._withdraw_pending
+            if self._withdraw_pending:
+                self._withdraw_failed_at = failed_at
+        self._observe_own_commands(c.hass.states.get(helper))
+
     async def _withdraw(self, helper: str) -> bool:
         c = self.c
+        if self._operator:
+            return await self._withdraw_operator(helper, self._operator)
         if c._feedin_manual_owns(helper):
             return True
         state = c.hass.states.get(helper)
@@ -346,9 +583,11 @@ class ChargeControl:
                 self._witness(helper)
                 if readback:
                     self._witness(readback)
-                await c._set_number_value(helper, 0, actor_owner="feedin")
+                await self._withdraw_write(helper, 0, state)
             withdrawn = bool(
-                readback
+                self._operator is None
+                and readback
+                and not self._withdraw_pending
                 and (not self.unseen_import or self._reported_since_counter(helper))
                 and (
                     readback not in self._counter
@@ -398,7 +637,7 @@ class ChargeControl:
                 baseline or self.pending_since and self.effective(baseline)
             ):
                 self._witness(readback)
-            await c._set_number_value(helper, value, actor_owner="feedin")
+            await self._withdraw_write(helper, value, state)
         elif self.unseen_import:
             # The old idle value is no receipt for cancellation of an in-flight
             # import. Snapshot both publications before countermanding it.
@@ -406,13 +645,15 @@ class ChargeControl:
                 self._witness(helper)
                 if readback:
                     self._witness(readback)
-                await c._set_number_value(helper, value, actor_owner="feedin")
+                await self._withdraw_write(helper, value, state)
             if not readback or not all(
                 self._reported_since_counter(e) for e in (helper, readback)
             ):
                 return False
         if (
-            not readback
+            self._operator is not None
+            or self._withdraw_pending
+            or not readback
             or (
                 readback in self._counter and not self._reported_since_counter(readback)
             )
@@ -433,9 +674,10 @@ class ChargeControl:
             if self.helper:
                 await self._report_manual_stop(on_manual)
                 withdrawn = await self._withdraw(self.helper)
+                operator = self._operator
                 # Feedback may arrive while the ESS command is in flight.
                 await self._report_manual_stop(on_manual)
-                if not withdrawn:
+                if not withdrawn or operator is not self._operator:
                     if self.override:
                         await self.set_block(True, restoring=True)
                     return False
@@ -443,6 +685,15 @@ class ChargeControl:
                 self.readback = None
                 self._awaiting_ess = False
                 self.unseen_import = False
+                self._request_context = None
+                self._withdraw_context = None
+                self._operator = None
+                self._operator_process = None
+                self._operator_valid = False
+                self._withdraw_pending = False
+                self._withdraw_failed_at = None
+                self._withdraw_owner = None
+                self._restoring_operator = False
                 self.request_w = self.previous_w = self.baseline_w = 0
                 self.baseline_scale = 1.0
                 self.pending_since = None
@@ -497,7 +748,11 @@ class ChargeControl:
             actual = c._feedin_actual_power_w(value)
             if value is None or actual is None or c._pending_feedin_stops():
                 return "setpoint"
-            baseline = self.baseline_w if self.owns_import else gs.baseline(cfg)
+            baseline = (
+                self.baseline_w
+                if self.owns_import
+                else c.grid_charge.setpoint.baseline_w
+            )
             scale = c._feedin_setpoint_factor(value) or 1
             if baseline:
                 if self.owns_import:
@@ -545,7 +800,7 @@ class ChargeControl:
                         or (
                             current is not None
                             and c._feedin_setpoint_factor(current) == scale
-                            and gs.baseline_supported(cfg, current)
+                            and gs.baseline_supported({gs.BASELINE: baseline}, current)
                             and self._demand(current, scale, requested, baseline)
                             == demand
                             and self.effective(expected)
@@ -575,6 +830,9 @@ class ChargeControl:
             self.request_w = demand
             self.pending_since = dt_util.utcnow()
             self.unseen_import = True
+            context = Context() if c.grid_charge.setpoint.applies(helper) else None
+            previous_context = self._request_context
+            self._request_context = context.id if context else None
             self._counter.pop(helper, None)
             self._counter.pop(self.cfg[gs.READBACK], None)
             await c.grid_charge.save()
@@ -584,19 +842,29 @@ class ChargeControl:
                 or not ready()
             ):
                 self.unseen_import = False
-                if baseline:
+                if baseline or context:
                     # The reservation did not reach the service. In particular,
                     # a coincident operator write must not become ours to undo.
                     self.request_w, self.previous_w = self.previous_w, 0
+                    self._request_context = previous_context
                     self.pending_since = None
                     if not self.request_w:
                         self.helper = self.readback = None
+                        self._operator = None
+                        self._operator_process = None
+                        self._operator_valid = False
+                        self._restoring_operator = False
                 return "protection"
+            context_arg = {"context": context} if context else {}
             if not await c._set_number_value(
-                helper, demand / scale, actor_owner="feedin"
+                helper, demand / scale, actor_owner="feedin", **context_arg
             ):
                 return "setpoint"
-            self.unseen_import = not _matches_helper(
-                c._feedin_actual_power_w(c.hass.states.get(helper)), demand, baseline
-            )
+            current = c.hass.states.get(helper)
+            if context:
+                self._observe_own_commands(current)
+            else:
+                self.unseen_import = not _matches_helper(
+                    c._feedin_actual_power_w(current), demand, baseline
+                )
             return "starting"

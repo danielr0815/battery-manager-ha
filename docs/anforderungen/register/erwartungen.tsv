@@ -3968,7 +3968,7 @@ TEST-03405.E01	BM-PLAN-109	direkt	*	Die doppelte lokale 02-Uhr-Stunde im Herbst 
 TEST-03406.E01	BM-PLAN-109 BM-PLAN-112	direkt	*	Mit 740 W Budget werden beide 300-W-Speicher in der Prognose und der anschließenden Lücke vollständig bedient. Bei 739 W bleiben für B3 genau 150 Wh offen.	TEST-03306
 TEST-03407.E01	BM-ENER-360	direkt	*	Der passende Grundwert hebt eine bestehende manuelle Sperre nicht auf.	TEST-01894
 TEST-03408.E01	BM-ENER-360	direkt	*	Eine während der Buchung eingestellte positive Vorgabe verhindert den vorbereiteten Export.	TEST-01894
-TEST-03409.E01	BM-ENER-360	direkt	*	Ein verspäteter eigener Export bleibt trotz positiver Grundwertkonfiguration rückstellpflichtig.	TEST-01894
+TEST-03409.E01	BM-ENER-360	direkt	*	Ein verspäteter eigener Export bleibt sowohl bei konfiguriertem als auch bei direkt eingegebenem Grundwert rückstellpflichtig.	TEST-01894
 TEST-03410.E01	BM-ENER-360	direkt	*	Die Einspeisesteuerung überschreibt die positive Vorgabe auch beim Tageswechsel nicht.	TEST-01894
 TEST-03411.E01	BM-ENER-359 BM-ENER-361	direkt	*	Ein Hauptauftrag übernimmt den passenden Grundwert und schließt dessen Rückgabe erst mit ESS-Bestätigung ab.	TEST-03392
 TEST-03412.E01	BM-ENER-362	direkt	*	Eine geänderte Grundwertbindung verhindert die Wiederaufnahme des gespeicherten Auftrags.	TEST-03392
@@ -3991,3 +3991,25 @@ TEST-03428.E01	BM-ENER-361	direkt	*	Nach einem noch nicht sichtbaren Bezug best�
 TEST-03429.E01	BM-ENER-362	direkt	*	Ein Wechsel des Grundwerts entzieht dem alten Auftrag die Freigabe auch während eines blockierten Neuladens.	TEST-03378
 TEST-03430.E01	BM-ANL-031	direkt	*	Die Optionen lehnen eine gemeinsame Entität für Korrektur und ESS-Rückmeldung ab.	TEST-03378
 TEST-03431.E01	BM-ENER-361	direkt	*	Ein noch nicht gemeldeter Wechsel lässt die Rücknahme des bisherigen eigenen Sollwerts zu. Erst die ESS-Bestätigung schließt die Rückgabe ab.	TEST-03392
+TEST-03432.E01	BM-ENER-367	direkt	*	Bei deaktivierter Einspeiseplanung bleibt die manuelle Vorgabe bis zur lokalen Mitternacht bestehen und der Helfer kehrt danach auf 20 W zurück.	TEST-01894
+TEST-03433.E01	BM-ENER-366 BM-ENER-367	direkt	*	Bei jeder der beiden Freigaben schützen 20 W den Bezug. Die manuelle Einspeisung erscheint mit 300 W im Plan und die anschließende Eingabe 0 W bleibt über Mitternacht bestehen.	TEST-01894
+TEST-03434.E01	BM-ENER-367 BM-ENER-044	direkt	*	Das Wiedereinschalten der Automatik beendet die befristete Einspeisung vor Mitternacht und veranlasst die Rückgabe auf 0 W.	TEST-01894
+TEST-03435.E01	BM-ENER-366 BM-ENER-361	direkt	*	Eine direkte Eingabe von 20 W bleibt ohne Änderung der Optionen gespeichert. Nach einer Ladung muss das ESS die Rückkehr auf 20 W bestätigen. Der Wert übersteht den Neustart.	TEST-03411
+TEST-03436.E01	BM-ENER-366	direkt	*	Eine bei alleiniger Ladesperrensteuerung eingegebene Vorgabe bleibt nach der späteren Freigabe von Netzladeaufträgen deren Rückgabewert.	TEST-03411
+TEST-03437.E01	BM-ENER-368	direkt	*	Eine direkte Nullvorgabe beendet bereits laufende Haupt- und Zusatzaufträge samt Ladeweg und entfernt sie aus dem Journal. Ein zukünftiges Fenster bleibt erhalten.	TEST-03416
+TEST-03438.E01	BM-ENER-368	direkt	*	Während eines verzögerten Bezugs widerruft die Eingabe 0 W die Freigabe und den gespeicherten Auftrag. Ein verspäteter eigener Befehl wird auf 0 W zurückgenommen.	TEST-03416
+TEST-03439.E01	BM-ENER-366	direkt	*	0,029 kW werden als 29 W gespeichert. Übergeordneter Kontext, fehlende Freigaben, Teilwatt und ungültige Grenzen erlauben keine Übernahme.	TEST-03411
+TEST-03440.E01	BM-ENER-367	direkt	*	Mitternacht oder ausdrückliche Freigabe beenden die manuelle Einspeisung. Bei Übernahme oder fremdem Zwischenwert darf keine veraltete Rückstellung erfolgen.	TEST-01894
+TEST-03441.E01	BM-ENER-367	direkt	*	Eine ungültige Skalierung, eine beschädigte Frist oder eine fremde Helferbindung berechtigen nicht zum Wiederaufnehmen einer manuellen Einspeisung.	TEST-01894
+TEST-03442.E01	BM-ENER-368 BM-ENER-366	direkt	*	Eine Eingabe vor dem Start überschreibt das ungeladene Journal nicht. Der laufende Auftrag endet, der spätere Auftrag und der bisherige positive Grundwert bleiben erhalten.	TEST-03416
+TEST-03443.E01	BM-ENER-368	direkt	*	Nach einem Prozessneustart kann eine frische ESS-Bestätigung die Null bestätigen. Beim Neuladen im selben Prozess bleibt die Korrektur eines ausstehenden eigenen Bezugs in W und kW erhalten.	TEST-03416
+TEST-03444.E01	BM-ENER-367	direkt	*	Die Automatik wartet nach dem Rückgabebefehl auf den passenden Helferbericht und gibt den manuellen Besitz erst danach frei.	TEST-01894
+TEST-03445.E01	BM-ENER-366	direkt	*	Anfangszustand, nichtnumerische Werte, wiederhergestellte Meldungen und Einheitenwechsel werden nicht als neue Grundvorgabe übernommen.	TEST-03411
+TEST-03446.E01	BM-ENER-368	direkt	*	Eine früh bestätigte Eingabe verwirft den ausstehenden eigenen Bezugsbefehl nicht. Nach dessen Rückmeldung wird die positive Eingabe wiederhergestellt oder bei verdrängter negativer Eingabe auf 0 W gestoppt.	TEST-03416
+TEST-03447.E01	BM-ENER-367 BM-ENER-368	direkt	*	Die direkte Nullvorgabe widerruft den offenen Rückgabebefehl im Journal. Sein verspätetes 20-W-Echo wird auf 0 W zurückgenommen.	TEST-03416
+TEST-03448.E01	BM-ENER-367	direkt	*	Wird während der Journalbuchung extern auf 0 W gestellt, unterbleibt die vorbereitete Rückgabe auf 20 W.	TEST-01894
+TEST-03449.E01	BM-ENER-367	direkt	*	Nach Entzug der Steuerberechtigung löst das Ende der Frist keinen Stellbefehl aus.	TEST-01894
+TEST-03450.E01	BM-ENER-367	direkt	*	Nach einem Prozessneustart darf ein widerrufener Rückgabebefehl die vom Benutzer gewählte Null nicht erneut anheben.	TEST-01894
+TEST-03451.E01	BM-ENER-367	direkt	*	Ein fehlgeschlagener Rückstellbefehl wird erst nach der Bestätigungsfrist mit derselben Kontextkennung erneut versucht.	TEST-01894
+TEST-03452.E01	BM-ENER-368	direkt	*	Eine direkte Eingabe vor dem Versand verwirft die Buchung. Die alte Eingabe hat keine Stellrechte bei einer späteren Ladung.	TEST-03416
+TEST-03453.E01	BM-ENER-367 BM-ENER-368	direkt	*	Ein beim Start beobachteter Eingriff hat Vorrang vor einer gespeicherten Rückgabe. Ein verspäteter eigener Befehl darf eine zwischenzeitliche Null nicht anheben oder den Helfer dauerhaft sperren.	TEST-03416

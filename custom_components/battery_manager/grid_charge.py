@@ -7,7 +7,13 @@ import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    State,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
@@ -42,6 +48,7 @@ from .grid_inputs import (
     storages,
     watts,
 )
+from .grid_setpoint import GridSetpoint, OperatorValue
 from .load_safety import await_independent_stops
 from .schema_compat import vol
 
@@ -94,6 +101,7 @@ class GridCharge:
         self.c = c
         self.cfg = c.raw_config
         self.control = ChargeControl(c)
+        self.setpoint = GridSetpoint(self)
         self.store = Store[dict[str, Any]](
             c.hass, 1, f"{DOMAIN}.grid_charge.{c.entry.entry_id}"
         )
@@ -104,6 +112,7 @@ class GridCharge:
         self.block_export = False
         self.block_discharge = False
         self.lock = asyncio.Lock()
+        self._save_lock = asyncio.Lock()
         self.closed = False
         self.invalidated = False
         self.recovering = False
@@ -116,6 +125,10 @@ class GridCharge:
         self.charged: dict[str, float] = {}
         self._starting: dict[str, datetime] = {}
         self._reserved: dict[str, float] = {}
+        self._manual_pending = False
+        self._manual_orders: dict[str, Order] = {}
+        self._manual_cancelled: set[str] = set()
+        self._startup_input: tuple[str, State, OperatorValue, bool] | None = None
 
     @property
     def enabled(self) -> bool:
@@ -191,13 +204,30 @@ class GridCharge:
         return stored == current
 
     async def save(self) -> None:
+        async with self._save_lock:
+            await self._save()
+
+    async def _save(self) -> None:
+        setpoint = self.setpoint.snapshot()
+        # A helper edit can arrive while a device service holds the main lock.
+        # Exclude the revoked orders before publishing any other journal change.
+        revoked = {
+            key
+            for key, order in self._manual_orders.items()
+            if self.orders.get(key) is order
+        }
+        cancelled = self._manual_cancelled | revoked
         payload = {
-            "orders": [o.dump() for o in self.orders.values()],
-            "last": dict(self.last),
+            "orders": [
+                order.dump() for key, order in self.orders.items() if key not in revoked
+            ],
+            "last": self.last | dict.fromkeys(revoked, "cancelled"),
             "binding": self.binding(),
             "control": self.control.snapshot(),
             "storage": self.c.grid_storage.snapshot(),
             "charged": dict(self.charged),
+            **({"setpoint": setpoint} if setpoint else {}),
+            **({"manual_cancelled": sorted(cancelled)} if cancelled else {}),
         }
         if self.previous != payload:
             # Intent, actuator obligations and terminal transitions are durable
@@ -225,6 +255,7 @@ class GridCharge:
             if isinstance(actors, list) and len(actors) in (14, 15):
                 control = {**control, "readback": actors[2]}
         self.control.restore(control)
+        self.setpoint.restore(raw.get("setpoint"))
         self.c.grid_storage.restore(raw.get("storage"))
         self.block_discharge = bool(self.c.grid_storage.owned)
         self.block_export = (
@@ -240,20 +271,26 @@ class GridCharge:
 
     async def start(self) -> None:
         c = self.c
-        raw = await self._restore_journal()
-        if self.enabled and self._matches_binding(raw.get("binding")):
-            now = dt_util.utcnow()
-            units = storages(c, now)
-            self.last.update(raw.get("last", {}))
-            self.charged.update(raw.get("charged", {}))
-            for item in raw.get("orders", []):
-                try:
-                    key = item["storage_id"]
-                    self.orders[key] = parse_order(item, units[key].maximum, now)
-                except KeyError, ValueError, TypeError, ServiceValidationError:
-                    _LOGGER.warning("Ignored expired or invalid grid charge order")
-        if self.configured and self.block_export:
-            await self._release()
+        async with self.lock:
+            raw = await self._restore_journal()
+            if self.enabled and self._matches_binding(raw.get("binding")):
+                now = dt_util.utcnow()
+                units = storages(c, now)
+                self.last.update(raw.get("last", {}))
+                self._manual_cancelled.update(raw.get("manual_cancelled", []))
+                self.charged.update(raw.get("charged", {}))
+                for item in raw.get("orders", []):
+                    try:
+                        key = item["storage_id"]
+                        self.orders[key] = parse_order(item, units[key].maximum, now)
+                    except KeyError, ValueError, TypeError, ServiceValidationError:
+                        _LOGGER.warning("Ignored expired or invalid grid charge order")
+            if self._startup_input:
+                self.manual_input(*self._startup_input)
+                self._startup_input = None
+                await self._cancel_manual_orders()
+            elif self.configured and self.block_export:
+                await self._release()
         await self.tick()
         if not self.configured and not self.block_export:
             return
@@ -292,14 +329,56 @@ class GridCharge:
     def _changed(self, event: Any) -> None:
         # Capture even a brief return to the deadband while awaiting an actuator.
         self.control.observe(dt_util.utcnow())
-        if not self.closed and not self._scheduled and not self.lock.locked():
+        if (
+            self.setpoint.observe(
+                event.data["entity_id"],
+                event.data["new_state"],
+                event.data.get("old_state"),
+            )
+            or not self.lock.locked()
+        ):
+            self.schedule_tick()
+
+    def schedule_tick(self) -> None:
+        if self._journal_loaded and not self.closed and not self._scheduled:
             self._scheduled = True
             self.c.hass.async_create_task(self.tick())
+
+    def manual_input(
+        self, entity: str, state: State, operator: OperatorValue, valid: bool
+    ) -> None:
+        if not self._journal_loaded:
+            self._startup_input = (entity, state, operator, valid)
+        self.control.manual_input(entity, operator, valid)
+        self._manual_pending = True
+        self._manual_orders.update(
+            (key, order)
+            for key, order in self.orders.items()
+            if order.start <= state.last_updated
+        )
+        self.allowed.clear()
+        if self._journal_loaded and self.lock.locked():
+            self.c.hass.async_create_task(self.save())
+        self.schedule_tick()
+
+    async def _cancel_manual_orders(self) -> None:
+        if not self._manual_pending:
+            return
+        for key, order in self._manual_orders.items():
+            if self.orders.get(key) is order:
+                del self.orders[key]
+                self.last[key] = "cancelled"
+                self._manual_cancelled.add(key)
+        self._manual_orders.clear()
+        self._manual_pending = False
+        await self.save()
+        await self._release()
 
     async def _timer(self, now: datetime) -> None:
         if not self.lock.locked() and (
             self.orders
             or self.block_export
+            or self.setpoint.manual_owns(self.cfg.get(gs.ACTOR, ""))
             or self.cfg.get(gs.TAKEOVER)
             or now.second % 30 == 0
         ):
@@ -308,6 +387,7 @@ class GridCharge:
     async def close(self) -> bool:
         self.closed = True
         async with self.lock:
+            await self._cancel_manual_orders()
             if not self.configured:
                 if not self._journal_loaded:
                     await self._restore_journal()
@@ -326,6 +406,8 @@ class GridCharge:
 
     async def action(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
         async with self.lock:
+            if not data.get("preview"):
+                await self._cancel_manual_orders()
             now = dt_util.utcnow()
             key = data["storage_id"]
             units = storages(self.c, now) if self.enabled else {}
@@ -381,6 +463,7 @@ class GridCharge:
                     }
             old = self.orders
             self.orders = updated
+            self._manual_cancelled.discard(key)
             self.allowed.pop(key, None)
             self._starting.pop(key, None)
             if action == START:
@@ -415,7 +498,7 @@ class GridCharge:
             "soc": unit.soc,
             "power_w": unit.measured_w,
             "status": self.last.get(key, "idle"),
-            "reason": None,
+            "reason": "manual" if key in self._manual_cancelled else None,
             "active": key in self.orders,
             "charged_wh": self.charged.get(key),
             "tariff": "tariff" if self.cfg.get(gs.TARIFF) else "spot",
@@ -433,6 +516,8 @@ class GridCharge:
             return "grid"
         if c._load_power_calibration_id:
             return "conflict"
+        if self._manual_pending:
+            return "manual"
         if (
             main_soc(c) is None
             or watts(c, gs.grid_meter(self.cfg)) is None
@@ -447,7 +532,7 @@ class GridCharge:
         ):
             return "setpoint"
         if not self.control.owns_import:
-            baseline = gs.baseline(self.cfg)
+            baseline = self.setpoint.baseline_w
             if baseline:
                 return self.control.baseline_problem(
                     c.hass.states.get(helper) if helper else None, baseline
@@ -589,7 +674,9 @@ class GridCharge:
 
     async def _cycle(self) -> None:
         c = self.c
+        await self._cancel_manual_orders()
         now = dt_util.utcnow()
+        await self.setpoint.reconcile(dt_util.as_local(now).date())
         self.control.observe(now)
         units = storages(c, now) if self.enabled else {}
         for key, o in list(self.orders.items()):

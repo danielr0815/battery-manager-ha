@@ -40,7 +40,6 @@ from . import (
     feedin_actuation,
     feedin_control,
     grid_charge,
-    grid_settings,
     grid_storage,
     load_decision,
     plan_publication,
@@ -5572,6 +5571,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._feedin_switch_on = on
         _LOGGER.info("Early feed-in runtime switch turned %s", "on" if on else "off")
+        if on:
+            self.grid_charge.setpoint.end_manual()
         if on and self._feedin_manual_until is not None:
             # Operator rule 2026-08-08: a rising edge on the runtime switch
             # hands the setpoint back to the automation — manual mode ends
@@ -7713,13 +7714,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _feedin_import_protected(self, actual: float | None) -> bool:
         """A baseline opt-in needs a known non-import value before export."""
-        return (actual is None or actual < 0.0) and grid_settings.baseline(
-            self.raw_config
-        ) > 0.0
+        return (
+            actual is None or actual < 0.0
+        ) and self.grid_charge.setpoint.baseline_w > 0.0
 
     def _feedin_matches_baseline(self, actual: float) -> bool:
-        return self._feedin_import_protected(actual) and math.isclose(
-            -actual, grid_settings.baseline(self.raw_config), rel_tol=0, abs_tol=1e-9
+        baseline = self.grid_charge.setpoint.baseline_w
+        return baseline > 0.0 and math.isclose(
+            -actual, baseline, rel_tol=0, abs_tol=1e-9
         )
 
     def _feedin_tick(self, now: datetime) -> float:
@@ -7769,6 +7771,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if entities is None:
             return
         entity_id = entities[0]
+        if self.grid_charge.setpoint.manual_owns(entity_id):
+            return  # The handoff can still be in progress at midnight.
         if entity_id in self._feedin_stops or self._feedin_entity_export_open(
             entity_id
         ):
@@ -7884,6 +7888,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return False
 
     def _feedin_manual_owns(self, entity_id: str) -> bool:
+        if self.grid_charge.setpoint.manual_owns(entity_id):
+            return True
         if (until := self._feedin_other_manual.get(entity_id)) is not None:
             return dt_util.now().date() < until
         return (

@@ -4,9 +4,13 @@
 
 <a id="fassung-16-für-0812"></a>
 
-## Fassung 1.7 für 0.82.0
+<a id="fassung-17-für-0820"></a>
+
+## Fassung 1.8 für 0.83.0
 
 Der [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme) führt die prüfbaren Anforderungen des Betreiberauftrags. [Zeitplanung](03-planung.md#gezielte-netzladung) und [Schalthoheit](04-energie.md#gezielte-netzladung) werden mit virtueller Zeit, negativen Schutzfällen und simulierten Rückmeldungen geprüft. Die [Bediennachweise](06-betrieb.md#gezielte-netzladung) umfassen HA-Aktionen, Gerätezuordnung und Browserbedienung mit HA-Ortszeit. Das [Prüfregister](pruefregister.md#weitere-nachweise) führt die Testdefinitionen. Ein durchgeführter Lauf ist zusammen mit dem geprüften Quellstand zu dokumentieren.
+
+Die [Eingabe am Helfer](anwendungsfaelle/04-energie.md#uc-0073) verlangt getrennte Prüfungen für 0 W, positive Vorgabe, befristete Einspeisung und den Abbruch laufender Netzladungen. Am Standort die Herkunft der HA-Meldungen und die tatsächliche Rückgabe prüfen.
 
 Die Nachweise für den [Grundsollwert](../F-GRID-CHARGE.md#grundsollwert-bei-netzbezug) umfassen die unveränderte Leerlaufvorgabe, den Wechsel zur Ladung und die bestätigte Rückgabe einschließlich manueller Eingriffe und Neustart.
 

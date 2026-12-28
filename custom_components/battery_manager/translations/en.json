@@ -1023,7 +1023,7 @@
               "grid_charge_bms": "Additional BMS charge permission (optional, on permits)"
             },
             "data_description": {
-              "grid_charge_baseline_w": "Import already set on the helper, for example 20 W in winter. The manager restores this value after charging. A matching positive setpoint prevents automatic export. The default is 0 W.",
+              "grid_charge_baseline_w": "Initial value before the first direct change to the AC setpoint helper. With charge inhibit control or grid charging enabled, valid manual changes of 0 W or more are saved. Negative values are temporary. Changing the helper manually cancels ongoing grid charging.",
               "grid_charge_correction": "Select the sensor whose power the external controller subtracts from the setpoint. If the reading is missing, invalid or more than 30 seconds old, the correction is 0 W. The ESS must still confirm the effective setpoint."
             }
           }

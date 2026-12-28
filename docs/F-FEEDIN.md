@@ -122,7 +122,15 @@ feed-in.
   extern manuell besessener Setpoint bleibt heute gemäß R9 sichtbar und wird
   nicht überschrieben. Folgetage bleiben auch in diesem Fall automatisch
   einspeisefrei, solange der Laufzeitschalter aus ist.
-- **R9 (Manuell-Modus / Ownership).** If the setpoint entity reads ≠ the value
+- **R9 (Manuell-Modus / Ownership).** Bei übernommener Ladesperre oder
+  freigegebenen Netzladeaufträgen gilt für direkte Änderungen am zugeordneten
+  Eingabehelfer die [Grundsollwertregel](F-GRID-CHARGE.md#grundsollwert-bei-netzbezug).
+  Sie hat Vorrang vor der folgenden allgemeinen Erkennung. Die Frist für
+  manuelle Einspeisung gilt auch dann, wenn die automatische Einspeisung
+  pausiert. Am Ende der Frist hat die geprüfte Rückgabe des Grundwerts
+  Vorrang vor einer automatischen Sollwertänderung.
+
+  If the setpoint entity reads ≠ the value
   we last wrote, outside a `FEEDIN_MANUAL_GRACE_S = 360` s grace window after
   our own write (propagation lag, mirrors the F-N2 late-confirmation grace),
   the feature enters manual mode until the next midnight. The grace excuses

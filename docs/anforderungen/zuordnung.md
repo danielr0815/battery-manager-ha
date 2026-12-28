@@ -12,7 +12,9 @@
 
 <a id="fassung-16-für-0812"></a>
 
-## Fassung 1.7 für 0.82.0
+<a id="fassung-17-für-0820"></a>
+
+## Fassung 1.8 für 0.83.0
 
 [Gezielte Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 
@@ -22,6 +24,7 @@
 | Messnachweise | [BM-SIG-030](02-signale.md#bm-sig-030) · [BM-SIG-031](02-signale.md#bm-sig-031) · [BM-SIG-032](02-signale.md#bm-sig-032) · [BM-SIG-033](02-signale.md#bm-sig-033) |
 | Zeitplanung und Leistungsbudget | [BM-PLAN-105](03-planung.md#bm-plan-105) · [BM-PLAN-106](03-planung.md#bm-plan-106) · [BM-PLAN-107](03-planung.md#bm-plan-107) · [BM-PLAN-108](03-planung.md#bm-plan-108) · [BM-PLAN-109](03-planung.md#bm-plan-109) · [BM-PLAN-110](03-planung.md#bm-plan-110) · [BM-PLAN-111](03-planung.md#bm-plan-111) · [BM-PLAN-112](03-planung.md#bm-plan-112) |
 | Schutz und Stellpfad | [BM-ENER-356](04-energie.md#bm-ener-356) · [BM-ENER-357](04-energie.md#bm-ener-357) · [BM-ENER-358](04-energie.md#bm-ener-358) · [BM-ENER-359](04-energie.md#bm-ener-359) · [BM-ENER-360](04-energie.md#bm-ener-360) · [BM-ENER-361](04-energie.md#bm-ener-361) · [BM-ENER-362](04-energie.md#bm-ener-362) · [BM-ENER-363](04-energie.md#bm-ener-363) · [BM-ENER-364](04-energie.md#bm-ener-364) · [BM-ENER-365](04-energie.md#bm-ener-365) |
+| Direkte Eingabe am AC-Helfer | [BM-ENER-366](04-energie.md#bm-ener-366) · [BM-ENER-367](04-energie.md#bm-ener-367) · [BM-ENER-368](04-energie.md#bm-ener-368) |
 | Zusatzspeicher | [BM-LAST-096](05-verbraucher.md#bm-last-096) · [BM-LAST-097](05-verbraucher.md#bm-last-097) · [BM-LAST-098](05-verbraucher.md#bm-last-098) · [BM-LAST-099](05-verbraucher.md#bm-last-099) · [BM-LAST-100](05-verbraucher.md#bm-last-100) · [BM-LAST-101](05-verbraucher.md#bm-last-101) |
 | Aufträge, Vorschau und Karten | [BM-BET-145](06-betrieb.md#bm-bet-145) · [BM-BET-146](06-betrieb.md#bm-bet-146) · [BM-BET-147](06-betrieb.md#bm-bet-147) · [BM-BET-148](06-betrieb.md#bm-bet-148) · [BM-BET-149](06-betrieb.md#bm-bet-149) · [BM-BET-150](06-betrieb.md#bm-bet-150) · [BM-BET-151](06-betrieb.md#bm-bet-151) · [BM-BET-152](06-betrieb.md#bm-bet-152) · [BM-BET-153](06-betrieb.md#bm-bet-153) · [BM-BET-154](06-betrieb.md#bm-bet-154) · [BM-BET-155](06-betrieb.md#bm-bet-155) |
 

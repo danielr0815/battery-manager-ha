@@ -91,7 +91,9 @@ def _register_setpoint_service(hass, call_log):
         entity_id = call.data["entity_id"]
         value = float(call.data["value"])
         call_log.append((entity_id, value))
-        hass.states.async_set(entity_id, str(value), context=call.context)
+        previous = hass.states.get(entity_id)
+        attributes = previous.attributes if previous is not None else None
+        hass.states.async_set(entity_id, str(value), attributes, context=call.context)
 
     hass.services.async_register("input_number", "set_value", set_value)
 
@@ -174,7 +176,7 @@ async def _setup_base(hass):
     return hass.data[DOMAIN][entry.entry_id], entry
 
 
-async def _setup(hass, call_log):
+async def _setup(hass, call_log, *, feedin_enabled=True, grid_options=None):
     """Config entry with the feed-in section enabled and the setpoint service
     faked (the setup-time refresh may already have driven the executor — the
     planner books feed-in on the sunny test day; _reset_executor_baseline
@@ -189,7 +191,12 @@ async def _setup(hass, call_log):
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={**BASE_DATA, **FEEDIN_DATA},
+        data={
+            **BASE_DATA,
+            **FEEDIN_DATA,
+            CONF_FEEDIN_ENABLED: feedin_enabled,
+            **(grid_options or {}),
+        },
         title="Battery Manager",
         version=2,
     )
@@ -231,8 +238,8 @@ def _reset_executor_baseline(hass, coordinator, call_log):
     call_log.clear()
 
 
-async def _setup_feedin(hass, call_log):
-    coordinator, entry = await _setup(hass, call_log)
+async def _setup_feedin(hass, call_log, *, grid_options=None):
+    coordinator, entry = await _setup(hass, call_log, grid_options=grid_options)
     _reset_executor_baseline(hass, coordinator, call_log)
     return coordinator, entry
 
@@ -2630,10 +2637,126 @@ async def test_matching_grid_baseline_preserves_existing_manual_hold(hass):
     assert c._feedin_read_power_w() == -20
 
 
-async def test_positive_grid_baseline_keeps_delayed_export_stop(hass):
+_AC_SETPOINT_ATTRIBUTES = {
+    "unit_of_measurement": "W",
+    "min": -1500,
+    "max": 1500,
+    "step": 1,
+}
+
+
+async def _operator_changes_setpoint(hass, value):
+    hass.states.async_set(
+        SETPOINT,
+        str(value),
+        _AC_SETPOINT_ATTRIBUTES,
+        context=Context(user_id="operator"),
+    )
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("permission", [gs.TAKEOVER, gs.ENABLE])
+async def test_direct_setpoint_keeps_import_baseline_and_zero_releases_manual_export(
+    hass, freezer, permission
+):
+    freezer.move_to(MORNING)
     calls = []
-    c, _ = await _setup_feedin(hass, calls)
-    c.raw_config[gs.BASELINE] = 20
+    c, _ = await _setup_feedin(
+        hass, calls, grid_options={permission: True, gs.LIMIT: 1000, gs.BASELINE: 30}
+    )
+    hass.states.async_set(SETPOINT, "0", _AC_SETPOINT_ATTRIBUTES)
+    c._listeners_setup = True
+    c._feedin_switch_on = False
+
+    await _operator_changes_setpoint(hass, 20)
+    assert c.grid_charge.setpoint.baseline_w == 20
+    assert not c.feedin_manual()
+    c._feedin_switch_on = True
+    await _executor_pass(hass, c, _result(500))
+    assert calls == []
+    assert float(hass.states.get(SETPOINT).state) == 20
+
+    await _operator_changes_setpoint(hass, -300)
+    assert c.grid_charge.setpoint.baseline_w == 20
+    assert c.feedin_manual()
+    assert c._feedin_manual_plan_w() == 300
+    await _executor_pass(hass, c, _result(0))
+    assert calls == []
+
+    c._feedin_switch_on = False
+    await _operator_changes_setpoint(hass, 0)
+    assert c.grid_charge.setpoint.baseline_w == 0
+    assert not c.feedin_manual()
+    c._update_feedin_mode(MORNING)
+    assert not c.feedin_manual()
+    freezer.move_to(MORNING.replace(hour=0, minute=0) + timedelta(days=1))
+    await c.grid_charge.tick()
+    assert calls == []
+    assert float(hass.states.get(SETPOINT).state) == 0
+
+
+async def test_direct_export_returns_to_baseline_at_midnight_with_feedin_disabled(
+    hass, freezer
+):
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup(
+        hass, calls, feedin_enabled=False, grid_options={gs.TAKEOVER: True}
+    )
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    hass.states.async_set(SETPOINT, "0", _AC_SETPOINT_ATTRIBUTES)
+    await _operator_changes_setpoint(hass, 20)
+    await _operator_changes_setpoint(hass, -300)
+
+    assert c.feedin_manual()
+    assert c.grid_charge.setpoint.baseline_w == 20
+    assert calls == []
+    # Berlin reaches midnight at 22:00 UTC in July.
+    freezer.move_to(MORNING.replace(hour=21, minute=59))
+    await c.grid_charge.tick()
+    assert c.feedin_manual()
+    assert calls == []
+
+    freezer.move_to(MORNING.replace(hour=22, minute=0))
+    await c.grid_charge.tick()
+    await hass.async_block_till_done()
+    assert calls == [(SETPOINT, 20)]
+    assert not c.feedin_manual()
+    assert float(hass.states.get(SETPOINT).state) == 20
+    c._update_feedin_mode(dt_util.now())
+    assert not c.feedin_manual()
+
+
+async def test_feedin_rising_edge_ends_managed_manual_export_before_midnight(
+    hass, freezer
+):
+    freezer.move_to(MORNING)
+    calls = []
+    c, _ = await _setup_feedin(hass, calls, grid_options={gs.TAKEOVER: True})
+    hass.states.async_set(SETPOINT, "0", _AC_SETPOINT_ATTRIBUTES)
+    c._listeners_setup = True
+    c._feedin_switch_on = False
+    await _operator_changes_setpoint(hass, -300)
+    assert c.feedin_manual()
+    assert calls == []
+
+    await c.async_set_feedin_enabled(True)
+    await c.grid_charge.tick()
+    await hass.async_block_till_done()
+    assert calls == [(SETPOINT, 0)]
+    assert not c.feedin_manual()
+    assert float(hass.states.get(SETPOINT).state) == 0
+
+
+@pytest.mark.parametrize("direct", [False, True])
+async def test_positive_grid_baseline_keeps_delayed_export_stop(hass, direct):
+    calls = []
+    c, _ = await _setup_feedin(
+        hass,
+        calls,
+        grid_options={gs.BASELINE: 0 if direct else 20, gs.TAKEOVER: direct},
+    )
+    hass.states.async_set(SETPOINT, "0", _AC_SETPOINT_ATTRIBUTES)
 
     async def delayed_setpoint(call):
         calls.append((call.data["entity_id"], call.data["value"]))
@@ -2642,19 +2765,29 @@ async def test_positive_grid_baseline_keeps_delayed_export_stop(hass):
     await _executor_pass(hass, c, _result(500))
     assert calls == [(SETPOINT, -500)]
     request = next(iter(c._feedin_open_exports.values()))
-    hass.states.async_set(SETPOINT, "20", context=Context(user_id="operator"))
+    previous = hass.states.get(SETPOINT)
+    hass.states.async_set(
+        SETPOINT, "20", _AC_SETPOINT_ATTRIBUTES, context=Context(user_id="operator")
+    )
     with patch.object(dt_util, "now", return_value=MORNING):
-        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
+        c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT), previous)
         assert not c.feedin_manual()
-        c.grid_charge.block_export = True
-        c._check_live_feedin_stop(55)
+        if not direct:
+            c.grid_charge.block_export = True
+            c._check_live_feedin_stop(55)
+        assert c.grid_charge.setpoint.baseline_w == 20
         await c._feedin_task
         assert calls == [(SETPOINT, -500)]
         assert c._feedin_read_power_w() == -20
         assert c.feedin_stop_diagnostic()["stop"]["needs_zero_report"]
 
         _register_setpoint_service(hass, calls)
-        hass.states.async_set(SETPOINT, "-500", context=Context(id=request.context_id))
+        hass.states.async_set(
+            SETPOINT,
+            "-500",
+            _AC_SETPOINT_ATTRIBUTES,
+            context=Context(id=request.context_id),
+        )
         c._observe_feedin_feedback(SETPOINT, hass.states.get(SETPOINT))
         await c._feedin_task
     assert calls == [(SETPOINT, -500), (SETPOINT, 0)]

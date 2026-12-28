@@ -301,7 +301,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-062 · Wiederprüfung vor Veröffentlichung](04-energie.md#bm-ener-062) | Offen | B/R | HA + Browser | 4 | Simulierte Steuerung. Standortbeleg separat. |
 | [BM-ENER-063 · Direkte Ausgabemessung hat Vorrang](04-energie.md#bm-ener-063) | Offen | B/R | HA | 1 | Simulierte Steuerung. Standortbeleg separat. |
 | [BM-ENER-043 · Zwei Einspeisefreigaben](04-energie.md#bm-ener-043) | Zugeordnet | B/R | HA | 1 |  |
-| [BM-ENER-044 · Bediener-Sollwert](04-energie.md#bm-ener-044) | Zugeordnet | B/R | HA | 1 |  |
+| [BM-ENER-044 · Bediener-Sollwert](04-energie.md#bm-ener-044) | Zugeordnet | B/R | HA | 2 |  |
 | [BM-ENER-045 · Herkunft vor Übernahme](04-energie.md#bm-ener-045) | Zugeordnet | B/R | HA | 1 |  |
 | [BM-ENER-046 · Laufende Exportkorrektur](04-energie.md#bm-ener-046) | Zugeordnet | B/R | HA | 1 |  |
 | [BM-ENER-047 · Rückkehr zur Plangröße](04-energie.md#bm-ener-047) | Zugeordnet | B/R | HA | 1 |  |
@@ -547,11 +547,14 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |
 | [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 11 |
 | [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 12 |
-| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 18 |
+| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 19 |
 | [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 15 |
 | [BM-ENER-363 · Einmaliges Ziel am bestätigten SOC](04-energie.md#bm-ener-363) | HA | 1 |
 | [BM-ENER-364 · Vorrang bestehender Hauptspeicherschutzregeln](04-energie.md#bm-ener-364) | HA | 1 |
 | [BM-ENER-365 · Bestätigte Entladesperre beim Zusatzspeicher](04-energie.md#bm-ener-365) | HA | 3 |
+| [BM-ENER-366 · Grundsollwert direkt vorgeben](04-energie.md#bm-ener-366) | HA | 6 |
+| [BM-ENER-367 · Vorübergehende Einspeisung](04-energie.md#bm-ener-367) | HA | 12 |
+| [BM-ENER-368 · Vorrang einer direkten Eingabe](04-energie.md#bm-ener-368) | HA | 8 |
 | [BM-LAST-096 · Nur ausgewählten Speicher laden](05-verbraucher.md#bm-last-096) | HA | 2 |
 | [BM-LAST-097 · Schutz vorhandener Lastpfade](05-verbraucher.md#bm-last-097) | HA | 6 |
 | [BM-LAST-098 · Aufwecken mit neuer SOC-Meldung](05-verbraucher.md#bm-last-098) | HA | 2 |

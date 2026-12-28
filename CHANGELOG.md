@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.83.0] - 2026-12-28
+
+### Added
+
+- Den Grundsollwert direkt am zugeordneten AC-Eingabehelfer ändern. Bei
+  übernommener Ladesperre oder freigegebenen Netzladeaufträgen merkt sich
+  der Manager gültige manuelle Änderungen ab 0 W. Negative Eingaben gelten
+  vorübergehend. Eine manuelle Änderung beendet laufende Netzladeaufträge.
+
 ## [0.82.0] - 2026-12-28
 
 ### Added

@@ -1,5 +1,6 @@
 """Grid orders exercised through Home Assistant services, state and storage."""
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
@@ -11,6 +12,7 @@ from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.battery_manager import grid_charge as gc
+from custom_components.battery_manager import grid_setpoint
 from custom_components.battery_manager import grid_settings as gs
 from custom_components.battery_manager.const import (
     ACTOR_CONFIRM_TIMEOUT_S,
@@ -50,6 +52,7 @@ BATTERY = "sensor.battery_w"
 AC = "sensor.ac_output_w"
 INHIBIT = "switch.ac_charge_disable"
 ACTOR = "number.ess_setpoint"
+HELPER = "input_number.ess_setpoint"
 READBACK = "sensor.ess_setpoint"
 LIMIT = "number.inverter_limit"
 LIMIT_FEEDBACK = "switch.discharge_disabled"
@@ -78,6 +81,22 @@ class GridRig:
     def grid(self):
         return self.c.grid_charge
 
+    @property
+    def actor(self):
+        return self.c.raw_config[gs.ACTOR]
+
+    def direct(self, value, *, context=None, feedback=True):
+        state = self.hass.states.get(self.actor)
+        self.hass.states.async_set(
+            self.actor,
+            str(value),
+            dict(state.attributes),
+            context=context or Context(user_id=self.admin),
+        )
+        if feedback:
+            unit = state.attributes["unit_of_measurement"]
+            self.watts(READBACK, value * (1000 if unit == "kW" else 1))
+
     def watts(self, entity, value):
         self.hass.states.async_set(entity, str(value), {"unit_of_measurement": "W"})
 
@@ -90,7 +109,7 @@ class GridRig:
             BATTERY,
             AC,
             INHIBIT,
-            ACTOR,
+            self.actor,
             READBACK,
             LIMIT,
             LIMIT_FEEDBACK,
@@ -116,8 +135,9 @@ class GridRig:
                 dict(previous.attributes),
                 context=call.context,
             )
-            if entity == ACTOR and self.current_readback:
-                self.watts(READBACK, value)
+            if entity == self.actor and self.current_readback:
+                unit = previous.attributes["unit_of_measurement"]
+                self.watts(READBACK, value * (1000 if unit == "kW" else 1))
             if entity == LIMIT and not self.defer_feedback:
                 if self.grid_after_inverter_limit is not None:
                     self.watts(GRID, self.grid_after_inverter_limit)
@@ -136,6 +156,7 @@ class GridRig:
             return accept
 
         self.hass.services.async_register("number", "set_value", change_number)
+        self.hass.services.async_register("input_number", "set_value", change_number)
         self.hass.services.async_register("homeassistant", "turn_on", switch(True))
         self.hass.services.async_register("homeassistant", "turn_off", switch(False))
 
@@ -236,7 +257,7 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
         for entity in (GRID, BATTERY, AC, READBACK, PORTABLE_WATTS):
             rig.watts(entity, 0)
         hass.states.async_set(
-            ACTOR,
+            rig.actor,
             "0",
             {
                 "unit_of_measurement": "W",
@@ -1519,3 +1540,701 @@ async def test_delayed_ess_zero_with_open_order_resumes_without_event_chatter(
     ]
     await rig.action(gc.CANCEL)
     assert await rig.grid.close()
+
+
+async def test_direct_helper_baseline_round_trip_and_restart(
+    make_grid_charge, hass_storage
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    await rig.hass.async_block_till_done()
+
+    assert rig.grid.setpoint.baseline_w == 20
+    assert gs.BASELINE not in rig.c.raw_config
+    assert rig.calls == []
+    assert (
+        hass_storage[rig.grid.store.key]["data"]["setpoint"]["learned"]["watts"] == 20
+    )
+    assert (await rig.action(gc.START, target_soc=65))["status"] == "starting"
+
+    rig.current_readback = False
+    await rig.action(gc.CANCEL)
+    assert rig.calls[-2:] == [(HELPER, 20), (INHIBIT, True)]
+    assert rig.grid.control.owns_import
+    rig.watts(READBACK, 20)
+    await rig.grid.tick()
+    assert not rig.grid.control.owns_import
+
+    assert await rig.grid.close()
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    await rig.grid.start()
+    assert rig.grid.setpoint.baseline_w == 20
+
+
+async def test_direct_helper_baseline_survives_enabling_paid_orders(make_grid_charge):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    await rig.hass.async_block_till_done()
+
+    assert await rig.grid.close()
+    rig.c.raw_config[gs.ENABLE] = True
+    rig.c.raw_config[gs.LIMIT] = 1000
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    await rig.grid.start()
+    assert rig.grid.setpoint.baseline_w == 20
+    assert (await rig.action(gc.START, target_soc=65))["status"] == "starting"
+    await rig.action(gc.CANCEL)
+    assert [call for call in rig.calls if call[0] == HELPER] == [
+        (HELPER, 600),
+        (HELPER, 20),
+    ]
+
+
+@pytest.mark.parametrize(
+    "release", ["midnight", "explicit", "zero", "foreign", "restart"]
+)
+async def test_direct_helper_temporary_export_hands_back_only_owned_value(
+    make_grid_charge, release
+):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    assert rig.grid.setpoint.baseline_w == 20
+    assert rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.calls == []
+    rig.direct(-400)
+    await rig.hass.async_block_till_done()
+    assert rig.grid.setpoint.manual_owns(HELPER)
+
+    if release == "explicit":
+        rig.grid.setpoint.end_manual()
+    elif release == "zero":
+        rig.direct(0)
+    elif release == "foreign":
+        rig.direct(-200, context=Context())
+        # A matching numerical value does not undo a foreign edit.
+        rig.direct(-400, context=Context())
+    elif release == "restart":
+        assert await rig.grid.close()
+        rig.direct(-300, context=Context())
+        rig.c.grid_charge = gc.GridCharge(rig.c)
+        await rig.grid.start()
+        assert rig.grid.setpoint.manual_owns(HELPER)
+    if release != "explicit":
+        if release == "midnight":
+            rig.time(4 * 3600)  # UTC has rolled over; the fixture's local day has not.
+            await rig.grid.tick()
+            assert rig.grid.setpoint.manual_owns(HELPER)
+        rig.time(12 * 3600)
+    await rig.hass.async_block_till_done()
+    await rig.grid.tick()
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.grid.setpoint.baseline_w == (0 if release == "zero" else 20)
+    assert [call for call in rig.calls if call[0] == HELPER] == (
+        [(HELPER, 20)] if release in ("midnight", "explicit") else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "takeover", "unit", "value", "parent", "expected", "manual"),
+    [
+        (True, False, "kW", 0.029, False, 29, False),
+        (True, True, "kW", 0.8, False, 0, True),
+        (True, True, "kW", 0.0205, False, 0, True),
+        (True, True, "W", 20, True, 0, False),
+        (True, True, "W", 2000, False, 0, True),
+        (False, False, "W", 20, False, 0, False),
+    ],
+)
+async def test_direct_helper_rejects_bad_provenance_and_targets(
+    make_grid_charge, enabled, takeover, unit, value, parent, expected, manual
+):
+    rig = await make_grid_charge(
+        enabled=enabled, takeover=takeover, data={gs.ACTOR: HELPER}
+    )
+    attrs = {"unit_of_measurement": unit, "min": -1.5, "max": 1.5, "step": 0.001}
+    if unit == "W":
+        attrs.update(min=-1500, max=1500, step=1)
+    rig.hass.states.async_set(HELPER, "0", attrs)
+    await rig.grid.start()
+    rig.direct(
+        value,
+        context=Context(user_id=rig.admin, parent_id=Context().id if parent else None),
+    )
+    await rig.hass.async_block_till_done()
+
+    assert rig.grid.setpoint.baseline_w == expected
+    assert rig.grid.setpoint.manual_owns(HELPER) is manual
+    assert rig.calls == []
+
+
+@pytest.mark.parametrize("portable_active", [False, True])
+async def test_direct_helper_cancels_started_orders_preserves_future_window(
+    make_grid_charge, hass_storage, portable_active
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER, gs.LIMIT: 1000})
+    await rig.grid.start()
+    await rig.action(gc.START, target_soc=65)
+    if portable_active:
+        await rig.action(gc.START, storage_id=PORTABLE, target_soc=65)
+        assert rig.c.grid_storage.owned == {PORTABLE}
+    else:
+        start = NOW + timedelta(hours=1)
+        await rig.action(
+            gc.START,
+            storage_id=PORTABLE,
+            target_soc=65,
+            start=start.isoformat(),
+            end=(start + timedelta(hours=1)).isoformat(),
+        )
+
+    calls = [call for call in rig.calls if call[0] == HELPER]
+    assert calls and calls[0] == (HELPER, 600)
+    rig.direct(0)
+    await rig.hass.async_block_till_done()
+
+    assert rig.grid.view[gs.MAIN]["status"] == "cancelled"
+    assert rig.grid.view[gs.MAIN]["reason"] == "manual"
+    assert [call for call in rig.calls if call[0] == HELPER] == calls
+    assert not rig.c.grid_storage.owned
+    assert not rig.grid.block_export
+    assert list(rig.grid.orders) == ([] if portable_active else [PORTABLE])
+    journal = hass_storage[rig.grid.store.key]["data"]
+    assert [order["storage_id"] for order in journal["orders"]] == list(rig.grid.orders)
+    if portable_active:
+        assert (GATE, False) in rig.calls
+        assert rig.grid.view[PORTABLE]["status"] == "cancelled"
+
+
+async def test_direct_helper_during_delayed_import_repairs_only_own_echo(
+    make_grid_charge, hass_storage
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    await rig.hass.async_block_till_done()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(call):
+        value = call.data["value"]
+        rig.calls.append((HELPER, value))
+        if value == 600:
+            waiting.set()
+            await release.wait()
+        state = rig.hass.states.get(HELPER)
+        rig.hass.states.async_set(
+            HELPER, str(value), dict(state.attributes), context=call.context
+        )
+        rig.watts(READBACK, value)
+
+    rig.hass.services.async_register("input_number", "set_value", write)
+    buying = asyncio.create_task(rig.action(gc.START, target_soc=65))
+    await waiting.wait()
+    try:
+        rig.direct(0)
+        assert not rig.grid.authorized(gs.MAIN)
+        # Flush through the independent journal lock while the service is stuck.
+        await rig.grid.save()
+        assert hass_storage[rig.grid.store.key]["data"]["orders"] == []
+    finally:
+        release.set()
+        await buying
+    await rig.hass.async_block_till_done()
+
+    assert [call for call in rig.calls if call[0] == HELPER] == [
+        (HELPER, 600),
+        (HELPER, 0),
+    ]
+    assert rig.grid.setpoint.baseline_w == 0
+    assert not rig.grid.block_export
+    assert rig.grid.view[gs.MAIN]["status"] == "cancelled"
+
+
+async def test_direct_helper_edit_before_start_preserves_existing_journal(
+    make_grid_charge, hass_storage
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    future = NOW + timedelta(hours=1)
+    stored = {
+        "orders": [
+            {
+                "storage_id": key,
+                "target_soc": 65,
+                "optimize": False,
+                "start": start.isoformat(),
+                "end": (future + timedelta(hours=1)).isoformat(),
+            }
+            for key, start in ((gs.MAIN, NOW), (PORTABLE, future))
+        ],
+        "binding": rig.grid.binding(),
+        "setpoint": {
+            "baseline_binding": {gs.ACTOR: HELPER, gs.BASELINE: 0},
+            "learned": {"watts": 20, "scale": 1, "context": Context().id},
+        },
+    }
+    await rig.grid.store.async_save(stored)
+    previous = rig.hass.states.get(HELPER)
+    rig.direct(-300)
+    state = rig.hass.states.get(HELPER)
+    assert rig.grid.setpoint.observe(HELPER, state, previous)
+    assert rig.grid.setpoint.observe(HELPER, state, previous)
+    await rig.hass.async_block_till_done()
+    assert hass_storage[rig.grid.store.key]["data"] == stored
+
+    await rig.grid.start()
+    assert rig.grid.setpoint.baseline_w == 20
+    assert rig.grid.setpoint.manual_owns(HELPER)
+    assert list(rig.grid.orders) == [PORTABLE]
+    assert rig.grid.view[gs.MAIN]["status"] == "cancelled"
+    assert hass_storage[rig.grid.store.key]["data"]["orders"] == [stored["orders"][1]]
+
+
+async def test_direct_helper_ignores_startup_and_non_numeric_reports(make_grid_charge):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    attributes = dict(rig.hass.states.get(HELPER).attributes)
+    rig.hass.states.async_remove(HELPER)
+    rig.hass.states.async_set(
+        HELPER, "200", attributes, context=Context(user_id=rig.admin)
+    )
+    rig.hass.states.async_set(
+        HELPER, "bad", attributes, context=Context(user_id=rig.admin)
+    )
+    rig.direct(30)
+    rig.hass.states.async_set(
+        HELPER,
+        "20",
+        attributes | {"restored": True},
+        context=Context(user_id=rig.admin),
+    )
+    rig.hass.states.async_set(
+        HELPER,
+        "40",
+        attributes | {"unit_of_measurement": "kW"},
+        context=Context(user_id=rig.admin),
+    )
+    await rig.hass.async_block_till_done()
+
+    assert rig.grid.setpoint.baseline_w == 0
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.calls == []
+
+
+@pytest.mark.parametrize("damage", ["value", "date", "binding"])
+async def test_direct_helper_discards_invalid_manual_journal(make_grid_charge, damage):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    assert await rig.grid.close()
+    raw = await rig.grid.store.async_load()
+    snapshot = raw["setpoint"]
+    if damage == "value":
+        snapshot["manual"]["scale"] = 42
+    elif damage == "date":
+        snapshot["until"] = "missing"
+    else:
+        snapshot["baseline_binding"][gs.ACTOR] = "input_number.different"
+    await rig.grid.store.async_save(raw)
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+
+    await rig.grid.start()
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.grid.setpoint.baseline_w == (0 if damage == "binding" else 20)
+    assert rig.calls == []
+
+
+async def test_direct_helper_holds_automation_until_return_echo(make_grid_charge):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    requests = []
+
+    async def defer(call):
+        requests.append(call)
+
+    rig.hass.services.async_register("input_number", "set_value", defer)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+    await rig.grid.tick()
+    assert rig.grid.setpoint.manual_owns(HELPER)
+    (request,) = requests
+
+    rig.direct(20, context=request.context)
+    await rig.hass.async_block_till_done()
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.grid.setpoint.baseline_w == 20
+
+
+async def test_direct_helper_rechecks_ownership_after_booking_return(
+    make_grid_charge, monkeypatch
+):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    save = rig.grid.store.async_save
+
+    async def replace(payload):
+        await save(payload)
+        if payload.get("setpoint", {}).get("return_command"):
+            rig.direct(0, context=Context())
+
+    monkeypatch.setattr(rig.grid.store, "async_save", replace)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.grid.setpoint.baseline_w == 20
+    assert rig.hass.states.get(HELPER).state == "0"
+    assert rig.calls == []
+
+
+@pytest.mark.parametrize(
+    ("manual", "target", "fail_once"),
+    [(-300, 0, False), (25, 25, False), (25, 25, True)],
+)
+async def test_direct_helper_late_import_after_manual_ess_feedback(
+    make_grid_charge, manual, target, fail_once
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    await rig.hass.async_block_till_done()
+    pending = []
+    repair = []
+
+    async def write(call):
+        value = call.data["value"]
+        rig.calls.append((HELPER, value))
+        if value == 600:
+            pending.append(call)
+        else:
+            repair.append(call.context.id)
+            if fail_once:
+                if len(repair) == 1:
+                    raise RuntimeError("helper has not yet accepted the correction")
+            else:
+                rig.direct(value, context=call.context)
+
+    rig.hass.services.async_register("input_number", "set_value", write)
+    await rig.action(gc.START, target_soc=65)
+    (request,) = pending
+    rig.direct(manual)
+    await rig.hass.async_block_till_done()
+
+    assert gs.MAIN not in rig.grid.orders
+    assert rig.grid.control.owns_import and rig.grid.block_export
+    assert [call for call in rig.calls if call[0] == HELPER] == [(HELPER, 600)]
+
+    rig.direct(600, context=request.context)
+    await rig.hass.async_block_till_done()
+    if fail_once:
+        assert rig.grid.control.owns_import and rig.grid.block_export
+        rig.time(ACTOR_CONFIRM_TIMEOUT_S + 1)
+        await rig.grid.tick()
+        await rig.grid.tick()
+        assert rig.grid.control.owns_import
+        assert len(repair) == 2 and repair[0] == repair[1]
+        rig.direct(target, context=Context(id=repair[-1]))
+        await rig.hass.async_block_till_done()
+    assert [call for call in rig.calls if call[0] == HELPER] == [
+        (HELPER, 600),
+        *([(HELPER, target)] * (2 if fail_once else 1)),
+    ]
+    assert not rig.grid.control.owns_import and not rig.grid.block_export
+    assert rig.grid.setpoint.baseline_w == (20 if manual < 0 else manual)
+
+
+@pytest.mark.parametrize("timing", ["after_service", "inside_service", "before_manual"])
+async def test_direct_helper_new_zero_survives_late_return_echo(
+    make_grid_charge, hass_storage, timing
+):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    pending = []
+
+    async def write(call):
+        value = call.data["value"]
+        rig.calls.append((HELPER, value))
+        if value == 20:
+            if timing == "after_service":
+                pending.append(call)
+            elif timing == "inside_service":
+                rig.direct(0)
+                rig.direct(20, context=call.context)
+            else:
+                rig.direct(20, context=call.context)
+                rig.direct(0)
+        else:
+            rig.direct(value, context=call.context)
+
+    rig.hass.services.async_register("input_number", "set_value", write)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+    if timing == "after_service":
+        (request,) = pending
+        rig.direct(0)
+        await rig.hass.async_block_till_done()
+
+        journal = hass_storage[rig.grid.store.key]["data"]["setpoint"]
+        assert journal["learned"]["watts"] == 0
+        assert journal["return_command"]["watts"] == 20
+        assert journal["return_revoked"] is True
+
+        rig.direct(20, context=request.context)
+        await rig.hass.async_block_till_done()
+
+    assert rig.calls == (
+        [(HELPER, 20)] if timing == "before_manual" else [(HELPER, 20), (HELPER, 0)]
+    )
+    assert float(rig.hass.states.get(HELPER).state) == 0
+    assert rig.grid.setpoint.baseline_w == 0
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+
+
+@pytest.mark.parametrize(
+    ("restart_process", "unit"), [(False, "W"), (True, "W"), (False, "kW")]
+)
+async def test_direct_helper_external_zero_clears_old_control_after_restart(
+    make_grid_charge, monkeypatch, restart_process, unit
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    command = 600
+    if unit == "kW":
+        rig.hass.states.async_set(
+            HELPER,
+            "0",
+            {"unit_of_measurement": unit, "min": -1.5, "max": 1.5, "step": 0.001},
+        )
+        command = 0.6
+    await rig.grid.start()
+    if unit == "W":
+        rig.direct(20)
+    await rig.hass.async_block_till_done()
+
+    pending = []
+
+    async def defer(call):
+        rig.calls.append((HELPER, call.data["value"]))
+        if call.data["value"] == command:
+            pending.append(call)
+        else:
+            rig.direct(call.data["value"], context=call.context)
+
+    rig.hass.services.async_register("input_number", "set_value", defer)
+    await rig.action(gc.START, target_soc=65)
+    if unit == "kW":
+        rig.direct(0.02)
+    rig.direct(0)
+    await rig.hass.async_block_till_done()
+    assert rig.grid.control.owns_import
+
+    rig.grid._unsubscribe()
+    state = rig.hass.states.get(HELPER)
+    rig.hass.states.async_set(
+        HELPER, "0.0", dict(state.attributes), context=Context(), force_update=True
+    )
+    if restart_process:
+        monkeypatch.setattr(grid_setpoint, "HA_PROCESS_ID", "new-process")
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    await rig.grid.start()
+    assert rig.grid.control.owns_import
+
+    rig.time(1)
+    await rig.grid.tick()
+    if not restart_process:
+        assert rig.grid.control.owns_import
+        (request,) = pending
+        rig.direct(command, context=request.context)
+        await rig.hass.async_block_till_done()
+    assert not rig.grid.control.owns_import
+    assert rig.grid.setpoint.baseline_w == 0
+    assert [call for call in rig.calls if call[0] == HELPER] == (
+        [(HELPER, command)] if restart_process else [(HELPER, command), (HELPER, 0)]
+    )
+    assert await rig.grid.close()
+
+
+async def test_direct_helper_retries_failed_return_with_same_command(make_grid_charge):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    contexts = []
+
+    async def write(call):
+        assert call.data["value"] == 20
+        contexts.append(call.context.id)
+        if len(contexts) == 1:
+            raise RuntimeError("helper temporarily unavailable")
+
+    rig.hass.services.async_register("input_number", "set_value", write)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+    await rig.grid.tick()
+    assert rig.grid.setpoint.manual_owns(HELPER)
+    assert len(contexts) == 1
+    assert await rig.grid.close()
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    await rig.grid.start()
+    assert len(contexts) == 1
+
+    rig.time(ACTOR_CONFIRM_TIMEOUT_S + 1)
+    await rig.grid.tick()
+    await rig.grid.tick()
+    assert rig.grid.setpoint.manual_owns(HELPER)
+    assert len(contexts) == 2 and contexts[0] == contexts[1]
+    rig.direct(20, context=Context(id=contexts[-1]))
+    await rig.hass.async_block_till_done()
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+    assert rig.hass.states.get(HELPER).state == "20"
+
+
+async def test_direct_helper_pending_return_does_not_resume_after_ha_restart(
+    make_grid_charge, monkeypatch
+):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+
+    async def defer(call):
+        rig.calls.append((HELPER, call.data["value"]))
+
+    rig.hass.services.async_register("input_number", "set_value", defer)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+    rig.direct(0)
+    await rig.hass.async_block_till_done()
+    assert rig.grid.setpoint.manual_owns(HELPER)
+
+    assert await rig.grid.close()
+    monkeypatch.setattr(grid_setpoint, "HA_PROCESS_ID", "new-process")
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    await rig.grid.start()
+
+    assert rig.grid.setpoint.baseline_w == 0
+    assert rig.calls == [(HELPER, 20)]
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+
+
+async def test_direct_helper_revokes_unsent_import_booking_without_stale_owner(
+    make_grid_charge, monkeypatch
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    await rig.hass.async_block_till_done()
+    save = rig.grid.store.async_save
+    edited = False
+
+    async def edit_on_booking(payload):
+        nonlocal edited
+        await save(payload)
+        if not edited and payload["control"]["request_w"] > 0:
+            edited = True
+            rig.direct(30)
+
+    monkeypatch.setattr(rig.grid.store, "async_save", edit_on_booking)
+    await rig.action(gc.START, target_soc=65)
+    await rig.hass.async_block_till_done()
+    assert [call for call in rig.calls if call[0] == HELPER] == []
+    assert rig.grid.view[gs.MAIN]["status"] == "cancelled"
+
+    rig.direct(40)
+    await rig.hass.async_block_till_done()
+    await rig.action(gc.START, target_soc=65)
+    await rig.action(gc.CANCEL)
+    assert [call for call in rig.calls if call[0] == HELPER] == [
+        (HELPER, 600),
+        (HELPER, 40),
+    ]
+
+
+async def test_direct_helper_expiry_respects_withdrawn_permission(make_grid_charge):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+
+    rig.grid.invalidated = True
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+
+    assert rig.calls == []
+    assert rig.hass.states.get(HELPER).state == "-300"
+    assert not rig.grid.setpoint.manual_owns(HELPER)
+
+
+@pytest.mark.parametrize("timing", ["unseen", "foreign_zero", "confirmed", "multiple"])
+async def test_direct_helper_edit_before_start_revokes_journalled_return(
+    make_grid_charge, timing
+):
+    rig = await make_grid_charge(enabled=False, data={gs.ACTOR: HELPER})
+    await rig.grid.start()
+    rig.direct(20)
+    rig.direct(-300)
+    await rig.hass.async_block_till_done()
+    pending = []
+
+    async def write(call):
+        value = call.data["value"]
+        rig.calls.append((HELPER, value))
+        if value == 20:
+            pending.append(call)
+        else:
+            rig.direct(value, context=call.context)
+
+    rig.hass.services.async_register("input_number", "set_value", write)
+    rig.grid.setpoint.end_manual()
+    await rig.hass.async_block_till_done()
+    (request,) = pending
+    assert await rig.grid.close()
+
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    if timing in ("confirmed", "multiple"):
+        previous = rig.hass.states.get(HELPER)
+        rig.direct(20, context=request.context)
+        assert not rig.grid.setpoint.observe(
+            HELPER, rig.hass.states.get(HELPER), previous
+        )
+    if timing == "multiple":
+        previous = rig.hass.states.get(HELPER)
+        rig.direct(-200)
+        assert rig.grid.setpoint.observe(HELPER, rig.hass.states.get(HELPER), previous)
+
+    previous = rig.hass.states.get(HELPER)
+    rig.direct(30 if timing == "foreign_zero" else 0)
+    assert rig.grid.setpoint.observe(HELPER, rig.hass.states.get(HELPER), previous)
+    if timing == "foreign_zero":
+        previous = rig.hass.states.get(HELPER)
+        rig.direct(0, context=Context())
+        assert not rig.grid.setpoint.observe(
+            HELPER, rig.hass.states.get(HELPER), previous
+        )
+    await rig.grid.start()
+    assert rig.grid.setpoint.baseline_w == (30 if timing == "foreign_zero" else 0)
+    pending = timing in ("unseen", "foreign_zero")
+    assert rig.grid.setpoint.manual_owns(HELPER) is pending
+
+    if pending:
+        rig.direct(20, context=request.context)
+        await rig.hass.async_block_till_done()
+    assert rig.calls == ([(HELPER, 20), (HELPER, 0)] if pending else [(HELPER, 20)])
+    assert not rig.grid.setpoint.manual_owns(HELPER)

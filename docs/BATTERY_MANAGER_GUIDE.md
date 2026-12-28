@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.82.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.83.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -15,9 +15,9 @@ zeigen die Vorschau und den Abbruch eines einmaligen Auftrags. Das
 [Beispiel zum Hausverbrauch](F-GRID-CHARGE.md#hausverbrauch-bei-planung-und-ladung)
 erklärt, wie sich kurze Lastspitzen auf die Ladung auswirken.
 
-Bei bewusst eingestelltem geringem Netzbezug erklärt die Anleitung zum
-[Grundsollwert](F-GRID-CHARGE.md#grundsollwert-bei-netzbezug), wie der Manager
-die bestehende Vorgabe für einen Auftrag übernimmt und danach wiederherstellt.
+Den [Grundsollwert](F-GRID-CHARGE.md#grundsollwert-bei-netzbezug) ändern Sie
+direkt am AC-Eingabehelfer in der Energiekarte. Eine manuelle Änderung beendet
+laufende Netzladungen. Negative Werte gelten nur vorübergehend.
 
 ## Einrichtung und Betrieb
 

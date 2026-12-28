@@ -1,4 +1,4 @@
-# Gezielte Netzladung · 0.82.0
+# Gezielte Netzladung · 0.83.0
 
 ## Spezifikation und Abnahme
 
@@ -50,14 +50,29 @@ Prüfen Sie vor dem Update auch die offenen Aufträge. Wenn Sie den AC-Ausgangss
 
 ### Grundsollwert bei Netzbezug
 
-Wer im regulären Betrieb beispielsweise +20 W Bezug einstellt, trägt unter **Netzladung und Victron-Ladesperre** als **Grundsollwert** 20 W ein. Die Option beschreibt den bereits am Helfer eingestellten Wert. Das Speichern allein fordert keinen Strom an. Ohne Vorgabe bleiben 0 W der Rückgabewert. Die Steuerung der regulären Ladesperre ist unabhängig davon.
+Ab 0.83.0 ändern Sie den Bezug direkt in der Energiekarte am vorhandenen AC-Sollwerthelfer (`input_number`). Dazu muss der Battery Manager die Victron-Ladesperre steuern oder Netzladeaufträge müssen freigegeben sein. Die automatische Einspeisung braucht dafür nicht eingeschaltet zu sein.
 
-1. Vor dem ersten Auftrag prüfen, dass der Helfer die gewählte Vorgabe in W oder kW darstellen kann und auf diesem Wert steht. Bei abweichender Vorgabe oder manueller Übernahme zuerst die Steuerhoheit klären. Der Grundsollwert muss bei aktivierten Aufträgen unter der Hausgrenze liegen.
-2. Bei 400 W Hauslast und 1000 W Ladeleistung beträgt der angeforderte Gesamtbezug 1400 W. Die 20 W werden nicht addiert. Ein alleiniger Zusatzspeicherauftrag verändert die Vorgabe nicht.
-3. Am Ende des Hauptauftrags den Helfer und das ESS kontrollieren. Bei 20 W Grundsollwert und 5 W externer Korrektur sind 20 W am Helfer und 15 W am ESS zu erwarten. Fällt die Korrekturmessung aus, sind es jeweils 20 W. Fehlt die Bestätigung, bleibt die Rückgabe offen.
-4. Zum Wechsel der Vorgabe zuerst laufende Aufträge beenden und die Rückgabe abwarten. Bei einem Neustart gilt für eine ausstehende Rückgabe der ursprünglich übernommene Wert. Ein geänderter Helfer darf keine alte Vorgabe erhalten.
+| Eingabe am Helfer | Wirkung |
+|---|---|
+| 20 W | Der Manager merkt sich 20 W und stellt sie nach einer späteren Hauptspeicherladung wieder her. |
+| −500 W | Die Einspeisung gilt vorübergehend. Die zuvor gespeicherten 20 W bleiben erhalten. |
+| 0 W | Der neue Grundsollwert ist 0 W. Auch nach einer negativen Eingabe ersetzt die Null die bisherigen 20 W. |
 
-Wird ein widerrufener eigener Export verspätet gemeldet, darf der Manager diesen auf 0 W stoppen. Eine extern bestätigte Rücknahme auf 0 W hebt er nicht von sich aus auf den Winterwert an. Vor dem nächsten Auftrag muss der Helfer wieder zur Konfiguration passen.
+**Eine manuelle Änderung beendet laufende Netzladeaufträge**, auch an Zusatzspeichern. Aufträge mit zukünftigem Beginn bleiben geplant. Den Sollwert nur ändern, wenn die Anlage den neuen Wert tatsächlich anfordern soll. Ein negativer Wert kann sofort eine Einspeisung auslösen.
+
+Die manuelle Einspeisung endet zur nächsten lokalen Mitternacht oder wenn Sie den Laufzeitschalter der automatischen Einspeisung wieder einschalten. Der Manager gibt den Helfer nur dann auf den gespeicherten Wert zurück, wenn er die unveränderte Eingabe noch sicher zuordnen kann. Bei einer zwischenzeitlichen fremden Änderung, einem Wechsel des Helfers oder einem Neustart von Home Assistant die tatsächliche Vorgabe prüfen. Ein nach dem Neustart wiederhergestellter Zahlenwert allein belegt die Herkunft der Eingabe nicht. Während eines Ausfalls kann Home Assistant die Frist nicht durchsetzen.
+
+**Beim Update** bleibt der bisherige Eintrag unter **Netzladung und Victron-Ladesperre** als Ausgangswert erhalten. Ohne Konfiguration sind es 0 W. Die erste gültige direkte Änderung am Helfer ersetzt diesen Ausgangswert für die laufende Steuerung und bleibt über einen Neustart erhalten. Das Optionsfeld zeigt weiterhin den konfigurierten Ausgangswert. Ein beim Start vorgefundener Helferwert oder das erneute Melden derselben Zahl gilt nicht als neue Eingabe.
+
+Der Helfer muss den Grundwert in ganzen Watt darstellen können, auch bei einer Anzeige in kW. Bei freigegebenen Netzladeaufträgen muss der Wert unter der Hausgrenze liegen. Der Manager erkennt eine numerische Änderung mit direktem HA-Benutzerkontext ohne übergeordneten Kontext. Direkte API-Aufrufe mit demselben Kontext sind von der Kartenbedienung nicht unterscheidbar. Eigene Stellbefehle und Meldungen aus Automationen mit übergeordnetem Kontext ändern den gespeicherten Wert nicht.
+
+Bei 400 W Hauslast und 1000 W Ladeleistung beträgt der angeforderte Gesamtbezug 1400 W. Die 20 W werden nicht addiert. Ein alleiniger Zusatzspeicherauftrag verändert die Vorgabe nicht.
+
+Am Ende des Hauptauftrags den Helfer und das ESS kontrollieren. Bei 20 W Grundsollwert und 5 W externer Korrektur sind 20 W am Helfer und 15 W am ESS zu erwarten. Fällt die Korrekturmessung aus, sind es jeweils 20 W. Fehlt die Bestätigung, bleibt die Rückgabe offen.
+
+Bei einem Neustart gilt für eine ausstehende Rückgabe der ursprünglich übernommene Wert. Ein geänderter Helfer darf keine alte Vorgabe erhalten.
+
+Wird ein widerrufener eigener Export verspätet gemeldet, darf der Manager diesen auf 0 W stoppen. Eine extern bestätigte Rücknahme auf 0 W hebt er nicht von sich aus auf den Winterwert an. Trifft nach dem Abbruch einer Netzladung noch ein eigener Bezugsbefehl ein, darf die Steuerung ihn bei einer negativen manuellen Eingabe auf 0 W zurücknehmen. Sie startet dann keine neue Einspeisung. Vor dem nächsten Auftrag muss der Helfer wieder zum wirksamen Grundsollwert passen.
 
 Ein positiver Grundsollwert dient als Bezugsvorgabe für das ESS. Kurzzeitige Einspeisung bei Lastwechseln bleibt möglich. Während diese Vorgabe am Helfer anliegt, darf die automatische Einspeisesteuerung sie nicht überschreiben.
 
