@@ -545,7 +545,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |
-| [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 4 |
+| [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 7 |
 | [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 4 |
 | [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 10 |
 | [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 11 |
@@ -560,12 +560,12 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-LAST-101 · Keine Freigabe gewöhnlicher Lasten](05-verbraucher.md#bm-last-101) | HA | 1 |
 | [BM-PLAN-105 · Reale Auftragsgrenzen](03-planung.md#bm-plan-105) | Kern und HA | 6 |
 | [BM-PLAN-106 · Sofortbedarf mit Ladeverlusten](03-planung.md#bm-plan-106) | Kern | 1 |
-| [BM-PLAN-107 · Preiswahl im Zeitfenster](03-planung.md#bm-plan-107) | Kern und HA | 4 |
+| [BM-PLAN-107 · Preiswahl im Zeitfenster](03-planung.md#bm-plan-107) | Kern und HA | 6 |
 | [BM-PLAN-108 · Frist bei Preislücken](03-planung.md#bm-plan-108) | Kern | 1 |
-| [BM-PLAN-109 · Hausbedarf vor Zusatzladung](03-planung.md#bm-plan-109) | Kern und HA | 5 |
-| [BM-PLAN-110 · Parallelität und Reihenfolge](03-planung.md#bm-plan-110) | Kern und HA | 2 |
-| [BM-PLAN-111 · Gerätezeiten im Zeitplan](03-planung.md#bm-plan-111) | Kern und HA | 10 |
-| [BM-PLAN-112 · Durchleitungsbedarf einplanen](03-planung.md#bm-plan-112) | Kern und HA | 3 |
+| [BM-PLAN-109 · Hausbedarf vor Zusatzladung](03-planung.md#bm-plan-109) | Kern und HA | 19 |
+| [BM-PLAN-110 · Parallelität und Reihenfolge](03-planung.md#bm-plan-110) | Kern und HA | 3 |
+| [BM-PLAN-111 · Gerätezeiten im Zeitplan](03-planung.md#bm-plan-111) | Kern und HA | 11 |
+| [BM-PLAN-112 · Durchleitungsbedarf einplanen](03-planung.md#bm-plan-112) | Kern und HA | 8 |
 | [BM-SIG-030 · Aktuelle Standortmessung](02-signale.md#bm-sig-030) | HA | 2 |
 | [BM-SIG-031 · Bestätigter Ladezustand](02-signale.md#bm-sig-031) | HA | 2 |
 | [BM-SIG-032 · Messgrundlage der regulären Sperre](02-signale.md#bm-sig-032) | HA | 4 |

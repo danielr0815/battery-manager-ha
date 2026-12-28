@@ -1,5 +1,6 @@
 """One-shot AC charging plans and the independent regular charge interlock."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -52,8 +53,9 @@ class ChargeRequest:
     """One battery target. Power is charger AC input, efficiency AC to storage.
 
     Any additional load needed to keep the route open reserves headroom but
-    does not raise this battery's SOC. The caller accounts for shared loads
-    only once and supplies the earliest permitted switch-on in not_before.
+    does not raise this battery's SOC. Shared loads have a consistent power per
+    output ID across requests. The caller supplies the earliest permitted
+    switch-on in not_before.
     """
 
     storage_id: str
@@ -70,6 +72,7 @@ class ChargeRequest:
     min_off_s: float = 0
     not_before: datetime | None = None
     passthrough_w: float = 0
+    shared_loads: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -80,6 +83,15 @@ class ChargeRequest:
             min(self.min_on_s, self.min_off_s, self.passthrough_w) >= 0,
             "Negative charging limit",
         )
+        outputs = {output for output, _ in self.shared_loads}
+        _require(
+            len(outputs) == len(self.shared_loads) and "" not in outputs,
+            "Shared load outputs require unique IDs",
+        )
+        _require(
+            all(isfinite(power) and power >= 0 for _, power in self.shared_loads),
+            "Invalid shared load power",
+        )
         _require(_utc(self.start) < _utc(self.end), "Invalid charging window")
         if self.not_before is not None:
             _utc(self.not_before)
@@ -87,7 +99,7 @@ class ChargeRequest:
 
 @dataclass(frozen=True)
 class ChargeInterval:
-    """Half-open UTC interval at constant charger input and price."""
+    """Half-open UTC interval at constant AC power and optional price."""
 
     start: datetime
     end: datetime
@@ -110,39 +122,84 @@ class ChargePlan:
     cost_eur: float | None
 
 
+@dataclass(frozen=True)
+class _Reservation:
+    interval: ChargeInterval
+    shared_loads: tuple[tuple[str, float], ...]
+
+
 def _opportunities(
     request: ChargeRequest,
     now: datetime,
     prices: list[MarketPrice],
-    reservations: list[ChargeInterval],
+    reservations: list[_Reservation],
     available_w: float,
+    house_load: tuple[ChargeInterval, ...],
+    import_limit_w: float,
 ) -> list[ChargeInterval]:
-    """Split at every price and reservation edge, including partial bookings."""
+    """Split at price, house load and reservation edges."""
     start = max(now, _utc(request.start), _utc(request.not_before or request.start))
     end = _utc(request.end)
     if start >= end:
         return []
-    edges = {start, end}
-    boundaries: list[MarketPrice | ChargeInterval] = [*prices, *reservations]
-    for item in boundaries:
-        edges.update(at for at in (item.start, item.end) if start < at < end)
-    slots = []
-    index = 0
-    for left, right in pairwise(sorted(edges)):
-        reserved = fsum(
-            part.power_w for part in reservations if part.start <= left < part.end
+    booking_edges = {start, end}
+    for market in prices:
+        booking_edges.update(
+            at for at in (market.start, market.end) if start < at < end
         )
-        power = min(request.power_w, available_w - reserved - request.passthrough_w)
+    begins: dict[datetime, list[tuple[int, _Reservation]]] = defaultdict(list)
+    ends: dict[datetime, list[int]] = defaultdict(list)
+    for index, reservation in enumerate(reservations):
+        left = max(start, reservation.interval.start)
+        right = min(end, reservation.interval.end)
+        if left < right:
+            begins[left].append((index, reservation))
+            ends[right].append(index)
+    booking_edges.update(begins)
+    booking_edges.update(ends)
+    edges = booking_edges.copy()
+    for demand in house_load:
+        edges.update(at for at in (demand.start, demand.end) if start < at < end)
+    slots: list[ChargeInterval] = []
+    active: dict[int, _Reservation] = {}
+    price_index = load_index = 0
+    for left, right in pairwise(sorted(edges)):
+        for index in ends.get(left, ()):
+            del active[index]
+        active.update(begins.get(left, ()))
+        while load_index < len(house_load) and house_load[load_index].end <= left:
+            load_index += 1
+        headroom = available_w
+        if load_index < len(house_load) and house_load[load_index].start <= left:
+            headroom = import_limit_w - house_load[load_index].power_w
+        shared = dict(request.shared_loads)
+        for reservation in active.values():
+            shared.update(reservation.shared_loads)
+        reserved = fsum(reservation.interval.power_w for reservation in active.values())
+        power = min(
+            request.power_w,
+            headroom - reserved - request.passthrough_w - fsum(shared.values()),
+        )
         if power <= 0 or (not request.adjustable and power < request.power_w):
             continue
-        while index < len(prices) and prices[index].end <= left:
-            index += 1
+        while price_index < len(prices) and prices[price_index].end <= left:
+            price_index += 1
         price = (
-            prices[index].eur_per_mwh
-            if index < len(prices) and prices[index].start <= left
+            prices[price_index].eur_per_mwh
+            if price_index < len(prices) and prices[price_index].start <= left
             else None
         )
-        slots.append(ChargeInterval(left, right, power, price))
+        # A forecast edge that leaves charging power unchanged must not make
+        # equal-length tariff slots ineligible for the fixed-power dwell search.
+        if (
+            left not in booking_edges
+            and slots
+            and slots[-1].end == left
+            and slots[-1].power_w == power
+        ):
+            slots[-1] = replace(slots[-1], end=right)
+        else:
+            slots.append(ChargeInterval(left, right, power, price))
     return slots
 
 
@@ -376,8 +433,15 @@ def schedule(
     requests: tuple[ChargeRequest, ...],
     prices: tuple[MarketPrice, ...],
     available_w: float,
+    house_load: tuple[ChargeInterval, ...] = (),
+    import_limit_w: float | None = None,
 ) -> tuple[ChargePlan, ...]:
-    """Allocate headroom after house demand, by deadline then input priority."""
+    """Allocate headroom after house demand, by deadline then input priority.
+
+    Forecast intervals are sorted, disjoint UTC spans of nonnegative AC demand.
+    When the import limit is available, forecast demand reduces that limit.
+    Available power supplies the residual budget for uncovered spans.
+    """
     now = _utc(now)
     market = sorted(
         (replace(p, start=_utc(p.start), end=_utc(p.end)) for p in prices),
@@ -387,15 +451,28 @@ def schedule(
         all(a.end <= b.start for a, b in pairwise(market)),
         "Market price intervals must not overlap",
     )
-    reservations: list[ChargeInterval] = []
+    if not isfinite(available_w):
+        available_w = 0.0
+    if import_limit_w is None or not isfinite(import_limit_w):
+        import_limit_w = 0.0
+        house_load = ()
+    reservations: list[_Reservation] = []
     plans = {}
     for index in sorted(range(len(requests)), key=lambda i: _utc(requests[i].end)):
         request = requests[index]
         need = max(0.0, request.target_soc - request.soc) / 100 * request.capacity_wh
         need /= request.efficiency
         parts: list[ChargeInterval] = []
-        if need > 0 and isfinite(available_w) and available_w > 0:
-            slots = _opportunities(request, now, market, reservations, available_w)
+        if need > 0 and (available_w > 0 or house_load):
+            slots = _opportunities(
+                request,
+                now,
+                market,
+                reservations,
+                available_w,
+                house_load,
+                import_limit_w,
+            )
             parts = _fill(slots, need, request.optimize)
             if not _legal(request, parts):
                 parts = _with_dwell(request, slots, need)
@@ -410,7 +487,10 @@ def schedule(
                         key=_run_rank,
                     )
         reservations.extend(
-            replace(part, power_w=part.power_w + request.passthrough_w)
+            _Reservation(
+                replace(part, power_w=part.power_w + request.passthrough_w),
+                request.shared_loads,
+            )
             for part in parts
         )
         cost = (

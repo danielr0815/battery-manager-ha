@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from core.grid_charge import ChargeGuard, ChargeRequest, schedule
+from core.grid_charge import ChargeGuard, ChargeInterval, ChargeRequest, schedule
 from core.model import MarketPrice
 
 NOW = datetime(2026, 12, 27, 21, tzinfo=UTC)
@@ -34,6 +34,10 @@ def request(storage_id="main", **changes):
 
 def price(start, end, rate):
     return MarketPrice(at(start), at(end), rate)
+
+
+def load(start, end, power):
+    return ChargeInterval(at(start), at(end), power, None)
 
 
 def intervals(plan):
@@ -125,6 +129,145 @@ def test_passthrough_reserves_power_without_creating_a_second_charge():
     assert plan.need_wh == 500
     assert plan.remaining_wh == 0
     assert plan.cost_eur == pytest.approx(0.20)
+
+
+def test_house_load_profile_controls_price_selection_with_fallback_gaps():
+    req = request(adjustable=True, optimize=True, power_w=2300, start=at(5))
+    prices = (price(0, 25, 100), price(30, 60, 200))
+    forecast = (load(-10, 0, 2500), load(0, 15, 2400), load(15, 25, 1200))
+    (plan,) = schedule(NOW, (req,), prices, 1200, forecast, 3000)
+    assert intervals(plan) == [
+        (at(5), at(15), 600, 100),
+        (at(15), at(25), 1800, 100),
+        (at(30), at(35), 1200, 200),
+    ]
+    assert plan.remaining_wh == 0
+    assert plan.cost_eur == pytest.approx(0.06)
+
+
+def test_forecast_budget_reserves_parallel_charging_and_passthrough():
+    early = request("early", target_soc=55, passthrough_w=200, end=at(15))
+    later = request("later", adjustable=True, end=at(30))
+    early_plan, later_plan = schedule(
+        NOW, (early, later), (), 3000, (load(0, 30, 1300),), 3000
+    )
+    assert intervals(early_plan) == [(NOW, at(15), 1000, None)]
+    assert early_plan.remaining_wh == 0
+    assert intervals(later_plan) == [
+        (NOW, at(15), 500, None),
+        (at(15), at(30), 1000, None),
+    ]
+    assert later_plan.remaining_wh == 125
+
+
+def test_shared_route_outputs_are_counted_once_for_parallel_orders():
+    b2 = request(
+        "b2", capacity_wh=3000, power_w=300, end=at(60), shared_loads=(("b1", 30),)
+    )
+    b3 = replace(b2, storage_id="b3", shared_loads=(("b1", 30), ("b2", 10)))
+    plans = schedule(NOW, (b2, b3), (price(0, 60, 200),), 740, (load(0, 60, 100),), 740)
+    for plan in plans:
+        assert intervals(plan) == [(NOW, at(60), 300, 200)]
+        assert plan.remaining_wh == 0
+        assert plan.cost_eur == pytest.approx(0.06)
+
+
+def test_shared_route_output_reservations_follow_staggered_orders():
+    first = request(
+        "first",
+        capacity_wh=2000,
+        power_w=300,
+        end=at(40),
+        passthrough_w=20,
+        shared_loads=(("b1", 30),),
+    )
+    second = replace(
+        first,
+        storage_id="second",
+        start=at(20),
+        end=at(60),
+        shared_loads=(("b1", 30), ("b2", 10)),
+    )
+    third = request(
+        "third",
+        capacity_wh=8000,
+        end=at(80),
+        adjustable=True,
+        shared_loads=(("b1", 30),),
+    )
+    first_plan, second_plan, third_plan = schedule(NOW, (first, second, third), (), 840)
+    assert intervals(first_plan) == [(NOW, at(40), 300, None)]
+    assert intervals(second_plan) == [
+        (at(20), at(40), 300, None),
+        (at(40), at(60), 300, None),
+    ]
+    assert intervals(third_plan) == [
+        (NOW, at(20), 490, None),
+        (at(20), at(40), 160, None),
+        (at(40), at(60), 480, None),
+        (at(60), at(80), 810, None),
+    ]
+    assert third_plan.remaining_wh == pytest.approx(460 / 3)
+
+
+def test_redundant_forecast_edges_preserve_fixed_charger_price_selection():
+    rates = (10, 100, 200, 10, 10, 10)
+    prices = tuple(price(i * 15, (i + 1) * 15, rate) for i, rate in enumerate(rates))
+    req = request(
+        optimize=True, target_soc=70, end=at(90), min_on_s=1800, min_off_s=1800
+    )
+    forecast = (load(0, 5, 100), load(5, 90, 200))
+    (baseline,) = schedule(NOW, (req,), prices, 1000)
+    (plan,) = schedule(NOW, (req,), prices, 1000, forecast, 1200)
+    assert plan == baseline
+    assert intervals(plan) == [
+        (NOW, at(15), 1000, 10),
+        (at(15), at(30), 1000, 100),
+        (at(60), at(75), 1000, 10),
+        (at(75), at(90), 1000, 10),
+    ]
+    assert plan.remaining_wh == 0
+    assert plan.cost_eur == pytest.approx(0.0325)
+
+
+def test_house_load_pause_respects_restart_and_minimum_dwell():
+    req = request(
+        adjustable=True,
+        end=at(60),
+        not_before=at(2),
+        min_on_s=480,
+        min_off_s=600,
+    )
+    forecast = (
+        load(0, 10, 500),
+        load(10, 15, 3000),
+        load(15, 28, 400),
+        load(28, 60, 2500),
+    )
+    (plan,) = schedule(NOW, (req,), (price(0, 60, 100),), 1500, forecast, 3000)
+    assert intervals(plan) == [
+        (at(2), at(10), 1000, 100),
+        (at(20), at(28), 1000, 100),
+        (at(28), at(56), 500, 100),
+    ]
+    assert plan.remaining_wh == 0
+    assert plan.cost_eur == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("import_limit_w", [None, float("nan")])
+def test_house_load_without_import_limit_uses_legacy_headroom(import_limit_w):
+    (plan,) = schedule(
+        NOW, (request(),), (), 1000, (load(0, 15, 3000),), import_limit_w
+    )
+    assert intervals(plan) == [(NOW, at(30), 1000, None)]
+    assert plan.remaining_wh == 0
+
+
+@pytest.mark.parametrize("available_w", [0, float("nan")])
+def test_forecast_budget_still_applies_with_no_fallback_headroom(available_w):
+    (plan,) = schedule(NOW, (request(),), (), available_w, (load(15, 30, 400),), 3000)
+    assert intervals(plan) == [(at(15), at(30), 1000, None)]
+    assert plan.remaining_wh == 250
 
 
 @pytest.mark.parametrize("available_w", [float("nan"), -1, 0, 999])
@@ -242,6 +385,10 @@ def test_fall_back_uses_each_occurrence_of_the_local_hour_once():
         {"min_off_s": -1},
         {"passthrough_w": -1},
         {"passthrough_w": float("inf")},
+        {"shared_loads": (("b1", 30), ("b1", 30))},
+        {"shared_loads": (("", 30),)},
+        {"shared_loads": (("b1", -1),)},
+        {"shared_loads": (("b1", float("inf")),)},
         {"end": NOW},
         {"start": NOW.replace(tzinfo=None)},
         {"end": at(60).replace(tzinfo=None)},

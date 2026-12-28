@@ -10,6 +10,12 @@ from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.battery_manager import grid_inputs as inputs
 from custom_components.battery_manager import grid_settings as gs
+from custom_components.battery_manager.const import (
+    CONF_CASCADE_MEMBER_IDS,
+    CONF_LOAD_OUTPUT_OVERHEAD_W,
+    CONF_LOAD_OUTPUT_SWITCH,
+)
+from custom_components.battery_manager.core.grid_charge import ChargeInterval
 from custom_components.battery_manager.core.model import MarketPrice
 
 NOW = datetime(2026, 12, 27, 21, tzinfo=UTC)
@@ -30,6 +36,7 @@ def make_input_rig(monkeypatch):
     def make():
         states = {GRID: state(150), BATTERY: state(200), SOC: state(50)}
         c = SimpleNamespace(
+            data=None,
             raw_config={
                 gs.TAKEOVER: True,
                 gs.POWER: 1000,
@@ -237,6 +244,76 @@ def test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_previe
     )
 
 
+def test_consumption_forecast_uses_only_valid_utc_ac_intervals(make_input_rig):
+    c, _ = make_input_rig()
+    utc = datetime(2026, 10, 25, tzinfo=UTC)
+    forecast = [
+        {"t": "2026-10-25T02:00:00+01:00", "duration_h": 0.5, "ac_w": 500},
+        {"t": "2026-10-25T02:30:00+02:00", "duration_h": 1, "ac_w": 9_000},
+        {
+            "t": "2026-10-25T02:00:00+02:00",
+            "duration_h": 1,
+            "ac_w": 350,
+            "loads_w": 8_000,
+            "dc24_w": 7_000,
+        },
+        {"t": "2026-10-25T03:00:00+01:00", "duration_h": 0.25, "ac_w": 0},
+        {"t": "2026-10-25T03:00:00", "duration_h": 1, "ac_w": 500},
+        {"t": "2026-10-32T03:00:00+01:00", "duration_h": 1, "ac_w": 500},
+        {"t": "bad date", "duration_h": 1, "ac_w": 500},
+        None,
+        {"ac_w": 500},
+    ]
+    for fields in (
+        {"duration_h": 0},
+        {"duration_h": float("inf")},
+        {"duration_h": 1e100},
+        {"duration_h": 1e-14},
+        {"ac_w": float("nan")},
+        {"ac_w": -1},
+        {"ac_w": None},
+    ):
+        forecast.append(
+            {"t": "2026-10-25T04:00:00+01:00", "duration_h": 1, "ac_w": 500, **fields}
+        )
+    c.data = {"consumption_forecast": forecast}
+    assert inputs._forecast_load(c) == (
+        ChargeInterval(utc, utc + timedelta(hours=1), 350, None),
+        ChargeInterval(utc + timedelta(hours=1), utc + timedelta(hours=1.5), 500, None),
+        ChargeInterval(utc + timedelta(hours=2), utc + timedelta(hours=2.25), 0, None),
+    )
+
+
+def test_allocation_uses_expected_load_and_configured_fallback(make_input_rig):
+    c, states = make_input_rig()
+    c.raw_config.update({gs.LIMIT: 3000, "ac_base_load_w": 800})
+    states[GRID] = state(2600)
+    second = NOW + timedelta(hours=1)
+    gap = NOW + timedelta(hours=2)
+    end = NOW + timedelta(hours=3)
+    c.data = {
+        "consumption_forecast": [
+            {"t": NOW.isoformat(), "duration_h": 1, "ac_w": 2600},
+            {"t": second.isoformat(), "duration_h": 1, "ac_w": 400, "loads_w": 2500},
+        ]
+    }
+    main = inputs.Storage("Main", 90, 20000, 2300, 1, 50, None)
+    order = inputs.Order(gs.MAIN, 80, NOW, end, True)
+    rates = (
+        MarketPrice(NOW, second, 10),
+        MarketPrice(second, gap, 30),
+        MarketPrice(gap, end, 20),
+    )
+    plan = inputs.allocation(c, {gs.MAIN: main}, {gs.MAIN: order}, NOW, rates)[gs.MAIN]
+    assert plan.intervals == (
+        ChargeInterval(NOW, second, 400, 10),
+        ChargeInterval(second, gap, 2300, 30),
+        ChargeInterval(gap, end, 2200, 20),
+    )
+    assert plan.remaining_wh == 1100
+    assert plan.cost_eur == pytest.approx(0.117)
+
+
 def test_active_passthrough_stays_in_house_demand_without_a_second_booking(
     make_input_rig, monkeypatch
 ):
@@ -284,12 +361,6 @@ def test_preview_price_series_respects_window_boundaries_and_retains_real_rates(
 def test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it(
     make_input_rig, monkeypatch
 ):
-    from custom_components.battery_manager.const import (
-        CONF_CASCADE_MEMBER_IDS,
-        CONF_LOAD_OUTPUT_OVERHEAD_W,
-        CONF_LOAD_OUTPUT_SWITCH,
-    )
-
     c, states = make_input_rig()
     states[GRID] = state(0)
     states[BATTERY] = state(0)
@@ -307,7 +378,7 @@ def test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it(
     unit = inputs.Storage("B2", 90, 2000, 500, 1, 50, None)
     order = inputs.Order("b2", 75, NOW, NOW + timedelta(hours=1), False)
     monkeypatch.setattr(inputs.market, "read_prices", Mock(return_value=((), None)))
-    assert inputs.route_power(c, "b2") == 30
+    assert inputs.route_loads(c, "b2") == ((outlet, 30),)
     c.raw_config[gs.LIMIT] = 529
     below = inputs.allocation(c, {"b2": unit}, {"b2": order}, NOW)["b2"]
     assert below.intervals == () and below.remaining_wh == 500
@@ -325,6 +396,46 @@ def test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it(
 
     states[outlet] = state("on", NOW - timedelta(seconds=1))
     states[outlet].last_changed = NOW - timedelta(seconds=1)
-    assert inputs.route_power(c, "b2") == 0
+    assert inputs.route_loads(c, "b2") == ()
     observed = inputs.allocation(c, {"b2": unit}, {"b2": order}, NOW)["b2"]
     assert observed.remaining_wh == 0
+
+
+def test_forecast_reserves_shared_cascade_outputs_once(make_input_rig):
+    c, states = make_input_rig()
+    c.raw_config[gs.LIMIT] = 740
+    states[GRID] = state(740)
+    c.data = {
+        "consumption_forecast": [
+            {"t": NOW.isoformat(), "duration_h": 0.5, "ac_w": 100},
+        ],
+    }
+    c.entry.subentries = {
+        "chain": SimpleNamespace(data={CONF_CASCADE_MEMBER_IDS: ["b1", "b2", "b3"]}),
+        "b3": SimpleNamespace(data={}),
+    }
+    for member, power in (("b1", 30), ("b2", 10)):
+        output = f"switch.{member}_out"
+        states[output] = state("on", NOW - timedelta(seconds=1))
+        states[output].last_changed = NOW - timedelta(seconds=1)
+        c.entry.subentries[member] = SimpleNamespace(
+            data={CONF_LOAD_OUTPUT_OVERHEAD_W: power, CONF_LOAD_OUTPUT_SWITCH: output}
+        )
+    units = {
+        key: inputs.Storage(key, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")
+    }
+    end = NOW + timedelta(hours=1)
+    orders = {key: inputs.Order(key, 70, NOW, end, False) for key in units}
+    plans = inputs.allocation(c, units, orders, NOW, ())
+    # Both chargers fit exactly during the profile then use the static fallback
+    # for the uncovered half-hour, regardless of the live import reading.
+    for plan in plans.values():
+        assert plan.remaining_wh == 0
+        assert plan.intervals[0].start == NOW
+        assert plan.intervals[-1].end == end
+        assert all(part.power_w == 300 for part in plan.intervals)
+
+    c.raw_config[gs.LIMIT] = 739
+    plans = inputs.allocation(c, units, orders, NOW, ())
+    assert plans["b2"].remaining_wh == 0
+    assert plans["b3"].remaining_wh == 150

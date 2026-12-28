@@ -8,7 +8,9 @@
 | [ESS](../F-DC24-LIVE-STABILITY.md#ladepfad-bei-einphasigem-ac-gekoppeltem-ess) | [BM-ENER-337](04-energie.md#bm-ener-337), [BM-ENER-338](04-energie.md#bm-ener-338), [BM-ENER-339](04-energie.md#bm-ener-339), [BM-ENER-340](04-energie.md#bm-ener-340), [BM-ENER-341](04-energie.md#bm-ener-341), [BM-ENER-342](04-energie.md#bm-ener-342), [BM-ENER-343](04-energie.md#bm-ener-343) |
 | [Parallelbetrieb](../F-DC24-LIVE-STABILITY.md#wiederanlauf-mit-zwei-bestätigten-quellen-bm-ener-344) | [BM-ENER-344](04-energie.md#bm-ener-344) |
 
-## Fassung 1.5 für 0.81.1
+<a id="fassung-15-für-0811"></a>
+
+## Fassung 1.6 für 0.81.2
 
 [Gezielte Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 

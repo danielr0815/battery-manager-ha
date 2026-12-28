@@ -261,8 +261,10 @@ class ChargeControl:
 
     def effective(self, request: float) -> bool:
         """The external controller subtracts a separate measured AC correction."""
-        correction = self.cfg.get(gs.CORRECTION)
-        value = watts(self.c, correction) if correction else 0.0
+        value = watts(self.c, self.cfg.get(gs.CORRECTION))
+        if value is None or not math.isfinite(value):
+            # Use zero for the optional correction, still requiring ESS confirmation.
+            value = 0.0
         entity = (
             self._matching_readback() if self.owns_import else self.cfg.get(gs.READBACK)
         )
@@ -270,8 +272,7 @@ class ChargeControl:
             return False
         actual = self.c._feedin_actual_power_w(self.c.hass.states.get(entity))
         return (
-            value is not None
-            and actual is not None
+            actual is not None
             and fresh(self.c, entity, 65)
             and abs(-actual - (request - value)) <= 1.0
         )

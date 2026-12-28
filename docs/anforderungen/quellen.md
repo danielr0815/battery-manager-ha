@@ -2,7 +2,7 @@
 
 **24-V-Zusatzverträge.** Die [freigegebene Quellenwahl](../F-DC24-LIVE-STABILITY.md) mit der [Präzisierung ab 0.77.9](../F-DC24-LIVE-STABILITY.md#plan-und-messwerte-je-zweig) begründet die Ergänzung in [Kapitel 04](04-energie.md#live-prüfung-der-24-v-quellenwahl). Die [Entwurfsunterlagen zur Stabilisierung](../DESIGN-DC24-LIVE-STABILITY.md) und zum [ESS-Ladepfad](../DESIGN-DC24-ESS-CHARGE-PATH.md) dokumentieren die Umsetzung.
 
-**Fassung 1.5 für 0.81.1.** Der [Betreiberauftrag zur gezielten Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme) begründet die neuen Fachregeln. [Zuordnung nach Fachkapitel](zuordnung.md#fassung-15-für-0811) · [Abnahme](abnahme.md#fassung-15-für-0811)
+**Fassung 1.6 für 0.81.2.** Der [Betreiberauftrag zur gezielten Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme) begründet die neuen Fachregeln. [Zuordnung nach Fachkapitel](zuordnung.md#fassung-16-für-0812) · [Abnahme](abnahme.md#fassung-16-für-0812)
 
 **Fassung 1.3 für 0.80.0.** Die Ergänzungen mit Stand 80 folgen der [Spezifikation und dem Design für 0.80.0](../F-080.md). Das [Prüfregister](pruefregister.md) führt die Fassungen zusammen. Die Prüfung der Software und die getrennten Standortnachweise stehen in der [Abnahme](abnahme.md).
 

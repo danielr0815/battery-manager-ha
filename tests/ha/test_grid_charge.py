@@ -14,6 +14,7 @@ from custom_components.battery_manager import grid_charge as gc
 from custom_components.battery_manager import grid_settings as gs
 from custom_components.battery_manager.const import (
     ACTOR_CONFIRM_TIMEOUT_S,
+    CONF_CASCADE_MEMBER_IDS,
     CONF_CASCADE_TERMINAL_LOAD_ID,
     CONF_INVERTER_BLOCK_SWITCH,
     CONF_INVERTER_LIMIT_ENTITY,
@@ -22,6 +23,8 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_CONTROL_SWITCH,
     CONF_LOAD_ENERGY_LIMITED,
     CONF_LOAD_MIN_RUNTIME_MIN,
+    CONF_LOAD_OUTPUT_OVERHEAD_W,
+    CONF_LOAD_OUTPUT_SWITCH,
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_POWER_W,
     CONF_LOAD_SOC_ENTITY,
@@ -1025,7 +1028,7 @@ async def test_revocation_after_durable_booking_preserves_prior_request_for_reco
 async def test_parallel_orders_reserve_house_headroom_after_a_real_load_step(
     make_grid_charge, hass
 ):
-    rig = await make_grid_charge()
+    rig = await make_grid_charge(data={"ac_base_load_w": 100})
     rig.watts(GRID, 100)
     await rig.action(
         gc.START,
@@ -1060,6 +1063,162 @@ async def test_parallel_orders_reserve_house_headroom_after_a_real_load_step(
     assert rig.calls[-2:] == [(ACTOR, 0), (INHIBIT, True)]
     assert hass.states.is_state(GATE, "on")
     assert rig.grid.block_discharge and rig.grid.block_export
+
+
+async def test_house_load_step_limits_execution_without_changing_forecast(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(
+        data={
+            gs.LIMIT: 3000,
+            gs.POWER: 2300,
+            "charger_max_power_w": 2300,
+            "ac_base_load_w": 400,
+        }
+    )
+    hass.states.async_set(
+        ACTOR, "0", {"unit_of_measurement": "W", "min": -3000, "max": 3000, "step": 1}
+    )
+    rig.c.data = {
+        "consumption_forecast": [
+            {"t": NOW.isoformat(), "duration_h": 1, "ac_w": 400},
+        ]
+    }
+    rig.watts(GRID, 2600)
+    window = {"target_soc": 80, "end": (NOW + timedelta(hours=1)).isoformat()}
+    preview = await rig.action(gc.START, preview=True, **window)
+    assert preview["intervals"][0]["power_w"] == 2300
+    assert rig.calls == []
+
+    row = await rig.action(gc.START, **window)
+    assert row["intervals"] == preview["intervals"]
+    assert rig.grid._reserved == {gs.MAIN: 400}
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 3000)]
+
+    rig.time(10)
+    rig.watts(GRID, 3000)
+    rig.watts(BATTERY, 400)
+    await rig.grid.tick()
+    assert rig.grid.view[gs.MAIN]["status"] == "charging"
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 3000)]
+
+    rig.time(20)
+    rig.watts(BATTERY, 0)
+    await rig.grid.tick()
+    row = rig.grid.view[gs.MAIN]
+    assert row["status"] == "waiting_limit" and row["reason"] == "limit"
+    assert row["intervals"][0]["power_w"] == 2300
+    assert rig.calls[-2:] == [(ACTOR, 0), (INHIBIT, True)]
+
+    rig.time(25)
+    rig.watts(GRID, 400)
+    await rig.grid.tick()
+    assert rig.grid._reserved == {gs.MAIN: 2300}
+    assert rig.calls == [
+        (INHIBIT, False),
+        (ACTOR, 3000),
+        (ACTOR, 0),
+        (INHIBIT, True),
+        (INHIBIT, False),
+        (ACTOR, 2700),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("portable_first", "measured_w", "selected"),
+    [
+        (False, 600, {gs.MAIN: 400}),
+        (True, 600, {PORTABLE: 300, gs.MAIN: 100}),
+        (True, 800, {gs.MAIN: 200}),
+    ],
+)
+async def test_live_headroom_keeps_deadline_priority_and_full_portable_power(
+    make_grid_charge, hass, portable_first, measured_w, selected
+):
+    rig = await make_grid_charge(data={gs.LIMIT: 1000})
+    start = NOW + timedelta(seconds=10)
+    end = NOW + timedelta(hours=1)
+    await rig.action(
+        gc.START,
+        storage_id=PORTABLE,
+        target_soc=70,
+        start=start.isoformat(),
+        end=(end - timedelta(minutes=5) if portable_first else end).isoformat(),
+    )
+    await rig.action(
+        gc.START, target_soc=65, start=start.isoformat(), end=end.isoformat()
+    )
+    assert rig.calls == []
+
+    rig.time(10)
+    rig.watts(GRID, measured_w)
+    await rig.grid.tick()
+    assert rig.grid.view[gs.MAIN]["intervals"][0]["power_w"] == 600
+    assert rig.grid.view[PORTABLE]["intervals"][0]["power_w"] == 300
+    assert rig.grid._reserved == selected
+    assert hass.states.is_state(GATE, "on" if PORTABLE in selected else "off")
+    assert rig.calls == ([(LIMIT, 0), (GATE, True)] if PORTABLE in selected else []) + [
+        (INHIBIT, False),
+        # A newly opened gate may not appear in the meter until next cycle.
+        (ACTOR, 1000),
+    ]
+
+
+@pytest.mark.parametrize("observed", [False, True])
+async def test_live_dispatch_reserves_shared_cascade_outputs_once(
+    make_grid_charge, hass, monkeypatch, observed
+):
+    rig = await make_grid_charge(takeover=False, data={gs.LIMIT: 740})
+    for key, subentry_type, data in (
+        ("chain", SUBENTRY_TYPE_CASCADE, {CONF_CASCADE_MEMBER_IDS: ["b1", "b2", "b3"]}),
+        (
+            "b1",
+            SUBENTRY_TYPE_LOAD,
+            {
+                CONF_LOAD_OUTPUT_SWITCH: "switch.b1_out",
+                CONF_LOAD_OUTPUT_OVERHEAD_W: 30,
+            },
+        ),
+        (
+            "b2",
+            SUBENTRY_TYPE_LOAD,
+            {
+                CONF_LOAD_OUTPUT_SWITCH: "switch.b2_out",
+                CONF_LOAD_OUTPUT_OVERHEAD_W: 10,
+            },
+        ),
+        ("b3", SUBENTRY_TYPE_LOAD, {}),
+    ):
+        assert hass.config_entries.async_add_subentry(
+            rig.c.entry,
+            ConfigSubentry(
+                subentry_id=key,
+                subentry_type=subentry_type,
+                title=key,
+                unique_id=None,
+                data=data,
+            ),
+        )
+    if observed:
+        hass.states.async_set("switch.b1_out", "on")
+        rig.time(1)
+    rig.watts(GRID, 130 if observed else 100)
+    units = {key: gc.Storage(key, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")}
+    end = NOW + timedelta(hours=1)
+    rig.grid.orders = {key: gc.Order(key, 70, NOW, end, False) for key in units}
+    rig.grid.allowed = dict.fromkeys(units, end)
+    rows = {key: rig.grid._row(key, unit) for key, unit in units.items()}
+    monkeypatch.setattr(gc.grid_storage, "can_start", lambda *_args: True)
+    checked = {}
+
+    async def verify_dispatch(coordinator, targets, authorized):
+        checked.update((key, authorized(key)) for key in targets)
+
+    monkeypatch.setattr(gc.grid_storage, "apply", verify_dispatch)
+    await rig.grid._dispatch(dict.fromkeys(units, 300), units, rows)
+
+    assert checked == {"b2": True, "b3": True}
+    assert rig.grid._reserved == {"b2": 300 if observed else 330, "b3": 310}
 
 
 async def test_restart_with_active_order_waits_for_confirmed_ess_zero(

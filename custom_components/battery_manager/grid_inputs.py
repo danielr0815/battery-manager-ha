@@ -16,8 +16,9 @@ from .const import (
     CONF_CASCADE_MEMBER_IDS,
     CONF_LOAD_OUTPUT_OVERHEAD_W,
     CONF_LOAD_OUTPUT_SWITCH,
+    DEFAULT_CONFIG,
 )
-from .core.grid_charge import ChargePlan, ChargeRequest, schedule
+from .core.grid_charge import ChargeInterval, ChargePlan, ChargeRequest, schedule
 from .core.model import MarketPrice
 from .source_health import soc_unit_valid
 
@@ -172,28 +173,68 @@ def site_base(c: BatteryManagerCoordinator, units: dict[str, Storage]) -> float 
     return base
 
 
-def route_power(c: BatteryManagerCoordinator, key: str) -> float:
-    """Reserve upstream electronics for a new path until the site meter sees it."""
+def route_loads(
+    c: BatteryManagerCoordinator, key: str, *, measured_base: bool = True
+) -> tuple[tuple[str, float], ...]:
+    """Reserve upstream outputs the site budget does not already account for."""
     for sub in c.entry.subentries.values():
         members = sub.data.get(CONF_CASCADE_MEMBER_IDS, ())
         if key in members:
-            reserve = 0.0
-            source = gs.grid_meter(c.raw_config)
+            reserve: dict[str, float] = {}
+            source = gs.grid_meter(c.raw_config) if measured_base else None
             meter = c.hass.states.get(source) if source else None
             for member in members[: members.index(key)]:
                 data = c.entry.subentries[member].data
                 output = data.get(CONF_LOAD_OUTPUT_SWITCH)
-                state = c.hass.states.get(output) if output else None
+                state = c.hass.states.get(output) if meter and output else None
                 if (
-                    state is not None
+                    meter
+                    and state is not None
                     and grid_storage.reported(c, output) is True
-                    and meter
                     and meter.last_reported > state.last_changed
                 ):
                     continue
-                reserve += float(data.get(CONF_LOAD_OUTPUT_OVERHEAD_W) or 0)
-            return reserve
-    return 0.0
+                power = float(data.get(CONF_LOAD_OUTPUT_OVERHEAD_W) or 0)
+                if math.isfinite(power) and power > 0:
+                    actor = output or f"member:{member}"
+                    reserve[actor] = max(reserve.get(actor, 0), power)
+            return tuple(reserve.items())
+    return ()
+
+
+def _forecast_load(c: BatteryManagerCoordinator) -> tuple[ChargeInterval, ...]:
+    """Turn the published AC forecast into disjoint periods on the UTC axis."""
+    forecast = (c.data or {}).get("consumption_forecast")
+    if not isinstance(forecast, (tuple, list)):
+        return ()
+    candidates = []
+    for row in forecast:
+        if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+            continue
+        try:
+            start = dt_util.parse_datetime(row["t"])
+            duration = float(row["duration_h"])
+            power = float(row["ac_w"])
+            if (
+                start is None
+                or start.utcoffset() is None
+                or not math.isfinite(duration)
+                or not math.isfinite(power)
+                or duration <= 0
+                or power < 0
+            ):
+                continue
+            start = dt_util.as_utc(start)
+            end = start + timedelta(hours=duration)
+        except KeyError, TypeError, ValueError, OverflowError:
+            continue
+        if start < end:
+            candidates.append(ChargeInterval(start, end, power, None))
+    result: list[ChargeInterval] = []
+    for interval in sorted(candidates, key=lambda item: item.start):
+        if not result or result[-1].end <= interval.start:
+            result.append(interval)
+    return tuple(result)
 
 
 def allocation(
@@ -204,7 +245,15 @@ def allocation(
     rates: tuple[MarketPrice, ...] | None = None,
 ) -> dict[str, ChargePlan]:
     cfg = c.raw_config
-    base = site_base(c, units)
+    forecast = _forecast_load(c)
+    base = cfg.get("ac_base_load_w")
+    if base is None and forecast:
+        # A published site forecast has its own output reservations. Use the
+        # static base for gaps to avoid counting already measured outputs twice.
+        base = DEFAULT_CONFIG["ac_base_load_w"]
+    measured_base = base is None
+    if measured_base:
+        base = site_base(c, units)
     available = max(0.0, cfg[gs.LIMIT] - max(0.0, base or 0.0))
     prices = price_series(c, now) if rates is None else rates
     reqs = []
@@ -228,10 +277,20 @@ def allocation(
                 min_on_s=unit.min_on_s,
                 min_off_s=unit.min_off_s,
                 not_before=unit.not_before,
-                passthrough_w=route_power(c, key),
+                shared_loads=route_loads(c, key, measured_base=measured_base),
             )
         )
-    return {p.storage_id: p for p in schedule(now, tuple(reqs), prices, available)}
+    return {
+        p.storage_id: p
+        for p in schedule(
+            now,
+            tuple(reqs),
+            prices,
+            available,
+            house_load=forecast,
+            import_limit_w=cfg[gs.LIMIT],
+        )
+    }
 
 
 def describe(unit: Storage, order: Order, plan: ChargePlan) -> dict[str, Any]:

@@ -1019,6 +1019,9 @@
               "grid_charge_correction": "Vom AC-Sollwert abgezogene Leistung (optional)",
               "grid_charge_tariff": "Eigener Bezugstarif statt EPEX (optional)",
               "grid_charge_bms": "Zusätzliche BMS-Ladefreigabe (optional, Ein erlaubt)"
+            },
+            "data_description": {
+              "grid_charge_correction": "Wähle den Sensor, dessen Leistung die externe Steuerung vom Sollwert abzieht. Fehlt ein gültiger Messwert oder ist er älter als 30 Sekunden, gilt eine Korrektur von 0 W. Das ESS muss den wirksamen Sollwert weiterhin bestätigen."
             }
           }
         }

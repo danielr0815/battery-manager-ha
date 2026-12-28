@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -56,13 +56,19 @@ class ControlRig:
             _switch_entity=AsyncMock(side_effect=self.switch),
             _set_number_value=AsyncMock(side_effect=self.set_number),
             _feedin_setpoint_factor=BatteryManagerCoordinator._feedin_setpoint_factor,
-            _read_float=self.read_number,
-            _reserve_power=self.read_number,
             _entity_tristate=self.read_switch,
         )
-        self.c._feedin_actual_power_w = lambda state: (
-            BatteryManagerCoordinator._feedin_actual_power_w(self.c, state)
-        )
+        for name in (
+            "_read_float",
+            "_reserve_power",
+            "_reserve_power_value",
+            "_feedin_actual_power_w",
+        ):
+            setattr(
+                self.c,
+                name,
+                MethodType(getattr(BatteryManagerCoordinator, name), self.c),
+            )
         for entity in REQUIRED:
             self.report(entity, 100 if entity == GRID else 0)
         self.report(INHIBIT, "on")
@@ -71,6 +77,8 @@ class ControlRig:
         self.control = ChargeControl(self.c)
 
     def report(self, entity, value, *, context=None, **attributes):
+        if entity in (GRID, AC, BATTERY, CORRECTION):
+            attributes.setdefault("unit_of_measurement", "W")
         self.states[entity] = SimpleNamespace(
             entity_id=entity,
             last_reported=self.now,
@@ -86,10 +94,7 @@ class ControlRig:
                 self.report(entity, self.states[entity].state)
 
     def read_number(self, entity):
-        try:
-            return float(self.states[entity].state)
-        except KeyError, ValueError:
-            return None
+        return self.c._read_float(entity)
 
     def read_switch(self, entity):
         value = self.states[entity].state
@@ -224,6 +229,92 @@ async def test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readb
     rig.report(READBACK, -120)
     assert await control.stop()
     assert rig.states.is_state(INHIBIT, "on")
+    assert not control.owns_import and not control.override
+
+
+@pytest.mark.parametrize(
+    ("reading", "attributes"),
+    [
+        (None, {}),
+        ("unavailable", {}),
+        ("unknown", {}),
+        ("invalid", {}),
+        ("inf", {}),
+        ("1e306", {"unit_of_measurement": "kW"}),
+        (120, {"unit_of_measurement": "Wh"}),
+        (120, {"restored": True}),
+        (120, {"assumed_state": True}),
+    ],
+)
+async def test_main_import_uses_zero_for_unusable_correction_and_waits_for_ess(
+    rig, reading, attributes
+):
+    control = rig.control
+    rig.c.raw_config[gs.CORRECTION] = CORRECTION
+    if reading is not None:
+        rig.report(CORRECTION, reading, **attributes)
+
+    rig.report(READBACK, -120)
+    assert await control.drive(300) == "setpoint"
+    rig.c._set_number_value.assert_not_awaited()
+
+    rig.report(READBACK, 0)
+    assert await control.drive(300) == "starting"
+    rig.c._set_number_value.assert_awaited_once_with(ACTOR, 0.3, actor_owner="feedin")
+
+    rig.report(READBACK, 180)
+    assert await control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await control.drive(300) is None
+
+
+async def test_main_import_applies_recovered_correction_until_it_expires(rig):
+    control = rig.control
+    rig.c.raw_config[gs.CORRECTION] = CORRECTION
+    rig.report(CORRECTION, "unavailable")
+    assert await control.drive(300) == "starting"
+    rig.report(READBACK, 300)
+    assert await control.drive(300) is None
+
+    rig.report(CORRECTION, -0.12, unit_of_measurement="kW")
+    assert await control.drive(300) == "setpoint"
+    rig.report(READBACK, 420)
+    assert await control.drive(300) is None
+
+    rig.advance(30)
+    assert await control.drive(300) is None
+    rig.advance(30.001)
+    assert await control.drive(300) == "setpoint"
+    rig.report(READBACK, 300)
+    assert await control.drive(300) is None
+    rig.c._set_number_value.assert_awaited_once()
+
+
+@pytest.mark.parametrize("unconfirmed", ["wrong_value", "unavailable", "stale"])
+async def test_main_stop_with_failed_correction_requires_fresh_ess_zero(
+    rig, unconfirmed
+):
+    control = rig.control
+    rig.c.raw_config[gs.CORRECTION] = CORRECTION
+    rig.report(CORRECTION, 120)
+    rig.report(READBACK, -120)
+    assert await control.drive(300) == "starting"
+    rig.report(READBACK, 180)
+    assert await control.drive(300) is None
+
+    rig.report(CORRECTION, "unavailable")
+    if unconfirmed == "unavailable":
+        rig.report(READBACK, "unavailable")
+    elif unconfirmed == "stale":
+        rig.report(READBACK, 0)
+        rig.advance(66)
+    assert not await control.stop()
+    rig.c._set_number_value.assert_awaited_with(ACTOR, 0, actor_owner="feedin")
+    assert control.owns_import and control.override
+    assert rig.states.is_state(INHIBIT, "on")
+
+    rig.report(READBACK, 0)
+    assert await control.stop()
     assert not control.owns_import and not control.override
 
 

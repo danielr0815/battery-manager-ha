@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.81.2] - 2026-12-28
+
+### Fixed
+
+- Die Netzladeplanung berücksichtigt den erwarteten AC-Hausverbrauch je
+  Zeitabschnitt. Eine kurze Lastspitze begrenzt die laufende Ladung und
+  wird bei vorhandenem Profil nicht auf spätere Ladezeiten übertragen.
+- Fällt der optionale Korrektursensor für den AC-Sollwert aus, rechnet der
+  Battery Manager mit 0 W. Sobald wieder ein gültiger Wert vorliegt, zieht
+  er diesen ab. Das ESS muss den wirksamen Sollwert beim Start, während
+  der Ladung und bei der Rücknahme weiterhin bestätigen.
+
 ## [0.81.1] - 2026-12-27
 
 ### Changed

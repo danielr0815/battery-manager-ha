@@ -1,4 +1,4 @@
-# Gezielte Netzladung · 0.81.1
+# Gezielte Netzladung · 0.81.2
 
 ## Spezifikation und Abnahme
 
@@ -6,7 +6,7 @@ Betreiberauftrag vom 27. Dezember 2026. Die [Fachkapitel](anforderungen/README.m
 
 Ein Betreiber kann für den Hauptspeicher oder einen einzelnen Zusatzspeicher einen einmaligen Zielstand in Prozent beauftragen, ändern und abbrechen. Die Sofortladung beginnt bei der ersten sicheren Gelegenheit. Bei einem Zeitfenster gelten Beginn einschließlich und Ende ausschließlich, auch über Mitternacht und bei Zeitumstellung. Ein bestätigter Zielstand beendet den Auftrag endgültig. Das normale Laden mit PV und die spätere Nutzung sind wieder möglich. Es gibt keine Wiederholung oder Haltefunktion.
 
-Bei Preiswahl zählen die günstigsten geeigneten Abschnitte der gewählten Bezugspreisreihe. Bei Lücken entscheidet spätestens die erforderliche Restlaufzeit. Ohne PV-Prognose bleibt der Auftrag bei hinreichenden aktuellen Messungen ausführbar. Fehlende Preise sind unbekannt. Das Haus hat Vorrang vor den zusätzlichen Ladeleistungen. Parallelität ist innerhalb der konfigurierten saldierten Netzbezugsgrenze erlaubt. Frühere Fristen gehen vor, bei Gleichstand zuerst der Hauptspeicher und dann die konfigurierte Lastreihenfolge.
+Bei Preiswahl zählen die günstigsten geeigneten Abschnitte der gewählten Bezugspreisreihe. Bei Lücken entscheidet spätestens die erforderliche Restlaufzeit. Ohne PV-Prognose bleibt der Auftrag bei hinreichenden aktuellen Messungen ausführbar. Fehlende Preise sind unbekannt. Das Haus hat Vorrang vor den zusätzlichen Ladeleistungen. Für Vorschau und Zeitwahl zählt der erwartete AC-Verbrauch je Abschnitt. Momentane Verbrauchsspitzen begrenzen die Ausführung, ohne den gesamten späteren Bedarf festzulegen. Parallelität ist innerhalb der konfigurierten saldierten Netzbezugsgrenze erlaubt. Frühere Fristen gehen vor, bei Gleichstand zuerst der Hauptspeicher und dann die konfigurierte Lastreihenfolge.
 
 Der Betreiber kann die reguläre Steuerung der AC-Ladesperre separat übergeben. Mehr als 70 W saldierter Bezug für zehn Sekunden sperren, weniger als 0 W für fünf Sekunden erlauben das Laden. Zwischen 0 und 70 W einschließlich gilt die letzte reguläre Entscheidung. Saldierte Netzleistung, Batterieleistung, AC-Ausgang und Ladesperre benötigen gültige Meldungen, die höchstens 30 Sekunden alt sind. Unterbrechungen setzen die Dauer zurück. Die Prüfung erfolgt beim Start, an den Flanken und alle 30 Sekunden. Nur der aktive Hauptspeicherauftrag darf die Sperre vorübergehend aufheben. Das Ladeziel, eine Sperrentscheidung oder ein Risiko müssen auch ohne aktuellen PV-Plan durchgesetzt werden.
 
@@ -45,6 +45,20 @@ Prüfen Sie vor dem Update auch die offenen Aufträge. Wenn Sie den AC-Ausgangss
 | Entladelimit | Numerischer Wechselrichteraktor mit bestätigtem 0-W-Zustand. Eine konfigurierte separate Sperrrückmeldung muss ebenfalls passen. Die Sperre gilt für das ganze Haus. |
 | Zusatzspeicher | Energielimit, Kapazität, Ladeleistung, SOC und Eingangsstecker einrichten. Für Durchleitung und Aufwecken werden unabhängig schaltbare Freigaben benötigt. Bei Kaskaden auch Ausgänge, Verluste und Durchleitungsgrenzen prüfen. Ein aktiver fremder Ladeweg oder eine geschützte Endlast kann den Start verhindern. |
 | Bezugspreise | Ohne eigene Quelle gilt die vorhandene Marktpreisreihe. Eine eingetragene eigene HA-Reihe ersetzt diese auch bei Lücken. Das Attribut `data` enthält je Intervall `start_time` und `end_time` mit UTC-Versatz sowie `price_eur_per_mwh`, `price_ct_per_kwh` oder `price_per_kwh` in EUR/kWh. Intervalle dürfen sich nicht überlappen und höchstens eine Stunde dauern. |
+
+### Hausverbrauch bei Planung und Ladung
+
+Die Vorschau übernimmt aus der Verbrauchsprognose das AC-Profil mit erwarteten Geräteläufen. Separat geplante Überschusslasten werden dabei nicht pauschal als Hausbedarf reserviert. Für Lücken gilt die AC-Grundlast aus den Einstellungen einschließlich ihres Standardwerts. Nur wenn sowohl die Grundlast als auch das gesamte Profil fehlen, verwendet die Planung ersatzweise die gemessene Hauslast. Nutzen zwei Aufträge gleichzeitig denselben Kaskadenausgang, geht seine Leistung nur einmal ins Budget ein.
+
+Beispiel mit 3.000 W Hausgrenze, 400 W erwartetem Hausverbrauch und einem Ladegerät mit maximal 2.300 W AC-Aufnahme. Der Planer kann 2.300 W für die Ladung vorsehen. Steigt der tatsächliche Hausbedarf durch einen Wasserkocher auf 2.600 W, bleiben höchstens 400 W für die Ladung. Ein schaltbares 500-W-Gerät wartet. Sobald wieder Leistung frei ist, prüft der Manager das verbleibende Ziel, die Ladezeiten und die Gerätefreigaben erneut. Eine längere Unterbrechung kann die errechnete Fertigstellung verschieben.
+
+### Korrektur des AC-Sollwerts prüfen
+
+Zieht die externe Steuerung eine gemessene Leistung vom Helferwert ab, wählen Sie unter **Vom AC-Sollwert abgezogene Leistung** genau diesen Leistungssensor. Ohne externen Abzug bleibt das Feld leer.
+
+Ab 0.81.2 rechnet der Manager bei fehlender, ungültiger oder mehr als 30 Sekunden alter Korrekturmessung mit 0 W. Der nächste gültige Wert gilt wieder mit seinem Vorzeichen. Bei einem Helferwert von 500 W und einem Abzug von 120 W erwartet der Manager 380 W am ESS. Bei Ausfall des Korrektursensors erwartet er 500 W und bei Rücknahme des Helferwerts 0 W.
+
+Das ESS muss den jeweils erwarteten Wert mit höchstens 1 W Abweichung bestätigen. Seine Rückmeldung darf höchstens 65 Sekunden alt sein. Zieht die externe Steuerung weiterhin einen alten Messwert ab, kann der Abgleich scheitern. Eine unbestätigte Rücknahme bleibt offen. Für die übrigen Schutzsignale gibt es keinen Ersatzwert.
 
 ### Saldierte Netzleistung prüfen
 

@@ -1019,6 +1019,9 @@
               "grid_charge_correction": "Power subtracted from the AC setpoint (optional)",
               "grid_charge_tariff": "Import tariff instead of EPEX (optional)",
               "grid_charge_bms": "Additional BMS charge permission (optional, on permits)"
+            },
+            "data_description": {
+              "grid_charge_correction": "Select the sensor whose power the external controller subtracts from the setpoint. If the reading is missing, invalid or more than 30 seconds old, the correction is 0 W. The ESS must still confirm the effective setpoint."
             }
           }
         }

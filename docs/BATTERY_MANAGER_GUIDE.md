@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.81.1 vom 27.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.81.2 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -11,7 +11,9 @@ Die [Einrichtungs- und Rückgabeanleitung](F-GRID-CHARGE.md#einrichtung-und-übe
 beschreibt die zwei getrennten Freigaben, die gemeinsame Hausgrenze und die
 Übernahme des Victron-Schalters. Als Netzleistungsmessung genügt der aktuelle
 Saldo des Hauses. Die [Aktionsbeispiele](F-GRID-CHARGE.md#karten-und-automationen)
-zeigen die Vorschau und den Abbruch eines einmaligen Auftrags.
+zeigen die Vorschau und den Abbruch eines einmaligen Auftrags. Das
+[Beispiel zum Hausverbrauch](F-GRID-CHARGE.md#hausverbrauch-bei-planung-und-ladung)
+erklärt, wie sich kurze Lastspitzen auf die Ladung auswirken.
 
 ## Einrichtung und Betrieb
 

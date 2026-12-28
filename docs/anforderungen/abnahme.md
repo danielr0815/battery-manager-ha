@@ -1,8 +1,12 @@
 # Fachliche Freigabe und Prüfnachweise
 
-## Fassung 1.5 für 0.81.1
+<a id="fassung-15-für-0811"></a>
+
+## Fassung 1.6 für 0.81.2
 
 Der [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme) führt die prüfbaren Anforderungen des Betreiberauftrags. [Zeitplanung](03-planung.md#gezielte-netzladung) und [Schalthoheit](04-energie.md#gezielte-netzladung) werden mit virtueller Zeit, negativen Schutzfällen und simulierten Rückmeldungen geprüft. Die [Bediennachweise](06-betrieb.md#gezielte-netzladung) umfassen HA-Aktionen, Gerätezuordnung und Browserbedienung mit HA-Ortszeit. Das [Prüfregister](pruefregister.md#weitere-nachweise) führt die Testdefinitionen. Ein durchgeführter Lauf ist zusammen mit dem geprüften Quellstand zu dokumentieren.
+
+Die Nachweise zum [Bezugssollwert](04-energie.md#bm-ener-359) prüfen den Start und die Rücknahme ohne nutzbare optionale Korrektur, die Rückkehr zur Korrektur und ihren Ablauf nach 30 Sekunden. Auch bei 0 W Korrektur erfordern Start und Rücknahme eine passende, aktuelle ESS-Rückmeldung.
 
 Die Standortabnahme erfordert belegte Zuordnung und Meldungszeiten für saldierte Netzleistung, AC-Ausgang und Batterieleistung sowie die korrekte Rückmeldung der Ladesperre, des Entladelimits und des ESS-Sollwerts. Vor Bestätigung der Übernahme beendet der Betreiber die bisherige konkurrierende Regelung außerhalb der Integration. Bei bereits bestätigter Übernahme muss die ausschließliche Zuständigkeit vor dem Update feststehen. Automatisierte Fälle prüfen die Übernahmebestätigung, die Unabhängigkeit von früheren Automationszuständen und die Rückstellung anhand tatsächlicher Aktorrückmeldungen. Dazu gehören Neustart mit gesperrten Freigaben, geänderte Bindungen, Meldelücken knapp über 30 Sekunden und der Abbruch des Hauptauftrags bei erkannter manueller Sperre während des Wiederanlaufs. Der Standortnachweis umfasst die Zuständigkeit und die realen Rückmeldungen. [Standortprüfung](offene-punkte.md#gap-0019)
 

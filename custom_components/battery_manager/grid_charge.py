@@ -36,7 +36,7 @@ from .grid_inputs import (
     main_soc,
     parse_order,
     price_series,
-    route_power,
+    route_loads,
     series,
     site_base,
     storages,
@@ -340,7 +340,8 @@ class GridCharge:
                 order = parse_order(data, units[key].maximum, now)
                 updated[key] = order
                 if data.get("preview"):
-                    plan = allocation(self.c, units, updated, now)[key]
+                    plans = allocation(self.c, units, updated, now)
+                    plan = plans[key]
                     issue = self.denied()
                     reached = (
                         units[key].soc is not None
@@ -353,6 +354,15 @@ class GridCharge:
                             issue = "measurements"
                         elif not plan.intervals:
                             issue = "limit"
+                        elif plan.intervals[0].start <= now:
+                            active = {
+                                k: intervals[0].power_w
+                                for k, planned in plans.items()
+                                if (intervals := planned.intervals)
+                                and intervals[0].start <= now
+                            }
+                            if key not in self._live_allocation(active, units, updated):
+                                issue = "limit"
                     return {
                         **self._row(key, units[key]),
                         "status": "completed"
@@ -437,6 +447,35 @@ class GridCharge:
         return not bms or (
             fresh(self.c, bms) and self.c.hass.states.is_state(bms, "on")
         )
+
+    def _live_allocation(
+        self,
+        active: dict[str, float],
+        units: dict[str, Storage],
+        orders: dict[str, Order],
+    ) -> dict[str, tuple[float, float]]:
+        """Fit current plans into live headroom in the scheduler's priority order."""
+        base = site_base(self.c, units)
+        if base is None:
+            return {}
+        available = self.cfg[gs.LIMIT] - max(0.0, base)
+        selected = {}
+        booked_outputs: set[str] = set()
+        for key in sorted(
+            (key for key in units if key in active), key=lambda key: orders[key].end
+        ):
+            outputs = route_loads(self.c, key)
+            overhead = sum(
+                power for output, power in outputs if output not in booked_outputs
+            )
+            power = min(active[key], available - overhead)
+            if power <= 0 or (key != gs.MAIN and power < active[key]):
+                continue
+            reserved = power + overhead
+            booked_outputs.update(output for output, _ in outputs)
+            selected[key] = (power, reserved)
+            available -= reserved
+        return selected
 
     def _headroom(self) -> bool:
         """Recheck the WHOLE vector, including gates still awaiting a reply.
@@ -648,10 +687,22 @@ class GridCharge:
             else:
                 self.allowed.pop(key, None)
                 rows[key].update(status="waiting_device", reason="device")
+        candidates = {
+            key: power
+            for key, power in active.items()
+            if key == gs.MAIN or key in targets
+        }
+        selected = self._live_allocation(candidates, units, self.orders)
+        for key in candidates.keys() - selected.keys():
+            active.pop(key)
+            self.allowed.pop(key, None)
+            targets.pop(key, None)
+            rows[key].update(status="waiting_limit", reason="limit")
+        active.update({key: power for key, (power, _) in selected.items()})
         if not targets and gs.MAIN not in active:
             await self._release()
             return
-        self._reserved = {k: active[k] + route_power(c, k) for k in self.allowed}
+        self._reserved = {key: reserved for key, (_, reserved) in selected.items()}
         self.block_export = True
         if not self.control.owns_import:
             c._request_feedin_stop("grid charge")
