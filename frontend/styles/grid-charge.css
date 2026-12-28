@@ -5,15 +5,12 @@
   --grid-charge-on-accent: var(--text-primary-color, #fff);
   --grid-charge-muted: var(--secondary-text-color, #51616a);
   --grid-charge-warning: var(--error-color, #983126);
-  display: grid;
-  gap: 12px;
   margin-block: 12px;
   color: var(--primary-text-color, #172329);
 }
 .grid-charge[hidden] {
   display: none;
 }
-.grid-charge h2,
 .grid-charge h3,
 .grid-charge p,
 .grid-charge dl,
@@ -21,9 +18,14 @@
 .grid-charge figure {
   margin: 0;
 }
-.grid-charge h2 {
+.grid-charge-disclosure > summary {
   font-size: 1.125rem;
   font-weight: 650;
+}
+.grid-charge-storages {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
 }
 .grid-charge h3 {
   font-size: 1rem;

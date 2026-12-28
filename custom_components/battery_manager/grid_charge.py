@@ -34,6 +34,7 @@ from .const import (
 )
 from .grid_control import ChargeControl
 from .grid_inputs import (
+    MAIN_MAX_TARGET_SOC,
     Order,
     Storage,
     allocation,
@@ -75,7 +76,7 @@ def register(hass: HomeAssistant) -> None:
     order = {
         **common,
         vol.Required("target_soc"): vol.All(
-            vol.Coerce(float), vol.Range(min=0, max=100)
+            vol.Coerce(float), vol.Range(min=0, max=MAIN_MAX_TARGET_SOC)
         ),
         vol.Optional("start"): cv.datetime,
         vol.Optional("end"): cv.datetime,
@@ -282,7 +283,9 @@ class GridCharge:
                 for item in raw.get("orders", []):
                     try:
                         key = item["storage_id"]
-                        self.orders[key] = parse_order(item, units[key].maximum, now)
+                        self.orders[key] = parse_order(
+                            item, units[key].max_target_soc, now
+                        )
                     except KeyError, ValueError, TypeError, ServiceValidationError:
                         _LOGGER.warning("Ignored expired or invalid grid charge order")
             if self._startup_input:
@@ -424,7 +427,7 @@ class GridCharge:
             if action == CANCEL:
                 del updated[key]
             else:
-                order = parse_order(data, units[key].maximum, now)
+                order = parse_order(data, units[key].max_target_soc, now)
                 updated[key] = order
                 if data.get("preview"):
                     plans = allocation(self.c, units, updated, now)
@@ -494,7 +497,8 @@ class GridCharge:
             else "cascade"
             if key in self.c.cascade_manager.managed_load_ids()
             else "load",
-            "max_soc": unit.maximum,
+            "max_soc": unit.max_soc,
+            "max_target_soc": unit.max_target_soc,
             "soc": unit.soc,
             "power_w": unit.measured_w,
             "status": self.last.get(key, "idle"),

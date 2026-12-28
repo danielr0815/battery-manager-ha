@@ -45,7 +45,7 @@
         "data_description": {
           "battery_capacity_wh": "Total battery capacity in watt-hours (e.g. 5000 for 5 kWh).",
           "battery_min_soc_percent": "Hard lower limit: planning never discharges the battery below this state of charge (deep-discharge protection).",
-          "battery_max_soc_percent": "Upper charging limit: above this value the battery absorbs no more surplus (protects the cells).",
+          "battery_max_soc_percent": "Upper limit for surplus planning and default for grid charging. You can choose up to 100% for an individual order.",
           "battery_charge_efficiency": "Share of charging energy that actually ends up in the battery (0.97 = 3 % charging losses).",
           "battery_discharge_efficiency": "Share of stored energy that is usable when discharging (0.97 = 3 % discharging losses)."
         }
@@ -677,7 +677,7 @@
             "data_description": {
               "battery_capacity_wh": "Total battery capacity in watt-hours (e.g. 5000 for 5 kWh).",
               "battery_min_soc_percent": "Hard lower limit: planning never discharges the battery below this state of charge (deep-discharge protection).",
-              "battery_max_soc_percent": "Upper charging limit: above this value the battery absorbs no more surplus (protects the cells).",
+              "battery_max_soc_percent": "Upper limit for surplus planning and default for grid charging. You can choose up to 100% for an individual order.",
               "house_soc_stale_mid_percent": "House-SOC watchdog: the reading is treated as frozen once the configured battery-power sensor measured this much throughput (in % of capacity) without any SOC change. Without a power sensor, the plan is the fallback — mid band (between the edge bounds).",
               "house_soc_stale_edge_percent": "Same watchdog at the SOC edges (below the lower / above the upper bound): BMS calibration plateaus there are normal, so a larger unexplained drift is allowed before the alarm.",
               "house_soc_stale_edge_low_soc": "Below this SOC the edge allowance applies (BMS calibration plateau at the bottom end).",
@@ -1581,7 +1581,7 @@
         },
         "target_soc": {
           "name": "Target state of charge",
-          "description": "Percentage up to the configured upper limit."
+          "description": "Up to 100% for this main battery order. Additional batteries are limited to their configured charge target."
         },
         "start": {
           "name": "Start",
@@ -1615,7 +1615,7 @@
         },
         "target_soc": {
           "name": "Target state of charge",
-          "description": "Percentage up to the configured upper limit."
+          "description": "Up to 100% for this main battery order. Additional batteries are limited to their configured charge target."
         },
         "start": {
           "name": "Start",

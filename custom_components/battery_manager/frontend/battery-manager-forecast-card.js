@@ -2131,6 +2131,9 @@ function timeAxis(hass, t0, t1, x, height) {
 
 // frontend/grid-charge-view.js
 var percent = (value2) => Math.min(100, Math.max(0, value2));
+function gridChargeTargetLimit(storage) {
+  return Math.min(100, storage.max_target_soc ?? storage.max_soc ?? 100);
+}
 function gridChargeRange(hass, start, end) {
   const beginning = Date.parse(start);
   const ending = Date.parse(end);
@@ -2215,7 +2218,7 @@ function gridChargeLive(hass, storage) {
   const target = storage.active ? storage.target_soc : null;
   const soc = value(hass, storage.soc, "%", 1);
   const goal = value(hass, target, "%", 1);
-  const max = value(hass, storage.max_soc, "%", 1);
+  const max = value(hass, gridChargeTargetLimit(storage), "%", 1);
   return `<div class="grid-charge-soc-label">
     <span>${t("soc")} <strong>${esc(soc)}</strong></span>
     ${Number.isFinite(target) ? `<span>${t("goal")} <strong>${esc(goal)}</strong></span>` : ""}
@@ -2240,28 +2243,33 @@ function gridChargeStorages(hass, kind) {
     (storage) => storage?.entry_id && storage.storage_id && ["main", "load", "cascade"].includes(storage.kind) && (!kind || storage.kind === kind)
   ).sort((a, b) => Number(b.kind === "main") - Number(a.kind === "main"));
 }
-function newDraft(hass, storage) {
-  const start = existingGridChargeTime(hass, storage.start);
-  const end = existingGridChargeTime(hass, storage.end);
+function newGridChargeDraft(hass, storage, now = Date.now()) {
+  const boundaries = storage.active ? { start: storage.start, end: storage.end } : {
+    start: new Date(now).toISOString(),
+    end: new Date(now + 24 * 60 * 60 * 1e3).toISOString()
+  };
+  const start = existingGridChargeTime(hass, boundaries.start);
+  const end = existingGridChargeTime(hass, boundaries.end);
   return {
     active: storage.active,
     timezone: zone(hass),
-    target: storage.target_soc ?? storage.max_soc ?? "",
-    timing: storage.active && start.local && end.local ? "window" : "now",
+    target: (storage.active ? storage.target_soc : null) ?? storage.max_soc ?? "",
+    timing: start.local && end.local ? "window" : "now",
+    boundaries,
     start: start.local,
     end: end.local,
     startOccurrence: start.occurrence,
     endOccurrence: end.occurrence,
-    optimize: storage.optimize === true
+    optimize: storage.active === true && storage.optimize === true
   };
 }
-function resolveTime(hass, draft, field, storage) {
+function resolveTime(hass, draft, field) {
   const options = gridChargeTimeOptions(hass, draft[field]);
   if (!options.length) return { error: "error_gap" };
   const occurrence = draft[`${field}Occurrence`];
   const selected = options.length === 1 ? options[0] : options.find(({ index }) => index === occurrence);
   if (!selected) return { error: "error_fold" };
-  const original = storage[field];
+  const original = draft.boundaries[field];
   const old = existingGridChargeTime(hass, original);
   return {
     value: old.local === draft[field] && old.occurrence === selected.index ? original : selected.value
@@ -2271,7 +2279,7 @@ function gridChargePayload(hass, draft, storage) {
   if (draft.active !== storage.active || draft.timezone !== zone(hass))
     return { error: "error_changed" };
   const target = Number(draft.target);
-  if (!draft.target || !Number.isFinite(target) || target <= 0 || target > Math.min(100, storage.max_soc ?? 100))
+  if (!draft.target || !Number.isFinite(target) || target <= 0 || target > gridChargeTargetLimit(storage))
     return { error: "error_soc" };
   const data = {
     target_soc: target,
@@ -2279,8 +2287,8 @@ function gridChargePayload(hass, draft, storage) {
   };
   if (draft.timing === "now") return { data };
   if (!draft.start || !draft.end) return { error: "error_required" };
-  const start = resolveTime(hass, draft, "start", storage);
-  const end = resolveTime(hass, draft, "end", storage);
+  const start = resolveTime(hass, draft, "start");
+  const end = resolveTime(hass, draft, "end");
   if (start.error || end.error) return { error: start.error || end.error };
   if (Date.parse(end.value) <= Date.parse(start.value))
     return { error: "error_order" };
@@ -2314,7 +2322,7 @@ function editor(hass, storage, key, view) {
     <fieldset ${pending ? "disabled" : ""}>
       <div class="grid-charge-fields">
         <label class="grid-charge-field"><span>${t("target")}</span>
-          <input type="number" name="target" min="0" max="${esc(storage.max_soc ?? 100)}" step="any"
+          <input type="number" name="target" min="0" max="${esc(gridChargeTargetLimit(storage))}" step="any"
             value="${esc(draft.target)}" data-focus-key="${esc(focusKey(key, "target"))}">
         </label>
         <label class="grid-charge-field"><span>${t("timing")}</span>
@@ -2389,8 +2397,15 @@ var GridChargeDisplay = class {
         storage
       ])
     );
-    for (const key of this.views.keys()) {
-      if (!this.storages.has(key)) this.views.delete(key);
+    for (const [key, view] of this.views) {
+      const storage = this.storages.get(key);
+      if (!storage) {
+        this.views.delete(key);
+      } else if (gridChargeTargetLimit(storage) !== gridChargeTargetLimit(previous.get(key))) {
+        view.preview = null;
+        view.previewPending = false;
+        if (view.message?.error === "error_soc") view.message = null;
+      }
     }
     if (!previous.size && !this.storages.size) return;
     const root = this.card.shadowRoot.querySelector("[data-grid-charge]");
@@ -2411,6 +2426,7 @@ var GridChargeDisplay = class {
         "soc",
         "target_soc",
         "max_soc",
+        "max_target_soc",
         "power_w",
         "charged_wh",
         "limit_w",
@@ -2448,7 +2464,7 @@ var GridChargeDisplay = class {
           storage.tariff,
           "unknown"
         );
-      if (storage.active !== old.active || storage.max_soc !== old.max_soc)
+      if (storage.active !== old.active || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old))
         this.updateControls(key);
     }
   }
@@ -2465,9 +2481,10 @@ var GridChargeDisplay = class {
   }
   contents() {
     const hass = this.hass;
-    if (!this.storages.size) return "";
-    this.bind();
-    return `<h2>${gridChargeText(hass, "title")}</h2>${[...this.storages].map(
+    if (this.storages.size) this.bind();
+    return `<details class="grid-charge-disclosure" data-view-key="grid-charge">
+      <summary>${gridChargeText(hass, "title")}</summary>
+      <div class="grid-charge-storages">${[...this.storages].map(
       ([
         key,
         storage
@@ -2481,7 +2498,8 @@ var GridChargeDisplay = class {
       <div data-grid-plan>${storage.active ? gridChargePlan(hass, storage, key) : ""}</div>
       <div class="grid-charge-controls">${this.controls(key)}</div>
     </article>`
-    ).join("")}`;
+    ).join("")}</div>
+    </details>`;
   }
   markup() {
     return `<section class="grid-charge" data-grid-charge ${this.storages.size ? "" : "hidden"}>${this.contents()}</section>`;
@@ -2517,6 +2535,9 @@ var GridChargeDisplay = class {
     const value2 = target.type === "checkbox" ? target.checked : target.value;
     if (view.draft[field] === value2) return;
     view.draft[field] = value2;
+    const boundary = field.replace(/Occurrence$/, "");
+    if (!view.draft.active && (boundary === "start" || boundary === "end"))
+      view.draft.boundaries[boundary] = null;
     view.preview = null;
     view.message = null;
     if (field === "timing") {
@@ -2542,7 +2563,7 @@ var GridChargeDisplay = class {
     if (view.pending) return;
     this.views.set(key, view);
     if (action === "edit" || action === "close") {
-      view.draft = action === "edit" ? newDraft(this.hass, storage) : null;
+      view.draft = action === "edit" ? newGridChargeDraft(this.hass, storage) : null;
       view.preview = null;
       view.message = null;
       this.updateControls(key, action === "edit" ? "target" : "edit");
@@ -2560,6 +2581,7 @@ var GridChargeDisplay = class {
       return;
     }
     view.pending = true;
+    view.previewPending = preview;
     this.updateControls(key);
     try {
       const result = await this.hass.callWS({
@@ -2575,6 +2597,7 @@ var GridChargeDisplay = class {
         return_response: true
       });
       if (preview) {
+        if (!view.previewPending) return;
         if (!result?.response || keyOf(result.response) !== key)
           throw new Error();
         view.preview = result.response;
@@ -2586,9 +2609,11 @@ var GridChargeDisplay = class {
         };
       }
     } catch (error2) {
-      view.message = { error: "error_service", detail: error2?.message };
+      if (!preview || view.previewPending)
+        view.message = { error: "error_service", detail: error2?.message };
     } finally {
       view.pending = false;
+      view.previewPending = false;
       if (this.views.get(key) === view) this.updateControls(key);
     }
   }
@@ -3595,7 +3620,7 @@ var appliances_default = ":host {\n  display: block;\n  color: var(--primary-tex
 var quality_default = '.quality-details {\n  border-block: 1px solid var(--divider-color, #b5b5b5);\n  margin-block: 0.75rem;\n  color: var(--primary-text-color, inherit);\n  font-size: 0.9375rem;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n}\n.quality-details > summary {\n  padding: 0.6875rem 0.125rem;\n  cursor: pointer;\n  font-weight: 600;\n}\n.quality-status {\n  display: inline-block;\n  margin-inline-start: 0.75rem;\n  font-weight: 400;\n}\n.quality-details > summary:focus-visible,\n.quality-details select:focus-visible {\n  outline: 2px solid var(--primary-color, #005a9e);\n  outline-offset: 2px;\n}\n.quality-handover {\n  border-inline-start: 2px solid var(--primary-color, #005a9e);\n  padding-inline-start: 0.625rem;\n  margin-block: 0.5rem 0.875rem;\n}\n.quality-body {\n  padding-block: 0 0.75rem;\n  min-width: 0;\n}\n.quality-body p {\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-section {\n  margin-block-start: 1rem;\n}\n.quality-details details.quality-section {\n  border-block-start: 1px solid var(--bm-divider);\n  margin-block-start: 0.375rem;\n}\n.quality-details details.quality-section > summary {\n  font-weight: 600;\n}\n.quality-section h3,\n.quality-section h4 {\n  font-size: 1em;\n  font-weight: 650;\n  margin-block: 0 0.375rem;\n}\n.quality-section h4 {\n  margin-block-start: 0.875rem;\n}\n.quality-details dl {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.2rem 0.75rem;\n  margin-block: 0.375rem 0.75rem;\n}\n.quality-details dt,\n.quality-details dd {\n  margin: 0;\n  min-width: 0;\n}\n.quality-details dd,\n.quality-details td {\n  font-variant-numeric: tabular-nums;\n}\n.quality-channels {\n  display: grid;\n  gap: 0.5rem 1rem;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));\n  list-style: none;\n  margin: 0;\n  padding: 0;\n}\n.quality-channels > li {\n  min-width: 0;\n  border-block-start: 1px solid var(--divider-color, #b5b5b5);\n  padding-block-start: 0.5rem;\n}\n.quality-period {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.375rem 0.75rem;\n  margin-block: 0.5rem;\n}\n.quality-period select {\n  max-width: 100%;\n  min-height: 2.75rem;\n  min-width: 0;\n  font: inherit;\n  font-size: 1rem;\n  color: var(--primary-text-color, inherit);\n  background: var(--card-background-color, Canvas);\n  border: 1px solid var(--divider-color, #888);\n  padding: 0.375rem 0.5rem;\n}\n.quality-details table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  font-size: 0.875rem;\n}\n.quality-details th,\n.quality-details td {\n  padding: 0.375rem 0.2rem;\n  text-align: end;\n  vertical-align: top;\n  white-space: normal;\n  border-block-end: 1px solid var(--divider-color, #b5b5b5);\n}\n.quality-details th:first-child {\n  width: 43%;\n  text-align: start;\n}\n.quality-details th[scope="row"] {\n  font-weight: 400;\n}\n.quality-group th {\n  border: 0;\n  padding-block-start: 0.875rem;\n}\n.quality-body {\n  container-type: inline-size;\n}\n@container (max-width: 29rem) {\n  .quality-details [data-quality-windows],\n  .quality-details [data-quality-windows] tbody {\n    display: block;\n  }\n  .quality-details [data-quality-windows] thead {\n    position: absolute;\n    clip-path: inset(50%);\n    width: 1px;\n    height: 1px;\n    overflow: hidden;\n  }\n  .quality-details [data-quality-windows] tr {\n    display: grid;\n    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));\n  }\n  .quality-details [data-quality-windows] th {\n    grid-column: 1/-1;\n    width: auto;\n    border: 0;\n    padding-bottom: 0;\n  }\n  .quality-details [data-quality-windows] td {\n    white-space: nowrap;\n    text-align: start;\n  }\n  .quality-details [data-quality-windows] td::before {\n    content: attr(data-period);\n    color: var(--bm-muted);\n    display: block;\n    font-size: 0.8125rem;\n  }\n}\n';
 
 // frontend/styles/grid-charge.css
-var grid_charge_default = '.grid-charge {\n  --grid-charge-surface: var(--secondary-background-color, #f3f6f7);\n  --grid-charge-border: var(--divider-color, #d6dfe3);\n  --grid-charge-accent: var(--primary-color, #176b9b);\n  --grid-charge-on-accent: var(--text-primary-color, #fff);\n  --grid-charge-muted: var(--secondary-text-color, #51616a);\n  --grid-charge-warning: var(--error-color, #983126);\n  display: grid;\n  gap: 12px;\n  margin-block: 12px;\n  color: var(--primary-text-color, #172329);\n}\n.grid-charge[hidden] {\n  display: none;\n}\n.grid-charge h2,\n.grid-charge h3,\n.grid-charge p,\n.grid-charge dl,\n.grid-charge dd,\n.grid-charge figure {\n  margin: 0;\n}\n.grid-charge h2 {\n  font-size: 1.125rem;\n  font-weight: 650;\n}\n.grid-charge h3 {\n  font-size: 1rem;\n  font-weight: 650;\n  overflow-wrap: anywhere;\n}\n.grid-charge-storage {\n  display: grid;\n  min-width: 0;\n  gap: 12px;\n  padding: clamp(10px, 2.5%, 18px);\n  border: 1px solid var(--grid-charge-border);\n  border-radius: 12px;\n}\n.grid-charge-header,\n.grid-charge-condition,\n.grid-charge-soc-label,\n.grid-charge-actions,\n.grid-charge-price figcaption {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 12px;\n}\n.grid-charge-header {\n  justify-content: space-between;\n}\n.grid-charge-tariff,\n.grid-charge-muted,\n.grid-charge-reason,\n.grid-charge-soc-label,\n.grid-charge dt,\n.grid-charge-axis-caption {\n  color: var(--grid-charge-muted);\n  font-size: 0.875rem;\n}\n.grid-charge-status {\n  border-radius: 1em;\n  background: var(--grid-charge-surface);\n  font-size: 0.85rem;\n  font-weight: 650;\n  padding: 3px 9px;\n}\n.grid-charge-status[data-status="charging"],\n.grid-charge-status[data-status="starting"] {\n  background: var(--grid-charge-accent);\n  color: var(--grid-charge-on-accent);\n}\n.grid-charge-status[data-status="fault"],\n.grid-charge-status[data-status="blocked"],\n.grid-charge-warning {\n  color: var(--grid-charge-warning);\n}\n.grid-charge-reading,\n.grid-charge-plan,\n.grid-charge-editor,\n.grid-charge-preview {\n  display: grid;\n  min-width: 0;\n  gap: 10px;\n}\n.grid-charge-soc-label strong {\n  color: var(--primary-text-color, #172329);\n}\n.grid-charge-soc {\n  position: relative;\n  height: 8px;\n  border-radius: 6px;\n  background: var(--grid-charge-surface);\n  border: 1px solid var(--grid-charge-border);\n}\n.grid-charge-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--grid-charge-accent);\n}\n.grid-charge-target {\n  position: absolute;\n  top: -3px;\n  bottom: -3px;\n  border-left: 2px solid var(--primary-text-color, #172329);\n}\n.grid-charge-facts {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));\n  gap: 8px 14px;\n}\n.grid-charge dd {\n  font-weight: 620;\n  line-height: 1.35;\n}\n.grid-charge-plan,\n.grid-charge-preview,\n.grid-charge-editor {\n  border-top: 1px solid var(--grid-charge-border);\n  padding-top: 10px;\n}\n.grid-charge-preview .grid-charge-plan {\n  border-top: 0;\n  padding-top: 0;\n}\n.grid-charge-subtitle {\n  font-size: 0.9rem;\n  font-weight: 650;\n}\n.grid-charge-price {\n  display: grid;\n  gap: 6px;\n  padding: 8px;\n  background: var(--grid-charge-surface);\n  border-radius: 8px;\n}\n.grid-charge-price figcaption {\n  font-size: 0.8rem;\n}\n.grid-charge-price-key::before,\n.grid-charge-band-key::before {\n  display: inline-block;\n  content: "";\n  margin-inline-end: 0.45em;\n  width: 0.9em;\n  vertical-align: middle;\n}\n.grid-charge-price-key::before {\n  border-top: 2px solid var(--grid-charge-muted);\n}\n.grid-charge-band-key::before {\n  height: 0.5em;\n  background: var(--grid-charge-accent);\n}\n.grid-charge-price svg {\n  display: block;\n  width: 100%;\n  height: 69px;\n}\n.grid-charge-price-line,\n.grid-charge-axis {\n  vector-effect: non-scaling-stroke;\n  fill: none;\n}\n.grid-charge-price-line {\n  stroke: var(--grid-charge-muted);\n  stroke-width: 2;\n}\n.grid-charge-axis {\n  stroke: var(--grid-charge-border);\n  stroke-dasharray: 4 3;\n}\n.grid-charge-time-band {\n  fill: var(--grid-charge-accent);\n}\n.grid-charge summary {\n  cursor: pointer;\n  padding-block: 5px;\n}\n.grid-charge ul {\n  padding: 0;\n  margin: 5px 0 0;\n  list-style: none;\n}\n.grid-charge li {\n  display: flex;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  column-gap: 12px;\n  border-top: 1px solid var(--grid-charge-border);\n  padding-block: 5px;\n  font-size: 0.85rem;\n}\n.grid-charge-controls {\n  display: grid;\n  gap: 8px;\n}\n.grid-charge-actions:empty,\n.grid-charge [data-grid-feedback]:empty,\n.grid-charge [data-grid-plan]:empty,\n.grid-charge [data-grid-preview]:empty {\n  display: none;\n}\n.grid-charge button,\n.grid-charge input,\n.grid-charge select {\n  box-sizing: border-box;\n  min-height: 42px;\n  border: 1px solid var(--grid-charge-border);\n  border-radius: 7px;\n  background: var(--card-background-color, #fff);\n  color: var(--primary-text-color, #172329);\n  font: inherit;\n}\n.grid-charge button {\n  padding: 7px 12px;\n  cursor: pointer;\n}\n.grid-charge button.grid-charge-primary {\n  background: var(--grid-charge-accent);\n  color: var(--grid-charge-on-accent);\n  border-color: transparent;\n  font-weight: 650;\n}\n.grid-charge button[aria-disabled="true"] {\n  opacity: 0.6;\n  cursor: wait;\n}\n.grid-charge :is(button, input, select, summary):focus-visible {\n  outline: 2px solid var(--grid-charge-accent);\n  outline-offset: 2px;\n}\n.grid-charge-editor fieldset {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  padding: 0;\n  margin: 0;\n  border: 0;\n}\n.grid-charge-fields {\n  display: grid;\n  gap: 8px 12px;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));\n}\n.grid-charge-field {\n  display: grid;\n  gap: 4px;\n  font-size: 0.875rem;\n}\n.grid-charge-field input,\n.grid-charge-field select {\n  width: 100%;\n  min-width: 0;\n  padding: 7px 9px;\n}\n.grid-charge-field input[type="datetime-local"] {\n  appearance: none;\n}\n.grid-charge [data-grid-occurrence]:not(:empty) {\n  margin-top: 8px;\n}\n.grid-charge-check {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 42px;\n}\n.grid-charge-check input {\n  min-height: 0;\n  width: 18px;\n  height: 18px;\n  accent-color: var(--grid-charge-accent);\n}\n';
+var grid_charge_default = '.grid-charge {\n  --grid-charge-surface: var(--secondary-background-color, #f3f6f7);\n  --grid-charge-border: var(--divider-color, #d6dfe3);\n  --grid-charge-accent: var(--primary-color, #176b9b);\n  --grid-charge-on-accent: var(--text-primary-color, #fff);\n  --grid-charge-muted: var(--secondary-text-color, #51616a);\n  --grid-charge-warning: var(--error-color, #983126);\n  margin-block: 12px;\n  color: var(--primary-text-color, #172329);\n}\n.grid-charge[hidden] {\n  display: none;\n}\n.grid-charge h3,\n.grid-charge p,\n.grid-charge dl,\n.grid-charge dd,\n.grid-charge figure {\n  margin: 0;\n}\n.grid-charge-disclosure > summary {\n  font-size: 1.125rem;\n  font-weight: 650;\n}\n.grid-charge-storages {\n  display: grid;\n  min-width: 0;\n  gap: 12px;\n}\n.grid-charge h3 {\n  font-size: 1rem;\n  font-weight: 650;\n  overflow-wrap: anywhere;\n}\n.grid-charge-storage {\n  display: grid;\n  min-width: 0;\n  gap: 12px;\n  padding: clamp(10px, 2.5%, 18px);\n  border: 1px solid var(--grid-charge-border);\n  border-radius: 12px;\n}\n.grid-charge-header,\n.grid-charge-condition,\n.grid-charge-soc-label,\n.grid-charge-actions,\n.grid-charge-price figcaption {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 12px;\n}\n.grid-charge-header {\n  justify-content: space-between;\n}\n.grid-charge-tariff,\n.grid-charge-muted,\n.grid-charge-reason,\n.grid-charge-soc-label,\n.grid-charge dt,\n.grid-charge-axis-caption {\n  color: var(--grid-charge-muted);\n  font-size: 0.875rem;\n}\n.grid-charge-status {\n  border-radius: 1em;\n  background: var(--grid-charge-surface);\n  font-size: 0.85rem;\n  font-weight: 650;\n  padding: 3px 9px;\n}\n.grid-charge-status[data-status="charging"],\n.grid-charge-status[data-status="starting"] {\n  background: var(--grid-charge-accent);\n  color: var(--grid-charge-on-accent);\n}\n.grid-charge-status[data-status="fault"],\n.grid-charge-status[data-status="blocked"],\n.grid-charge-warning {\n  color: var(--grid-charge-warning);\n}\n.grid-charge-reading,\n.grid-charge-plan,\n.grid-charge-editor,\n.grid-charge-preview {\n  display: grid;\n  min-width: 0;\n  gap: 10px;\n}\n.grid-charge-soc-label strong {\n  color: var(--primary-text-color, #172329);\n}\n.grid-charge-soc {\n  position: relative;\n  height: 8px;\n  border-radius: 6px;\n  background: var(--grid-charge-surface);\n  border: 1px solid var(--grid-charge-border);\n}\n.grid-charge-fill {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--grid-charge-accent);\n}\n.grid-charge-target {\n  position: absolute;\n  top: -3px;\n  bottom: -3px;\n  border-left: 2px solid var(--primary-text-color, #172329);\n}\n.grid-charge-facts {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));\n  gap: 8px 14px;\n}\n.grid-charge dd {\n  font-weight: 620;\n  line-height: 1.35;\n}\n.grid-charge-plan,\n.grid-charge-preview,\n.grid-charge-editor {\n  border-top: 1px solid var(--grid-charge-border);\n  padding-top: 10px;\n}\n.grid-charge-preview .grid-charge-plan {\n  border-top: 0;\n  padding-top: 0;\n}\n.grid-charge-subtitle {\n  font-size: 0.9rem;\n  font-weight: 650;\n}\n.grid-charge-price {\n  display: grid;\n  gap: 6px;\n  padding: 8px;\n  background: var(--grid-charge-surface);\n  border-radius: 8px;\n}\n.grid-charge-price figcaption {\n  font-size: 0.8rem;\n}\n.grid-charge-price-key::before,\n.grid-charge-band-key::before {\n  display: inline-block;\n  content: "";\n  margin-inline-end: 0.45em;\n  width: 0.9em;\n  vertical-align: middle;\n}\n.grid-charge-price-key::before {\n  border-top: 2px solid var(--grid-charge-muted);\n}\n.grid-charge-band-key::before {\n  height: 0.5em;\n  background: var(--grid-charge-accent);\n}\n.grid-charge-price svg {\n  display: block;\n  width: 100%;\n  height: 69px;\n}\n.grid-charge-price-line,\n.grid-charge-axis {\n  vector-effect: non-scaling-stroke;\n  fill: none;\n}\n.grid-charge-price-line {\n  stroke: var(--grid-charge-muted);\n  stroke-width: 2;\n}\n.grid-charge-axis {\n  stroke: var(--grid-charge-border);\n  stroke-dasharray: 4 3;\n}\n.grid-charge-time-band {\n  fill: var(--grid-charge-accent);\n}\n.grid-charge summary {\n  cursor: pointer;\n  padding-block: 5px;\n}\n.grid-charge ul {\n  padding: 0;\n  margin: 5px 0 0;\n  list-style: none;\n}\n.grid-charge li {\n  display: flex;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  column-gap: 12px;\n  border-top: 1px solid var(--grid-charge-border);\n  padding-block: 5px;\n  font-size: 0.85rem;\n}\n.grid-charge-controls {\n  display: grid;\n  gap: 8px;\n}\n.grid-charge-actions:empty,\n.grid-charge [data-grid-feedback]:empty,\n.grid-charge [data-grid-plan]:empty,\n.grid-charge [data-grid-preview]:empty {\n  display: none;\n}\n.grid-charge button,\n.grid-charge input,\n.grid-charge select {\n  box-sizing: border-box;\n  min-height: 42px;\n  border: 1px solid var(--grid-charge-border);\n  border-radius: 7px;\n  background: var(--card-background-color, #fff);\n  color: var(--primary-text-color, #172329);\n  font: inherit;\n}\n.grid-charge button {\n  padding: 7px 12px;\n  cursor: pointer;\n}\n.grid-charge button.grid-charge-primary {\n  background: var(--grid-charge-accent);\n  color: var(--grid-charge-on-accent);\n  border-color: transparent;\n  font-weight: 650;\n}\n.grid-charge button[aria-disabled="true"] {\n  opacity: 0.6;\n  cursor: wait;\n}\n.grid-charge :is(button, input, select, summary):focus-visible {\n  outline: 2px solid var(--grid-charge-accent);\n  outline-offset: 2px;\n}\n.grid-charge-editor fieldset {\n  display: grid;\n  gap: 8px;\n  min-width: 0;\n  padding: 0;\n  margin: 0;\n  border: 0;\n}\n.grid-charge-fields {\n  display: grid;\n  gap: 8px 12px;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));\n}\n.grid-charge-field {\n  display: grid;\n  gap: 4px;\n  font-size: 0.875rem;\n}\n.grid-charge-field input,\n.grid-charge-field select {\n  width: 100%;\n  min-width: 0;\n  padding: 7px 9px;\n}\n.grid-charge-field input[type="datetime-local"] {\n  appearance: none;\n}\n.grid-charge [data-grid-occurrence]:not(:empty) {\n  margin-top: 8px;\n}\n.grid-charge-check {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 42px;\n}\n.grid-charge-check input {\n  min-height: 0;\n  width: 18px;\n  height: 18px;\n  accent-color: var(--grid-charge-accent);\n}\n';
 
 // frontend/styles.js
 var style = (...rules) => `<style>${[...rules, shared_default, quality_default].join("\n")}</style>`;

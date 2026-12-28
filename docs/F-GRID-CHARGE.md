@@ -1,4 +1,4 @@
-# Gezielte Netzladung · 0.83.0
+# Gezielte Netzladung · 0.84.0
 
 ## Spezifikation und Abnahme
 
@@ -17,6 +17,12 @@ Die Karten und HA-Aktionen teilen die gleichen Aufträge. Die Vorschau trennt ge
 Für eine bestehende kleine Bezugsvorgabe kann der Betreiber einen [Grundsollwert](#grundsollwert-bei-netzbezug) festlegen. Diese Ausnahme gilt nur für den passenden Helferwert. Eine belegte manuelle Übernahme hat Vorrang.
 
 ## Entwurf
+
+Für [BM-BET-150](anforderungen/06-betrieb.md#bm-bet-150) enthält der gemeinsame Kartenbereich ein natives `details` mit stabilem `data-view-key`. Die vorhandene DOM-Aktualisierung erhält Öffnungszustand und Fokus. Die Prognosespur bleibt davon unabhängig. Die Browserprüfung umfasst alle drei Karten.
+
+Für [BM-BET-151](anforderungen/06-betrieb.md#bm-bet-151) erfasst der Karteneditor beim Öffnen eines neuen Auftrags einmal die Uhrzeit. Er addiert 24 Stunden in UTC und zeigt beide Grenzen in HA-Ortszeit. Der Entwurf bewahrt die exakten Zeitpunkte einschließlich Sekunden und der eindeutigen Zuordnung bei Zeitumstellungen. Nur aktive Aufträge liefern bestehende Grenzen und Preiswahl. Browserprüfungen verwenden eine feste Uhr.
+
+Für [BM-BET-154](anforderungen/06-betrieb.md#bm-bet-154) trennt die Auftragsverwaltung das reguläre Ziel (`max_soc`) von der zulässigen Eingabe (`max_target_soc`). Vorschau, Annahme und Wiederanlauf nutzen dieselbe Grenze. Die Karte behält das reguläre Ziel als Vorgabe und verwendet bei älteren Servern dessen Wert auch als Grenze. Der Auftrag ändert weder den PV-Planer noch Geräte- und BMS-Schutz. Tests prüfen Eingabe, Fortsetzung über dem regulären Ziel und Rückgabe am Auftragsziel.
 
 - Ein eigener reiner Zeitplaner teilt echte UTC-Intervalle an Preis-, Auftrags- und Leistungsgrenzen. Er verrechnet Ladeverluste und schaltbare oder regelbare Leistung. Eine getrennte Zustandsmaschine verfolgt die reguläre Sperrentscheidung auch während der zeitweiligen Freigabe.
 - HA verwaltet pro Eintrag stabile Speicherkennungen, Aufträge, Rückstellpflichten und Messwerte. Die Freigabe wird unabhängig vom Erfolg der PV-Planung erneuert. Gespeicherte Absichten erlauben allein keinen Start. Änderungen an Geräten entwerten alte Freigaben.
@@ -98,11 +104,11 @@ Für die Sperrregel und die Hausgrenze zählt die Leistung aller Phasen zusammen
 
 ## Karten und Automationen
 
-In der Prognosekarte finden Sie die gemeinsame Übersicht. In der Verbraucher- oder Kaskadenkarte wählen Sie den einzelnen Speicher. Geben Sie das Ziel und wahlweise ein Fenster in HA-Ortszeit ein. Prüfen Sie vor der Bestätigung Vorschau, Preisquelle und ungedeckten Bedarf. In der SOC-Prognose markiert eine eigene Spur die Ladeabschnitte des Hauptspeichers auf derselben Zeitachse. Die Spur stellt vorgesehene Zeiten dar. Der tatsächliche Ladestand und die Messwerte bleiben davon getrennt.
+Öffnen Sie den zunächst eingeklappten Abschnitt **Netzladung**. In der Prognosekarte finden Sie die gemeinsame Übersicht. In der Verbraucher- oder Kaskadenkarte wählen Sie den einzelnen Speicher. Neue Aufträge zeigen ein Zeitfenster von jetzt bis 24 Stunden später in HA-Ortszeit. Ändern Sie bei Bedarf die Grenzen oder wählen Sie die Sofortladung. Prüfen Sie vor der Bestätigung Vorschau, Preisquelle und ungedeckten Bedarf. In der SOC-Prognose markiert eine eigene Spur die Ladeabschnitte des Hauptspeichers auf derselben Zeitachse. Die Spur stellt vorgesehene Zeiten dar. Der tatsächliche Ladestand und die Messwerte bleiben davon getrennt.
 
 Ein Sofortauftrag ohne Endzeit läuft als Sicherheitsbegrenzung höchstens 24 Stunden. Wer eine andere Frist braucht, gibt ein Ende an. Eine Preisoptimierung benötigt stets ein Ende. Nach dem Ziel gibt es keine automatische Nachladung.
 
-Für Automationen sind Administrationsrechte erforderlich. Der Statussensor je Speicher enthält unter `grid_charge` unter anderem `entry_id`, `storage_id`, `soc`, `target_soc`, `planned_start`, `planned_end`, `need_wh`, `remaining_wh`, `charged_wh` und `reason`, soweit verfügbar. Verwenden Sie für den Hauptspeicher `main`, für ein Zusatzgerät dessen `storage_id`. Eine einmalige Fensterladung mit eindeutigen Zeitpunkten lässt sich beispielsweise so vorprüfen.
+Für Automationen sind Administrationsrechte erforderlich. Der Statussensor je Speicher enthält unter `grid_charge` unter anderem `entry_id`, `storage_id`, `soc`, `max_soc`, `max_target_soc`, `target_soc`, `planned_start`, `planned_end`, `need_wh`, `remaining_wh`, `charged_wh` und `reason`, soweit verfügbar. Verwenden Sie für den Hauptspeicher `main`, für ein Zusatzgerät dessen `storage_id`. Eine einmalige Fensterladung mit eindeutigen Zeitpunkten lässt sich beispielsweise so vorprüfen.
 
 ```yaml
 action: battery_manager.start_grid_charge

@@ -8,6 +8,7 @@ import {
   gridChargeLive,
   gridChargePlan,
   gridChargeStatus,
+  gridChargeTargetLimit,
 } from "./grid-charge-view.js";
 import { esc } from "./shared.js";
 
@@ -29,23 +30,31 @@ export function gridChargeStorages(hass, kind) {
     .sort((a, b) => Number(b.kind === "main") - Number(a.kind === "main"));
 }
 
-function newDraft(hass, storage) {
-  const start = existingGridChargeTime(hass, storage.start);
-  const end = existingGridChargeTime(hass, storage.end);
+export function newGridChargeDraft(hass, storage, now = Date.now()) {
+  const boundaries = storage.active
+    ? { start: storage.start, end: storage.end }
+    : {
+        start: new Date(now).toISOString(),
+        end: new Date(now + 24 * 60 * 60 * 1000).toISOString(),
+      };
+  const start = existingGridChargeTime(hass, boundaries.start);
+  const end = existingGridChargeTime(hass, boundaries.end);
   return {
     active: storage.active,
     timezone: zone(hass),
-    target: storage.target_soc ?? storage.max_soc ?? "",
-    timing: storage.active && start.local && end.local ? "window" : "now",
+    target:
+      (storage.active ? storage.target_soc : null) ?? storage.max_soc ?? "",
+    timing: start.local && end.local ? "window" : "now",
+    boundaries,
     start: start.local,
     end: end.local,
     startOccurrence: start.occurrence,
     endOccurrence: end.occurrence,
-    optimize: storage.optimize === true,
+    optimize: storage.active === true && storage.optimize === true,
   };
 }
 
-function resolveTime(hass, draft, field, storage) {
+function resolveTime(hass, draft, field) {
   const options = gridChargeTimeOptions(hass, draft[field]);
   if (!options.length) return { error: "error_gap" };
   const occurrence = draft[`${field}Occurrence`];
@@ -54,10 +63,10 @@ function resolveTime(hass, draft, field, storage) {
       ? options[0]
       : options.find(({ index }) => index === occurrence);
   if (!selected) return { error: "error_fold" };
-  const original = storage[field];
+  const original = draft.boundaries[field];
   const old = existingGridChargeTime(hass, original);
-  // Preserve the server's exact boundary when the existing wall time and
-  // occurrence are untouched, including seconds from an immediate request.
+  // Keep the exact instant captured at opening when the wall time and
+  // occurrence still match, including seconds hidden by the editor.
   return {
     value:
       old.local === draft[field] && old.occurrence === selected.index
@@ -74,7 +83,7 @@ export function gridChargePayload(hass, draft, storage) {
     !draft.target ||
     !Number.isFinite(target) ||
     target <= 0 ||
-    target > Math.min(100, storage.max_soc ?? 100)
+    target > gridChargeTargetLimit(storage)
   )
     return { error: "error_soc" };
   const data = {
@@ -83,8 +92,8 @@ export function gridChargePayload(hass, draft, storage) {
   };
   if (draft.timing === "now") return { data };
   if (!draft.start || !draft.end) return { error: "error_required" };
-  const start = resolveTime(hass, draft, "start", storage);
-  const end = resolveTime(hass, draft, "end", storage);
+  const start = resolveTime(hass, draft, "start");
+  const end = resolveTime(hass, draft, "end");
   if (start.error || end.error) return { error: start.error || end.error };
   if (Date.parse(end.value) <= Date.parse(start.value))
     return { error: "error_order" };
@@ -127,7 +136,7 @@ function editor(hass, storage, key, view) {
     <fieldset ${pending ? "disabled" : ""}>
       <div class="grid-charge-fields">
         <label class="grid-charge-field"><span>${t("target")}</span>
-          <input type="number" name="target" min="0" max="${esc(storage.max_soc ?? 100)}" step="any"
+          <input type="number" name="target" min="0" max="${esc(gridChargeTargetLimit(storage))}" step="any"
             value="${esc(draft.target)}" data-focus-key="${esc(focusKey(key, "target"))}">
         </label>
         <label class="grid-charge-field"><span>${t("timing")}</span>
@@ -217,8 +226,18 @@ export class GridChargeDisplay {
         storage,
       ]),
     );
-    for (const key of this.views.keys()) {
-      if (!this.storages.has(key)) this.views.delete(key);
+    for (const [key, view] of this.views) {
+      const storage = this.storages.get(key);
+      if (!storage) {
+        this.views.delete(key);
+      } else if (
+        gridChargeTargetLimit(storage) !==
+        gridChargeTargetLimit(previous.get(key))
+      ) {
+        view.preview = null;
+        view.previewPending = false;
+        if (view.message?.error === "error_soc") view.message = null;
+      }
     }
     if (!previous.size && !this.storages.size) return;
     const root = this.card.shadowRoot.querySelector("[data-grid-charge]");
@@ -243,6 +262,7 @@ export class GridChargeDisplay {
           "soc",
           "target_soc",
           "max_soc",
+          "max_target_soc",
           "power_w",
           "charged_wh",
           "limit_w",
@@ -286,7 +306,10 @@ export class GridChargeDisplay {
           storage.tariff,
           "unknown",
         );
-      if (storage.active !== old.active || storage.max_soc !== old.max_soc)
+      if (
+        storage.active !== old.active ||
+        gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old)
+      )
         this.updateControls(key);
     }
   }
@@ -306,14 +329,15 @@ export class GridChargeDisplay {
 
   contents() {
     const hass = this.hass;
-    if (!this.storages.size) return "";
-    this.bind();
-    return `<h2>${gridChargeText(hass, "title")}</h2>${[...this.storages]
-      .map(
-        ([
-          key,
-          storage,
-        ]) => `<article class="grid-charge-storage" data-grid-storage="${esc(key)}">
+    if (this.storages.size) this.bind();
+    return `<details class="grid-charge-disclosure" data-view-key="grid-charge">
+      <summary>${gridChargeText(hass, "title")}</summary>
+      <div class="grid-charge-storages">${[...this.storages]
+        .map(
+          ([
+            key,
+            storage,
+          ]) => `<article class="grid-charge-storage" data-grid-storage="${esc(key)}">
       <header class="grid-charge-header">
         <h3 class="grid-charge-name">${esc(storage.name || storage.storage_id)}</h3>
         <span class="grid-charge-tariff">${gridChargeText(hass, storage.tariff, "unknown")}</span>
@@ -323,8 +347,9 @@ export class GridChargeDisplay {
       <div data-grid-plan>${storage.active ? gridChargePlan(hass, storage, key) : ""}</div>
       <div class="grid-charge-controls">${this.controls(key)}</div>
     </article>`,
-      )
-      .join("")}`;
+        )
+        .join("")}</div>
+    </details>`;
   }
 
   markup() {
@@ -366,6 +391,9 @@ export class GridChargeDisplay {
     const value = target.type === "checkbox" ? target.checked : target.value;
     if (view.draft[field] === value) return;
     view.draft[field] = value;
+    const boundary = field.replace(/Occurrence$/, "");
+    if (!view.draft.active && (boundary === "start" || boundary === "end"))
+      view.draft.boundaries[boundary] = null;
     view.preview = null;
     view.message = null;
     if (field === "timing") {
@@ -392,7 +420,8 @@ export class GridChargeDisplay {
     if (view.pending) return;
     this.views.set(key, view);
     if (action === "edit" || action === "close") {
-      view.draft = action === "edit" ? newDraft(this.hass, storage) : null;
+      view.draft =
+        action === "edit" ? newGridChargeDraft(this.hass, storage) : null;
       view.preview = null;
       view.message = null;
       this.updateControls(key, action === "edit" ? "target" : "edit");
@@ -416,6 +445,7 @@ export class GridChargeDisplay {
       return;
     }
     view.pending = true;
+    view.previewPending = preview;
     this.updateControls(key);
     try {
       const result = await this.hass.callWS({
@@ -431,6 +461,7 @@ export class GridChargeDisplay {
         return_response: true,
       });
       if (preview) {
+        if (!view.previewPending) return;
         if (!result?.response || keyOf(result.response) !== key)
           throw new Error();
         view.preview = result.response;
@@ -444,9 +475,11 @@ export class GridChargeDisplay {
         };
       }
     } catch (error) {
-      view.message = { error: "error_service", detail: error?.message };
+      if (!preview || view.previewPending)
+        view.message = { error: "error_service", detail: error?.message };
     } finally {
       view.pending = false;
+      view.previewPending = false;
       if (this.views.get(key) === view) this.updateControls(key);
     }
   }

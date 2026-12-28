@@ -30,6 +30,7 @@ from custom_components.battery_manager.const import (
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_POWER_W,
     CONF_LOAD_SOC_ENTITY,
+    CONF_LOAD_TARGET_SOC,
     CONF_RESERVE_GRID_ENTITY,
     CONF_SOC_ENTITY,
     DOMAIN,
@@ -37,6 +38,7 @@ from custom_components.battery_manager.const import (
     SUBENTRY_TYPE_LOAD,
 )
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+from custom_components.battery_manager.schema_compat import vol
 from custom_components.battery_manager.sensor import (
     GridChargeSensor,
 )
@@ -299,14 +301,19 @@ async def make_grid_charge(hass, freezer, hass_admin_user, hass_storage):
 async def test_services_preview_update_cancel_and_sensor_publication(
     make_grid_charge, hass_storage
 ):
-    rig = await make_grid_charge()
+    rig = await make_grid_charge(data={"battery_max_soc_percent": 95})
     sensor = GridChargeSensor(rig.c, gs.MAIN)
     assert not sensor.available and sensor.native_value == "idle"
     start = NOW + timedelta(hours=1)
-    end = start + timedelta(hours=2)
-    order = {"target_soc": 65, "start": start.isoformat(), "end": end.isoformat()}
+    end = start + timedelta(hours=6)
+    order = {"target_soc": 97.5, "start": start.isoformat(), "end": end.isoformat()}
+    with pytest.raises(vol.Invalid, match="at most 100"):
+        await rig.action(gc.START, preview=True, **(order | {"target_soc": 100.01}))
     preview = await rig.action(gc.START, preview=True, **order)
     assert preview["storage_id"] == gs.MAIN
+    assert preview["max_soc"] == 95
+    assert preview["max_target_soc"] == 100
+    assert preview["target_soc"] == 97.5
     assert preview["planned_start"] == start.isoformat()
     assert preview["planned_end"] is not None
     assert not preview["active"] and preview["prices"] == []
@@ -316,20 +323,21 @@ async def test_services_preview_update_cancel_and_sensor_publication(
     booked = await rig.action(gc.START, **order)
     assert booked["status"] == "scheduled"
     assert sensor.available and sensor.native_value == "scheduled"
-    assert sensor.extra_state_attributes["grid_charge"]["target_soc"] == 65
+    status = sensor.extra_state_attributes["grid_charge"]
+    assert (status["max_soc"], status["max_target_soc"], status["target_soc"]) == (
+        95,
+        100,
+        97.5,
+    )
     with pytest.raises(ServiceValidationError, match="conflicting"):
         await rig.action(gc.START, **order)
-    preview_update = await rig.action(
-        gc.UPDATE, preview=True, **(order | {"target_soc": 70})
-    )
-    assert preview_update["target_soc"] == 70
-    assert sensor.extra_state_attributes["grid_charge"]["target_soc"] == 65
-    assert (
-        await rig.action(gc.UPDATE, response=False, **(order | {"target_soc": 75}))
-        is None
-    )
+    updated = order | {"target_soc": 100}
+    preview_update = await rig.action(gc.UPDATE, preview=True, **updated)
+    assert preview_update["target_soc"] == 100
+    assert sensor.extra_state_attributes["grid_charge"]["target_soc"] == 97.5
+    assert await rig.action(gc.UPDATE, response=False, **updated) is None
     persisted = hass_storage[rig.grid.store.key]["data"]["orders"]
-    assert [item["target_soc"] for item in persisted] == [75]
+    assert [item["target_soc"] for item in persisted] == [100]
 
     cancelled = await rig.action(gc.CANCEL)
     assert cancelled["status"] == "cancelled" and not cancelled["active"]
@@ -364,9 +372,15 @@ async def test_services_require_admin_enabled_storage_and_existing_order(
 async def test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss(
     make_grid_charge, hass
 ):
-    rig = await make_grid_charge(takeover=False)
+    rig = await make_grid_charge(
+        takeover=False, portable_data={CONF_LOAD_TARGET_SOC: 70}
+    )
     rig.defer_feedback = True
+    with pytest.raises(ServiceValidationError, match="target SOC"):
+        await rig.action(gc.START, storage_id=PORTABLE, target_soc=70.01, preview=True)
+    assert not rig.grid.orders and rig.calls == []
     row = await rig.action(gc.START, storage_id=PORTABLE, target_soc=70)
+    assert row["max_soc"] == row["max_target_soc"] == 70
     assert row["status"] == "waiting_device"
     assert rig.calls == [(LIMIT, 0)]
     assert rig.grid.block_discharge and rig.grid.block_export
@@ -393,11 +407,12 @@ async def test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_
     assert not rig.grid.block_discharge and not rig.grid.block_export
 
 
+@pytest.mark.parametrize("restored_target", [False, True])
 async def test_main_charge_completes_only_at_live_soc_then_restores_interlock(
-    make_grid_charge, hass
+    make_grid_charge, hass, restored_target
 ):
-    rig = await make_grid_charge()
-    started = await rig.action(gc.START, target_soc=65)
+    rig = await make_grid_charge(data={"battery_max_soc_percent": 95})
+    started = await rig.action(gc.START, target_soc=100)
     assert started["status"] == "starting"
     assert rig.calls == [(INHIBIT, False), (ACTOR, 600)]
     assert rig.grid.block_export and not rig.grid.block_discharge
@@ -410,18 +425,28 @@ async def test_main_charge_completes_only_at_live_soc_then_restores_interlock(
     rig.time(20)
     await rig.grid.tick()
     assert rig.grid.view[gs.MAIN]["charged_wh"] == pytest.approx(600 * 10 / 3600)
-    hass.states.async_set(SOC, "65", {"unit_of_measurement": "%", "restored": True})
-    await rig.grid.tick()
-    assert rig.grid.view[gs.MAIN]["status"] == "blocked"
-    assert rig.grid.view[gs.MAIN]["reason"] == "measurements"
-    assert gs.MAIN in rig.grid.orders
+    for level in ("95", "97.5"):
+        hass.states.async_set(SOC, level, {"unit_of_measurement": "%"})
+        await rig.grid.tick()
+        assert rig.grid.view[gs.MAIN]["status"] == "charging"
+        assert rig.grid.orders[gs.MAIN].target_soc == 100
+    assert rig.calls == [(INHIBIT, False), (ACTOR, 600)]
 
-    hass.states.async_set(SOC, "65", {"unit_of_measurement": "%"})
+    if restored_target:
+        hass.states.async_set(
+            SOC, "100", {"unit_of_measurement": "%", "restored": True}
+        )
+        await rig.grid.tick()
+        assert rig.grid.view[gs.MAIN]["status"] == "blocked"
+        assert rig.grid.view[gs.MAIN]["reason"] == "measurements"
+        assert gs.MAIN in rig.grid.orders
+
+    hass.states.async_set(SOC, "100", {"unit_of_measurement": "%"})
     await rig.grid.tick()
     assert rig.calls[-2:] == [(ACTOR, 0), (INHIBIT, True)]
     assert rig.grid.view[gs.MAIN]["status"] == "completed"
     assert gs.MAIN not in rig.grid.orders
-    hass.states.async_set(SOC, "60", {"unit_of_measurement": "%"})
+    hass.states.async_set(SOC, "97.5", {"unit_of_measurement": "%"})
     await rig.grid.tick()
     assert rig.grid.view[gs.MAIN]["status"] == "completed"
 
@@ -494,11 +519,14 @@ async def test_price_window_waits_for_selected_tariff_and_limit_releases_without
 async def test_start_restores_only_valid_bound_order_and_tracks_soc_events(
     make_grid_charge, hass, caplog
 ):
-    rig = await make_grid_charge()
+    rig = await make_grid_charge(
+        data={"battery_max_soc_percent": 95},
+        portable_data={CONF_LOAD_TARGET_SOC: 85},
+    )
     now = NOW.isoformat()
     valid = {
         "storage_id": gs.MAIN,
-        "target_soc": 65,
+        "target_soc": 100,
         "start": now,
         "end": (NOW + timedelta(hours=1)).isoformat(),
         "optimize": False,
@@ -510,6 +538,8 @@ async def test_start_restores_only_valid_bound_order_and_tracks_soc_events(
                 valid | {"end": now},
                 valid | {"storage_id": "missing"},
                 valid,
+                valid | {"target_soc": 100.01},
+                valid | {"storage_id": PORTABLE, "target_soc": 85.01},
             ],
             "last": {gs.MAIN: "scheduled"},
             "charged": {gs.MAIN: 124},
@@ -519,11 +549,12 @@ async def test_start_restores_only_valid_bound_order_and_tracks_soc_events(
     await rig.grid.start()
     assert "Ignored expired or invalid grid charge order" in caplog.text
     assert list(rig.grid.orders) == [gs.MAIN]
+    assert rig.grid.orders[gs.MAIN].target_soc == 100
     assert rig.grid.view[gs.MAIN]["reason"] == "grid"
     assert rig.grid.view[gs.MAIN]["charged_wh"] == 124
     assert rig.calls == []
 
-    hass.states.async_set(SOC, "65", {"unit_of_measurement": "%"})
+    hass.states.async_set(SOC, "100", {"unit_of_measurement": "%"})
     await hass.async_block_till_done()
     assert rig.grid.view[gs.MAIN]["status"] == "completed"
     assert not rig.grid.orders
@@ -1311,7 +1342,9 @@ async def test_live_dispatch_reserves_shared_cascade_outputs_once(
         hass.states.async_set("switch.b1_out", "on")
         rig.time(1)
     rig.watts(GRID, 130 if observed else 100)
-    units = {key: gc.Storage(key, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")}
+    units = {
+        key: gc.Storage(key, 90, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")
+    }
     end = NOW + timedelta(hours=1)
     rig.grid.orders = {key: gc.Order(key, 70, NOW, end, False) for key in units}
     rig.grid.allowed = dict.fromkeys(units, end)

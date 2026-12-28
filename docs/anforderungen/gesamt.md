@@ -2143,7 +2143,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_form_preserves_settings_and_constrains_power_and_switch_selection](../../tests/ha/test_grid_settings.py#L92) · [test_independent_opt_ins_validate_each_required_binding](../../tests/ha/test_grid_settings.py#L55) · [test_grid_charge_options_drop_legacy_automation](../../tests/ha/test_grid_settings.py#L64) · [test_grid_charge_baseline_must_fit_helper](../../tests/ha/test_grid_settings.py#L138) · [test_grid_charge_baseline_requires_whole_watts_below_enabled_limit](../../tests/ha/test_grid_settings.py#L119) · [test_grid_charge_options_validate_and_preserve_baseline](../../tests/ha/test_grid_settings.py#L146) · [test_preview_blocks_charge_if_ess_feedback_is_also_the_correction](../../tests/ha/test_grid_charge.py#L1083) · [test_ess_readback_cannot_also_confirm_its_own_correction](../../tests/ha/test_grid_control.py#L818) · [test_grid_charge_options_reject_shared_correction_and_ess_readback](../../tests/ha/test_grid_settings.py#L172)
+**Prüfhinweis** [test_form_preserves_settings_and_constrains_power_and_switch_selection](../../tests/ha/test_grid_settings.py#L92) · [test_independent_opt_ins_validate_each_required_binding](../../tests/ha/test_grid_settings.py#L55) · [test_grid_charge_options_drop_legacy_automation](../../tests/ha/test_grid_settings.py#L64) · [test_grid_charge_baseline_must_fit_helper](../../tests/ha/test_grid_settings.py#L138) · [test_grid_charge_baseline_requires_whole_watts_below_enabled_limit](../../tests/ha/test_grid_settings.py#L119) · [test_grid_charge_options_validate_and_preserve_baseline](../../tests/ha/test_grid_settings.py#L146) · [test_preview_blocks_charge_if_ess_feedback_is_also_the_correction](../../tests/ha/test_grid_charge.py#L1114) · [test_ess_readback_cannot_also_confirm_its_own_correction](../../tests/ha/test_grid_control.py#L818) · [test_grid_charge_options_reject_shared_correction_and_ess_readback](../../tests/ha/test_grid_settings.py#L172)
 
 **Anwendungsfälle** [UC-0066](#uc-0066)
 
@@ -2164,7 +2164,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_confirmed_handover_ignores_legacy_automation_state](../../tests/ha/test_grid_settings.py#L59) · [test_grid_charge_options_drop_legacy_automation](../../tests/ha/test_grid_settings.py#L64) · [test_regular_guard_does_not_dispatch_without_confirmed_handover](../../tests/ha/test_grid_control.py#L331) · [test_start_restores_only_owned_interlock_without_takeover](../../tests/ha/test_grid_charge.py#L816)
+**Prüfhinweis** [test_confirmed_handover_ignores_legacy_automation_state](../../tests/ha/test_grid_settings.py#L59) · [test_grid_charge_options_drop_legacy_automation](../../tests/ha/test_grid_settings.py#L64) · [test_regular_guard_does_not_dispatch_without_confirmed_handover](../../tests/ha/test_grid_control.py#L331) · [test_start_restores_only_owned_interlock_without_takeover](../../tests/ha/test_grid_charge.py#L847)
 
 **Anwendungsfälle** [UC-0066](#uc-0066)
 
@@ -2185,7 +2185,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_disabled_runtime_keeps_no_timer_or_actions](../../tests/ha/test_grid_charge.py#L837) · [test_disabled_runtime_discards_order_without_open_stop](../../tests/ha/test_grid_charge.py#L846) · [test_disabled_runtime_recovers_journal_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L863)
+**Prüfhinweis** [test_disabled_runtime_keeps_no_timer_or_actions](../../tests/ha/test_grid_charge.py#L868) · [test_disabled_runtime_discards_order_without_open_stop](../../tests/ha/test_grid_charge.py#L877) · [test_disabled_runtime_recovers_journal_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L894)
 
 **Anwendungsfälle** [UC-0066](#uc-0066)
 
@@ -2778,7 +2778,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_regular_guard_requires_fresh_observations_and_unbroken_thresholds](../../tests/ha/test_grid_control.py#L136) · [test_regular_guard_holds_inhibit_without_valid_net_grid_power](../../tests/ha/test_grid_control.py#L166) · [test_main_order_ignores_legacy_phase_bindings](../../tests/ha/test_grid_charge.py#L797) · [test_regular_guard_restarts_dwell_after_report_gap](../../tests/ha/test_grid_control.py#L185)
+**Prüfhinweis** [test_regular_guard_requires_fresh_observations_and_unbroken_thresholds](../../tests/ha/test_grid_control.py#L136) · [test_regular_guard_holds_inhibit_without_valid_net_grid_power](../../tests/ha/test_grid_control.py#L166) · [test_main_order_ignores_legacy_phase_bindings](../../tests/ha/test_grid_charge.py#L828) · [test_regular_guard_restarts_dwell_after_report_gap](../../tests/ha/test_grid_control.py#L185)
 
 **Anwendungsfälle** [UC-0067](#uc-0067)
 
@@ -2799,7 +2799,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L396) · [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L364)
+**Prüfhinweis** [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L411) · [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L372)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -4637,7 +4637,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_confirmed_target_and_elapsed_end_produce_no_offer](../../tests/core/test_grid_charge_plan.py#L62) · [test_fall_back_uses_each_occurrence_of_the_local_hour_once](../../tests/core/test_grid_charge_plan.py#L357) · [test_immediate_respects_inclusive_start_and_accounts_for_input_losses](../../tests/core/test_grid_charge_plan.py#L50) · [test_partial_second_rounding_does_not_make_the_target_unreachable](../../tests/core/test_grid_charge_plan.py#L333) · [test_finite_window_expires_at_its_exclusive_end](../../tests/ha/test_grid_charge.py#L440) · [test_immediate_and_explicit_orders_are_stored_as_utc_intervals](../../tests/ha/test_grid_inputs.py#L69)
+**Prüfhinweis** [test_confirmed_target_and_elapsed_end_produce_no_offer](../../tests/core/test_grid_charge_plan.py#L62) · [test_fall_back_uses_each_occurrence_of_the_local_hour_once](../../tests/core/test_grid_charge_plan.py#L357) · [test_immediate_respects_inclusive_start_and_accounts_for_input_losses](../../tests/core/test_grid_charge_plan.py#L50) · [test_partial_second_rounding_does_not_make_the_target_unreachable](../../tests/core/test_grid_charge_plan.py#L333) · [test_finite_window_expires_at_its_exclusive_end](../../tests/ha/test_grid_charge.py#L465) · [test_immediate_and_explicit_orders_are_stored_as_utc_intervals](../../tests/ha/test_grid_inputs.py#L69)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4675,7 +4675,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_overlapping_prices_are_rejected](../../tests/core/test_grid_charge_plan.py#L326) · [test_price_optimization_uses_cheapest_real_segments_with_early_tie_break](../../tests/core/test_grid_charge_plan.py#L72) · [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L452) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L196) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213)
+**Prüfhinweis** [test_overlapping_prices_are_rejected](../../tests/core/test_grid_charge_plan.py#L326) · [test_price_optimization_uses_cheapest_real_segments_with_early_tie_break](../../tests/core/test_grid_charge_plan.py#L72) · [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L477) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L198) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4713,7 +4713,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_house_headroom_is_required_for_an_indivisible_charger](../../tests/core/test_grid_charge_plan.py#L274) · [test_house_load_step_at_discharge_confirmation_prevents_gate_start](../../tests/ha/test_grid_charge.py#L1413) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1136) · [test_headroom_counts_discharge_and_deducts_own_measured_loads_once](../../tests/ha/test_grid_inputs.py#L142) · [test_binary_single_charger_requires_full_device_capacity](../../tests/ha/test_grid_storage.py#L516) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_forecast_budget_still_applies_with_no_fallback_headroom](../../tests/core/test_grid_charge_plan.py#L267) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L233) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_house_load_without_import_limit_uses_legacy_headroom](../../tests/core/test_grid_charge_plan.py#L258) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_house_load_step_limits_execution_without_changing_forecast](../../tests/ha/test_grid_charge.py#L1176) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1276) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1243) · [test_allocation_uses_expected_load_and_configured_fallback](../../tests/ha/test_grid_inputs.py#L287) · [test_consumption_forecast_uses_only_valid_utc_ac_intervals](../../tests/ha/test_grid_inputs.py#L247) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L404)
+**Prüfhinweis** [test_house_headroom_is_required_for_an_indivisible_charger](../../tests/core/test_grid_charge_plan.py#L274) · [test_house_load_step_at_discharge_confirmation_prevents_gate_start](../../tests/ha/test_grid_charge.py#L1446) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1167) · [test_headroom_counts_discharge_and_deducts_own_measured_loads_once](../../tests/ha/test_grid_inputs.py#L142) · [test_binary_single_charger_requires_full_device_capacity](../../tests/ha/test_grid_storage.py#L516) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_forecast_budget_still_applies_with_no_fallback_headroom](../../tests/core/test_grid_charge_plan.py#L267) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L233) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_house_load_without_import_limit_uses_legacy_headroom](../../tests/core/test_grid_charge_plan.py#L258) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_house_load_step_limits_execution_without_changing_forecast](../../tests/ha/test_grid_charge.py#L1207) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1307) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1274) · [test_allocation_uses_expected_load_and_configured_fallback](../../tests/ha/test_grid_inputs.py#L289) · [test_consumption_forecast_uses_only_valid_utc_ac_intervals](../../tests/ha/test_grid_inputs.py#L249) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4732,7 +4732,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_deadline_then_input_priority_with_parallel_adjustable_charging](../../tests/core/test_grid_charge_plan.py#L102) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1136) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1243)
+**Prüfhinweis** [test_deadline_then_input_priority_with_parallel_adjustable_charging](../../tests/core/test_grid_charge_plan.py#L102) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1167) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1274)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4770,7 +4770,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_passthrough_reserves_power_without_creating_a_second_charge](../../tests/core/test_grid_charge_plan.py#L124) · [test_active_passthrough_stays_in_house_demand_without_a_second_booking](../../tests/ha/test_grid_inputs.py#L317) · [test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it](../../tests/ha/test_grid_inputs.py#L361) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1276) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L404)
+**Prüfhinweis** [test_passthrough_reserves_power_without_creating_a_second_charge](../../tests/core/test_grid_charge_plan.py#L124) · [test_active_passthrough_stays_in_house_demand_without_a_second_booking](../../tests/ha/test_grid_inputs.py#L319) · [test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it](../../tests/ha/test_grid_inputs.py#L363) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1307) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -7021,7 +7021,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L452) · [test_runtime_failure_withdraws_active_permission_and_clears_ess_request](../../tests/ha/test_grid_charge.py#L732) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L494)
+**Prüfhinweis** [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L477) · [test_runtime_failure_withdraws_active_permission_and_clears_ess_request](../../tests/ha/test_grid_charge.py#L763) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L519)
 
 **Anwendungsfälle** [UC-0069](#uc-0069)
 
@@ -7061,7 +7061,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_confirmed_charge_modulation_does_not_trigger_start_timeout](../../tests/ha/test_grid_charge.py#L1399) · [test_main_order_faults_if_charger_power_never_appears](../../tests/ha/test_grid_charge.py#L429) · [test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback](../../tests/ha/test_grid_control.py#L207) · [test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running](../../tests/ha/test_grid_control.py#L394) · [test_main_import_applies_recovered_correction_until_it_expires](../../tests/ha/test_grid_control.py#L281) · [test_main_import_uses_zero_for_unusable_correction_and_waits_for_ess](../../tests/ha/test_grid_control.py#L259) · [test_main_stop_with_failed_correction_requires_fresh_ess_zero](../../tests/ha/test_grid_control.py#L304) · [test_positive_baseline_allows_main_order_and_restores_after_ess_confirmation](../../tests/ha/test_grid_charge.py#L1007) · [test_positive_baseline_keeps_protection_until_independent_feedback](../../tests/ha/test_grid_control.py#L601) · [test_positive_baseline_returns_exact_kw_after_restart](../../tests/ha/test_grid_control.py#L572) · [test_ess_readback_cannot_also_confirm_its_own_correction](../../tests/ha/test_grid_control.py#L818)
+**Prüfhinweis** [test_confirmed_charge_modulation_does_not_trigger_start_timeout](../../tests/ha/test_grid_charge.py#L1432) · [test_main_order_faults_if_charger_power_never_appears](../../tests/ha/test_grid_charge.py#L454) · [test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback](../../tests/ha/test_grid_control.py#L207) · [test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running](../../tests/ha/test_grid_control.py#L394) · [test_main_import_applies_recovered_correction_until_it_expires](../../tests/ha/test_grid_control.py#L281) · [test_main_import_uses_zero_for_unusable_correction_and_waits_for_ess](../../tests/ha/test_grid_control.py#L259) · [test_main_stop_with_failed_correction_requires_fresh_ess_zero](../../tests/ha/test_grid_control.py#L304) · [test_positive_baseline_allows_main_order_and_restores_after_ess_confirmation](../../tests/ha/test_grid_charge.py#L1038) · [test_positive_baseline_keeps_protection_until_independent_feedback](../../tests/ha/test_grid_control.py#L601) · [test_positive_baseline_returns_exact_kw_after_restart](../../tests/ha/test_grid_control.py#L572) · [test_ess_readback_cannot_also_confirm_its_own_correction](../../tests/ha/test_grid_control.py#L818)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -7082,7 +7082,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_cancel_keeps_import_exclusive_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L607) · [test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running](../../tests/ha/test_grid_control.py#L394) · [test_unseen_import_is_countermanded_with_new_zero_reports](../../tests/ha/test_grid_control.py#L451) · [test_delayed_ess_zero_with_open_order_resumes_without_event_chatter](../../tests/ha/test_grid_charge.py#L1510) · [test_matching_grid_baseline_preserves_existing_manual_hold](../../tests/ha/test_feedin.py#L2620) · [test_positive_grid_baseline_blocks_export_after_durable_booking](../../tests/ha/test_feedin.py#L2799) · [test_positive_grid_baseline_keeps_delayed_export_stop](../../tests/ha/test_feedin.py#L2752) · [test_positive_grid_baseline_protects_setpoint_from_feedin](../../tests/ha/test_feedin.py#L2584) · [test_positive_baseline_gates_orders_without_rewriting_idle_setpoint](../../tests/ha/test_grid_charge.py#L1044) · [test_positive_baseline_does_not_dispatch_at_or_below_baseline](../../tests/ha/test_grid_control.py#L646) · [test_revoked_export_echo_stops_during_owned_import](../../tests/ha/test_feedin.py#L2829) · [test_positive_baseline_rechecks_export_stop_and_helper_steps_during_booking](../../tests/ha/test_grid_control.py#L724)
+**Prüfhinweis** [test_cancel_keeps_import_exclusive_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L638) · [test_unsafe_or_unconfirmed_import_cannot_be_reported_as_running](../../tests/ha/test_grid_control.py#L394) · [test_unseen_import_is_countermanded_with_new_zero_reports](../../tests/ha/test_grid_control.py#L451) · [test_delayed_ess_zero_with_open_order_resumes_without_event_chatter](../../tests/ha/test_grid_charge.py#L1543) · [test_matching_grid_baseline_preserves_existing_manual_hold](../../tests/ha/test_feedin.py#L2620) · [test_positive_grid_baseline_blocks_export_after_durable_booking](../../tests/ha/test_feedin.py#L2799) · [test_positive_grid_baseline_keeps_delayed_export_stop](../../tests/ha/test_feedin.py#L2752) · [test_positive_grid_baseline_protects_setpoint_from_feedin](../../tests/ha/test_feedin.py#L2584) · [test_positive_baseline_gates_orders_without_rewriting_idle_setpoint](../../tests/ha/test_grid_charge.py#L1075) · [test_positive_baseline_does_not_dispatch_at_or_below_baseline](../../tests/ha/test_grid_control.py#L646) · [test_revoked_export_echo_stops_during_owned_import](../../tests/ha/test_feedin.py#L2829) · [test_positive_baseline_rechecks_export_stop_and_helper_steps_during_booking](../../tests/ha/test_grid_control.py#L724)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -7101,7 +7101,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_existing_foreign_import_setpoint_is_neither_replaced_nor_zeroed](../../tests/ha/test_grid_charge.py#L991) · [test_external_zero_ends_the_paid_order_without_another_start_request](../../tests/ha/test_grid_charge.py#L1375) · [test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback](../../tests/ha/test_grid_control.py#L207) · [test_regular_restoration_ignores_legacy_automation_state](../../tests/ha/test_grid_control.py#L440) · [test_release_preserves_manual_owner_but_waits_on_unattributed_changes](../../tests/ha/test_grid_control.py#L426) · [test_manual_interlock_block_survives_end_of_grid_override](../../tests/ha/test_grid_control.py#L504) · [test_main_order_ignores_legacy_automation_state](../../tests/ha/test_grid_charge.py#L777) · [test_own_protection_block_allows_regular_release_after_restart](../../tests/ha/test_grid_control.py#L526) · [test_restart_cancels_active_main_order_after_manual_interlock_block](../../tests/ha/test_grid_charge.py#L646) · [test_restart_keeps_active_main_order_after_own_protection_block](../../tests/ha/test_grid_charge.py#L688) · [test_positive_baseline_allows_main_order_and_restores_after_ess_confirmation](../../tests/ha/test_grid_charge.py#L1007) · [test_positive_baseline_gates_orders_without_rewriting_idle_setpoint](../../tests/ha/test_grid_charge.py#L1044) · [test_positive_baseline_keeps_protection_until_independent_feedback](../../tests/ha/test_grid_control.py#L601) · [test_positive_baseline_preserves_setpoint_changed_during_booking](../../tests/ha/test_grid_control.py#L622) · [test_positive_baseline_accepts_confirmed_external_zero_without_raising_it](../../tests/ha/test_grid_control.py#L752) · [test_positive_baseline_does_not_restore_confirmed_modulation_predecessor](../../tests/ha/test_grid_control.py#L660) · [test_positive_baseline_waits_for_new_zero_reports_after_unseen_import](../../tests/ha/test_grid_control.py#L773) · [test_positive_baseline_countermands_unseen_modulation_before_releasing_ess](../../tests/ha/test_grid_control.py#L693) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L1545)
+**Prüfhinweis** [test_existing_foreign_import_setpoint_is_neither_replaced_nor_zeroed](../../tests/ha/test_grid_charge.py#L1022) · [test_external_zero_ends_the_paid_order_without_another_start_request](../../tests/ha/test_grid_charge.py#L1408) · [test_main_import_waits_for_confirmed_interlock_and_corrected_ess_readback](../../tests/ha/test_grid_control.py#L207) · [test_regular_restoration_ignores_legacy_automation_state](../../tests/ha/test_grid_control.py#L440) · [test_release_preserves_manual_owner_but_waits_on_unattributed_changes](../../tests/ha/test_grid_control.py#L426) · [test_manual_interlock_block_survives_end_of_grid_override](../../tests/ha/test_grid_control.py#L504) · [test_main_order_ignores_legacy_automation_state](../../tests/ha/test_grid_charge.py#L808) · [test_own_protection_block_allows_regular_release_after_restart](../../tests/ha/test_grid_control.py#L526) · [test_restart_cancels_active_main_order_after_manual_interlock_block](../../tests/ha/test_grid_charge.py#L677) · [test_restart_keeps_active_main_order_after_own_protection_block](../../tests/ha/test_grid_charge.py#L719) · [test_positive_baseline_allows_main_order_and_restores_after_ess_confirmation](../../tests/ha/test_grid_charge.py#L1038) · [test_positive_baseline_gates_orders_without_rewriting_idle_setpoint](../../tests/ha/test_grid_charge.py#L1075) · [test_positive_baseline_keeps_protection_until_independent_feedback](../../tests/ha/test_grid_control.py#L601) · [test_positive_baseline_preserves_setpoint_changed_during_booking](../../tests/ha/test_grid_control.py#L622) · [test_positive_baseline_accepts_confirmed_external_zero_without_raising_it](../../tests/ha/test_grid_control.py#L752) · [test_positive_baseline_does_not_restore_confirmed_modulation_predecessor](../../tests/ha/test_grid_control.py#L660) · [test_positive_baseline_waits_for_new_zero_reports_after_unseen_import](../../tests/ha/test_grid_control.py#L773) · [test_positive_baseline_countermands_unseen_modulation_before_releasing_ess](../../tests/ha/test_grid_control.py#L693) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L1578)
 
 **Anwendungsfälle** [UC-0070](#uc-0070), [UC-0073](#uc-0073)
 
@@ -7120,7 +7120,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_restart_pays_down_prior_import_before_new_permission](../../tests/ha/test_grid_charge.py#L624) · [test_restart_with_active_order_waits_for_confirmed_ess_zero](../../tests/ha/test_grid_charge.py#L1332) · [test_revocation_after_durable_booking_preserves_prior_request_for_recovery](../../tests/ha/test_grid_charge.py#L1094) · [test_restart_recovers_stop_obligation_only_for_same_actors](../../tests/ha/test_grid_control.py#L341) · [test_restart_preserves_unconfirmed_ess_zero_across_successive_restarts](../../tests/ha/test_grid_control.py#L549) · [test_start_restores_only_owned_interlock_without_takeover](../../tests/ha/test_grid_charge.py#L816) · [test_disabled_runtime_recovers_journal_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L863) · [test_disabled_runtime_does_not_restore_journal_to_changed_actors](../../tests/ha/test_grid_charge.py#L904) · [test_disabled_runtime_retains_protective_stop_with_missing_readback](../../tests/ha/test_grid_charge.py#L930) · [test_restart_cancels_active_main_order_after_manual_interlock_block](../../tests/ha/test_grid_charge.py#L646) · [test_restart_keeps_active_main_order_after_own_protection_block](../../tests/ha/test_grid_charge.py#L688) · [test_positive_baseline_binding_change_discards_stored_order](../../tests/ha/test_grid_charge.py#L1072) · [test_positive_baseline_returns_exact_kw_after_restart](../../tests/ha/test_grid_control.py#L572) · [test_positive_baseline_restart_reduces_owned_setpoint_without_configured_readback](../../tests/ha/test_grid_control.py#L799) · [test_grid_charge_baseline_change_cancels_order_when_reload_waits](../../tests/ha/test_grid_settings.py#L185)
+**Prüfhinweis** [test_restart_pays_down_prior_import_before_new_permission](../../tests/ha/test_grid_charge.py#L655) · [test_restart_with_active_order_waits_for_confirmed_ess_zero](../../tests/ha/test_grid_charge.py#L1365) · [test_revocation_after_durable_booking_preserves_prior_request_for_recovery](../../tests/ha/test_grid_charge.py#L1125) · [test_restart_recovers_stop_obligation_only_for_same_actors](../../tests/ha/test_grid_control.py#L341) · [test_restart_preserves_unconfirmed_ess_zero_across_successive_restarts](../../tests/ha/test_grid_control.py#L549) · [test_start_restores_only_owned_interlock_without_takeover](../../tests/ha/test_grid_charge.py#L847) · [test_disabled_runtime_recovers_journal_until_ess_confirms_zero](../../tests/ha/test_grid_charge.py#L894) · [test_disabled_runtime_does_not_restore_journal_to_changed_actors](../../tests/ha/test_grid_charge.py#L935) · [test_disabled_runtime_retains_protective_stop_with_missing_readback](../../tests/ha/test_grid_charge.py#L961) · [test_restart_cancels_active_main_order_after_manual_interlock_block](../../tests/ha/test_grid_charge.py#L677) · [test_restart_keeps_active_main_order_after_own_protection_block](../../tests/ha/test_grid_charge.py#L719) · [test_positive_baseline_binding_change_discards_stored_order](../../tests/ha/test_grid_charge.py#L1103) · [test_positive_baseline_returns_exact_kw_after_restart](../../tests/ha/test_grid_control.py#L572) · [test_positive_baseline_restart_reduces_owned_setpoint_without_configured_readback](../../tests/ha/test_grid_control.py#L799) · [test_grid_charge_baseline_change_cancels_order_when_reload_waits](../../tests/ha/test_grid_settings.py#L185)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -7139,7 +7139,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L396)
+**Prüfhinweis** [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L411)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -7158,7 +7158,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_main_order_respects_existing_safety_and_actor_ownership](../../tests/ha/test_grid_charge.py#L759)
+**Prüfhinweis** [test_main_order_respects_existing_safety_and_actor_ownership](../../tests/ha/test_grid_charge.py#L790)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -7177,7 +7177,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L364) · [test_recommendation_only_storage_does_not_inhibit_house_discharge](../../tests/ha/test_grid_charge.py#L1466) · [test_failed_portable_stop_still_withdraws_main_ess_request](../../tests/ha/test_grid_charge.py#L1479)
+**Prüfhinweis** [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L372) · [test_recommendation_only_storage_does_not_inhibit_house_discharge](../../tests/ha/test_grid_charge.py#L1499) · [test_failed_portable_stop_still_withdraws_main_ess_request](../../tests/ha/test_grid_charge.py#L1512)
 
 **Anwendungsfälle** [UC-0071](#uc-0071)
 
@@ -7198,7 +7198,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_direct_setpoint_keeps_import_baseline_and_zero_releases_manual_export](../../tests/ha/test_feedin.py#L2659) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L1545) · [test_direct_helper_baseline_survives_enabling_paid_orders](../../tests/ha/test_grid_charge.py#L1575) · [test_direct_helper_rejects_bad_provenance_and_targets](../../tests/ha/test_grid_charge.py#L1653) · [test_direct_helper_edit_before_start_preserves_existing_journal](../../tests/ha/test_grid_charge.py#L1758) · [test_direct_helper_ignores_startup_and_non_numeric_reports](../../tests/ha/test_grid_charge.py#L1797)
+**Prüfhinweis** [test_direct_setpoint_keeps_import_baseline_and_zero_releases_manual_export](../../tests/ha/test_feedin.py#L2659) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L1578) · [test_direct_helper_baseline_survives_enabling_paid_orders](../../tests/ha/test_grid_charge.py#L1608) · [test_direct_helper_rejects_bad_provenance_and_targets](../../tests/ha/test_grid_charge.py#L1686) · [test_direct_helper_edit_before_start_preserves_existing_journal](../../tests/ha/test_grid_charge.py#L1791) · [test_direct_helper_ignores_startup_and_non_numeric_reports](../../tests/ha/test_grid_charge.py#L1830)
 
 **Anwendungsfälle** [UC-0073](#uc-0073)
 
@@ -7217,7 +7217,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_direct_export_returns_to_baseline_at_midnight_with_feedin_disabled](../../tests/ha/test_feedin.py#L2698) · [test_direct_setpoint_keeps_import_baseline_and_zero_releases_manual_export](../../tests/ha/test_feedin.py#L2659) · [test_feedin_rising_edge_ends_managed_manual_export_before_midnight](../../tests/ha/test_feedin.py#L2730) · [test_direct_helper_temporary_export_hands_back_only_owned_value](../../tests/ha/test_grid_charge.py#L1598) · [test_direct_helper_discards_invalid_manual_journal](../../tests/ha/test_grid_charge.py#L1829) · [test_direct_helper_holds_automation_until_return_echo](../../tests/ha/test_grid_charge.py#L1853) · [test_direct_helper_new_zero_survives_late_return_echo](../../tests/ha/test_grid_charge.py#L1959) · [test_direct_helper_rechecks_ownership_after_booking_return](../../tests/ha/test_grid_charge.py#L1877) · [test_direct_helper_expiry_respects_withdrawn_permission](../../tests/ha/test_grid_charge.py#L2169) · [test_direct_helper_pending_return_does_not_resume_after_ha_restart](../../tests/ha/test_grid_charge.py#L2107) · [test_direct_helper_retries_failed_return_with_same_command](../../tests/ha/test_grid_charge.py#L2071) · [test_direct_helper_edit_before_start_revokes_journalled_return](../../tests/ha/test_grid_charge.py#L2186)
+**Prüfhinweis** [test_direct_export_returns_to_baseline_at_midnight_with_feedin_disabled](../../tests/ha/test_feedin.py#L2698) · [test_direct_setpoint_keeps_import_baseline_and_zero_releases_manual_export](../../tests/ha/test_feedin.py#L2659) · [test_feedin_rising_edge_ends_managed_manual_export_before_midnight](../../tests/ha/test_feedin.py#L2730) · [test_direct_helper_temporary_export_hands_back_only_owned_value](../../tests/ha/test_grid_charge.py#L1631) · [test_direct_helper_discards_invalid_manual_journal](../../tests/ha/test_grid_charge.py#L1862) · [test_direct_helper_holds_automation_until_return_echo](../../tests/ha/test_grid_charge.py#L1886) · [test_direct_helper_new_zero_survives_late_return_echo](../../tests/ha/test_grid_charge.py#L1992) · [test_direct_helper_rechecks_ownership_after_booking_return](../../tests/ha/test_grid_charge.py#L1910) · [test_direct_helper_expiry_respects_withdrawn_permission](../../tests/ha/test_grid_charge.py#L2202) · [test_direct_helper_pending_return_does_not_resume_after_ha_restart](../../tests/ha/test_grid_charge.py#L2140) · [test_direct_helper_retries_failed_return_with_same_command](../../tests/ha/test_grid_charge.py#L2104) · [test_direct_helper_edit_before_start_revokes_journalled_return](../../tests/ha/test_grid_charge.py#L2219)
 
 **Anwendungsfälle** [UC-0073](#uc-0073)
 
@@ -7236,7 +7236,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_direct_helper_cancels_started_orders_preserves_future_window](../../tests/ha/test_grid_charge.py#L1676) · [test_direct_helper_during_delayed_import_repairs_only_own_echo](../../tests/ha/test_grid_charge.py#L1713) · [test_direct_helper_edit_before_start_preserves_existing_journal](../../tests/ha/test_grid_charge.py#L1758) · [test_direct_helper_external_zero_clears_old_control_after_restart](../../tests/ha/test_grid_charge.py#L2011) · [test_direct_helper_late_import_after_manual_ess_feedback](../../tests/ha/test_grid_charge.py#L1906) · [test_direct_helper_new_zero_survives_late_return_echo](../../tests/ha/test_grid_charge.py#L1959) · [test_direct_helper_revokes_unsent_import_booking_without_stale_owner](../../tests/ha/test_grid_charge.py#L2136) · [test_direct_helper_edit_before_start_revokes_journalled_return](../../tests/ha/test_grid_charge.py#L2186)
+**Prüfhinweis** [test_direct_helper_cancels_started_orders_preserves_future_window](../../tests/ha/test_grid_charge.py#L1709) · [test_direct_helper_during_delayed_import_repairs_only_own_echo](../../tests/ha/test_grid_charge.py#L1746) · [test_direct_helper_edit_before_start_preserves_existing_journal](../../tests/ha/test_grid_charge.py#L1791) · [test_direct_helper_external_zero_clears_old_control_after_restart](../../tests/ha/test_grid_charge.py#L2044) · [test_direct_helper_late_import_after_manual_ess_feedback](../../tests/ha/test_grid_charge.py#L1939) · [test_direct_helper_new_zero_survives_late_return_echo](../../tests/ha/test_grid_charge.py#L1992) · [test_direct_helper_revokes_unsent_import_booking_without_stale_owner](../../tests/ha/test_grid_charge.py#L2169) · [test_direct_helper_edit_before_start_revokes_journalled_return](../../tests/ha/test_grid_charge.py#L2219)
 
 **Anwendungsfälle** [UC-0073](#uc-0073)
 
@@ -8933,7 +8933,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_cascade_readiness_distinguishes_disabled_route_from_enabled_route](../../tests/ha/test_grid_storage.py#L540) · [test_detected_draw_above_device_capacity_interrupts_active_grid_charge](../../tests/ha/test_grid_storage.py#L528) · [test_grid_charge_cannot_take_over_a_protected_cascade](../../tests/ha/test_grid_storage.py#L438) · [test_manual_gate_off_during_charge_interrupts_the_order](../../tests/ha/test_grid_storage.py#L470) · [test_single_charge_respects_minimum_off_and_calibration](../../tests/ha/test_grid_storage.py#L292) · [test_manual_gate_stop_faults_and_removes_portable_order](../../tests/ha/test_grid_charge.py#L1449)
+**Prüfhinweis** [test_cascade_readiness_distinguishes_disabled_route_from_enabled_route](../../tests/ha/test_grid_storage.py#L540) · [test_detected_draw_above_device_capacity_interrupts_active_grid_charge](../../tests/ha/test_grid_storage.py#L528) · [test_grid_charge_cannot_take_over_a_protected_cascade](../../tests/ha/test_grid_storage.py#L438) · [test_manual_gate_off_during_charge_interrupts_the_order](../../tests/ha/test_grid_storage.py#L470) · [test_single_charge_respects_minimum_off_and_calibration](../../tests/ha/test_grid_storage.py#L292) · [test_manual_gate_stop_faults_and_removes_portable_order](../../tests/ha/test_grid_charge.py#L1482)
 
 **Anwendungsfälle** [UC-0071](#uc-0071)
 
@@ -11862,7 +11862,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_services_require_admin_enabled_storage_and_existing_order](../../tests/ha/test_grid_charge.py#L341)
+**Prüfhinweis** [test_services_require_admin_enabled_storage_and_existing_order](../../tests/ha/test_grid_charge.py#L349)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11881,7 +11881,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L299)
+**Prüfhinweis** [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L301)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11900,7 +11900,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_start_does_not_transfer_order_when_battery_binding_changes](../../tests/ha/test_grid_charge.py#L536) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L494) · [test_start_store_failure_rolls_back_order_without_actuation](../../tests/ha/test_grid_charge.py#L718) · [test_restored_order_accepts_legacy_automation_binding](../../tests/ha/test_grid_charge.py#L548) · [test_restored_order_rejects_changed_legacy_device_binding](../../tests/ha/test_grid_charge.py#L564) · [test_start_rejects_order_when_additional_binding_changes](../../tests/ha/test_grid_charge.py#L579) · [test_disabled_runtime_discards_order_without_open_stop](../../tests/ha/test_grid_charge.py#L846)
+**Prüfhinweis** [test_start_does_not_transfer_order_when_battery_binding_changes](../../tests/ha/test_grid_charge.py#L567) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L519) · [test_start_store_failure_rolls_back_order_without_actuation](../../tests/ha/test_grid_charge.py#L749) · [test_restored_order_accepts_legacy_automation_binding](../../tests/ha/test_grid_charge.py#L579) · [test_restored_order_rejects_changed_legacy_device_binding](../../tests/ha/test_grid_charge.py#L595) · [test_start_rejects_order_when_additional_binding_changes](../../tests/ha/test_grid_charge.py#L610) · [test_disabled_runtime_discards_order_without_open_stop](../../tests/ha/test_grid_charge.py#L877)
 
 **Anwendungsfälle** [UC-0070](#uc-0070)
 
@@ -11919,7 +11919,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1437) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L299)
+**Prüfhinweis** [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1470) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L301)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11938,7 +11938,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L131) · [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1437) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L196) · [test_preview_price_series_respects_window_boundaries_and_retains_real_rates](../../tests/ha/test_grid_inputs.py#L340)
+**Prüfhinweis** [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1470) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L198) · [test_preview_price_series_respects_window_boundaries_and_retains_real_rates](../../tests/ha/test_grid_inputs.py#L342)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11951,13 +11951,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Prognose-, Lasten- und Kaskadenkarte müssen ihre Netzladeeinträge an den zugehörigen Live-Speicherentitäten erkennen.
 
-**Abnahmekriterium** Umbenannte Entitäten und Meldungen ohne PV-Plan gelten. Die Lastenkarte zeigt Einzelspeicher und die Kaskadenkarte Kaskadenmitglieder.
+**Abnahmekriterium** Die Netzladung erscheint auf jeder Karte zunächst eingeklappt. Bedienung per Tastatur und Zeiger ist möglich. Live-Aktualisierungen erhalten die gewählte Aufklappstellung und den Entwurf. Umbenannte Entitäten und Meldungen ohne PV-Plan gelten. Die Lastenkarte zeigt Einzelspeicher und die Kaskadenkarte Kaskadenmitglieder.
 
 **Quelle** [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [grid charge cards filter renamed live sensors independently of forecast publication](../../tests/browser/grid-charge.spec.mjs#L84) · [grid charge discovery uses live sensor attributes and filters storage types](../../tests/frontend/grid-charge.test.mjs#L82)
+**Prüfhinweis** [grid charge cards filter renamed live sensors independently of forecast publication](../../tests/browser/grid-charge.spec.mjs#L87) · [grid charge discovery uses live sensor attributes and filters storage types](../../tests/frontend/grid-charge.test.mjs#L127)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11970,13 +11970,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Die Karten müssen Zeitfenster in der HA-Ortszeit aufnehmen und mit eindeutigem UTC-Bezug übertragen.
 
-**Abnahmekriterium** Ausgelassene Ortszeiten scheitern, doppelte erfordern die Wahl einer Ausprägung. Bereits gespeicherte Grenzen bleiben bei Bearbeitung exakt erhalten.
+**Abnahmekriterium** Neue Aufträge öffnen mit einem Zeitfenster vom Öffnungszeitpunkt bis genau 24 Stunden später und ausgeschalteter Preisoptimierung. Live-Meldungen verschieben den Entwurf nicht. Bei Zeitumstellung gilt die verstrichene Zeit. Die Karte wählt bei der Vorgabe die passende Ausprägung einer doppelten Ortszeit. Manuell eingegebene doppelte Zeiten erfordern eine Auswahl, ausgelassene Ortszeiten scheitern. Sofortladung bleibt wählbar. Bereits gespeicherte Grenzen bleiben bei Bearbeitung exakt erhalten.
 
 **Quelle** [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L131) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L34) · [grid charge resolves missing and repeated HA local times including half-hour clock changes](../../tests/frontend/grid-charge.test.mjs#L15)
+**Prüfhinweis** [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L57) · [grid charge resolves missing and repeated HA local times including half-hour clock changes](../../tests/frontend/grid-charge.test.mjs#L16)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -11995,7 +11995,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [grid charge edits, retries a service error and cancels a single live request](../../tests/browser/grid-charge.spec.mjs#L215) · [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L131)
+**Prüfhinweis** [grid charge edits, retries a service error and cancels a single live request](../../tests/browser/grid-charge.spec.mjs#L324) · [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -12014,7 +12014,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_sensor_platform_places_order_entities_on_their_battery_device](../../tests/ha/test_grid_charge.py#L976) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L299)
+**Prüfhinweis** [test_sensor_platform_places_order_entities_on_their_battery_device](../../tests/ha/test_grid_charge.py#L1007) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L301)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -12025,15 +12025,15 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-154)
 
-**Vertrag** Aufträge müssen einen gültigen Ziel-SOC innerhalb des gerätespezifischen Maximums und bei Zeitwahl eindeutige Zeitgrenzen enthalten.
+**Vertrag** Bei einmaliger Netzladung des Hauptspeichers muss ein Ziel über 0 bis einschließlich 100 % wählbar sein. Das reguläre SOC-Maximum bleibt die Voreinstellung und gilt weiterhin im Normalbetrieb. Bei Zusatzspeichern bleibt das konfigurierte Geräteziel die Obergrenze. Zeitfenster müssen eindeutig sein.
 
-**Abnahmekriterium** Zielwerte außerhalb der Grenze, fehlende UTC-Versätze, beendete Fenster und Preiswahl ohne ein Ende werden abgewiesen.
+**Abnahmekriterium** Bei 95 % Voreinstellung sind 97,5 % und 100 % für Vorschau, Start, Änderung und Wiederanlauf zulässig. Erst der beauftragte Zielstand zählt für den Abschluss. Zielwerte außerhalb der Grenze, fehlende UTC-Versätze, beendete Fenster und Preiswahl ohne ein Ende werden abgewiesen.
 
 **Quelle** [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [test_invalid_charge_request_is_rejected](../../tests/core/test_grid_charge_plan.py#L398) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L34) · [test_invalid_order_rejects_missing_dates_elapsed_end_and_excess_soc](../../tests/ha/test_grid_inputs.py#L107) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156)
+**Prüfhinweis** [test_invalid_charge_request_is_rejected](../../tests/core/test_grid_charge_plan.py#L398) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L57) · [test_invalid_order_rejects_missing_dates_elapsed_end_and_excess_soc](../../tests/ha/test_grid_inputs.py#L107) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156) · [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L411) · [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L372) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L301) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L519)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -12052,7 +12052,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [grid charge adds the main storage schedule to the SOC forecast time axis](../../tests/browser/grid-charge.spec.mjs#L269)
+**Prüfhinweis** [grid charge adds the main storage schedule to the SOC forecast time axis](../../tests/browser/grid-charge.spec.mjs#L383)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -14451,7 +14451,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-030](#bm-anl-030), [BM-ANL-031](#bm-anl-031), [BM-ANL-032](#bm-anl-032), [BM-ANL-033](#bm-anl-033)
 
-**Implementierung** [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1387), [`GridCharge.configured`](../../custom_components/battery_manager/grid_charge.py#L138), [`GridCharge.enabled`](../../custom_components/battery_manager/grid_charge.py#L134), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717), [`baseline`](../../custom_components/battery_manager/grid_settings.py#L75), [`baseline_supported`](../../custom_components/battery_manager/grid_settings.py#L86), [`error`](../../custom_components/battery_manager/grid_settings.py#L121), [`fields`](../../custom_components/battery_manager/grid_settings.py#L38), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32)
+**Implementierung** [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1387), [`GridCharge.configured`](../../custom_components/battery_manager/grid_charge.py#L139), [`GridCharge.enabled`](../../custom_components/battery_manager/grid_charge.py#L135), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717), [`baseline`](../../custom_components/battery_manager/grid_settings.py#L75), [`baseline_supported`](../../custom_components/battery_manager/grid_settings.py#L86), [`error`](../../custom_components/battery_manager/grid_settings.py#L121), [`fields`](../../custom_components/battery_manager/grid_settings.py#L38), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32)
 
 <a id="adr-114"></a>
 #### ADR-114 · Messwerte anhand ihrer Meldung qualifizieren
@@ -14474,7 +14474,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-SIG-030](#bm-sig-030), [BM-SIG-031](#bm-sig-031), [BM-SIG-032](#bm-sig-032)
 
-**Implementierung** [`ChargeControl.observe`](../../custom_components/battery_manager/grid_control.py#L184), [`fresh`](../../custom_components/battery_manager/grid_inputs.py#L72), [`main_soc`](../../custom_components/battery_manager/grid_inputs.py#L88), [`watts`](../../custom_components/battery_manager/grid_inputs.py#L82), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32), [`soc`](../../custom_components/battery_manager/grid_storage.py#L154)
+**Implementierung** [`ChargeControl.observe`](../../custom_components/battery_manager/grid_control.py#L184), [`fresh`](../../custom_components/battery_manager/grid_inputs.py#L73), [`main_soc`](../../custom_components/battery_manager/grid_inputs.py#L89), [`watts`](../../custom_components/battery_manager/grid_inputs.py#L83), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32), [`soc`](../../custom_components/battery_manager/grid_storage.py#L154)
 
 <a id="adr-115"></a>
 #### ADR-115 · Zeitfenster und Preise in UTC planen
@@ -14497,7 +14497,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-PLAN-105](#bm-plan-105), [BM-PLAN-106](#bm-plan-106), [BM-PLAN-107](#bm-plan-107), [BM-PLAN-108](#bm-plan-108)
 
-**Implementierung** [`schedule`](../../custom_components/battery_manager/core/grid_charge.py#L431), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L240), [`parse_order`](../../custom_components/battery_manager/grid_inputs.py#L48)
+**Implementierung** [`schedule`](../../custom_components/battery_manager/core/grid_charge.py#L431), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L244), [`parse_order`](../../custom_components/battery_manager/grid_inputs.py#L49)
 
 <a id="adr-116"></a>
 #### ADR-116 · Hausbasis und Gerätezeiten im Ladebudget führen
@@ -14520,7 +14520,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-PLAN-109](#bm-plan-109), [BM-PLAN-110](#bm-plan-110), [BM-PLAN-111](#bm-plan-111), [BM-PLAN-112](#bm-plan-112)
 
-**Implementierung** [`_opportunities`](../../custom_components/battery_manager/core/grid_charge.py#L131), [`schedule`](../../custom_components/battery_manager/core/grid_charge.py#L431), [`GridCharge._headroom`](../../custom_components/battery_manager/grid_charge.py#L579), [`GridCharge._live_allocation`](../../custom_components/battery_manager/grid_charge.py#L550), [`_forecast_load`](../../custom_components/battery_manager/grid_inputs.py#L205), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L240), [`route_loads`](../../custom_components/battery_manager/grid_inputs.py#L176), [`site_base`](../../custom_components/battery_manager/grid_inputs.py#L159), [`storages`](../../custom_components/battery_manager/grid_inputs.py#L116)
+**Implementierung** [`_opportunities`](../../custom_components/battery_manager/core/grid_charge.py#L131), [`schedule`](../../custom_components/battery_manager/core/grid_charge.py#L431), [`GridCharge._headroom`](../../custom_components/battery_manager/grid_charge.py#L583), [`GridCharge._live_allocation`](../../custom_components/battery_manager/grid_charge.py#L554), [`_forecast_load`](../../custom_components/battery_manager/grid_inputs.py#L209), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L244), [`route_loads`](../../custom_components/battery_manager/grid_inputs.py#L180), [`site_base`](../../custom_components/battery_manager/grid_inputs.py#L163), [`storages`](../../custom_components/battery_manager/grid_inputs.py#L118)
 
 <a id="adr-117"></a>
 #### ADR-117 · Reguläre Sperrentscheidung eigenständig nachführen
@@ -14543,7 +14543,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ENER-356](#bm-ener-356), [BM-ENER-357](#bm-ener-357)
 
-**Implementierung** [`ChargeGuard.update`](../../custom_components/battery_manager/core/grid_charge.py#L30), [`GridCharge._changed`](../../custom_components/battery_manager/grid_charge.py#L329), [`GridCharge._timer`](../../custom_components/battery_manager/grid_charge.py#L377), [`GridCharge.tick`](../../custom_components/battery_manager/grid_charge.py#L638), [`ChargeControl.observe`](../../custom_components/battery_manager/grid_control.py#L184), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717)
+**Implementierung** [`ChargeGuard.update`](../../custom_components/battery_manager/core/grid_charge.py#L30), [`GridCharge._changed`](../../custom_components/battery_manager/grid_charge.py#L332), [`GridCharge._timer`](../../custom_components/battery_manager/grid_charge.py#L380), [`GridCharge.tick`](../../custom_components/battery_manager/grid_charge.py#L642), [`ChargeControl.observe`](../../custom_components/battery_manager/grid_control.py#L184), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717)
 
 <a id="adr-118"></a>
 #### ADR-118 · Sollwert und AC-Ladesperre bestätigt übergeben
@@ -14566,7 +14566,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ENER-358](#bm-ener-358), [BM-ENER-359](#bm-ener-359), [BM-ENER-360](#bm-ener-360), [BM-ENER-361](#bm-ener-361), [BM-ENER-364](#bm-ener-364), [BM-ENER-366](#bm-ener-366), [BM-ENER-367](#bm-ener-367), [BM-ENER-368](#bm-ener-368)
 
-**Implementierung** [`BatteryManagerCoordinator._feedin_import_protected`](../../custom_components/battery_manager/coordinator.py#L7715), [`BatteryManagerCoordinator._feedin_matches_baseline`](../../custom_components/battery_manager/coordinator.py#L7721), [`BatteryManagerCoordinator.async_set_feedin_enabled`](../../custom_components/battery_manager/coordinator.py#L5562), [`observe`](../../custom_components/battery_manager/feedin_actuation.py#L367), [`visible_revoked_export`](../../custom_components/battery_manager/feedin_actuation.py#L284), [`GridCharge._cancel_manual_orders`](../../custom_components/battery_manager/grid_charge.py#L364), [`GridCharge._dispatch`](../../custom_components/battery_manager/grid_charge.py#L774), [`GridCharge._release`](../../custom_components/battery_manager/grid_charge.py#L614), [`GridCharge.authorized`](../../custom_components/battery_manager/grid_charge.py#L599), [`GridCharge.denied`](../../custom_components/battery_manager/grid_charge.py#L508), [`GridCharge.manual_input`](../../custom_components/battery_manager/grid_charge.py#L347), [`ChargeControl._demand`](../../custom_components/battery_manager/grid_control.py#L725), [`ChargeControl._report_manual_stop`](../../custom_components/battery_manager/grid_control.py#L266), [`ChargeControl._retain_manual_block`](../../custom_components/battery_manager/grid_control.py#L251), [`ChargeControl._withdraw`](../../custom_components/battery_manager/grid_control.py#L567), [`ChargeControl._withdraw_operator`](../../custom_components/battery_manager/grid_control.py#L444), [`ChargeControl._withdraw_write`](../../custom_components/battery_manager/grid_control.py#L519), [`ChargeControl.baseline_problem`](../../custom_components/battery_manager/grid_control.py#L230), [`ChargeControl.drive`](../../custom_components/battery_manager/grid_control.py#L740), [`ChargeControl.effective`](../../custom_components/battery_manager/grid_control.py#L378), [`ChargeControl.manual_input`](../../custom_components/battery_manager/grid_control.py#L399), [`ChargeControl.observe_operator_feedback`](../../custom_components/battery_manager/grid_control.py#L422), [`ChargeControl.stop`](../../custom_components/battery_manager/grid_control.py#L669), [`_matches_helper`](../../custom_components/battery_manager/grid_control.py#L25), [`GridSetpoint._send_return`](../../custom_components/battery_manager/grid_setpoint.py#L446), [`GridSetpoint._settle_return`](../../custom_components/battery_manager/grid_setpoint.py#L403), [`GridSetpoint.baseline_w`](../../custom_components/battery_manager/grid_setpoint.py#L122), [`GridSetpoint.end_manual`](../../custom_components/battery_manager/grid_setpoint.py#L329), [`GridSetpoint.manual_owns`](../../custom_components/battery_manager/grid_setpoint.py#L135), [`GridSetpoint.observe`](../../custom_components/battery_manager/grid_setpoint.py#L251), [`GridSetpoint.reconcile`](../../custom_components/battery_manager/grid_setpoint.py#L361), [`GridSetpoint.restore`](../../custom_components/battery_manager/grid_setpoint.py#L172), [`GridSetpoint.snapshot`](../../custom_components/battery_manager/grid_setpoint.py#L142), [`OperatorValue.matches`](../../custom_components/battery_manager/grid_setpoint.py#L54), [`whole_watt_target`](../../custom_components/battery_manager/grid_settings.py#L94)
+**Implementierung** [`BatteryManagerCoordinator._feedin_import_protected`](../../custom_components/battery_manager/coordinator.py#L7715), [`BatteryManagerCoordinator._feedin_matches_baseline`](../../custom_components/battery_manager/coordinator.py#L7721), [`BatteryManagerCoordinator.async_set_feedin_enabled`](../../custom_components/battery_manager/coordinator.py#L5562), [`observe`](../../custom_components/battery_manager/feedin_actuation.py#L367), [`visible_revoked_export`](../../custom_components/battery_manager/feedin_actuation.py#L284), [`GridCharge._cancel_manual_orders`](../../custom_components/battery_manager/grid_charge.py#L367), [`GridCharge._dispatch`](../../custom_components/battery_manager/grid_charge.py#L778), [`GridCharge._release`](../../custom_components/battery_manager/grid_charge.py#L618), [`GridCharge.authorized`](../../custom_components/battery_manager/grid_charge.py#L603), [`GridCharge.denied`](../../custom_components/battery_manager/grid_charge.py#L512), [`GridCharge.manual_input`](../../custom_components/battery_manager/grid_charge.py#L350), [`ChargeControl._demand`](../../custom_components/battery_manager/grid_control.py#L725), [`ChargeControl._report_manual_stop`](../../custom_components/battery_manager/grid_control.py#L266), [`ChargeControl._retain_manual_block`](../../custom_components/battery_manager/grid_control.py#L251), [`ChargeControl._withdraw`](../../custom_components/battery_manager/grid_control.py#L567), [`ChargeControl._withdraw_operator`](../../custom_components/battery_manager/grid_control.py#L444), [`ChargeControl._withdraw_write`](../../custom_components/battery_manager/grid_control.py#L519), [`ChargeControl.baseline_problem`](../../custom_components/battery_manager/grid_control.py#L230), [`ChargeControl.drive`](../../custom_components/battery_manager/grid_control.py#L740), [`ChargeControl.effective`](../../custom_components/battery_manager/grid_control.py#L378), [`ChargeControl.manual_input`](../../custom_components/battery_manager/grid_control.py#L399), [`ChargeControl.observe_operator_feedback`](../../custom_components/battery_manager/grid_control.py#L422), [`ChargeControl.stop`](../../custom_components/battery_manager/grid_control.py#L669), [`_matches_helper`](../../custom_components/battery_manager/grid_control.py#L25), [`GridSetpoint._send_return`](../../custom_components/battery_manager/grid_setpoint.py#L446), [`GridSetpoint._settle_return`](../../custom_components/battery_manager/grid_setpoint.py#L403), [`GridSetpoint.baseline_w`](../../custom_components/battery_manager/grid_setpoint.py#L122), [`GridSetpoint.end_manual`](../../custom_components/battery_manager/grid_setpoint.py#L329), [`GridSetpoint.manual_owns`](../../custom_components/battery_manager/grid_setpoint.py#L135), [`GridSetpoint.observe`](../../custom_components/battery_manager/grid_setpoint.py#L251), [`GridSetpoint.reconcile`](../../custom_components/battery_manager/grid_setpoint.py#L361), [`GridSetpoint.restore`](../../custom_components/battery_manager/grid_setpoint.py#L172), [`GridSetpoint.snapshot`](../../custom_components/battery_manager/grid_setpoint.py#L142), [`OperatorValue.matches`](../../custom_components/battery_manager/grid_setpoint.py#L54), [`whole_watt_target`](../../custom_components/battery_manager/grid_settings.py#L94)
 
 <a id="adr-119"></a>
 #### ADR-119 · Absicht und Rückstellung dauerhaft führen
@@ -14589,7 +14589,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-147](#bm-bet-147), [BM-ENER-362](#bm-ener-362), [BM-ENER-363](#bm-ener-363)
 
-**Implementierung** [`GridCharge._cancel_main_order`](../../custom_components/battery_manager/grid_charge.py#L761), [`GridCharge._cycle`](../../custom_components/battery_manager/grid_charge.py#L675), [`GridCharge._matches_binding`](../../custom_components/battery_manager/grid_charge.py#L195), [`GridCharge._release`](../../custom_components/battery_manager/grid_charge.py#L614), [`GridCharge._restore_journal`](../../custom_components/battery_manager/grid_charge.py#L248), [`GridCharge.binding`](../../custom_components/battery_manager/grid_charge.py#L141), [`GridCharge.close`](../../custom_components/battery_manager/grid_charge.py#L387), [`GridCharge.save`](../../custom_components/battery_manager/grid_charge.py#L206), [`GridCharge.start`](../../custom_components/battery_manager/grid_charge.py#L272), [`ChargeControl.restore`](../../custom_components/battery_manager/grid_control.py#L141), [`ChargeControl.snapshot`](../../custom_components/battery_manager/grid_control.py#L72)
+**Implementierung** [`GridCharge._cancel_main_order`](../../custom_components/battery_manager/grid_charge.py#L765), [`GridCharge._cycle`](../../custom_components/battery_manager/grid_charge.py#L679), [`GridCharge._matches_binding`](../../custom_components/battery_manager/grid_charge.py#L196), [`GridCharge._release`](../../custom_components/battery_manager/grid_charge.py#L618), [`GridCharge._restore_journal`](../../custom_components/battery_manager/grid_charge.py#L249), [`GridCharge.binding`](../../custom_components/battery_manager/grid_charge.py#L142), [`GridCharge.close`](../../custom_components/battery_manager/grid_charge.py#L390), [`GridCharge.save`](../../custom_components/battery_manager/grid_charge.py#L207), [`GridCharge.start`](../../custom_components/battery_manager/grid_charge.py#L273), [`ChargeControl.restore`](../../custom_components/battery_manager/grid_control.py#L141), [`ChargeControl.snapshot`](../../custom_components/battery_manager/grid_control.py#L72)
 
 <a id="adr-120"></a>
 #### ADR-120 · Zusatzspeicher über ihre bestehenden Aktoren führen
@@ -14612,7 +14612,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ENER-365](#bm-ener-365), [BM-LAST-096](#bm-last-096), [BM-LAST-097](#bm-last-097), [BM-LAST-098](#bm-last-098), [BM-LAST-099](#bm-last-099), [BM-LAST-100](#bm-last-100), [BM-LAST-101](#bm-last-101)
 
-**Implementierung** [`CascadeManager.async_grid_charge`](../../custom_components/battery_manager/cascade_manager.py#L3839), [`GridCharge._dispatch`](../../custom_components/battery_manager/grid_charge.py#L774), [`GridPath.awaiting_feedback`](../../custom_components/battery_manager/grid_storage.py#L64), [`StorageControl.restore`](../../custom_components/battery_manager/grid_storage.py#L100), [`apply`](../../custom_components/battery_manager/grid_storage.py#L470), [`book`](../../custom_components/battery_manager/grid_storage.py#L244)
+**Implementierung** [`CascadeManager.async_grid_charge`](../../custom_components/battery_manager/cascade_manager.py#L3839), [`GridCharge._dispatch`](../../custom_components/battery_manager/grid_charge.py#L778), [`GridPath.awaiting_feedback`](../../custom_components/battery_manager/grid_storage.py#L64), [`StorageControl.restore`](../../custom_components/battery_manager/grid_storage.py#L100), [`apply`](../../custom_components/battery_manager/grid_storage.py#L470), [`book`](../../custom_components/battery_manager/grid_storage.py#L244)
 
 <a id="adr-121"></a>
 #### ADR-121 · HA-Aktionen und Speicherzustand gemeinsam führen
@@ -14635,7 +14635,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-145](#bm-bet-145), [BM-BET-146](#bm-bet-146), [BM-BET-148](#bm-bet-148), [BM-BET-149](#bm-bet-149), [BM-BET-153](#bm-bet-153), [BM-BET-154](#bm-bet-154), [BM-SIG-033](#bm-sig-033)
 
-**Implementierung** [`GridCharge._measure`](../../custom_components/battery_manager/grid_charge.py#L661), [`GridCharge.action`](../../custom_components/battery_manager/grid_charge.py#L407), [`register`](../../custom_components/battery_manager/grid_charge.py#L64), [`describe`](../../custom_components/battery_manager/grid_inputs.py#L296), [`series`](../../custom_components/battery_manager/grid_inputs.py#L334), [`GridChargeSensor`](../../custom_components/battery_manager/sensor.py#L289)
+**Implementierung** [`GridCharge._measure`](../../custom_components/battery_manager/grid_charge.py#L665), [`GridCharge.action`](../../custom_components/battery_manager/grid_charge.py#L410), [`register`](../../custom_components/battery_manager/grid_charge.py#L65), [`describe`](../../custom_components/battery_manager/grid_inputs.py#L300), [`series`](../../custom_components/battery_manager/grid_inputs.py#L338), [`GridChargeSensor`](../../custom_components/battery_manager/sensor.py#L289)
 
 <a id="adr-122"></a>
 #### ADR-122 · Gemeinsame Karteneingabe mit HA-Ortszeit
@@ -14658,7 +14658,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-150](#bm-bet-150), [BM-BET-151](#bm-bet-151), [BM-BET-152](#bm-bet-152), [BM-BET-155](#bm-bet-155)
 
-**Implementierung** [`BatteryManagerForecastCard._gridChargeLane`](../../frontend/forecast-card.js#L419), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L446), [`BatteryManagerForecastCard.hass`](../../frontend/forecast-card.js#L134), [`gridChargeTimeOptions`](../../frontend/grid-charge-time.js#L29), [`gridChargePlan`](../../frontend/grid-charge-view.js#L79), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L388), [`GridChargeDisplay.mainSchedule`](../../frontend/grid-charge.js#L294), [`gridChargePayload`](../../frontend/grid-charge.js#L69), [`gridChargeStorages`](../../frontend/grid-charge.js#L18)
+**Implementierung** [`BatteryManagerForecastCard._gridChargeLane`](../../frontend/forecast-card.js#L419), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L446), [`BatteryManagerForecastCard.hass`](../../frontend/forecast-card.js#L134), [`gridChargeTimeOptions`](../../frontend/grid-charge-time.js#L29), [`gridChargePlan`](../../frontend/grid-charge-view.js#L83), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L416), [`GridChargeDisplay.mainSchedule`](../../frontend/grid-charge.js#L317), [`gridChargePayload`](../../frontend/grid-charge.js#L78), [`gridChargeStorages`](../../frontend/grid-charge.js#L19)
 
 <a id="adr-095"></a>
 #### ADR-095 · Modulabdeckung einzeln prüfen

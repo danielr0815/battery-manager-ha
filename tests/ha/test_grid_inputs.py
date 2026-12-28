@@ -141,7 +141,7 @@ def test_main_soc_requires_valid_range_and_no_stale_latch(make_input_rig):
 
 def test_headroom_counts_discharge_and_deducts_own_measured_loads_once(make_input_rig):
     c, states = make_input_rig()
-    units = {"b2": inputs.Storage("B2", 90, 1000, 300, 1, 50, 80)}
+    units = {"b2": inputs.Storage("B2", 90, 90, 1000, 300, 1, 50, 80)}
     states[BATTERY] = state(-300)
     assert inputs.site_base(c, units) == 450
     states[BATTERY] = state(200)
@@ -182,9 +182,11 @@ def test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand(
     c._load_not_before = Mock(return_value=not_before)
     assert inputs.storages(c, NOW) == {
         "main": inputs.Storage(
-            "House battery", 90, 3000, 800, pytest.approx(0.72), 50, 200
+            "House battery", 90, 100, 3000, 800, pytest.approx(0.72), 50, 200
         ),
-        "b2": inputs.Storage("B2", 83, 1500, 400, 0.76, 65, 350, not_before, 180, 300),
+        "b2": inputs.Storage(
+            "B2", 83, 83, 1500, 400, 0.76, 65, 350, not_before, 180, 300
+        ),
     }
     c._load_not_before.assert_called_once_with("b2", {"setting": "value"}, NOW)
     c.grid_storage.owned.add("b2")
@@ -199,8 +201,8 @@ def test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_previe
     c, _ = make_input_rig()
     until = NOW + timedelta(hours=1)
     order = inputs.Order("main", 80, NOW, until, True)
-    main = inputs.Storage("Main", 90, 3000, 1200, 1, 50, None)
-    b2 = inputs.Storage("B2", 90, 1000, 300, 1, 50, None)
+    main = inputs.Storage("Main", 90, 100, 3000, 1200, 1, 50, None)
+    b2 = inputs.Storage("B2", 90, 90, 1000, 300, 1, 50, None)
     units = {"main": main, "b2": b2, "unordered": b2}
     rates = (MarketPrice(NOW, until, 20),)
     read_prices = Mock(return_value=(rates, None))
@@ -297,7 +299,7 @@ def test_allocation_uses_expected_load_and_configured_fallback(make_input_rig):
             {"t": second.isoformat(), "duration_h": 1, "ac_w": 400, "loads_w": 2500},
         ]
     }
-    main = inputs.Storage("Main", 90, 20000, 2300, 1, 50, None)
+    main = inputs.Storage("Main", 90, 100, 20000, 2300, 1, 50, None)
     order = inputs.Order(gs.MAIN, 80, NOW, end, True)
     rates = (
         MarketPrice(NOW, second, 10),
@@ -323,8 +325,8 @@ def test_active_passthrough_stays_in_house_demand_without_a_second_booking(
     states[BATTERY] = state(0)
     c.grid_storage.owned.update(("b1", "b2"))
     units = {
-        "b1": inputs.Storage("B1", 90, 2000, 300, 1, 50, None),
-        "b2": inputs.Storage("B2", 90, 2000, 500, 1, 50, None),
+        "b1": inputs.Storage("B1", 90, 90, 2000, 300, 1, 50, None),
+        "b2": inputs.Storage("B2", 90, 90, 2000, 500, 1, 50, None),
     }
     end = NOW + timedelta(hours=1)
     order = inputs.Order("b2", 75, NOW, end, False)
@@ -375,7 +377,7 @@ def test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it(
         "b2": SimpleNamespace(data={}),
         "chain": SimpleNamespace(data={CONF_CASCADE_MEMBER_IDS: ["b1", "b2"]}),
     }
-    unit = inputs.Storage("B2", 90, 2000, 500, 1, 50, None)
+    unit = inputs.Storage("B2", 90, 90, 2000, 500, 1, 50, None)
     order = inputs.Order("b2", 75, NOW, NOW + timedelta(hours=1), False)
     monkeypatch.setattr(inputs.market, "read_prices", Mock(return_value=((), None)))
     assert inputs.route_loads(c, "b2") == ((outlet, 30),)
@@ -422,7 +424,7 @@ def test_forecast_reserves_shared_cascade_outputs_once(make_input_rig):
             data={CONF_LOAD_OUTPUT_OVERHEAD_W: power, CONF_LOAD_OUTPUT_SWITCH: output}
         )
     units = {
-        key: inputs.Storage(key, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")
+        key: inputs.Storage(key, 90, 90, 1500, 300, 1, 50, None) for key in ("b2", "b3")
     }
     end = NOW + timedelta(hours=1)
     orders = {key: inputs.Order(key, 70, NOW, end, False) for key in units}

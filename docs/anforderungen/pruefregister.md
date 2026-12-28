@@ -540,7 +540,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-151 · Zeitauswahl in HA-Ortszeit](06-betrieb.md#bm-bet-151) | Browser und Node | 3 |
 | [BM-BET-152 · Aufträge in den Karten bedienen](06-betrieb.md#bm-bet-152) | Browser | 2 |
 | [BM-BET-153 · Auftragsdaten am Speichergerät](06-betrieb.md#bm-bet-153) | HA | 2 |
-| [BM-BET-154 · Ziel und Zeitgrenzen validieren](06-betrieb.md#bm-bet-154) | Kern und HA und Node | 4 |
+| [BM-BET-154 · Ziel und Zeitgrenzen validieren](06-betrieb.md#bm-bet-154) | Kern und HA und Browser und Node | 9 |
 | [BM-BET-155 · Netzladespur in der SOC-Prognose](06-betrieb.md#bm-bet-155) | Browser | 1 |
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |

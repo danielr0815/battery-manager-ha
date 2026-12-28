@@ -4,6 +4,10 @@ import { gridChargeText } from "./grid-charge-translations.js";
 
 const percent = (value) => Math.min(100, Math.max(0, value));
 
+export function gridChargeTargetLimit(storage) {
+  return Math.min(100, storage.max_target_soc ?? storage.max_soc ?? 100);
+}
+
 export function gridChargeRange(hass, start, end) {
   const beginning = Date.parse(start);
   const ending = Date.parse(end);
@@ -114,7 +118,7 @@ export function gridChargeLive(hass, storage) {
   const target = storage.active ? storage.target_soc : null;
   const soc = value(hass, storage.soc, "%", 1);
   const goal = value(hass, target, "%", 1);
-  const max = value(hass, storage.max_soc, "%", 1);
+  const max = value(hass, gridChargeTargetLimit(storage), "%", 1);
   return `<div class="grid-charge-soc-label">
     <span>${t("soc")} <strong>${esc(soc)}</strong></span>
     ${Number.isFinite(target) ? `<span>${t("goal")} <strong>${esc(goal)}</strong></span>` : ""}

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.84.0] - 2026-12-28
+
+### Added
+
+- Einmalige Netzladeaufträge für den Hauptspeicher erlauben in der Karte
+  und über HA-Aktionen Ziele bis 100 %. Das reguläre SOC-Maximum bleibt
+  voreingestellt. Die Grenzen für Zusatzspeicher bleiben unverändert.
+- Für neue Netzladeaufträge schlagen die Karten die nächsten 24 Stunden vor.
+  Der Abschnitt Netzladung ist beim Öffnen der Karten eingeklappt.
+
 ## [0.83.0] - 2026-12-28
 
 ### Added

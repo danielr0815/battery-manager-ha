@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 # An immediate action must not become an indefinite charger after a sensor failure.
 IMMEDIATE_LIMIT = timedelta(days=1)
+MAIN_MAX_TARGET_SOC = 100.0
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,8 @@ def main_soc(c: BatteryManagerCoordinator) -> float | None:
 @dataclass(frozen=True)
 class Storage:
     name: str
-    maximum: float
+    max_soc: float
+    max_target_soc: float
     capacity: float
     power: float
     efficiency: float
@@ -120,6 +122,7 @@ def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
         result[gs.MAIN] = Storage(
             c.entry.title,
             cfg["battery_max_soc_percent"],
+            MAIN_MAX_TARGET_SOC,
             cfg["battery_capacity_wh"],
             min(cfg[gs.POWER], cfg["charger_max_power_w"]),
             cfg["battery_charge_efficiency"] * cfg["charger_efficiency"],
@@ -141,6 +144,7 @@ def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
         demand = max(load.nominal_power_w, estimate or 0, measured or 0)
         result[key] = Storage(
             load.name,
+            load.target_soc_percent,
             load.target_soc_percent,
             load.capacity_wh,
             demand,

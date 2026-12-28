@@ -1,11 +1,22 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.83.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.84.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
 
 ## Netzladung für einen bestimmten Zielstand
+
+Klappen Sie **Netzladung** in der gewünschten Karte auf.
+Wenn Sie ein neues Ladeziel öffnen, sind die nächsten 24 Stunden
+voreingestellt. Der Zeitraum bleibt während der Eingabe gleich.
+Für eine Sofortladung wählen Sie im Startmodus „So bald wie möglich“.
+
+Für eine einmalige Vollladung wählen Sie in der Prognosekarte den
+Hauptspeicher und ändern den vorgeschlagenen Ziel-Ladestand zum Beispiel
+von 95 auf 100 %. Prüfen Sie die Vorschau und starten Sie den Auftrag.
+Die reguläre Einstellung bleibt bei 95 %. Bei Zusatzspeichern begrenzt
+weiterhin das konfigurierte Ladeziel die Eingabe.
 
 Die [Einrichtungs- und Rückgabeanleitung](F-GRID-CHARGE.md#einrichtung-und-übergabe)
 beschreibt die zwei getrennten Freigaben, die gemeinsame Hausgrenze und die
