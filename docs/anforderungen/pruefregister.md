@@ -343,7 +343,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-LAST-029 · Auto-Eingang und Passthrough](05-verbraucher.md#bm-last-029) | Zugeordnet | B/R | HA | 3 |  |
 | [BM-LAST-030 · Keep-on-Eingang](05-verbraucher.md#bm-last-030) | Zugeordnet | B/R | HA | 1 |  |
 | [BM-LAST-031 · Getrennter Ladeaktor](05-verbraucher.md#bm-last-031) | Zugeordnet | B/R | HA | 1 |  |
-| [BM-LAST-032 · Ladebedarfs-SOC eines schlafenden Geräts](05-verbraucher.md#bm-last-032) | Zugeordnet | B/R | Kern + HA | 4 |  |
+| [BM-LAST-032 · Ladebedarfs-SOC eines schlafenden Geräts](05-verbraucher.md#bm-last-032) | Zugeordnet | B/R | Kern + HA + Browser | 7 |  |
 | [BM-LAST-033 · Eingefrorener Last-SOC](05-verbraucher.md#bm-last-033) | Zugeordnet | B/R | HA | 3 |  |
 | [BM-LAST-034 · Eingangshistorie und Schalthoheit](05-verbraucher.md#bm-last-034) | Zugeordnet | B/R | HA | 3 |  |
 | [BM-LAST-093 · Ausdrückliche Eingangsabschaltung](05-verbraucher.md#bm-last-093) | Offen | B/R | HA | 2 |  |
@@ -532,10 +532,10 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-143 · Offenen Geräteverlauf erhalten](06-betrieb.md#bm-bet-143) | Browser | 1 |
 | [BM-BET-144 · Verspätete Planquelle erkennen](06-betrieb.md#bm-bet-144) | Browser | 3 |
 | [BM-BET-145 · Autorisierte speicherbezogene Aktionen](06-betrieb.md#bm-bet-145) | HA | 1 |
-| [BM-BET-146 · Ein Auftrag pro Speicher](06-betrieb.md#bm-bet-146) | HA | 1 |
-| [BM-BET-147 · Betriebssichere Auftragsdaten](06-betrieb.md#bm-bet-147) | HA | 7 |
+| [BM-BET-146 · Ein Auftrag pro Speicher](06-betrieb.md#bm-bet-146) | HA | 2 |
+| [BM-BET-147 · Betriebssichere Auftragsdaten](06-betrieb.md#bm-bet-147) | HA | 14 |
 | [BM-BET-148 · Änderungsfreie Vorschau](06-betrieb.md#bm-bet-148) | HA | 2 |
-| [BM-BET-149 · Getrennte Plan- und Ist-Anzeige](06-betrieb.md#bm-bet-149) | HA und Browser | 4 |
+| [BM-BET-149 · Getrennte Plan- und Ist-Anzeige](06-betrieb.md#bm-bet-149) | HA und Browser | 5 |
 | [BM-BET-150 · Karten folgen den Speicherentitäten](06-betrieb.md#bm-bet-150) | Browser und Node | 2 |
 | [BM-BET-151 · Zeitauswahl in HA-Ortszeit](06-betrieb.md#bm-bet-151) | Browser und Node | 3 |
 | [BM-BET-152 · Aufträge in den Karten bedienen](06-betrieb.md#bm-bet-152) | Browser | 2 |
@@ -547,19 +547,19 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |
 | [BM-ENER-359 · Bestätigter Bezugssollwert](04-energie.md#bm-ener-359) | HA | 11 |
 | [BM-ENER-360 · Exklusive Hoheit über Bezug und Export](04-energie.md#bm-ener-360) | HA | 12 |
-| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 19 |
+| [BM-ENER-361 · Besitz bei Rückgabe beachten](04-energie.md#bm-ener-361) | HA | 21 |
 | [BM-ENER-362 · Rückstellung über Neustart und Bindungswechsel](04-energie.md#bm-ener-362) | HA | 15 |
 | [BM-ENER-363 · Einmaliges Ziel am bestätigten SOC](04-energie.md#bm-ener-363) | HA | 1 |
 | [BM-ENER-364 · Vorrang bestehender Hauptspeicherschutzregeln](04-energie.md#bm-ener-364) | HA | 1 |
 | [BM-ENER-365 · Bestätigte Entladesperre beim Zusatzspeicher](04-energie.md#bm-ener-365) | HA | 3 |
 | [BM-ENER-366 · Grundsollwert direkt vorgeben](04-energie.md#bm-ener-366) | HA | 6 |
 | [BM-ENER-367 · Vorübergehende Einspeisung](04-energie.md#bm-ener-367) | HA | 12 |
-| [BM-ENER-368 · Vorrang einer direkten Eingabe](04-energie.md#bm-ener-368) | HA | 8 |
-| [BM-LAST-096 · Nur ausgewählten Speicher laden](05-verbraucher.md#bm-last-096) | HA | 2 |
-| [BM-LAST-097 · Schutz vorhandener Lastpfade](05-verbraucher.md#bm-last-097) | HA | 6 |
-| [BM-LAST-098 · Aufwecken mit neuer SOC-Meldung](05-verbraucher.md#bm-last-098) | HA | 2 |
-| [BM-LAST-099 · Zusatzladung bei Ziel oder Widerruf beenden](05-verbraucher.md#bm-last-099) | HA | 3 |
-| [BM-LAST-100 · Rückstellpflicht im Zusatzladepfad](05-verbraucher.md#bm-last-100) | HA | 8 |
+| [BM-ENER-368 · Vorrang einer direkten Eingabe](04-energie.md#bm-ener-368) | HA | 9 |
+| [BM-LAST-096 · Nur ausgewählten Speicher laden](05-verbraucher.md#bm-last-096) | HA | 3 |
+| [BM-LAST-097 · Schutz vorhandener Lastpfade](05-verbraucher.md#bm-last-097) | HA | 15 |
+| [BM-LAST-098 · Aufwecken mit neuer SOC-Meldung](05-verbraucher.md#bm-last-098) | HA | 22 |
+| [BM-LAST-099 · Zusatzladung bei Ziel oder Widerruf beenden](05-verbraucher.md#bm-last-099) | HA | 6 |
+| [BM-LAST-100 · Rückstellpflicht im Zusatzladepfad](05-verbraucher.md#bm-last-100) | HA | 15 |
 | [BM-LAST-101 · Keine Freigabe gewöhnlicher Lasten](05-verbraucher.md#bm-last-101) | HA | 1 |
 | [BM-PLAN-105 · Reale Auftragsgrenzen](03-planung.md#bm-plan-105) | Kern und HA | 6 |
 | [BM-PLAN-106 · Sofortbedarf mit Ladeverlusten](03-planung.md#bm-plan-106) | Kern | 1 |

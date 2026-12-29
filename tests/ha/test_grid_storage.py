@@ -251,6 +251,61 @@ async def test_unsafe_soc_does_not_authorize_an_existing_input(
     assert rig.calls == []
 
 
+@pytest.mark.parametrize(
+    ("cache_patch", "state", "attributes", "latch", "expected"),
+    [
+        ({}, "unknown", {}, None, (56.8, NOW - timedelta(hours=168))),
+        ({"observed_at": None}, "unavailable", {}, None, (56.8, None)),
+        ({"observed_at": NOW.isoformat()}, "unavailable", {}, None, (56.8, NOW)),
+        ({"entity_id": "sensor.other"}, "unavailable", {}, None, None),
+        ({"soc": True}, "unavailable", {}, None, None),
+        ({"observed_at": "2026-02-31T12:00:00+00:00"}, "unknown", {}, None, None),
+        (
+            {"observed_at": (NOW - timedelta(hours=168, seconds=1)).isoformat()},
+            "unknown",
+            {},
+            None,
+            None,
+        ),
+        (
+            {"observed_at": (NOW + timedelta(seconds=1)).isoformat()},
+            "unknown",
+            {},
+            None,
+            None,
+        ),
+        ({}, "unavailable", {"unit_of_measurement": "V"}, None, None),
+        ({}, "unavailable", {ATTR_ASSUMED_STATE: True}, None, None),
+        ({}, "unknown", {ATTR_RESTORED: True}, None, None),
+        ({}, "nan", {}, None, None),
+        ({}, "unknown", {}, "soc", None),
+        ({}, "unknown", {}, "telemetry", None),
+    ],
+)
+async def test_grid_cache_requires_sleep_and_a_valid_publication_from_same_source(
+    make_grid_rig, hass, cache_patch, state, attributes, latch, expected
+):
+    rig = make_grid_rig()
+    c = rig.coordinator
+    entity = "sensor.b1_soc"
+    hass.states.async_set(entity, state, attributes)
+    item = {
+        "entity_id": entity,
+        "soc": 56.8,
+        "ts": NOW.isoformat(),
+        "observed_at": (NOW - timedelta(hours=168)).isoformat(),
+        **cache_patch,
+    }
+    c._load_soc_cache["b1"] = item.copy()
+    if latch == "soc":
+        c._load_soc_stale["b1"] = 56.8
+    elif latch == "telemetry":
+        c._load_freeze_stale.add("b1")
+    assert grid_storage.cached_soc(c, "b1", NOW) == expected
+    assert grid_storage.soc(c, "b1") is None
+    assert c._load_soc_cache["b1"] == item
+
+
 async def test_wake_requires_new_soc_and_times_out_with_the_gate_closed(
     make_grid_rig, hass, freezer
 ):
@@ -312,6 +367,8 @@ async def test_downstream_grid_charge_requires_real_feedback_at_each_stage(
 ):
     rig = make_grid_rig(cascade=True)
     rig.coordinator.cascade_manager._state("chain")["enabled"] = True
+    grid_storage.remember_live_soc(rig.coordinator, NOW)
+    hass.states.async_set("sensor.b2_soc", "unavailable")
     assert await rig.apply(b2=60) == {"b2"}
     assert rig.calls == [(ROOT, True)]
     freezer.move_to(NOW + timedelta(seconds=1))
@@ -321,6 +378,8 @@ async def test_downstream_grid_charge_requires_real_feedback_at_each_stage(
     assert await rig.apply(b2=60) == {"b2"}
     assert rig.calls == [(ROOT, True), (B1_OUTPUT, True)]
     freezer.move_to(NOW + timedelta(seconds=2))
+    hass.states.async_set("sensor.b2_input_w", "310")
+    assert grid_storage.cached_soc(rig.coordinator, "b2", NOW) == (45, NOW)
     assert await rig.apply(b2=60) == {"b2"}
     assert rig.calls == [(ROOT, True), (B1_OUTPUT, True)]
     hass.states.async_set("sensor.b2_soc", "46")
@@ -337,6 +396,59 @@ async def test_downstream_grid_charge_requires_real_feedback_at_each_stage(
         (ROOT, False),
     ]
     assert rig.state(B1_GATE) == "off"
+
+
+@pytest.mark.parametrize(
+    ("member", "supply", "gate", "with_baseline"),
+    [
+        ("b1", ROOT, B1_GATE, True),
+        ("b2", B1_OUTPUT, B2_GATE, True),
+        ("b2", B1_OUTPUT, B2_GATE, False),
+    ],
+)
+async def test_grid_gate_rejects_soc_reported_before_supply_command(
+    make_grid_rig, hass, freezer, member, supply, gate, with_baseline
+):
+    rig = make_grid_rig(cascade=True)
+    c = rig.coordinator
+    c.cascade_manager._state("chain")["enabled"] = True
+    grid_storage.remember_live_soc(c, NOW)
+    entity = f"sensor.{member}_soc"
+    hass.states.async_set(entity, "unavailable")
+    if not with_baseline:
+        hass.states.async_remove(f"sensor.{member}_input_w")
+        hass.states.async_remove(f"sensor.{member}_output_w")
+    target = {member: 60}
+    published_before_command = False
+
+    async def publish_during_journal_write():
+        nonlocal published_before_command
+        path = c.grid_storage.paths.get("chain")
+        if path and supply in path.pending and not published_before_command:
+            published_before_command = True
+            freezer.move_to(NOW + timedelta(seconds=2))
+            hass.states.async_set(entity, "46")
+            freezer.move_to(NOW + timedelta(seconds=3))
+
+    c.grid_charge.save.side_effect = publish_during_journal_write
+    assert await rig.apply(**target) == {member}
+    if member == "b2":
+        freezer.move_to(NOW + timedelta(seconds=1))
+        hass.states.async_set("sensor.b1_soc", "46")
+        assert await rig.apply(**target) == {member}
+    assert published_before_command
+    assert rig.calls[-1] == (supply, True)
+
+    freezer.move_to(NOW + timedelta(seconds=4))
+    assert grid_storage.soc(c, member) == 46
+    assert await rig.apply(**target) == {member}
+    assert rig.calls[-1] == (supply, True)
+    assert rig.state(gate) == "off"
+
+    hass.states.async_set(entity, "46")
+    assert await rig.apply(**target) == {member}
+    assert rig.calls[-1] == (gate, True)
+    assert rig.state(gate) == "on"
 
 
 @pytest.fixture

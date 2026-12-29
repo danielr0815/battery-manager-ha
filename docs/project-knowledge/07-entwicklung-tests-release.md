@@ -1,5 +1,13 @@
 # Entwicklung, Tests, Release
 
+## Prüfablauf ab 0.85.0
+
+Das [Testkonzept](../TESTKONZEPT.md) beschreibt die schnelle Auswahl bei
+Änderungen und die Abnahme. Die beiden parallelen pytest-Aufrufe nutzen je
+vier Worker und starten die aufwendigen Module früh. Zeilen- und
+Zweigabdeckung werden weiterhin in getrennten Durchläufen ermittelt.
+Die serielle Gegenprobe im Devcontainer bleibt bestehen.
+
 ## Abnahmestand 0.80.0
 
 Die [Matrix](../anforderungen/pruefregister.md#fassung-13-für-0800) verknüpft
@@ -133,7 +141,7 @@ das es dort nicht gibt. Deshalb ist der Testbaum zweigeteilt:
 Linux/WSL/Devcontainer:**
 
 ```
-uv run pytest tests -n 4 --dist=loadscope
+uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order
 ```
 
 Die HA-Suite setzt über eine Autouse-Fixture ausschließlich im Testprozess den
@@ -231,7 +239,7 @@ exakt im Lock; einzig phacc ist voll gepinnt, weil es die HA-Kopplung führt):
 | Job | Was er tut |
 |---|---|
 | **`lint` (Lint (ruff + mypy))** | `uv run ruff check custom_components tests scripts`, **`uv run ruff format --check .`**, **mypy-Baseline** (`uv run mypy` — meldet nur Fehler in `core/`, Scope-Begründung in `[tool.mypy]`) und das **Versions-Gate** |
-| **`tests` (Tests (pytest))** | `uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=term --cov-report=xml --cov-report=json`, danach `scripts/check_module_coverage.py` — die **volle** Suite inkl. HA-Schicht; vier xdist-Worker halten Module samt HA-Fixtures zusammen, Coverage wird kombiniert und das XML landet als **Artifact** (`actions/upload-artifact@v7`, `coverage-xml`, kein externer Dienst) |
+| **`tests` (Tests (pytest))** | `uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order --cov --cov-report=term --cov-report=xml --cov-report=json`, danach `scripts/check_module_coverage.py` — die **volle** Suite inkl. HA-Schicht; vier xdist-Worker halten Module samt HA-Fixtures zusammen, Coverage wird kombiniert und das XML landet als **Artifact** (`actions/upload-artifact@v7`, `coverage-xml`, kein externer Dienst) |
 | **`devcontainer`** | Baut `.devcontainer/devcontainer.json` via `devcontainers/ci` (inkl. Dockerfile mit Chromium, Node-Feature und gepinntem Playwright-MCP im `postCreateCommand`) und führt im Container aus: volle Suite, `ruff check`, `ruff format --check .`, `mypy` — ein kaputter Devcontainer fällt sofort auf. `lint`/`tests` bleiben das schnellere Feedback (setup-uv); kein `cacheFrom`, weil die Abhängigkeiten reproduzierbar aus den öffentlichen Devcontainer-/Debian-/npm-Quellen aufgebaut werden |
 | **`validate-hacs`** | `hacs/action@22.5.0` (gepinnter Tag statt `@main`), `category: integration`, `ignore: brands` |
 | **`validate-hassfest`** | `home-assistant/actions/hassfest@e3fb68e…` — gepinnter master-**SHA** statt `@master` (upstream existieren keine nutzbaren Tags; manuell bumpen, Kommentar im Workflow) |
@@ -479,7 +487,7 @@ Commit nach einem Review**.
 ```
 1. uv run ruff format .            (Scratchpad-Treffer ignorieren, s. §2.3)
 2. uv run ruff check custom_components tests scripts
-3. uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=json
+3. uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order --cov --cov-report=json
    uv run python scripts/check_module_coverage.py
 4. grep -rn MUTANT custom_components tests      (nach Agenten-Reviews)
 5. Goldens: unbeabsichtigt gewandert?  -> Change prüfen, nicht Golden

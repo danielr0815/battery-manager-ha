@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.84.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.85.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -25,6 +25,45 @@ Saldo des Hauses. Die [Aktionsbeispiele](F-GRID-CHARGE.md#karten-und-automatione
 zeigen die Vorschau und den Abbruch eines einmaligen Auftrags. Das
 [Beispiel zum Hausverbrauch](F-GRID-CHARGE.md#hausverbrauch-bei-planung-und-ladung)
 erklärt, wie sich kurze Lastspitzen auf die Ladung auswirken.
+
+### Wenn ein Zusatzspeicher schläft
+
+Für die Zeitwahl verwendet der Manager die letzte gültige Meldung desselben
+Speichers und Sensors für höchstens sieben Tage. Die Karte kennzeichnet die
+Schätzung und zeigt die Messzeit. Ohne verwendbaren Wert bleibt der Bedarf
+unbekannt. Der Planer reserviert vorsorglich Zeit für eine Ladung ab 0 %.
+
+Beispiel für einen Speicher mit 2 kWh Kapazität und 90 % Ladewirkungsgrad.
+Von 56,8 % bis 60 % fehlen 64 Wh im Akku. Einschließlich der Verluste sind
+das rund 71 Wh am Eingang, bei 350 W etwa zwölf Minuten.
+
+Ohne gültigen Planungswert darf der Manager den Speicher innerhalb des
+beauftragten Zeitfensters einmal vor der geplanten Ladung kurz aufwecken.
+Die Vorschau allein löst das nicht aus. Reicht die Zeit bis zur Ladung
+nicht für den Versuch und die anschließende Mindestpause, entfällt das
+vorzeitige Aufwecken. Bei Einzelgeräten mit überwachten Ausgängen gilt das
+auch für eine positive Mindestlaufzeit im Automatikmodus. Dann weckt der
+Manager den Speicher erst zum Ladebeginn. Während der Abfrage bleibt die
+Ladung gesperrt. Wie bei der Netzladung eines Zusatzspeichers gilt die
+AC-Entladesperre des Hauptspeichers dabei für das ganze Haus.
+Ohne Meldung endet der Versuch nach der konfigurierten Aufwachzeit.
+Die Eingangssteckdose kann länger eingeschaltet bleiben, wenn die
+Mindestlaufzeit noch gilt oder im Automatikmodus der Ausgang eingeschaltet
+oder sein Zustand unbekannt ist. Die Ladefreigabe bleibt dabei aus.
+Erst mit aktuellem Ladestand prüft er den Bedarf erneut und gibt bei Bedarf
+die Ladung frei. Meldet der Speicher bereits 60 % oder mehr, endet der
+Beispielauftrag. Liegt nur der gespeicherte Wert am Ziel, wartet der Auftrag
+auf eine aktuelle Meldung oder den Ablauf des Zeitfensters.
+
+### Schreibfehler beim Abbruch
+
+Kann Home Assistant den Abbruch nicht speichern, stoppt der Manager die
+Ladung trotzdem und meldet den Fehler. Bis der Widerruf gespeichert ist,
+kann bei einem Neustart noch der alte Auftrag vorliegen. Prüfen Sie vor
+einem Neustart, ob der Speicher wieder beschreibbar ist und der Auftrag
+entfernt wurde.
+
+### Grundsollwert
 
 Den [Grundsollwert](F-GRID-CHARGE.md#grundsollwert-bei-netzbezug) ändern Sie
 direkt am AC-Eingabehelfer in der Energiekarte. Eine manuelle Änderung beendet

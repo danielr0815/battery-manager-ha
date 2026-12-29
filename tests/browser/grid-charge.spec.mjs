@@ -321,6 +321,101 @@ test("grid charge preview distinguishes scheduled prices and energy from live re
   });
 });
 
+test("grid charge labels sleeping storage estimates in status and preview until live SOC returns", async ({
+  page,
+}) => {
+  const cachedAt = "2027-10-31T01:30:00Z";
+  const sleeping = {
+    ...plan,
+    storage_id: "B1",
+    kind: "load",
+    active: true,
+    status: "waiting_device",
+    reason: null,
+    soc: null,
+    cached_soc: 56.8,
+    cached_soc_at: cachedAt,
+  };
+  for (const [language, labels] of Object.entries({
+    en: {
+      edit: "Edit request",
+      preview: "Preview",
+      estimate: "Estimated plan · Last reported charge 56.8 %",
+      time: /10\/31\/2027.*2:30 AM GMT\+1/,
+      unknown: "Time unknown",
+      hint: "Charging starts only after the battery reports its current charge level.",
+      live: "State of charge 61.2 %",
+    },
+    de: {
+      edit: "Auftrag ändern",
+      preview: "Vorschau",
+      estimate: "Geschätzter Plan · Zuletzt gemeldeter Ladezustand 56,8 %",
+      time: /31\.10\.2027.*02:30 GMT\+1/,
+      unknown: "Messzeit unbekannt",
+      hint: "Die Ladung startet erst, wenn der Speicher seinen aktuellen Ladestand meldet.",
+      live: "Ladezustand 61,2 %",
+    },
+  })) {
+    await mount(page, "loads");
+    await publish(page, [sleeping], language);
+    await fakeService(page, sleeping);
+    await summary(page).click();
+
+    const readings = page.locator("[data-grid-readings]");
+    const currentEstimate = page.locator(
+      "[data-grid-plan] [data-grid-estimate]",
+    );
+    const preview = page.locator(".grid-charge-preview");
+    const previewEstimate = preview.locator("[data-grid-estimate]");
+    await expect(readings.locator(".grid-charge-fill")).toHaveCount(0);
+    await expect(readings).not.toContainText(/56[.,]8/);
+    await page.getByRole("button", { name: labels.edit }).click();
+    const target = page.locator(".grid-charge-editor input[name=target]");
+    await target.fill("82");
+    const previewButton = page.getByRole("button", {
+      name: labels.preview,
+      exact: true,
+    });
+    await previewButton.click();
+    for (const estimate of [currentEstimate, previewEstimate]) {
+      await expect(estimate).toContainText(labels.estimate);
+      await expect(estimate.locator("time")).toHaveText(labels.time);
+      await expect(estimate.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-10-31T01:30:00.000Z",
+      );
+      await expect(estimate).toContainText(labels.hint);
+    }
+
+    const legacy = { ...sleeping, cached_soc_at: null };
+    await publish(page, [legacy]);
+    await expect(currentEstimate).toContainText(labels.unknown);
+    await expect(currentEstimate.locator("time")).toHaveCount(0);
+    await expect(preview).toHaveCount(0);
+
+    await page.evaluate(() => {
+      window.gridPause = new Promise((resolve) => {
+        window.resumeGridService = resolve;
+      });
+    });
+    await previewButton.click();
+    await expect(previewButton).toHaveAttribute("aria-disabled", "true");
+    await publish(page, [
+      { ...legacy, status: "charging", soc: 61.2, cached_soc: undefined },
+    ]);
+    await expect(currentEstimate).toHaveCount(0);
+    await expect(readings).toContainText(labels.live);
+    await expect(readings.locator(".grid-charge-fill")).toHaveAttribute(
+      "style",
+      "width:61.2%",
+    );
+    await page.evaluate(() => window.resumeGridService());
+    await expect(previewButton).toBeEnabled();
+    await expect(preview).toHaveCount(0);
+    await expect(target).toHaveValue("82");
+  }
+});
+
 test("grid charge edits, retries a service error and cancels a single live request", async ({
   page,
 }) => {

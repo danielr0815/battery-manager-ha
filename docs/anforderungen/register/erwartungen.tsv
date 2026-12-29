@@ -4018,3 +4018,58 @@ TEST-03450.E01	BM-ENER-367	direkt	*	Nach einem Prozessneustart darf ein widerruf
 TEST-03451.E01	BM-ENER-367	direkt	*	Ein fehlgeschlagener Rückstellbefehl wird erst nach der Bestätigungsfrist mit derselben Kontextkennung erneut versucht.	TEST-01894
 TEST-03452.E01	BM-ENER-368	direkt	*	Eine direkte Eingabe vor dem Versand verwirft die Buchung. Die alte Eingabe hat keine Stellrechte bei einer späteren Ladung.	TEST-03416
 TEST-03453.E01	BM-ENER-367 BM-ENER-368	direkt	*	Ein beim Start beobachteter Eingriff hat Vorrang vor einer gespeicherten Rückgabe. Ein verspäteter eigener Befehl darf eine zwischenzeitliche Null nicht anheben oder den Helfer dauerhaft sperren.	TEST-03416
+TEST-03454.E01	BM-BET-149 BM-LAST-032	direkt	*	Die Karte zeigt 56,8 % und die Messzeit in HA-Ortszeit als Schätzung ohne Live-Balken. Eine fehlende Messzeit bleibt unbekannt. Die aktuelle Meldung ersetzt den Hinweis und entwertet die ausstehende Vorschau ohne Verlust der Eingabe.	
+TEST-03456.E01	BM-LAST-032 BM-LAST-098	direkt	*	Für 56,8 % bis 60 % belegen Vorschau und Auftrag nach erneutem Einlesen des Speichers nur das günstige Intervall. Der aktuelle Wert von 55,5 % erhöht den Bedarf und die bestätigten 60 % beenden die Ladung.	
+TEST-03455.E01	BM-LAST-098	direkt	*	Bei geschätzten 50 % und Ziel 50 % wartet der Auftrag ohne Schaltbefehl. Erst eine neue Meldung von 50 % bestätigt den Abschluss.	
+TEST-03457.E01	BM-LAST-032	direkt	*	168 Stunden sind zulässig, eine weitere Sekunde nicht. Falsche Quelle, ungültige Daten und eingefrorene Messungen ergeben keinen Ersatzwert. Eine Altzeit begründet keine Messzeit.	
+TEST-03346.E02	BM-LAST-098	direkt	*	Bei schlafendem B2 genügen der gespeicherte SOC und erneut gemeldete Eingangsleistung nicht. Erst die aktuelle SOC-Meldung öffnet das Gate von B2.	
+TEST-03462.E01	BM-LAST-098	direkt	*	Die Vorschau schaltet und speichert nichts. Der Auftrag speichert Versuch und Rückstellpflicht vor dem Eingangsbefehl. Nach 55 % endet die Messung mit kleinerem Bedarf und Warten auf den Preis.	
+TEST-03461.E01	BM-LAST-098	direkt	*	Eine Zielmeldung während des Eingangsbefehls beendet den Auftrag ohne Ladefreigabe und stellt den Eingang zurück.	
+TEST-03465.E01	BM-LAST-098	direkt	*	Bei 59 s bleibt der Eingang an, bei 60 s geht er aus. Eine Änderung wiederholt den Versuch nicht. Erst im Ladeabschnitt öffnet eine neue Messung das Gate.	
+TEST-03464.E01	BM-LAST-098	direkt	*	Nach Neustart ohne verzögerte Laufzeitdaten fällt der bestätigt eigene Eingang auch bei neuem Hardwarebericht zurück. Ein manueller Eingriff bleibt erhalten. Der Versuch wird nicht wiederholt.	
+TEST-03460.E01	BM-LAST-098	direkt	*	Ein nach hinten verschobener Beginn beendet die Messung. Beim neuen Beginn erfolgt kein zweiter Versuch.	
+TEST-03459.E01	BM-LAST-098	direkt	*	Nicht endliche, einheitenfremde, angenommene und wiederhergestellte Signale lösen keinen Messversuch aus.	
+TEST-03458.E01	BM-LAST-098	direkt	*	Gespeicherte 40 oder 65 % verhindern bei 60 % Ziel den vorzeitigen Messversuch.	
+TEST-03463.E01	BM-LAST-098	direkt	*	Fehlendes Netz oder Budget, Mindestauszeit, Haltepflicht, aktiver Ausgang oder zukünftiger Beginn verhindern die Messung.	
+TEST-03466.E01	BM-LAST-098	direkt	*	Bei schlafendem Ausgang darf der Eingang zum Messen einschalten. Ein danach manuell eingeschalteter Ausgang bleibt versorgt und das Lade-Gate geschlossen.	
+TEST-03469.E01	BM-LAST-097 BM-LAST-099	direkt	*	Eine manuelle Sollwertvorgabe beendet den Messversuch, stellt den Eingang zurück und entfernt den Auftrag aus dem Journal.	
+TEST-03468.E01	BM-LAST-097 BM-LAST-098	direkt	*	Ein manuell ausgeschalteter Eingang bleibt aus und wird aus dem eigenen Messpfad entlassen.	
+TEST-03471.E01	BM-LAST-098	direkt	*	Ein sofortiger Auftrag für den Hauptspeicher beendet den vorgezogenen Versuch und übernimmt den Netzbezug.	
+TEST-03470.E01	BM-LAST-098	direkt	*	Bei Schreibfehler im Versuchsjournal bleibt der Eingang auch im nächsten Zyklus aus.	
+TEST-03467.E01	BM-LAST-098 BM-LAST-096	direkt	*	Für die Messung an B2 schalten nur Eingang und B1-Ausgang nacheinander ein und in umgekehrter Folge aus. Beide Ladefreigaben bleiben aus.	
+TEST-03472.E01	BM-LAST-098	direkt	*	Eine SOC-Meldung während der Journalsicherung genügt weder bei B1 noch bei B2. Erst die Wiederholung nach dem jeweiligen Versorgungsbefehl erlaubt die Freigabe.	
+TEST-03477.E01	BM-LAST-098 BM-LAST-097	direkt	*	Bei unbekanntem Ausgang und 30 Minuten Mindestlaufzeit im Automatikmodus wacht das Gerät erst im regulären Ladeabschnitt auf.	
+TEST-03476.E01	BM-LAST-098 BM-LAST-097	direkt	*	Bei 30 Minuten Mindestpause und Ladebeginn in 30 Minuten bleibt der Kaskadeneingang bis zum geplanten Start aus und kann dann einschalten.	
+TEST-03474.E01	BM-LAST-100 BM-LAST-098	direkt	*	Bei intern abgefangenem HA-Schreibfehler für Versuch oder Schaltbuchung bleiben Eingang und Gate aus. Nur der bestätigte Stand gilt als gespeichert.	
+TEST-03473.E01	BM-ENER-361	direkt	*	Bei einem Schreibfehler im Stopp bleibt der letzte bestätigte Journalstand erhalten. Der Manager nimmt die eigene Bezugsanforderung zurück und sperrt die Ladung.	
+TEST-03475.E01	BM-BET-147	direkt	*	Ein schreibgeschütztes Journal verhindert Auftrag und Schaltung. Weder der Arbeitsspeicher noch der Speicher auf dem Datenträger enthalten einen neuen Auftrag.	
+TEST-03478.E01	BM-LAST-099 BM-BET-146	direkt	*	Der Abbruch meldet den Schreibfehler und schließt das Gate. Auch im nächsten Zyklus bleibt der Auftrag im Arbeitsspeicher widerrufen, während der alte Journalstand erhalten ist.	
+TEST-03480.E01	BM-LAST-099 BM-ENER-368	direkt	*	Der manuelle Widerruf am Helfer entfernt den Zusatzauftrag und schließt sein Gate trotz Schreibfehler bei der nächsten Aktion.	
+TEST-03479.E01	BM-BET-147	direkt	*	Ein abgebrochener Schreibvorgang endet vor dem nachfolgenden Schreiben. Im Journal bleibt der spätere Widerruf bestehen.	
+TEST-03481.E01	BM-LAST-097 BM-LAST-100	direkt	*	Die vollständige oder auf den Eingang begrenzte Übernahme ohne Zustandswechsel bleibt gespeichert. Nach Neustart bleibt der abgegebene Eingang an.	
+TEST-03482.E01	BM-LAST-097	direkt	*	Ein beobachtetes Ausschalten beendet den eigenen Eingangsbesitz. Eine darauffolgende neutrale Einschaltung bleibt unangetastet.	
+TEST-03483.E01	BM-LAST-100 BM-LAST-097	direkt	*	Bei fehlender, ungültiger oder zukünftiger Bestätigungszeit genügt ein neutraler Bericht nach Neustart auch bei der Eingangsrichtlinie ALWAYS nicht zur Übernahme oder Abschaltung.	
+TEST-03489.E01	BM-LAST-100 BM-LAST-097	direkt	*	Ein vor dem ersten Schaltauftrag gesicherter Messpfad begründet auch nach Neustart keinen Zugriff auf einen fremd eingeschalteten Eingang.	
+TEST-03488.E01	BM-LAST-097 BM-LAST-100	direkt	*	Weder Erstbuchung noch ein teilweise geschalteter Kaskadenpfad rechtfertigen nach Neustart den Eingriff in ein fremdes Gate. Die eigene Versorgung fällt erst nach dessen Abschaltung zurück.	
+TEST-03485.E01	BM-LAST-100 BM-BET-147	direkt	*	Beim HA-Stopp schließt das Gate sofort. Erst beim abschließenden Schreiben verschwinden der zurückgestellte Pfad und ein gegebenenfalls manuell widerrufener Auftrag aus dem Journal.	
+TEST-03486.E01	BM-BET-147	direkt	*	Während HA stoppt, genügt eine vorgemerkte Speicherung keinem neuen Start. Es erfolgt kein Aktorbefehl.	
+TEST-03484.E01	BM-BET-147	direkt	*	Das abschließende Schreiben speichert den letzten Stand auch dann, wenn er nach einem vorgemerkten Zwischenstand wieder dem ursprünglichen Journal entspricht.	
+TEST-03487.E01	BM-LAST-100 BM-BET-147	direkt	*	Beim Entladen schließt das Gate trotz Schreibfehler. Ein erneuter Versuch entfernt die Rückstellpflicht aus dem Journal und schließt die Steuerung ab.	
+TEST-03490.E01	BM-BET-147 BM-ENER-361	direkt	*	Bei deaktivierter Netzladung und schreibgeschütztem Journal bleiben Aufträge inaktiv. Die Steuerung zieht die alte Vorgabe zurück und überwacht die ESS-Rückmeldung bis 0 W.	
+TEST-03506.E01	ADR-098	thematisch	*	Die sechs priorisierten HA-Dateien stehen in der festgelegten Reihenfolge vor den übrigen Dateien. Jedes Testobjekt einschließlich Wiederholungen und Parametrisierungen sowie die Reihenfolge innerhalb der Datei und zwischen den übrigen Dateien bleiben erhalten. Ein gleichnamiger Kernpfad wird nicht priorisiert. Ein erneutes Sortieren derselben Liste ändert die Reihenfolge der Testobjekte nicht.	
+TEST-03505.E01	ADR-098	thematisch	*	Eine Sammlung ohne passende Projektpfade behält vollständig ihre Reihenfolge, auch wenn ein Pfad außerhalb der Projektwurzel denselben relativen Suffix hat.	
+TEST-03498.E01	ADR-098	thematisch	*	Das Netzlademodul wählt alle zugeordneten Netzladedateien. Der Koordinator ergänzt Kaskaden-, Schalt- und Oberflächentests. Eingabereihenfolge und Duplikate ändern den Plan nicht.	
+TEST-03495.E01	ADR-098	thematisch	*	Der absolute Pfad zur Kern-Testdatei wird zum Projektpfad. pytest erhält die vollständige Datei ohne HA-Plugin.	
+TEST-03491.E01	ADR-098	thematisch	*	Die Gestaltung der Gerätekarte wählt ihren Node-Test und ihren Browser-Test aus. Der Bundle-Vergleich läuft vor beiden und der Browserfilter bezeichnet die ganze Datei.	
+TEST-03500.E01	ADR-098	thematisch	*	Auch eine einzelne Node-Testdatei wird erst nach dem Vergleich des ausgelieferten Bundles geprüft.	
+TEST-03504.E01	ADR-098	thematisch	*	Gemeinsame Fixtures, Infrastruktur und Lockfiles sowie unbekannte, unsichere und fehlende Pfade lösen auch zusammen mit einer auswählbaren Datei alle drei Vollprofile aus.	
+TEST-03502.E01	ADR-098	thematisch	*	Ein symbolischer Link auf eine Testdatei wird erkannt. Der Plan übergibt den Link keinem Einzelaufruf und verwendet die Vollprofile.	
+TEST-03496.E01	ADR-098	thematisch	*	Ohne Projektpfad und Regel enthält der Plan alle drei Vollprofile und nennt die fehlenden Eingaben.	
+TEST-03503.E01	ADR-098	thematisch	*	Importiert ein anderes Testmodul die geänderte Fixture-Datei, nennt der Plan die gemeinsame Nutzung und verwendet die Vollprofile.	
+TEST-03501.E01	ADR-098	thematisch	*	Eine Regel mit weiterem Ziel und verwandtem Test vereint vollständige pytest-, Node- und Browser-Dateien mit dem explizit geänderten Kerntest.	
+TEST-03499.E01	ADR-098	thematisch	*	Fehlende Register oder Zieldateien, ungültige Spalten, doppelte Test-IDs, fehlende Erwartungen, nicht auflösbare Bezüge, falsche Testnamen, unsichere Pfade und unbekannte Regeln lösen die Vollprofile aus.	
+TEST-03497.E01	ADR-098	thematisch	*	Die Git-Auswahl enthält im Index und Arbeitsbaum geänderte Dateien, auch beim gegenseitigen Aufheben der Änderungen, beide Umbenennungspfade sowie neue und gelöschte Dateien. Ignorierte Dateien fehlen.	
+TEST-03494.E01	ADR-098	thematisch	*	Ein frisch initialisiertes Git-Repository mit neuer Testdatei und ohne HEAD meldet die fehlende Vergleichsbasis und schlägt alle Vollprofile vor.	
+TEST-03493.E01	ADR-098	thematisch	*	Die Vorschau startet keinen Prozess. Die Ausführung verwendet denselben angekündigten Befehl im Projektverzeichnis und reicht dessen Fehlerstatus weiter.	
+TEST-03492.E01	ADR-098	thematisch	*	Scheitert die automatische Git-Ermittlung, meldet der Plan den Grund, startet alle Vollprofile und gibt den Fehlerstatus eines fehlgeschlagenen Profils zurück.	
+TEST-03507.E01	ADR-098	thematisch	*	Die Git-Ermittlung liest nur den vorgesehenen Projektarbeitsbaum, selbst wenn Git-Verzeichnis, Arbeitsbaum und Index auf ein zweites Repository zeigen. Ein Unterverzeichnis lehnt die Ermittlung als Projektwurzel ab.	

@@ -47,9 +47,10 @@ def load_ownership(
 ) -> None:
     # Cache entries are keyed by subentry AND carry the source entity
     # id so a reconfigured load never reuses another device's SOC.
+    load_soc = data.get("load_soc")
     coordinator._load_soc_cache = {
         k: v
-        for k, v in data.get("load_soc", {}).items()
+        for k, v in (load_soc.items() if isinstance(load_soc, dict) else ())
         if isinstance(v, dict) and "soc" in v
     }
     # Historical booleans carry no wiring identity and cannot safely

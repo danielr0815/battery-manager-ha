@@ -1918,6 +1918,10 @@ var strings = {
     choose: "Choose an occurrence",
     optimize: "Prefer the cheapest available intervals",
     plan: "Planned charging",
+    estimated_plan: "Estimated plan",
+    last_soc_report: "Last reported charge",
+    unknown_report_time: "Time unknown",
+    charge_needs_live_soc: "Charging starts only after the battery reports its current charge level.",
     required: "Energy needed",
     deficit: "Uncovered energy",
     cost: "Estimated cost",
@@ -1997,6 +2001,10 @@ var strings = {
     choose: "Auftreten w\xE4hlen",
     optimize: "G\xFCnstigste verf\xFCgbare Intervalle bevorzugen",
     plan: "Geplante Ladung",
+    estimated_plan: "Gesch\xE4tzter Plan",
+    last_soc_report: "Zuletzt gemeldeter Ladezustand",
+    unknown_report_time: "Messzeit unbekannt",
+    charge_needs_live_soc: "Die Ladung startet erst, wenn der Speicher seinen aktuellen Ladestand meldet.",
     required: "Ben\xF6tigte Energie",
     deficit: "Ungedeckte Energie",
     cost: "Gesch\xE4tzte Kosten",
@@ -2184,6 +2192,24 @@ function value(hass, input, unit, digits) {
 }
 var energy = (hass, wh) => value(hass, Number.isFinite(wh) ? wh / 1e3 : null, "kWh", 3);
 var fact = (label, text2) => `<div><dt>${label}</dt><dd>${esc(text2)}</dd></div>`;
+function estimatedPlan(hass, job, t) {
+  if (Number.isFinite(job.soc) || !Number.isFinite(job.cached_soc)) return "";
+  const measured = Date.parse(job.cached_soc_at);
+  let timestamp = t("unknown_report_time");
+  if (Number.isFinite(measured)) {
+    const format = dateTimeFormat(hass, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      ...repeatedTime(hass, measured) ? { timeZoneName: "shortOffset" } : {}
+    });
+    timestamp = `<time datetime="${new Date(measured).toISOString()}">${esc(format.format(measured))}</time>`;
+  }
+  const soc = quantity(hass, job.cached_soc, "%", 1);
+  return `<p class="grid-charge-muted" data-grid-estimate><strong>${t("estimated_plan")}</strong> \xB7 ${t("last_soc_report")} ${esc(soc)} \xB7 ${timestamp}. ${t("charge_needs_live_soc")}</p>`;
+}
 function gridChargePlan(hass, job, key) {
   const t = (id) => gridChargeText(hass, id);
   const charging = intervals(job.intervals);
@@ -2196,6 +2222,7 @@ function gridChargePlan(hass, job, key) {
   ).join("");
   return `<div class="grid-charge-plan">
     <p class="grid-charge-subtitle">${t("plan")}</p>
+    ${estimatedPlan(hass, job, t)}
     <dl class="grid-charge-facts">
       ${fact(t("window"), gridChargeRange(hass, job.start, job.end))}
       ${fact(t("plan"), gridChargeRange(hass, job.planned_start, job.planned_end))}
@@ -2397,15 +2424,23 @@ var GridChargeDisplay = class {
         storage
       ])
     );
+    const changedPreviews = /* @__PURE__ */ new Set();
     for (const [key, view] of this.views) {
       const storage = this.storages.get(key);
+      const old = previous.get(key);
       if (!storage) {
         this.views.delete(key);
-      } else if (gridChargeTargetLimit(storage) !== gridChargeTargetLimit(previous.get(key))) {
-        view.preview = null;
-        view.previewPending = false;
-        if (view.message?.error === "error_soc") view.message = null;
+        continue;
       }
+      const limitChanged = gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old);
+      const estimateChanged = Number.isFinite(storage.soc) !== Number.isFinite(old.soc) || storage.cached_soc !== old.cached_soc || storage.cached_soc_at !== old.cached_soc_at;
+      if (limitChanged && view.message?.error === "error_soc")
+        view.message = null;
+      if (!limitChanged && (!estimateChanged || !(view.preview || view.previewPending)))
+        continue;
+      view.preview = null;
+      view.previewPending = false;
+      changedPreviews.add(key);
     }
     if (!previous.size && !this.storages.size) return;
     const root = this.card.shadowRoot.querySelector("[data-grid-charge]");
@@ -2442,6 +2477,8 @@ var GridChargeDisplay = class {
         "planned_start",
         "planned_end",
         "need_wh",
+        "cached_soc",
+        "cached_soc_at",
         "remaining_wh",
         "cost_eur",
         "prices",
@@ -2464,7 +2501,7 @@ var GridChargeDisplay = class {
           storage.tariff,
           "unknown"
         );
-      if (storage.active !== old.active || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old))
+      if (storage.active !== old.active || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) || changedPreviews.has(key))
         this.updateControls(key);
     }
   }

@@ -113,6 +113,12 @@ class Storage:
     not_before: datetime | None = None
     min_off_s: float = 0
     min_on_s: float = 0
+    cached_soc: float | None = None
+    cached_soc_at: datetime | None = None
+
+    @property
+    def planning_soc(self) -> float | None:
+        return self.soc if self.soc is not None else self.cached_soc
 
 
 def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
@@ -142,6 +148,10 @@ def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
         # A plug is binary. Never book only a fraction of its actual AC demand.
         estimate = c.load_planning_power_diagnostics(key)["planning_power_w"]
         demand = max(load.nominal_power_w, estimate or 0, measured or 0)
+        live_soc = grid_storage.soc(c, key)
+        cached_soc, cached_soc_at = (
+            grid_storage.cached_soc(c, key, now) if live_soc is None else None
+        ) or (None, None)
         result[key] = Storage(
             load.name,
             load.target_soc_percent,
@@ -149,13 +159,15 @@ def storages(c: BatteryManagerCoordinator, now: datetime) -> dict[str, Storage]:
             load.capacity_wh,
             demand,
             load.eta_charge,
-            grid_storage.soc(c, key),
+            live_soc,
             measured,
             c._load_not_before(key, body, now),
             load.min_off_min * 60,
             0
             if load.gate_stop_capable or key in c.grid_storage.owned
             else load.min_runtime_min * 60,
+            cached_soc,
+            cached_soc_at,
         )
     return result
 
@@ -270,7 +282,7 @@ def allocation(
             ChargeRequest(
                 key,
                 order.target_soc,
-                unit.soc or 0,
+                unit.planning_soc or 0,
                 unit.capacity,
                 unit.power,
                 unit.efficiency,
@@ -307,15 +319,16 @@ def describe(unit: Storage, order: Order, plan: ChargePlan) -> dict[str, Any]:
         }
         for i in plan.intervals
     ]
-    covered = math.isclose(plan.remaining_wh, 0, abs_tol=1e-6) and unit.soc is not None
+    known = unit.planning_soc is not None
+    covered = math.isclose(plan.remaining_wh, 0, abs_tol=1e-6) and known
     return {
         **order.dump(),
         "intervals": periods,
         "planned_start": periods[0]["start"] if periods else None,
         "planned_end": periods[-1]["end"] if periods and covered else None,
-        "need_wh": plan.need_wh if unit.soc is not None else None,
-        "remaining_wh": plan.remaining_wh if unit.soc is not None else None,
-        "cost_eur": plan.cost_eur if unit.soc is not None else None,
+        "need_wh": plan.need_wh if known else None,
+        "remaining_wh": plan.remaining_wh if known else None,
+        "cost_eur": plan.cost_eur if known else None,
     }
 
 

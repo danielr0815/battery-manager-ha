@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import (
+    CoreState,
     HomeAssistant,
     ServiceCall,
     State,
@@ -61,6 +64,37 @@ START = "start_grid_charge"
 UPDATE = "update_grid_charge"
 CANCEL = "cancel_grid_charge"
 
+_STOPPING_MAIN: ContextVar[asyncio.Task[Any] | None] = ContextVar(
+    "grid_charge_stopping_main", default=None
+)
+
+
+class _GridChargeStore(Store[dict[str, Any]]):
+    """Confirm the exact write that permits a managed load to start."""
+
+    _written: dict[str, Any] | None = None
+
+    async def async_save_confirmed(self, payload: dict[str, Any]) -> bool:
+        self._written = None
+        # A cancelled caller must let the executor finish before another
+        # journal write can replace the pending actuator obligation.
+        write = self.hass.async_create_task(self.async_save(payload), eager_start=True)
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            while not write.done():
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(write)
+            if not write.cancelled():
+                with suppress(Exception):
+                    write.result()
+            raise
+        return self._written is payload
+
+    async def _async_write_data(self, data: dict) -> None:
+        await super()._async_write_data(data)
+        self._written = data.get("data")
+
 
 def register(hass: HomeAssistant) -> None:
     """Paid consumption requires administrative authority, including on preview."""
@@ -103,8 +137,8 @@ class GridCharge:
         self.cfg = c.raw_config
         self.control = ChargeControl(c)
         self.setpoint = GridSetpoint(self)
-        self.store = Store[dict[str, Any]](
-            c.hass, 1, f"{DOMAIN}.grid_charge.{c.entry.entry_id}"
+        self.store = _GridChargeStore(
+            c.hass, 1, f"{DOMAIN}.grid_charge.{c.entry.entry_id}", atomic_writes=True
         )
         self.orders: dict[str, Order] = {}
         self.last: dict[str, str] = {}
@@ -126,6 +160,8 @@ class GridCharge:
         self.charged: dict[str, float] = {}
         self._starting: dict[str, datetime] = {}
         self._reserved: dict[str, float] = {}
+        self._probe: tuple[str, datetime] | None = None
+        self._probe_attempted: set[str] = set()
         self._manual_pending = False
         self._manual_orders: dict[str, Order] = {}
         self._manual_cancelled: set[str] = set()
@@ -204,11 +240,18 @@ class GridCharge:
                 del current["additional"]
         return stored == current
 
-    async def save(self) -> None:
+    async def save(self, *, require_write: bool = True) -> None:
         async with self._save_lock:
-            await self._save()
+            await self._save(require_write=require_write)
 
-    async def _save(self) -> None:
+    async def _save(self, *, require_write: bool) -> None:
+        stopping = self.c.hass.state is CoreState.stopping
+        best_effort = (
+            not require_write or _STOPPING_MAIN.get() is asyncio.current_task()
+        )
+        if stopping and not best_effort:
+            # A rejected booking must not be queued for a later FINAL_WRITE.
+            raise OSError("Grid charge journal was not written")
         setpoint = self.setpoint.snapshot()
         # A helper edit can arrive while a device service holds the main lock.
         # Exclude the revoked orders before publishing any other journal change.
@@ -218,6 +261,7 @@ class GridCharge:
             if self.orders.get(key) is order
         }
         cancelled = self._manual_cancelled | revoked
+        probe_attempted = self._probe_attempted & (self.orders.keys() - revoked)
         payload = {
             "orders": [
                 order.dump() for key, order in self.orders.items() if key not in revoked
@@ -229,8 +273,11 @@ class GridCharge:
             "charged": dict(self.charged),
             **({"setpoint": setpoint} if setpoint else {}),
             **({"manual_cancelled": sorted(cancelled)} if cancelled else {}),
+            **({"probe_attempted": sorted(probe_attempted)} if probe_attempted else {}),
         }
-        if self.previous != payload:
+        # During STOP, HA keeps only the last payload for FINAL_WRITE. Queue
+        # the latest shutdown state even when it matches the last disk write.
+        if self.previous != payload or (self.closed and stopping):
             # Intent, actuator obligations and terminal transitions are durable
             # immediately. Meter integration alone needs at most one write per
             # reconciliation interval.
@@ -242,7 +289,19 @@ class GridCharge:
                 and self.previous | {"charged": payload["charged"]} == payload
             ):
                 return
-            await self.store.async_save(payload)
+            try:
+                written = await self.store.async_save_confirmed(payload)
+            except OSError:
+                if not best_effort:
+                    raise
+                _LOGGER.exception("Failed to write the grid charge journal")
+                return
+            if not written:
+                # HA can log a Store error or skip the write altogether
+                # and return normally. No new ON may rely on that journal.
+                if not best_effort:
+                    raise OSError("Grid charge journal was not written")
+                return
             self._last_save = now
             self.previous = payload
 
@@ -264,9 +323,10 @@ class GridCharge:
         )
         if not self.configured and raw.get("orders"):
             # Keep outstanding stops, but never reactivate a purchase after
-            # a restart with both permissions withdrawn.
+            # a restart with both permissions withdrawn. A journal failure
+            # must not prevent restoring the physical stop obligations.
             self.orders.clear()
-            await self.save()
+            await self.save(require_write=False)
         self._journal_loaded = True
         return raw
 
@@ -288,6 +348,12 @@ class GridCharge:
                         )
                     except KeyError, ValueError, TypeError, ServiceValidationError:
                         _LOGGER.warning("Ignored expired or invalid grid charge order")
+                if isinstance(attempted := raw.get("probe_attempted"), list):
+                    self._probe_attempted.update(
+                        key
+                        for key in attempted
+                        if isinstance(key, str) and key in self.orders
+                    )
             if self._startup_input:
                 self.manual_input(*self._startup_input)
                 self._startup_input = None
@@ -361,10 +427,10 @@ class GridCharge:
         )
         self.allowed.clear()
         if self._journal_loaded and self.lock.locked():
-            self.c.hass.async_create_task(self.save())
+            self.c.hass.async_create_task(self.save(require_write=False))
         self.schedule_tick()
 
-    async def _cancel_manual_orders(self) -> None:
+    async def _cancel_manual_orders(self, *, require_write: bool = True) -> None:
         if not self._manual_pending:
             return
         for key, order in self._manual_orders.items():
@@ -374,8 +440,10 @@ class GridCharge:
                 self._manual_cancelled.add(key)
         self._manual_orders.clear()
         self._manual_pending = False
-        await self.save()
-        await self._release()
+        try:
+            await self.save(require_write=require_write)
+        finally:
+            await self._release()
 
     async def _timer(self, now: datetime) -> None:
         if not self.lock.locked() and (
@@ -390,22 +458,29 @@ class GridCharge:
     async def close(self) -> bool:
         self.closed = True
         async with self.lock:
-            await self._cancel_manual_orders()
-            if not self.configured:
-                if not self._journal_loaded:
+            self.closed = True
+            completed = False
+            try:
+                # HA defers writes during STOP. A live unload still needs a
+                # receipt, but shutdown can let HA flush the final payload.
+                require_write = self.c.hass.state is not CoreState.stopping
+                manual_pending = self._manual_pending
+                await self._cancel_manual_orders(require_write=require_write)
+                if not self.configured and not self._journal_loaded:
                     await self._restore_journal()
-                if not self.block_export:
-                    return True
-            if self.invalidated:
-                self.last.update(dict.fromkeys(self.orders, "cancelled"))
-                self.orders.clear()
-            await self._release()
-            await self.save()
-            if self.block_export:
-                self.closed = False
-                return False
-            self._unsubscribe()
-            return True
+                if self.configured or self.block_export or manual_pending:
+                    if self.invalidated:
+                        self.last.update(dict.fromkeys(self.orders, "cancelled"))
+                        self.orders.clear()
+                    await self._release()
+                    await self.save(require_write=require_write)
+                if self.block_export:
+                    return False
+                self._unsubscribe()
+                completed = True
+                return True
+            finally:
+                self.closed = completed
 
     async def action(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
         async with self.lock:
@@ -430,17 +505,19 @@ class GridCharge:
                 order = parse_order(data, units[key].max_target_soc, now)
                 updated[key] = order
                 if data.get("preview"):
+                    unit = units[key]
                     plans = allocation(self.c, units, updated, now)
                     plan = plans[key]
                     issue = self.denied()
-                    reached = (
-                        units[key].soc is not None
-                        and (units[key].soc or 0) >= order.target_soc
+                    reached = unit.soc is not None and unit.soc >= order.target_soc
+                    estimated_reached = (
+                        unit.cached_soc is not None
+                        and unit.cached_soc >= order.target_soc
                     )
-                    if not issue and not reached:
+                    if not issue and not reached and not estimated_reached:
                         if key == gs.MAIN and not self._bms_allows():
                             issue = "protection"
-                        elif units[key].soc is None:
+                        elif unit.planning_soc is None:
                             issue = "measurements"
                         elif not plan.intervals:
                             issue = "limit"
@@ -454,14 +531,18 @@ class GridCharge:
                             if key not in self._live_allocation(active, units, updated):
                                 issue = "limit"
                     return {
-                        **self._row(key, units[key]),
+                        **self._row(key, unit),
                         "status": "completed"
                         if reached
                         else "blocked"
                         if issue
+                        else "waiting_device"
+                        if estimated_reached
                         else "scheduled",
-                        "reason": None if reached else issue,
-                        **describe(units[key], order, plan),
+                        "reason": None
+                        if reached
+                        else issue or ("device" if estimated_reached else None),
+                        **describe(unit, order, plan),
                         "prices": series(self.c, order, now),
                     }
             old = self.orders
@@ -470,6 +551,7 @@ class GridCharge:
             self.allowed.pop(key, None)
             self._starting.pop(key, None)
             if action == START:
+                self._probe_attempted.discard(key)
                 self.c.grid_storage.interrupted.discard(key)
                 self.charged.pop(key, None)
                 self._meter.pop(key, None)
@@ -477,18 +559,23 @@ class GridCharge:
             try:
                 await self.save()
             except Exception:
-                self.orders = old
+                if action == CANCEL:
+                    # The error reports missing persistence. In this process,
+                    # a revoked order must still lose its physical permission.
+                    await self._release()
+                else:
+                    self.orders = old
                 raise
             try:
                 await self._cycle()
             except Exception:
                 await self._release()
-                await self.save()
+                await self.save(require_write=False)
                 raise
             return self.view[key]
 
     def _row(self, key: str, unit: Storage) -> dict[str, Any]:
-        return {
+        row = {
             "entry_id": self.c.entry.entry_id,
             "storage_id": key,
             "name": unit.name,
@@ -508,6 +595,14 @@ class GridCharge:
             "tariff": "tariff" if self.cfg.get(gs.TARIFF) else "spot",
             "limit_w": self.cfg[gs.LIMIT],
         }
+        if unit.cached_soc is not None:
+            row["cached_soc"] = unit.cached_soc
+            row["cached_soc_at"] = (
+                unit.cached_soc_at.isoformat()
+                if unit.cached_soc_at is not None
+                else None
+            )
+        return row
 
     def denied(self) -> str | None:
         c = self.c
@@ -613,10 +708,15 @@ class GridCharge:
             return False
         if key == gs.MAIN:
             return self._bms_allows() and (main_soc(self.c) or 0) < order.target_soc
-        return self.c._inverter_limit_confirmed(True)
+        return self.c._inverter_limit_confirmed(True) and (
+            self._probe is None
+            or key == self._probe[0]
+            and grid_storage.probe_sleeping(self.c, key, now)
+        )
 
     async def _release(self) -> bool:
         self.allowed.clear()
+        self._probe = None
         self._starting.clear()
 
         async def stop_storage() -> None:
@@ -650,7 +750,7 @@ class GridCharge:
                 elif self.block_export:
                     previous_block = self.block_discharge
                     stopped = await self._release()
-                    await self.save()
+                    await self.save(require_write=False)
                     if previous_block and not self.block_discharge:
                         self.c.hass.async_create_task(self.c.async_request_refresh())
                     if stopped:
@@ -658,7 +758,7 @@ class GridCharge:
             except Exception:
                 _LOGGER.exception("Grid charging failed, withdrawing permission")
                 stopped = await self._release()
-                await self.save()
+                await self.save(require_write=False)
                 if stopped and not self.configured:
                     self._unsubscribe()
 
@@ -676,12 +776,14 @@ class GridCharge:
                 )
         self._meter[key] = (now, power)
 
-    async def _cycle(self) -> None:
+    async def _cycle(self, *, allow_probe: bool = True) -> None:
         c = self.c
         await self._cancel_manual_orders()
         now = dt_util.utcnow()
         await self.setpoint.reconcile(dt_util.as_local(now).date())
         self.control.observe(now)
+        if self.enabled:
+            grid_storage.remember_live_soc(c, now)
         units = storages(c, now) if self.enabled else {}
         for key, o in list(self.orders.items()):
             unit = units[key]
@@ -701,6 +803,7 @@ class GridCharge:
         rates = price_series(c, now) if self.orders else ()
         plans = allocation(c, units, self.orders, now, rates) if self.orders else {}
         active = {}
+        future: dict[str, datetime] = {}
         self.allowed.clear()
         for key, order in self.orders.items():
             row = rows[key]
@@ -709,9 +812,13 @@ class GridCharge:
                 describe(units[key], order, plan), prices=series(c, order, now, rates)
             )
             first = next(iter(plan.intervals), None)
-            if not first:
+            cached_soc = units[key].cached_soc
+            if cached_soc is not None and cached_soc >= order.target_soc:
+                row.update(status="waiting_device", reason="device")
+            elif not first:
                 row.update(status="waiting_limit", reason="limit")
             elif first.start > now:
+                future[key] = first.start
                 row.update(
                     status="scheduled"
                     if now < order.start
@@ -733,9 +840,38 @@ class GridCharge:
         ):
             await self._manual_stop(rows[gs.MAIN])
             active.pop(gs.MAIN, None)
-        problem = "cleanup" if self.recovering else self.denied() if active else None
+        probe = self._probe
+        if probe is not None and (
+            active or probe[0] not in future or self.orders[probe[0]].start > now
+        ):
+            await self._release()
+            self.allowed.update({key: plans[key].intervals[0].end for key in active})
+        problem = (
+            "cleanup"
+            if self.recovering
+            else self.denied()
+            if active or future
+            else None
+        )
         if active and not problem:
             await self._dispatch(active, units, rows)
+        elif (
+            allow_probe
+            and not problem
+            and not active
+            and (probe_key := self._select_probe(now, future, units)) is not None
+        ):
+            await self._dispatch(
+                {probe_key: units[probe_key].power}, units, rows, probe=True
+            )
+            if probe_key not in c.grid_storage.owned or not self.authorized(probe_key):
+                await self._release()
+                if grid_storage.soc(c, probe_key) is not None:
+                    await self._cycle(allow_probe=False)
+                    return
+            else:
+                active[probe_key] = units[probe_key].power
+                rows[probe_key].update(status="waiting_device", reason="device")
         else:
             await self._release()
             for key in active:
@@ -757,10 +893,50 @@ class GridCharge:
                     rows[key].update(status="stopping", reason="cleanup")
         if previous_block and not self.block_discharge:
             c.hass.async_create_task(c.async_request_refresh())
-        await self.save()
+        await self.save(require_write=False)
         if self.view != rows:
             self.view = rows
             c.async_update_listeners()
+
+    def _select_probe(
+        self, now: datetime, future: dict[str, datetime], units: dict[str, Storage]
+    ) -> str | None:
+        first = min(future.values(), default=now)
+        if self._probe is not None:
+            key, deadline = self._probe
+            deadline = min(deadline, first - grid_storage.probe_off_dwell(self.c, key))
+            if now < deadline and grid_storage.probe_sleeping(self.c, key, now):
+                self._probe = key, deadline
+                self.allowed[key] = deadline
+                return key
+            return None
+        if self.block_export or self.control.owns_import or self.control.override:
+            return None
+        for key in sorted(future, key=lambda key: self.orders[key].end):
+            order = self.orders[key]
+            unit = units[key]
+            if (
+                key == gs.MAIN
+                or key in self._probe_attempted
+                or not order.start <= now
+                or unit.planning_soc is not None
+                or unit.not_before is not None
+                and now < unit.not_before
+                or not grid_storage.probe_sleeping(self.c, key, now)
+                or not self._live_allocation({key: unit.power}, units, self.orders)
+            ):
+                continue
+            seconds = grid_storage.probe_timeout(self.c, key, order.target_soc)
+            if seconds is not None:
+                dwell = grid_storage.probe_off_dwell(self.c, key)
+                end = now + timedelta(seconds=seconds)
+                if dwell and end + dwell > first:
+                    continue
+                deadline = min(order.end, first, end)
+                self._probe = key, deadline
+                self.allowed[key] = deadline
+                return key
+        return None
 
     async def _cancel_main_order(self) -> None:
         if self.orders.pop(gs.MAIN, None) is not None:
@@ -773,13 +949,37 @@ class GridCharge:
         row.update(status="cancelled", active=False, reason="manual")
 
     async def _stop_main(self) -> bool:
-        return await self.control.stop(on_manual=self._cancel_main_order)
+        # An existing protective stop takes priority over recording its
+        # latest progress when the journal fails.
+        token = _STOPPING_MAIN.set(asyncio.current_task())
+        try:
+            return await self.control.stop(on_manual=self._cancel_main_order)
+        finally:
+            _STOPPING_MAIN.reset(token)
+
+    async def _apply_probe(self, targets: dict[str, float]) -> None:
+        assert self._probe is not None
+        key, deadline = self._probe
+        if not self.authorized(key):
+            return
+        if key not in self._probe_attempted:
+            self._probe_attempted.add(key)
+            await self.save()
+        if not self.authorized(key):
+            return
+        try:
+            async with asyncio.timeout((deadline - dt_util.utcnow()).total_seconds()):
+                await grid_storage.apply(self.c, targets, self.authorized, probe=True)
+        except TimeoutError:
+            await self._release()
 
     async def _dispatch(
         self,
         active: dict[str, float],
         units: dict[str, Storage],
         rows: dict[str, dict[str, Any]],
+        *,
+        probe: bool = False,
     ) -> None:
         c = self.c
         targets = {}
@@ -837,15 +1037,20 @@ class GridCharge:
                 if not c._inverter_limit_confirmed(True):
                     await c._confirm_inverter_limit(True, {})
         if targets or c.grid_storage.owned:
-            await grid_storage.apply(
-                c, targets if c._inverter_limit_confirmed(True) else {}, self.authorized
-            )
+            if probe and targets and c._inverter_limit_confirmed(True):
+                await self._apply_probe(targets)
+            else:
+                await grid_storage.apply(
+                    c,
+                    targets if c._inverter_limit_confirmed(True) else {},
+                    self.authorized,
+                )
         # Only an unconfirmed 0 W command or an owned path can retain the
         # house-wide block. A declined gate is not a supply restriction.
         self.block_discharge = bool(
             c.grid_storage.owned or targets and not c._inverter_limit_confirmed(True)
         )
-        for key in targets:
+        for key in targets if not probe else ():
             power = units[key].measured_w
             rows[key].update(
                 status="charging"

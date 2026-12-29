@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import ATTR_ASSUMED_STATE, ATTR_RESTORED
+from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -26,6 +28,7 @@ from .const import (
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_SOC_ENTITY,
     CONF_LOAD_WAKE_TIMEOUT_S,
+    INPUT_OFF_POLICY_ALWAYS,
     INPUT_OFF_POLICY_KEEP,
     SUBENTRY_TYPE_CASCADE,
     SUBENTRY_TYPE_LOAD,
@@ -45,10 +48,19 @@ from .load_safety import (
     effective_start_power_w,
     load_sources_available,
 )
-from .source_health import soc_unit_valid
+from .source_health import soc_percent, soc_source_sleeping
 
 if TYPE_CHECKING:
     from .coordinator import BatteryManagerCoordinator
+
+
+def _past_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        with suppress(ValueError):
+            stamp = datetime.fromisoformat(value)
+            if stamp.utcoffset() is not None and stamp <= dt_util.utcnow():
+                return stamp
+    return None
 
 
 @dataclass
@@ -58,8 +70,15 @@ class GridPath:
     input_was_on: bool
     stopping: bool = False
     wake_until: datetime | None = None
+    wake_after: datetime | None = None
     running: bool = False
     pending: dict[str, str] = field(default_factory=dict)
+    probe: bool = False
+    probe_context: str | None = None
+    probe_confirmed_at: datetime | None = None
+    probe_released: bool = False
+    probe_actor_contexts: dict[str, str] = field(default_factory=dict)
+    probe_actor_confirmed_at: dict[str, datetime] = field(default_factory=dict)
 
     def awaiting_feedback(self, c: BatteryManagerCoordinator) -> bool:
         """A pre-command OFF cannot discharge a rejected or timed-out ON."""
@@ -93,6 +112,29 @@ class StorageControl:
                 "actors": list(path.actors),
                 "input_was_on": path.input_was_on,
                 "pending": dict(path.pending),
+                **({"probe": True} if path.probe else {}),
+                **(
+                    {"probe_actor_contexts": dict(path.probe_actor_contexts)}
+                    if path.probe_actor_contexts
+                    else {}
+                ),
+                **(
+                    {
+                        "probe_actor_confirmed_at": {
+                            actor: stamp.isoformat()
+                            for actor, stamp in path.probe_actor_confirmed_at.items()
+                        }
+                    }
+                    if path.probe_actor_confirmed_at
+                    else {}
+                ),
+                **({"probe_context": path.probe_context} if path.probe_context else {}),
+                **(
+                    {"probe_confirmed_at": path.probe_confirmed_at.isoformat()}
+                    if path.probe_confirmed_at is not None
+                    else {}
+                ),
+                **({"probe_released": True} if path.probe_released else {}),
             }
             for key, path in self.paths.items()
         }
@@ -126,7 +168,62 @@ class StorageControl:
                     }
                     if isinstance(item.get("pending"), dict)
                     else {},
+                    probe=item.get("probe") is True,
+                    probe_context=item["probe_context"]
+                    if isinstance(item.get("probe_context"), str)
+                    else None,
+                    probe_confirmed_at=_past_timestamp(item.get("probe_confirmed_at")),
+                    probe_released=item.get("probe_released") is True,
+                    probe_actor_contexts={
+                        actor: context
+                        for actor, context in item["probe_actor_contexts"].items()
+                        if actor in item["actors"]
+                        and isinstance(context, str)
+                        and context
+                    }
+                    if isinstance(item.get("probe_actor_contexts"), dict)
+                    else {},
+                    probe_actor_confirmed_at={
+                        actor: stamp
+                        for actor, value in item["probe_actor_confirmed_at"].items()
+                        if actor in item["actors"]
+                        and (stamp := _past_timestamp(value)) is not None
+                    }
+                    if isinstance(item.get("probe_actor_confirmed_at"), dict)
+                    else {},
                 )
+
+    def release_probe_input(self, key: str) -> bool:
+        path = self.paths.get(key)
+        if path is None or not (path.probe or path.probe_context):
+            return False
+        path.probe_released = True
+        path.stopping = True
+        return True
+
+    def observe_probe_input_off(self, state: State) -> bool:
+        """A newer OFF ends a confirmed claim before a foreign neutral ON."""
+        if state.attributes.get(ATTR_ASSUMED_STATE) or state.attributes.get(
+            ATTR_RESTORED
+        ):
+            return False
+        changed = False
+        for key, path in self.paths.items():
+            if (
+                stamp := path.probe_actor_confirmed_at.get(state.entity_id)
+            ) is not None and stamp <= state.last_changed:
+                path.probe_actor_confirmed_at.pop(state.entity_id, None)
+                path.probe_actor_contexts.pop(state.entity_id, None)
+                path.stopping = True
+                changed = True
+            if (
+                path.actors[0] == state.entity_id
+                and not path.probe_released
+                and path.probe_confirmed_at is not None
+                and path.probe_confirmed_at <= state.last_changed
+            ):
+                return self.release_probe_input(key)
+        return changed
 
 
 def reported(c: BatteryManagerCoordinator, actor: str | None) -> bool | None:
@@ -153,18 +250,66 @@ def _fresh(c: BatteryManagerCoordinator, entity: str | None, seconds: int) -> bo
 
 def soc(c: BatteryManagerCoordinator, load_id: str) -> float | None:
     """Only live device publications may start or complete a grid order."""
+    reading = soc_reading(c, load_id, dt_util.utcnow())
+    return reading[0] if reading is not None else None
+
+
+def soc_reading(
+    c: BatteryManagerCoordinator, load_id: str, now: datetime
+) -> tuple[float, datetime] | None:
+    sub = c.entry.subentries.get(load_id)
+    entity = sub.data.get(CONF_LOAD_SOC_ENTITY) if sub else None
+    state = c.hass.states.get(entity) if entity else None
+    if (
+        state is None
+        or load_id in c._load_soc_stale
+        or load_id in c._load_freeze_stale
+        or not availability_reported(state)
+        or not 0
+        <= (now - state.last_reported).total_seconds()
+        <= UPDATE_INTERVAL_SECONDS
+    ):
+        return None
+    value = soc_percent(state)
+    return (value, state.last_reported) if value is not None else None
+
+
+def cached_soc(
+    c: BatteryManagerCoordinator, load_id: str, now: datetime
+) -> tuple[float, datetime | None] | None:
     sub = c.entry.subentries.get(load_id)
     entity = sub.data.get(CONF_LOAD_SOC_ENTITY) if sub else None
     if (
         not entity
         or load_id in c._load_soc_stale
-        or not _fresh(c, entity, UPDATE_INTERVAL_SECONDS)
+        or load_id in c._load_freeze_stale
+        or not soc_source_sleeping(c.hass.states.get(entity))
+        or (cached := c._cached_load_soc(load_id, entity, now)) is None
     ):
         return None
-    if not soc_unit_valid(c.hass.states.get(entity)):
-        return None
-    value = c._read_float(entity)
-    return value if value is not None and 0 <= value <= 100 else None
+    return cached[0], cached[2]
+
+
+def probe_sleeping(c: BatteryManagerCoordinator, key: str, now: datetime) -> bool:
+    """Validate sleep and the absence of an estimate at every ON boundary."""
+    sub = c.entry.subentries.get(key)
+    entity = sub.data.get(CONF_LOAD_SOC_ENTITY) if sub else None
+    return bool(
+        entity
+        and soc_source_sleeping(c.hass.states.get(entity))
+        and cached_soc(c, key, now) is None
+    )
+
+
+def remember_live_soc(c: BatteryManagerCoordinator, now: datetime) -> None:
+    for key, sub in c.entry.subentries.items():
+        if (
+            sub.subentry_type == SUBENTRY_TYPE_LOAD
+            and sub.data.get(CONF_LOAD_ENERGY_LIMITED)
+            and (entity := sub.data.get(CONF_LOAD_SOC_ENTITY))
+            and (reading := soc_reading(c, key, now)) is not None
+        ):
+            c._remember_load_soc(key, entity, *reading)
 
 
 def power(c: BatteryManagerCoordinator, load_id: str) -> float | None:
@@ -219,6 +364,7 @@ def _eligible(c: BatteryManagerCoordinator, load_id: str, target: float) -> bool
         or not 0 < target <= 100
         or not c.load_bm_enabled(load_id)
         or load_id in c._load_soc_stale
+        or load_id in c._load_freeze_stale
         or load_id in (c._load_power_calibration_id, c._load_power_calibration_restored)
         or load_id in c._load_power_calibration_release
         or c._actuation_shutdown
@@ -232,13 +378,7 @@ def _eligible(c: BatteryManagerCoordinator, load_id: str, target: float) -> bool
         return value < target
     # Sleeping devices can be woken with a closed charging gate. A bad
     # numeric value, stale publication or restored reading is not sleep.
-    state = c.hass.states.get(sub.data[CONF_LOAD_SOC_ENTITY])
-    return state is None or (
-        state.state in ("unknown", "unavailable")
-        and soc_unit_valid(state)
-        and not state.attributes.get(ATTR_ASSUMED_STATE)
-        and not state.attributes.get(ATTR_RESTORED)
-    )
+    return soc_source_sleeping(c.hass.states.get(sub.data[CONF_LOAD_SOC_ENTITY]))
 
 
 async def book(c: BatteryManagerCoordinator, key: str, path: GridPath) -> None:
@@ -256,17 +396,27 @@ async def book(c: BatteryManagerCoordinator, key: str, path: GridPath) -> None:
 
 
 async def prepare_start(
-    c: BatteryManagerCoordinator, owner: str, actor: str, permitted: Callable[[], bool]
+    c: BatteryManagerCoordinator,
+    owner: str,
+    actor: str,
+    permitted: Callable[[], bool],
+    *,
+    context_id: str | None = None,
 ) -> bool:
     """Journal the unresolved edge before the service can outlive HA."""
     path = c.grid_storage.paths[owner]
     before = c.hass.states.get(actor)
     stamp = before.last_reported if before else None
+    if path.probe and (request := c._load_actor_requests.get(actor)) is not None:
+        path.probe_context = request.context_id
+    if path.probe and context_id is not None:
+        path.probe_actor_contexts[actor] = context_id
     path.pending[actor] = dt_util.utcnow().isoformat()
     try:
         await c.grid_charge.save()
     except BaseException:
         path.pending.pop(actor, None)
+        path.probe_actor_contexts.pop(actor, None)
         raise
     if (
         not permitted()
@@ -276,7 +426,10 @@ async def prepare_start(
         or before.last_reported != stamp
     ):
         path.pending.pop(actor, None)
+        path.probe_actor_contexts.pop(actor, None)
         return False
+    if path.wake_until is not None and actor == path.actors[0]:
+        path.wake_after = dt_util.utcnow()
     return True
 
 
@@ -326,11 +479,84 @@ def can_start(c: BatteryManagerCoordinator, key: str, target: float) -> bool:
     return _single_can_start(c, key, c.entry.subentries[key].data)
 
 
+def probe_timeout(c: BatteryManagerCoordinator, key: str, target: float) -> int | None:
+    """An early wake must have a separate, safely reversible input path."""
+    if not can_start(c, key, target):
+        return None
+    data = c.entry.subentries[key].data
+    if key not in _cascade_owners(c):
+        policy = data.get(CONF_LOAD_INPUT_OFF_POLICY)
+        output = data.get(CONF_LOAD_OUTPUT_SWITCH)
+        if (
+            policy == INPUT_OFF_POLICY_KEEP
+            or not _probe_output_clear(c, output)
+            or output
+            and policy != INPUT_OFF_POLICY_ALWAYS
+            and data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30) > 0
+        ):
+            return None
+    return int(data.get(CONF_LOAD_WAKE_TIMEOUT_S, 60))
+
+
+def probe_off_dwell(c: BatteryManagerCoordinator, key: str) -> timedelta:
+    """Only a cascade records measurement supply edges as device OFF dwell."""
+    owner = _cascade_owners(c).get(key)
+    if owner is None:
+        return timedelta()
+    return c.cascade_manager.grid_probe_off_dwell(owner, key)
+
+
+def _probe_output_clear(c: BatteryManagerCoordinator, output: str | None) -> bool:
+    if output is None or reported(c, output) is False:
+        return True
+    state = c.hass.states.get(output)
+    return bool(
+        state
+        and state.state in ("unknown", "unavailable")
+        and not state.attributes.get(ATTR_ASSUMED_STATE)
+        and not state.attributes.get(ATTR_RESTORED)
+    )
+
+
+def _probe_actor_taken(
+    c: BatteryManagerCoordinator, key: str, path: GridPath, plug: str, gate: str | None
+) -> bool:
+    if path.probe_released:
+        c.grid_storage.paths.pop(key)
+        return True
+    if not (path.probe or path.probe_context):
+        return False
+    state = c.hass.states.get(plug)
+    if (
+        reported(c, plug) is True
+        and state is not None
+        and (
+            state.context.user_id is not None
+            or state.context.parent_id is not None
+            and path.probe_context not in (state.context.id, state.context.parent_id)
+        )
+    ):
+        # A foreign ON transfers the input even if it matches the position
+        # reported for the earlier probe.
+        c._load_plug_owned.pop(key, None)
+        c._load_plug_owned_entities.pop(key, None)
+        c._load_input_on_since.pop(key, None)
+        c.grid_storage.paths.pop(key)
+        return True
+    if reported(c, gate) is True:
+        # A measuring path never acquired the gate.
+        path.stopping = True
+        return True
+    return False
+
+
 async def _single(
     c: BatteryManagerCoordinator,
     key: str,
     target: float | None,
     authorized: Callable[[str], bool],
+    *,
+    probe: bool,
 ) -> None:
     paths = c.grid_storage.paths
     path = paths.get(key)
@@ -356,19 +582,26 @@ async def _single(
         ):
             paths.pop(key)
         return
+    if path and _probe_actor_taken(c, key, path, plug, gate):
+        return
+    if path is not None and probe and reported(c, plug) is not True:
+        path.stopping = True
     if path is None:
         if target is None or not _single_can_start(c, key, data):
             return
-        path = GridPath((key,), actors, reported(c, plug) is True)
-        if soc(c, key) is None:
+        path = GridPath((key,), actors, reported(c, plug) is True, probe=probe)
+        if not probe and soc(c, key) is None:
             path.wake_until = dt_util.utcnow() + timedelta(
                 seconds=data.get(CONF_LOAD_WAKE_TIMEOUT_S, 60)
             )
         await book(c, key, path)
-        if reported(c, gate or plug) is not False:
+        if reported(c, gate or plug) is not False or (
+            probe and reported(c, plug) is not False
+        ):
             # The input or charging gate changed hands during persistence.
             paths.pop(key)
-            c.grid_storage.interrupted.add(key)
+            if not probe:
+                c.grid_storage.interrupted.add(key)
             return
     if not path.stopping and (
         path.running
@@ -379,9 +612,19 @@ async def _single(
     ):
         path.stopping = True
         c.grid_storage.interrupted.add(key)
-    if soc(c, key) is not None:
+
+    def charge_ready() -> bool:
+        reading = soc_reading(c, key, dt_util.utcnow())
+        return reading is not None and (
+            path.wake_until is None
+            and path.wake_after is None
+            or path.wake_after is not None
+            and reading[1] > path.wake_after
+        )
+
+    if charge_ready():
         path.wake_until = None
-    waking = path.wake_until is not None
+    waking = probe or path.wake_until is not None
     generation = c._load_control_generation.get(key, 0)
 
     def permitted() -> bool:
@@ -396,13 +639,16 @@ async def _single(
             and reported(c, plug) is not None
             and (
                 (
-                    path.wake_until is not None
-                    and dt_util.utcnow() < path.wake_until
+                    (
+                        probe
+                        and _probe_output_clear(c, data.get(CONF_LOAD_OUTPUT_SWITCH))
+                        or path.wake_until is not None
+                        and dt_util.utcnow() < path.wake_until
+                    )
                     and reported(c, gate) is False
                 )
                 if waking
-                else soc(c, key) is not None
-                and (not gate or reported(c, gate) is not None)
+                else charge_ready() and (not gate or reported(c, gate) is not None)
             )
         )
 
@@ -423,15 +669,28 @@ async def _single(
                     )
                 ]
             )
+        if _probe_actor_taken(c, key, path, plug, gate):
+            return
         if permitted():
             if reported(c, plug) is True and (
                 waking or reported(c, gate or plug) is True
             ):
                 path.running = not waking
+                if (
+                    probe
+                    and path.probe_context
+                    and path.probe_confirmed_at is None
+                    and c._load_plug_owned_entities.get(key) == plug
+                    and confirmed_load_actor_on(c, key, plug)
+                    and (state := c.hass.states.get(plug)) is not None
+                ):
+                    path.probe_confirmed_at = state.last_changed
+                    await c.grid_charge.save()
                 return
             # A failed start may still produce late feedback. Finish the order
             # without releasing its booked stop until the hardware is known.
-            c.grid_storage.interrupted.add(key)
+            if not probe:
+                c.grid_storage.interrupted.add(key)
     path.stopping = True
     if (
         reported(c, gate or plug) is True
@@ -439,6 +698,32 @@ async def _single(
         and (state := c.hass.states.get(gate or plug)) is not None
         and state.context.user_id is not None
     ):
+        return
+    if (
+        path.probe_context
+        and not path.input_was_on
+        and reported(c, plug) is True
+        and (state := c.hass.states.get(plug)) is not None
+        and state.context.user_id is None
+        and (
+            path.probe_context in (state.context.id, state.context.parent_id)
+            or path.probe_confirmed_at is not None
+            and state.context.parent_id is None
+        )
+    ):
+        # A restart or withdrawn permission can precede normal ownership
+        # bookkeeping. The exact linked publication can restore that claim.
+        c._load_plug_owned[key] = True
+        c._load_plug_owned_entities[key] = plug
+        c._load_input_on_since[key] = state.last_changed
+    if (
+        (path.probe or path.probe_context)
+        and reported(c, plug) is True
+        and (not path.probe_context or c._load_plug_owned_entities.get(key) != plug)
+    ):
+        # A neutral ON alone cannot acquire ownership after an unresolved
+        # command. Even the unconditional input policy needs a proven edge.
+        paths.pop(key)
         return
     await c._execute_load_switching(
         [
@@ -449,6 +734,11 @@ async def _single(
                 c._entity_is_on(plug),
                 reason="grid storage stop",
                 grid_permission=permitted,
+                grid_probe_stop_allowed=(
+                    (lambda: not path.probe_released and reported(c, gate) is False)
+                    if path.probe or path.probe_context
+                    else None
+                ),
                 report_only_changes=True,
             )
         ]
@@ -471,6 +761,8 @@ async def apply(
     c: BatteryManagerCoordinator,
     targets: dict[str, float],
     authorized: Callable[[str], bool],
+    *,
+    probe: bool = False,
 ) -> set[str]:
     """Renew the selected paths, then report every outstanding discharge lock."""
     control = c.grid_storage
@@ -491,9 +783,10 @@ async def apply(
                     lambda load_id: (
                         _eligible(c, load_id, selected[load_id]) and authorized(load_id)
                     ),
+                    probe=probe,
                 )
             else:
-                await _single(c, key, selected.get(key), authorized)
+                await _single(c, key, selected.get(key), authorized, probe=probe)
 
         await await_independent_stops(
             *(run(key) for key in control.paths.keys() | groups.keys())

@@ -200,12 +200,11 @@ jobs:
       # the XML report is kept as a build artifact (no external service).
       # fail_under = 95 in [tool.coverage.report] gates the total coverage.
       # Keep modules together across four workers: HA fixtures stay isolated,
-      # while the independent modules and their combined coverage run in
-      # parallel (measured 2026-08-30 with the HA fast-debounce fixture:
-      # ~4:57 serial -> ~0:28 parallel locally).
+      # and keep the priority order when xdist queues the loadscope groups.
       - name: Run test suite
         run: >-
-          uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=term --cov-report=xml --cov-report=json --junitxml=all.xml
+          uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order
+          --cov --cov-report=term --cov-report=xml --cov-report=json --junitxml=all.xml
           -p scripts.requirements.execution_pytest --execution-collection all-collection.json
 
       - name: Per-module coverage gate
@@ -216,7 +215,8 @@ jobs:
         env:
           COVERAGE_FILE: .coverage.branches
         run: >-
-          uv run pytest tests -n 4 --dist=loadscope --cov --cov-branch --cov-fail-under=0
+          uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order
+          --cov --cov-branch --cov-fail-under=0
           --cov-report=json:coverage-branches.json --cov-report=xml:coverage-branches.xml
           --junitxml=branches.xml -p scripts.requirements.execution_pytest
           --execution-collection branches-collection.json

@@ -172,6 +172,7 @@ class LoadAction:
     # boundary. A grid wake supplies a sleeping device with its gate OFF.
     grid_permission: Callable[[], bool] | None = None
     grid_wake: bool = False
+    grid_probe_stop_allowed: Callable[[], bool] | None = None
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -1492,6 +1493,10 @@ def reconcile_feedback(
         and (event_old is None or event_old.state != "off")
         else None
     )
+    if off_edge is not None and coordinator.grid_storage.observe_probe_input_off(
+        off_edge
+    ):
+        coordinator.grid_charge.schedule_tick()
     if on_edge is not None and on_edge.entity_id in coordinator._load_actor_requests:
         _reported_on(coordinator, on_edge.entity_id, on_edge)
     for entity in tuple(coordinator._load_actor_requests):
@@ -2190,6 +2195,11 @@ async def _execute_load_switching(
                 and not _owns_start_gate(self, subentry_id, owned_gate)
             ):
                 continue
+            if (
+                command.grid_probe_stop_allowed
+                and not command.grid_probe_stop_allowed()
+            ):
+                continue
             if enable and not await self._switch_load_entity(
                 enable, False, actor_owner="load:" + subentry_id
             ):
@@ -2229,6 +2239,10 @@ async def _execute_load_switching(
                 self._load_charging_active[subentry_id] = False
             turn_plug_off = (
                 input_off_allowed(self, subentry_id)
+                and (
+                    command.grid_probe_stop_allowed is None
+                    or command.grid_probe_stop_allowed()
+                )
                 and (
                     command.coordinate_cleanup is None
                     or coordinate_cleanup_pending(self, subentry_id)

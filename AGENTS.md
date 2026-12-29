@@ -67,9 +67,16 @@ mypy darin aus (`devcontainers/ci`); lokal geht das mit der devcontainer-CLI
 
 ## Tests
 
+Für Änderungen im Arbeitsbaum zeigt `uv run --locked python -m scripts.test_plan`
+die betroffenen Prüfungen an. Mit `--run` wird der Plan ausgeführt.
+Für eine gezielte Entwicklungsprüfung können Pfade oder `--rule BM-LAST-098`
+angegeben werden. Unklare Änderungen führen zur vollständigen Prüfung.
+Das [Testkonzept](docs/TESTKONZEPT.md) beschreibt Auswahl und Messverfahren.
+Die vollständigen Prüfprofile bleiben für die Abnahme verbindlich.
+
 ```bash
 uv run pytest tests/core -p no:homeassistant   # Kern-Suite, läuft überall
-uv run pytest tests -n 4 --dist=loadscope      # volle Suite, Linux/WSL/Devcontainer
+uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order      # volle Suite, Linux/WSL/Devcontainer
 ```
 
 **Zeitregel für Tests:** Produktive Sekunden-/Minuten-Delays nie real abwarten.
@@ -86,7 +93,7 @@ im Devcontainer von `validate.yml`):
 uv run pytest tests/core -p no:homeassistant \
     --cov=custom_components/battery_manager/core --cov-fail-under=100
 # Gesamt 95 % und jedes HA-Modul >= 95 %:
-uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=json
+uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order --cov --cov-report=json
 uv run python scripts/check_module_coverage.py
 ```
 

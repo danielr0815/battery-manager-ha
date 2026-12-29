@@ -29,13 +29,23 @@ def soc_unit_valid(state: Any) -> bool:
 
 
 def soc_percent(state: Any) -> float | None:
-    if state is None or not soc_unit_valid(state):
+    if state is None or isinstance(state.state, bool) or not soc_unit_valid(state):
         return None
     try:
         value = float(state.state)
     except ValueError, TypeError:
         return None
     return value if 0 <= value <= 100 else None
+
+
+def soc_source_sleeping(state: Any) -> bool:
+    """Missing telemetry may be sleep. Invalid telemetry cannot establish it."""
+    return state is None or (
+        state.state in ("unknown", "unavailable")
+        and soc_unit_valid(state)
+        and not state.attributes.get("assumed_state")
+        and not state.attributes.get("restored")
+    )
 
 
 def normalized_measurement(state, kind: str, *, signed: bool = False) -> float | None:

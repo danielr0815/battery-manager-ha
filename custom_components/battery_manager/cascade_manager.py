@@ -217,6 +217,7 @@ class _GridRoot:
     """A live root request has no forecast energy or auxiliary discharge."""
 
     members: frozenset[str]
+    probe: bool = False
 
 
 def _control_sequence[ControlMethod: Callable[..., Any]](
@@ -458,11 +459,8 @@ class CascadeManager:
                 return True
         return False
 
-    def _actor_release_times(self, cascade_id: str) -> dict[str, datetime]:
-        """Shared physical dwell deadlines for planning and execution."""
-        topology = self._topology(cascade_id)
-        if topology is None:
-            return {}
+    @staticmethod
+    def _actor_minimum_off_minutes(topology: dict[str, Any]) -> dict[str, float]:
         delays: dict[str, float] = {}
         members = topology["members"]
         for index, (_, data) in enumerate(members):
@@ -484,14 +482,42 @@ class CascadeManager:
                 delays[actor] = max(
                     delays.get(actor, 0), float(terminal.get(CONF_LOAD_MIN_OFF_MIN, 0))
                 )
+        return delays
+
+    def _actor_release_times(self, cascade_id: str) -> dict[str, datetime]:
+        """Shared physical dwell deadlines for planning and execution."""
+        topology = self._topology(cascade_id)
+        if topology is None:
+            return {}
         off_since = self._state(cascade_id).get("actor_off_since", {})
         release = {}
-        for actor, delay in delays.items():
+        for actor, delay in self._actor_minimum_off_minutes(topology).items():
             timestamp = off_since.get(actor)
             since = dt_util.parse_datetime(timestamp) if timestamp else None
             if since is not None and not self.coordinator._entity_is_on(actor):
                 release[actor] = dt_util.as_utc(since) + timedelta(minutes=delay)
         return release
+
+    def grid_probe_off_dwell(self, cascade_id: str, member: str) -> timedelta:
+        """Predict the OFF dwell caused by switching the probe's supply prefix."""
+        topology = self._topology(cascade_id)
+        if topology is None:
+            return timedelta()
+        targets = self._root_actor_targets(
+            topology, _GridRoot(frozenset({member}), probe=True)
+        )
+        gates = {data.get(CONF_LOAD_CHARGE_ENABLE) for _, data in topology["members"]}
+        delays = self._actor_minimum_off_minutes(topology)
+        return timedelta(
+            minutes=max(
+                (
+                    delays.get(actor, 0)
+                    for actor, on in targets.items()
+                    if on and actor not in gates
+                ),
+                default=0,
+            )
+        )
 
     def _minimum_off_blockers(
         self, cascade_id: str, targets: dict[str, bool]
@@ -725,6 +751,7 @@ class CascadeManager:
             "wake_member_index",
             "wake_telemetry_reported_at",
             "wake_soc_reported_at",
+            "wake_grid_commands",
             "wake_deadline",
             "wake_evidence_entity",
             "wake_evidence_at",
@@ -2103,14 +2130,38 @@ class CascadeManager:
         self._clear_wake_actor(cascade_id)
         self._schedule_wake_deadline_refresh(cascade_id, now)
 
-    def _member_woke(self, cascade_id: str, topology: dict[str, Any]) -> bool:
-        """Require a new numeric SOC publication after upstream power arrived."""
+    def _member_woke(
+        self,
+        cascade_id: str,
+        topology: dict[str, Any],
+        grid_members: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Check telemetry after upstream power arrived, with live SOC for paid gates."""
         state = self._state(cascade_id)
         index = int(state.get("wake_member_index", -1))
         if not 0 <= index < len(topology["members"]):
             return False
-        _load_id, data = topology["members"][index]
-        reported_at, evidence_entity = self._member_telemetry_reported_at(data)
+        load_id, data = topology["members"][index]
+        reported_at: datetime | None
+        if load_id in grid_members:
+            reading = grid_storage.soc_reading(
+                self.coordinator, load_id, dt_util.utcnow()
+            )
+            if reading is None:
+                return False
+            reported_at = reading[1]
+            evidence_entity = data.get(CONF_LOAD_SOC_ENTITY)
+            members = topology["members"]
+            supply = (
+                members[index - 1][1].get(CONF_LOAD_OUTPUT_SWITCH)
+                if index
+                else members[0][1].get(CONF_LOAD_CONTROL_SWITCH)
+            )
+            sent_at = state.get("wake_grid_commands", {}).get(supply)
+            if sent_at is not None and reported_at <= sent_at:
+                return False
+        else:
+            reported_at, evidence_entity = self._member_telemetry_reported_at(data)
         if reported_at is None:
             return False
         # Accept an in-flight wake persisted by v0.31-v0.33 as well.  The old
@@ -2139,6 +2190,7 @@ class CascadeManager:
             "wake_member_index",
             "wake_telemetry_reported_at",
             "wake_soc_reported_at",
+            "wake_grid_commands",
             "wake_deadline",
             "wake_evidence_entity",
             "wake_evidence_at",
@@ -2723,6 +2775,10 @@ class CascadeManager:
     ) -> bool:
         """Rollback only our still-current edge. Return false while OFF is pending."""
         cascade_id, actor = key
+        grid = getattr(self.coordinator, "grid_storage", None)
+        path = grid.paths.get(cascade_id) if grid is not None else None
+        if path is not None and path.probe and not self._grid_probe_supply_only(path):
+            return False
         current = self.coordinator.hass.states.get(actor)
         if current is not None and current.state == "on":
             if not intent.owns_on(current, confirmed=confirmed):
@@ -3060,10 +3116,17 @@ class CascadeManager:
                             cascade_id,
                             entity_id,
                             lambda: permitted(entity_id),
+                            context_id=intent.context.id,
                         ):
                             self._actor_starts.pop((cascade_id, entity_id), None)
                             raise _CoordinatePermissionPending
                         self._check_control_generation(cascade_id)
+                        if not intent.charge_gate:
+                            # The journal write can yield to stale station
+                            # telemetry before the supply command is sent.
+                            state.setdefault("wake_grid_commands", {})[entity_id] = (
+                                dt_util.utcnow()
+                            )
                     ok = await self.coordinator._switch_entity(
                         entity_id,
                         turn_on,
@@ -3147,6 +3210,17 @@ class CascadeManager:
         # claim.  Otherwise the next plan could mistake delayed feedback for
         # an exclusive external override during cascade startup.
         state["claims"][entity_id] = turn_on
+        if turn_on and _GRID_PERMISSION.get() is not None:
+            c = self.coordinator
+            path = c.grid_storage.paths[cascade_id]
+            if (
+                path.probe
+                and entity_id in path.probe_actor_contexts
+                and grid_storage.reported(c, entity_id) is True
+                and (current := c.hass.states.get(entity_id)) is not None
+            ):
+                path.probe_actor_confirmed_at[entity_id] = current.last_changed
+                await c.grid_charge.save()
         cascade = self.coordinator.entry.subentries.get(cascade_id)
         _LOGGER.info(
             "Cascade %s actor %s -> %s (phase=%s)",
@@ -3841,6 +3915,8 @@ class CascadeManager:
         cascade_id: str,
         selected: dict[str, float],
         authorized: Callable[[str], bool],
+        *,
+        probe: bool = False,
     ) -> None:
         """Apply one selective root vector under the normal cascade actor lock."""
         c = self.coordinator
@@ -3871,6 +3947,21 @@ class CascadeManager:
                     and tuple(self._off_order(retained_topology)) != path.actors
                 )
             ):
+                return
+            if (
+                path
+                and path.probe
+                and (
+                    path.stopping
+                    or not selected
+                    or not state["enabled"]
+                    or state.get("fault")
+                    or state.get("hands_off")
+                    or self.member_control_released(cascade_id)
+                    or not self._grid_probe_supply_only(path)
+                )
+            ):
+                await self._stop_grid_probe(cascade_id, path)
                 return
             if (
                 path
@@ -3918,9 +4009,12 @@ class CascadeManager:
                 and not path.stopping
                 and (foreign := self._foreign_override(cascade_id, topology))
             ):
-                await self._handle_foreign_override(cascade_id, foreign)
+                if path.probe:
+                    await self._stop_grid_probe(cascade_id, path)
+                else:
+                    await self._handle_foreign_override(cascade_id, foreign)
                 return
-            order = _GridRoot(frozenset(selected))
+            order = _GridRoot(frozenset(selected), probe)
             if selected and (
                 not path or not path.stopping and not path.awaiting_feedback(c)
             ):
@@ -3932,7 +4026,9 @@ class CascadeManager:
                 ):
                     if path is None or set(path.members) != order.members:
                         new_path = path is None
-                        path = grid_storage.GridPath(tuple(selected), actors, False)
+                        path = grid_storage.GridPath(
+                            tuple(selected), actors, False, probe=probe
+                        )
                         await grid_storage.book(c, cascade_id, path)
                         if new_path and any(
                             grid_storage.reported(c, a) is not False for a in actors
@@ -3948,6 +4044,9 @@ class CascadeManager:
                 and not state.get("hands_off")
                 and cascade_id not in self._unconfirmed_disables
             ):
+                if path.probe:
+                    await self._stop_grid_probe(cascade_id, path)
+                    return
                 path.stopping = True
                 stopped = await self.async_safety_off(cascade_id, "grid charge ended")
                 if (
@@ -3956,6 +4055,63 @@ class CascadeManager:
                     and all(grid_storage.reported(c, a) is False for a in path.actors)
                 ):
                     paths.pop(cascade_id)
+
+    def _grid_probe_supply_only(self, path: grid_storage.GridPath) -> bool:
+        """A measuring prefix may never take over an unrequested actor."""
+        return all(
+            grid_storage.reported(self.coordinator, actor) is False
+            for actor in path.actors
+            if actor not in path.probe_actor_contexts
+        )
+
+    async def _stop_grid_probe(
+        self, cascade_id: str, path: grid_storage.GridPath
+    ) -> None:
+        c = self.coordinator
+        state = self._state(cascade_id)
+        path.stopping = True
+        waiting = path.awaiting_feedback(c)
+        if not waiting and all(
+            grid_storage.reported(c, actor) is False
+            for actor in path.probe_actor_contexts
+        ):
+            c.grid_storage.paths.pop(cascade_id)
+            self._clear_member_wake(cascade_id)
+            if state["phase"] == "waking_members":
+                state["phase"] = self._idle_phase(state)
+            c._save_persistent_state()
+            return
+        if (
+            self._stopping()
+            or state.get("hands_off")
+            or not self._grid_probe_supply_only(path)
+        ):
+            return
+        for actor in path.actors:
+            if (context := path.probe_actor_contexts.get(actor)) is None:
+                continue
+            if grid_storage.reported(c, actor) is False:
+                continue
+            current = c.hass.states.get(actor)
+            if (
+                current is None
+                or grid_storage.reported(c, actor) is not True
+                or current.context.user_id is not None
+                or not (
+                    context in (current.context.id, current.context.parent_id)
+                    or current.context.parent_id is None
+                    and actor in path.probe_actor_confirmed_at
+                )
+                or not self._grid_probe_supply_only(path)
+                or not await self._actor(cascade_id, actor, False)
+            ):
+                return
+        if not path.awaiting_feedback(c):
+            c.grid_storage.paths.pop(cascade_id)
+            self._clear_member_wake(cascade_id)
+            if state["phase"] == "waking_members":
+                state["phase"] = self._idle_phase(state)
+            c._save_persistent_state()
 
     async def _grid_root(
         self,
@@ -3979,6 +4135,8 @@ class CascadeManager:
                 or not all(authorized(key) for key in order.members)
                 or not self._load_sources_available(topology, targets)
                 or any(grid_storage.reported(c, a) is None for a in targets)
+                or order.probe
+                and not self._grid_probe_supply_only(c.grid_storage.paths[cascade_id])
             ):
                 return False
             # The terminal is never a paid consumer. Every newly enabled
@@ -3989,7 +4147,8 @@ class CascadeManager:
                 output = data[CONF_LOAD_OUTPUT_SWITCH]
                 if actor == gate:
                     return (
-                        supplied
+                        not order.probe
+                        and supplied
                         and key in order.members
                         and grid_storage.soc(c, key) is not None
                     )
@@ -4015,9 +4174,10 @@ class CascadeManager:
         except _MinimumOffPending, _CoordinatePermissionPending, _AutomationDisabled:
             return False
         except _ForeignActorOn as err:
-            await self._handle_foreign_override(
-                cascade_id, self._actor_mode(topology, err.entity_id)
-            )
+            if not order.probe:
+                await self._handle_foreign_override(
+                    cascade_id, self._actor_mode(topology, err.entity_id)
+                )
             return False
         finally:
             _GRID_PERMISSION.reset(token)
@@ -4107,7 +4267,7 @@ class CascadeManager:
             return await self._finish_root(cascade_id, topology, plan)
         # Outputs already ON downstream may still be serving the terminal.
         # They need no OFF/ON cycle merely because an upstream gap is waking.
-        if baseline is None:
+        if baseline is None and (root_was_on or not isinstance(plan, _GridRoot)):
             baseline = self._member_telemetry_reported_at(
                 topology["members"][first_missing][1]
             )[0]
@@ -4132,14 +4292,11 @@ class CascadeManager:
             deadline = datetime.fromisoformat(deadline_value or "")
         except TypeError, ValueError:
             deadline = now
-        awake = self._member_woke(cascade_id, topology)
-        if awake and isinstance(plan, _GridRoot):
-            member = topology["members"][index][0]
-            if (
-                member in plan.members
-                and grid_storage.soc(self.coordinator, member) is None
-            ):
-                awake = False
+        awake = self._member_woke(
+            cascade_id,
+            topology,
+            plan.members if isinstance(plan, _GridRoot) else frozenset(),
+        )
         if not awake:
             if now < deadline:
                 return True

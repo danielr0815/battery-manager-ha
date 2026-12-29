@@ -226,18 +226,30 @@ export class GridChargeDisplay {
         storage,
       ]),
     );
+    const changedPreviews = new Set();
     for (const [key, view] of this.views) {
       const storage = this.storages.get(key);
+      const old = previous.get(key);
       if (!storage) {
         this.views.delete(key);
-      } else if (
-        gridChargeTargetLimit(storage) !==
-        gridChargeTargetLimit(previous.get(key))
-      ) {
-        view.preview = null;
-        view.previewPending = false;
-        if (view.message?.error === "error_soc") view.message = null;
+        continue;
       }
+      const limitChanged =
+        gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old);
+      const estimateChanged =
+        Number.isFinite(storage.soc) !== Number.isFinite(old.soc) ||
+        storage.cached_soc !== old.cached_soc ||
+        storage.cached_soc_at !== old.cached_soc_at;
+      if (limitChanged && view.message?.error === "error_soc")
+        view.message = null;
+      if (
+        !limitChanged &&
+        (!estimateChanged || !(view.preview || view.previewPending))
+      )
+        continue;
+      view.preview = null;
+      view.previewPending = false;
+      changedPreviews.add(key);
     }
     if (!previous.size && !this.storages.size) return;
     const root = this.card.shadowRoot.querySelector("[data-grid-charge]");
@@ -282,6 +294,8 @@ export class GridChargeDisplay {
             "planned_start",
             "planned_end",
             "need_wh",
+            "cached_soc",
+            "cached_soc_at",
             "remaining_wh",
             "cost_eur",
             "prices",
@@ -308,7 +322,8 @@ export class GridChargeDisplay {
         );
       if (
         storage.active !== old.active ||
-        gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old)
+        gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) ||
+        changedPreviews.has(key)
       )
         this.updateControls(key);
     }

@@ -1,4 +1,4 @@
-# Gezielte Netzladung · 0.84.0
+# Gezielte Netzladung · 0.85.0
 
 ## Spezifikation und Abnahme
 
@@ -17,6 +17,12 @@ Die Karten und HA-Aktionen teilen die gleichen Aufträge. Die Vorschau trennt ge
 Für eine bestehende kleine Bezugsvorgabe kann der Betreiber einen [Grundsollwert](#grundsollwert-bei-netzbezug) festlegen. Diese Ausnahme gilt nur für den passenden Helferwert. Eine belegte manuelle Übernahme hat Vorrang.
 
 ## Entwurf
+
+Für eine zusätzliche Messung nach [BM-LAST-098](anforderungen/05-verbraucher.md#bm-last-098) darf die Auftragsverwaltung vor dem ersten Preisabschnitt einen schlafenden Speicher ohne gültige Schätzung aufwecken. Die Messung bleibt innerhalb des Auftragsfensters und der konfigurierten Aufwachzeiten. Der Manager prüft vorab, ob die Aufwachzeit und die anschließenden Gerätepausen bis zum betroffenen Ladebeginn ausreichen. Vor dem Einschalten braucht er eine bestätigte Speicherung des Versuchs und der Rückstellpflicht. Nach einem Neustart genügt der frühere Aus-Zustand allein nicht als Nachweis, dass der Manager den Eingang eingeschaltet hat. Bei Neustart bleiben Rückstellpflichten bestehen, es gibt keinen zweiten vorzeitigen Versuch für denselben Auftrag. Fällige Ladungen haben Vorrang. Die Messung nutzt die bestehende Steuerung für Eingang und Durchleitung mit bestätigter Entladesperre und voller Leistungsreserve. Sie darf kein Lade-Gate öffnen, auch wenn während eines Schaltvorgangs Daten eintreffen. Bei Rückmeldung folgt eine neue Planung. Widerruf, Fristablauf oder verlorene Freigabe führen zur Rückstellung nach den bestehenden Regeln für Eingangsbesitz, Mindestlaufzeit und Durchleitung. Ohne Rückmeldung bleibt die reguläre Gelegenheit zum Aufwecken im Ladeabschnitt erhalten, sofern keine Gerätestörung vorliegt.
+
+Für [BM-LAST-032](anforderungen/05-verbraucher.md#bm-last-032) und [BM-LAST-098](anforderungen/05-verbraucher.md#bm-last-098) verwenden die Planer denselben persistenten SOC-Speicher pro Gerät und Quelle. Der Netzladezyklus aktualisiert ihn auch ohne Solarprognose. Die Vorschau liest ihn nur. Bei fehlender Entität oder Meldung „unknown“ oder „unavailable“ ist ein gültiger gespeicherter Wert als Schätzung zulässig. Fehlerhafte, eingefrorene, angenommene und wiederhergestellte Messwerte gelten nicht als Schlaf. Ohne zulässige Schätzung bleibt die konservative Zeitreservierung mit unbekanntem Energiebedarf bestehen.
+
+`soc` bleibt ein Livewert. Nur für die Schätzung enthalten Status und Vorschau zusätzlich `cached_soc` und `cached_soc_at` mit dem ursprünglichen Messzeitpunkt. Enthält ein Altbestand nur einen Lesezeitpunkt, dient dieser der Altersprüfung. Die ursprüngliche Messzeit bleibt dann unbekannt. Der Planer bestimmt daraus Bedarf, Kosten und Preisintervalle. Bei bereits gedecktem Schätzbedarf gilt `waiting_device` statt Zielerfüllung. Der Schaltpfad nutzt weiterhin ausschließlich den aktuellen Sensor. Ein steuerbarer Eingang darf bei geschlossenem Lade-Gate wecken. Tests trennen Zeitplanung, Aufwecken, tatsächliche Freigabe und Abschluss für Einzelgeräte und Kaskaden.
 
 Für [BM-BET-150](anforderungen/06-betrieb.md#bm-bet-150) enthält der gemeinsame Kartenbereich ein natives `details` mit stabilem `data-view-key`. Die vorhandene DOM-Aktualisierung erhält Öffnungszustand und Fokus. Die Prognosespur bleibt davon unabhängig. Die Browserprüfung umfasst alle drei Karten.
 

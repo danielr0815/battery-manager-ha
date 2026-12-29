@@ -55,6 +55,14 @@ override and restores the older version pinned by the HA test fixture.
 
 ## Running the tests — note the split
 
+Preview checks for local changes with `uv run --locked python -m scripts.test_plan`.
+To run a focused selection, add a path or `--rule BM-LAST-098` and `--run`.
+Unknown inputs select all three check profiles, which require the
+[local runner](docs/CODEX_FRAMEWORK.md). See the [test plan](docs/TESTKONZEPT.md).
+The full local and CI checks still run both coverage suites. Their scheduling
+plugin starts long-running modules early and preserves each module's case order.
+The serial devcontainer run remains independent.
+
 The suite is split because the Home Assistant test helpers do not install on
 Windows:
 
@@ -64,12 +72,12 @@ Windows:
 uv run pytest tests/core -p no:homeassistant
 
 # Full suite incl. the HA layer — Linux, WSL or the devcontainer.
-uv run pytest tests -n 4 --dist=loadscope
+uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order
 
 # Exact CI coverage gates: core 100 %, every HA module >= 95 %.
 uv run pytest tests/core -p no:homeassistant \
     --cov=custom_components/battery_manager/core --cov-fail-under=100
-uv run pytest tests -n 4 --dist=loadscope --cov --cov-report=json
+uv run pytest tests -n 4 --dist=loadscope --no-loadscope-reorder -p scripts.pytest_order --cov --cov-report=json
 uv run python scripts/check_module_coverage.py
 ```
 

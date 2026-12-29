@@ -7,8 +7,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.core import Context
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
+    EVENT_HOMEASSISTANT_STOP,
+)
+from homeassistant.core import Context, CoreState
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.battery_manager import grid_charge as gc
@@ -38,6 +43,7 @@ from custom_components.battery_manager.const import (
     SUBENTRY_TYPE_LOAD,
 )
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+from custom_components.battery_manager.runtime_restore import load_ownership
 from custom_components.battery_manager.schema_compat import vol
 from custom_components.battery_manager.sensor import (
     GridChargeSensor,
@@ -516,6 +522,100 @@ async def test_price_window_waits_for_selected_tariff_and_limit_releases_without
     assert rig.calls == [(INHIBIT, False), (ACTOR, 750)]
 
 
+async def test_sleeping_storage_soc_estimate_plans_only_the_cheap_top_up(
+    make_grid_charge, hass
+):
+    tariff = "sensor.selected_tariff"
+    rig = await make_grid_charge(takeover=False, data={gs.TARIFF: tariff})
+    cheap = NOW + timedelta(minutes=5)
+    end = NOW + timedelta(minutes=15)
+    hass.states.async_set(
+        tariff,
+        "0.24",
+        {
+            "data": [
+                {
+                    "start_time": NOW.isoformat(),
+                    "end_time": cheap.isoformat(),
+                    "price_eur_per_mwh": 300,
+                },
+                {
+                    "start_time": cheap.isoformat(),
+                    "end_time": end.isoformat(),
+                    "price_eur_per_mwh": 50,
+                },
+            ],
+        },
+    )
+    hass.states.async_set(PORTABLE_SOC, "56.8", {"unit_of_measurement": "%"})
+    order = {"target_soc": 60, "optimize": True, "end": end.isoformat()}
+    preview = await rig.action(gc.START, storage_id=PORTABLE, preview=True, **order)
+    assert preview["soc"] == 56.8 and "cached_soc" not in preview
+    assert PORTABLE not in rig.c._load_soc_cache
+
+    await rig.grid.tick()
+    await rig.c.async_flush_persistent_state()
+    rig.time(10, without=(PORTABLE_SOC,))
+    hass.states.async_set(PORTABLE_SOC, "unavailable")
+    rig.c._load_soc_cache.clear()
+    load_ownership(rig.c, await rig.c._store.async_load())
+
+    preview = await rig.action(gc.START, storage_id=PORTABLE, preview=True, **order)
+    booked = await rig.action(gc.START, storage_id=PORTABLE, **order)
+    for row in (preview, booked):
+        assert row["soc"] is None
+        assert row["cached_soc"] == 56.8
+        assert row["cached_soc_at"] == NOW.isoformat()
+        assert row["need_wh"] == pytest.approx(32)
+        assert row["remaining_wh"] == pytest.approx(0)
+        assert row["cost_eur"] == pytest.approx(0.0016)
+        assert row["planned_start"] == cheap.isoformat()
+        assert row["planned_end"] == (cheap + timedelta(seconds=384)).isoformat()
+        assert len(row["intervals"]) == 1
+    assert booked["status"] == "waiting_price"
+    assert rig.calls == []
+
+    rig.time(300, without=(PORTABLE_SOC,))
+    hass.states.async_set(PORTABLE_SOC, "55.5", {"unit_of_measurement": "%"})
+    await rig.grid.tick()
+    row = rig.grid.view[PORTABLE]
+    assert row["soc"] == 55.5 and "cached_soc" not in row
+    assert row["need_wh"] == pytest.approx(45)
+    assert row["planned_end"] == (cheap + timedelta(seconds=540)).isoformat()
+    assert rig.calls == [(LIMIT, 0), (GATE, True)]
+
+    hass.states.async_set(PORTABLE_SOC, "60", {"unit_of_measurement": "%"})
+    await rig.grid.tick()
+    assert rig.grid.view[PORTABLE]["status"] == "completed"
+    assert PORTABLE not in rig.grid.orders
+    assert rig.calls[-1] == (GATE, False)
+
+
+async def test_sleeping_storage_at_estimated_target_waits_for_live_soc(
+    make_grid_charge, hass
+):
+    rig = await make_grid_charge(takeover=False)
+    await rig.grid.tick()
+    hass.states.async_remove(PORTABLE_SOC)
+    order = {"target_soc": 50}
+    preview = await rig.action(gc.START, storage_id=PORTABLE, preview=True, **order)
+    booked = await rig.action(gc.START, storage_id=PORTABLE, **order)
+    for row in (preview, booked):
+        assert row["status"] == "waiting_device"
+        assert row["soc"] is None and row["cached_soc"] == 50
+        assert row["intervals"] == [] and row["need_wh"] == 0
+    assert PORTABLE in rig.grid.orders
+    assert rig.calls == []
+
+    rig.time(1)
+    hass.states.async_set(PORTABLE_SOC, "50", {"unit_of_measurement": "%"})
+    await rig.grid.tick()
+    row = rig.grid.view[PORTABLE]
+    assert row["status"] == "completed" and not row["active"]
+    assert row["soc"] == 50 and "cached_soc_at" not in row
+    assert rig.calls == []
+
+
 async def test_start_restores_only_valid_bound_order_and_tracks_soc_events(
     make_grid_charge, hass, caplog
 ):
@@ -760,6 +860,284 @@ async def test_start_store_failure_rolls_back_order_without_actuation(
     assert (await rig.action(gc.START, target_soc=65))["active"]
 
 
+async def test_read_only_grid_journal_blocks_a_new_order(
+    make_grid_charge, monkeypatch, hass_storage
+):
+    rig = await make_grid_charge()
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_read_only", True)
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.action(gc.START, target_soc=65)
+    assert rig.calls == []
+    assert not rig.grid.orders and not rig.grid.previous
+    assert rig.grid.store.key not in hass_storage
+
+
+@pytest.mark.parametrize("stage", ["attempt", "relay"])
+async def test_probe_needs_confirmed_write_of_attempt_and_on_booking(
+    make_grid_charge, hass, monkeypatch, hass_storage, caplog, stage
+):
+    tariff = "sensor.probe_failure_tariff"
+    rig = await make_grid_charge(takeover=False, data={gs.TARIFF: tariff})
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PORTABLE_SOC, "unavailable")
+    cheap = NOW + timedelta(minutes=10)
+    end = cheap + timedelta(hours=1)
+    hass.states.async_set(
+        tariff,
+        "0.29",
+        {
+            "data": [
+                {
+                    "start_time": start.isoformat(),
+                    "end_time": finish.isoformat(),
+                    "price_eur_per_mwh": price,
+                }
+                for start, finish, price in [(NOW, cheap, 290), (cheap, end, 50)]
+            ]
+        },
+    )
+    write = rig.grid.store._async_write_data
+    rejected = []
+
+    async def write_or_fail(envelope):
+        payload = envelope["data"]
+        pending = payload["storage"].get(PORTABLE, {}).get("pending", {})
+        if (stage == "relay" and PLUG in pending) or (
+            stage == "attempt" and PORTABLE in payload.get("probe_attempted", [])
+        ):
+            rejected.append(payload)
+            raise WriteError(f"simulated disk failure at {stage}")
+        await write(envelope)
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_async_write_data", write_or_fail)
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.action(
+                gc.START,
+                storage_id=PORTABLE,
+                target_soc=25,
+                optimize=True,
+                end=end.isoformat(),
+            )
+    assert rejected and f"simulated disk failure at {stage}" in caplog.text
+    assert all(actor not in (PLUG, GATE) for actor, _ in rig.calls)
+    assert hass.states.is_state(PLUG, "off") and hass.states.is_state(GATE, "off")
+    durable = hass_storage[rig.grid.store.key]["data"]
+    assert durable == rig.grid.previous and durable not in rejected
+    assert (PORTABLE in durable.get("probe_attempted", [])) is (stage == "relay")
+    assert not any(path.get("pending") for path in durable["storage"].values())
+
+
+async def test_grid_journal_write_failure_preserves_main_protective_stop(
+    make_grid_charge, hass, monkeypatch, caplog
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.action(gc.START, target_soc=65)
+    assert rig.grid.control.owns_import and rig.calls[-1] == (HELPER, 600)
+    previous = rig.grid.previous
+
+    async def write_failure(_envelope):
+        raise WriteError("simulated disk failure during stop")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_async_write_data", write_failure)
+        assert await rig.grid._release()
+    assert "simulated disk failure during stop" in caplog.text
+    assert rig.grid.previous is previous
+    assert rig.calls[-2:] == [(HELPER, 0), (INHIBIT, True)]
+    assert hass.states.is_state(INHIBIT, "on")
+
+
+async def test_cancel_stops_running_grid_storage_despite_journal_write_failure(
+    make_grid_charge, hass, monkeypatch, hass_storage
+):
+    rig = await make_grid_charge(takeover=False)
+    await rig.action(gc.START, storage_id=PORTABLE, target_soc=65)
+    assert hass.states.is_state(GATE, "on")
+    previous = hass_storage[rig.grid.store.key]["data"]
+
+    async def write_failure(_envelope):
+        raise WriteError("simulated disk failure during cancellation")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_async_write_data", write_failure)
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.action(gc.CANCEL, storage_id=PORTABLE)
+        assert PORTABLE not in rig.grid.orders
+        assert hass.states.is_state(GATE, "off")
+        await rig.grid.tick()
+        assert rig.calls == [(LIMIT, 0), (GATE, True), (GATE, False)]
+        assert hass_storage[rig.grid.store.key]["data"] == previous
+
+
+@pytest.mark.parametrize("manual_pending", [False, True])
+async def test_grid_shutdown_releases_and_defers_journal_to_ha_final_write(
+    make_grid_charge, hass, hass_storage, manual_pending
+):
+    rig = await make_grid_charge(takeover=False, data={gs.ACTOR: HELPER})
+    await rig.action(gc.START, storage_id=PORTABLE, target_soc=65)
+    key = rig.grid.store.key
+    before = hass_storage[key]["data"]
+    assert before["storage"] and hass.states.is_state(GATE, "on")
+    if manual_pending:
+        helper = hass.states.get(HELPER)
+        rig.grid.manual_input(
+            HELPER, helper, gc.OperatorValue(0, 1, helper.context.id), True
+        )
+    after_grid_close = []
+
+    async def stop(_event):
+        assert await rig.grid.close()
+        after_grid_close.append(True)
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
+    hass.set_state(CoreState.stopping)
+    try:
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        assert after_grid_close == [True]
+        assert rig.grid.closed and hass.states.is_state(GATE, "off")
+        assert hass_storage[key]["data"] == before
+
+        hass.set_state(CoreState.final_write)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+        final = hass_storage[key]["data"]
+        assert final["storage"] == {}
+        assert final["orders"] == ([] if manual_pending else before["orders"])
+        if manual_pending:
+            assert final["last"][PORTABLE] == "cancelled"
+    finally:
+        hass.set_state(CoreState.running)
+
+
+async def test_grid_stop_state_does_not_confirm_a_new_on_booking(
+    make_grid_charge, hass, hass_storage
+):
+    rig = await make_grid_charge()
+    hass.set_state(CoreState.stopping)
+    try:
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.action(gc.START, target_soc=65)
+        assert not rig.grid.orders and not rig.calls
+        hass.set_state(CoreState.final_write)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+        assert rig.grid.store.key not in hass_storage
+    finally:
+        hass.set_state(CoreState.running)
+
+
+async def test_grid_final_write_replaces_queued_intermediate_state(
+    make_grid_charge, hass, hass_storage
+):
+    rig = await make_grid_charge()
+    await rig.grid.tick()
+    key = rig.grid.store.key
+    before = hass_storage[key]["data"]
+    hass.set_state(CoreState.stopping)
+    try:
+        rig.grid.last[PORTABLE] = "scheduled"
+        await rig.grid.save(require_write=False)
+        del rig.grid.last[PORTABLE]
+        assert await rig.grid.close()
+        hass.set_state(CoreState.final_write)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+        assert hass_storage[key]["data"] == before
+    finally:
+        hass.set_state(CoreState.running)
+
+
+async def test_normal_unload_can_retry_unconfirmed_grid_journal(
+    make_grid_charge, hass, monkeypatch, hass_storage
+):
+    rig = await make_grid_charge(takeover=False)
+    await rig.action(gc.START, storage_id=PORTABLE, target_soc=65)
+    assert hass.states.is_state(GATE, "on")
+
+    async def write_failure(_envelope):
+        raise WriteError("simulated disk failure during unload")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_async_write_data", write_failure)
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.grid.close()
+        assert not rig.grid.closed
+        assert hass.states.is_state(GATE, "off")
+        assert hass_storage[rig.grid.store.key]["data"]["storage"]
+
+    assert await rig.grid.close()
+    assert rig.grid.closed
+    assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
+
+
+async def test_cancelled_journal_write_drains_before_compensating_save(
+    make_grid_charge, monkeypatch, hass_storage
+):
+    rig = await make_grid_charge()
+    await rig.grid.tick()
+    first_write = asyncio.Event()
+    allow_first_write = asyncio.Event()
+    retry_started = asyncio.Event()
+    writes = []
+    write = rig.grid.store._async_write_data
+
+    async def write_in_order(envelope):
+        status = envelope["data"]["last"][PORTABLE]
+        if status == "scheduled":
+            first_write.set()
+            await allow_first_write.wait()
+        await write(envelope)
+        writes.append(status)
+
+    async def retry():
+        retry_started.set()
+        await rig.grid.save()
+
+    monkeypatch.setattr(rig.grid.store, "_async_write_data", write_in_order)
+    rig.grid.last[PORTABLE] = "scheduled"
+    original = asyncio.create_task(rig.grid.save())
+    await first_write.wait()
+    original.cancel()
+    rig.grid.last[PORTABLE] = "cancelled"
+    compensating = asyncio.create_task(retry())
+    await retry_started.wait()
+    assert not original.done() and writes == []
+    allow_first_write.set()
+    with pytest.raises(asyncio.CancelledError):
+        await original
+    await compensating
+    assert writes == ["scheduled", "cancelled"]
+    assert hass_storage[rig.grid.store.key]["data"]["last"][PORTABLE] == "cancelled"
+
+
+async def test_manual_grid_cancellation_releases_even_from_action_with_unwritable_journal(
+    make_grid_charge, hass, monkeypatch
+):
+    rig = await make_grid_charge(data={gs.ACTOR: HELPER})
+    await rig.action(gc.START, storage_id=PORTABLE, target_soc=65)
+    assert hass.states.is_state(GATE, "on")
+    helper = hass.states.get(HELPER)
+    rig.grid.manual_input(
+        HELPER,
+        helper,
+        gc.OperatorValue(0, 1, helper.context.id),
+        True,
+    )
+
+    async def write_failure(_envelope):
+        raise WriteError("simulated disk failure during manual takeover")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_async_write_data", write_failure)
+        with pytest.raises(OSError, match="Grid charge journal was not written"):
+            await rig.action(gc.START, target_soc=65)
+        assert PORTABLE not in rig.grid.orders
+        assert hass.states.is_state(GATE, "off")
+
+
 async def test_runtime_failure_withdraws_active_permission_and_clears_ess_request(
     make_grid_charge, monkeypatch, caplog
 ):
@@ -929,6 +1307,44 @@ async def test_disabled_runtime_recovers_journal_until_ess_confirms_zero(
     assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
     assert (await rig.grid.store.async_load())["control"]["helper"] is None
     assert await rig.grid.close()
+
+
+async def test_disabled_grid_orders_still_withdraw_previous_import_with_read_only_journal(
+    make_grid_charge, hass, hass_storage, monkeypatch
+):
+    rig = await make_grid_charge(enabled=False, takeover=False)
+    rig.current_readback = False
+    rig.watts(ACTOR, 300)
+    rig.watts(READBACK, 300)
+    hass.states.async_set(INHIBIT, "off")
+    await rig.store_main_order(
+        rig.grid.binding(),
+        control={
+            "override": True,
+            "switch": INHIBIT,
+            "helper": ACTOR,
+            "request_w": 300,
+            "awaiting_ess": True,
+        },
+    )
+    store_key = rig.grid.store.key
+    before = hass_storage[store_key]["data"]
+    assert before["orders"]
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.grid.store, "_read_only", True)
+        await rig.grid.start()
+        assert not rig.grid.orders
+        assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+        assert rig.grid.block_export and rig.grid.control.owns_import
+        assert rig.grid._callbacks
+
+        rig.watts(READBACK, 0)
+        await hass.async_block_till_done()
+        assert not rig.grid.block_export and not rig.grid.control.owns_import
+        assert not rig.grid._callbacks
+        assert rig.calls == [(ACTOR, 0), (INHIBIT, True)]
+        assert hass_storage[store_key]["data"] == before
 
 
 @pytest.mark.parametrize("replacement", ["new", "missing"])

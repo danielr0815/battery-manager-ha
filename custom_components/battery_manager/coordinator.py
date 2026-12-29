@@ -298,7 +298,12 @@ from .reserve_runtime import (
 from .runtime_persistence import persistent_payload
 from .runtime_restore import _stored_wh as _stored_wh
 from .runtime_store import RuntimeStore as _RuntimeStore
-from .source_health import soc_percent, soc_unit_valid, source_health
+from .source_health import (
+    soc_percent,
+    soc_source_sleeping,
+    soc_unit_valid,
+    source_health,
+)
 from .source_phases import SourcePhases
 from .supply_forecast import read_supply_evidence
 from .system_config import ordered_load_subentries as ordered_load_subentries
@@ -2515,16 +2520,65 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         age = dt_util.as_utc(now) - dt_util.as_utc(stamp)
         return timedelta(0) <= age <= timedelta(hours=LOAD_SOC_CACHE_MAX_AGE_HOURS)
 
+    def _remember_load_soc(
+        self, load_id: str, entity: str, value: float, published: datetime
+    ) -> None:
+        stamp = published.isoformat()
+        cached = self._load_soc_cache.get(load_id)
+        if cached and cached.get("entity_id") == entity:
+            previous = cached.get("observed_at")
+            if previous == stamp and cached.get("soc") == value:
+                return
+        # Persist an unchanged value on its first report each UTC day.
+        # Rereading a publication never moves its timestamp.
+        self._load_soc_cache[load_id] = {
+            "entity_id": entity,
+            "soc": value,
+            "ts": stamp,
+            "observed_at": stamp,
+        }
+        if (
+            cached is None
+            or cached.get("soc") != value
+            or cached.get("entity_id") != entity
+            or str(cached.get("observed_at"))[:10] != stamp[:10]
+        ):
+            self._save_persistent_state()
+
+    def _cached_load_soc(
+        self, load_id: str, entity: str, now: datetime
+    ) -> tuple[float, datetime, datetime | None] | None:
+        cached = self._load_soc_cache.get(load_id)
+        if not isinstance(cached, dict) or cached.get("entity_id") != entity:
+            return None
+        value = cached.get("soc")
+        observed = cached.get("observed_at")
+        # Legacy stores tracked the reread instead of the publication.
+        raw_stamp = cached.get("ts") if observed is None else observed
+        if (
+            not isinstance(value, int | float)
+            or isinstance(value, bool)
+            or not 0 <= value <= 100
+            or not isinstance(raw_stamp, str)
+        ):
+            return None
+        try:
+            stamp = datetime.fromisoformat(raw_stamp)
+            if self._load_soc_within_window(stamp, now):
+                return float(value), stamp, stamp if observed is not None else None
+        except ValueError, OverflowError:
+            pass
+        return None
+
     @staticmethod
     def _soc_observation(
-        soc: float | None, source: str, stamp: Any, now: datetime
+        soc: float | None, source: str, observed: datetime | None, now: datetime
     ) -> dict[str, Any]:
         """HA publication provenance only; never a physical freshness guarantee.
 
         Legacy cache timestamps track rereads, not source publications. Keep
         those separate and leave unavailable publication ages explicitly unknown.
         """
-        observed = dt_util.parse_datetime(stamp) if isinstance(stamp, str) else None
         age = None
         if observed is not None and observed.tzinfo is not None:
             elapsed = (dt_util.as_utc(now) - observed).total_seconds()
@@ -2556,6 +2610,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         actors = self._load_released_actors.get(load_id)
         plug = self.entry.subentries[load_id].data.get(CONF_LOAD_CONTROL_SWITCH)
         token = self._unconfirmed_releases[load_id] = object()
+        if self.grid_storage.release_probe_input(load_id):
+            await self.grid_charge.save()
 
         def released(data: dict[str, Any]) -> bool:
             marker = data.get("load_power_calibration_active")
@@ -2641,6 +2697,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _release_load_control(self, load_id: str) -> None:
         """Revoke volatile obligations synchronously, without device commands."""
+        self.grid_storage.release_probe_input(load_id)
         actors = self.released_load_actors(load_id)
         if binding := self._load_plug_owned_entities.get(load_id):
             actors.add(binding)
@@ -3402,60 +3459,25 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             soc_stamp = None
             if soc_entity := data.get(CONF_LOAD_SOC_ENTITY):
                 source = self.hass.states.get(soc_entity)
-                raw_soc = self._read_float(soc_entity)
-                cached = self._load_soc_cache.get(subentry_id)
+                raw_soc = soc_percent(source)
                 if (
                     source is not None
-                    and not source.attributes.get("restored")
-                    and not source.attributes.get("assumed_state")
+                    and availability_reported(source)
                     and raw_soc is not None
-                    and 0.0 <= raw_soc <= 100.0
                     and self._load_soc_within_window(source.last_reported, now)
                 ):
                     soc = live_soc = raw_soc
-                    soc_stamp = source.last_reported
+                    soc_stamp = observation_stamp = source.last_reported
                     observation_source = "live-source"
-                    observation_stamp = soc_stamp.isoformat()
-                    # Persist a stable value on its first report each UTC day.
-                    # Replanning cannot renew the lifetime of a sleeping device.
-                    changed = (
-                        cached is None
-                        or cached.get("soc") != raw_soc
-                        or cached.get("entity_id") != soc_entity
-                        or str(cached.get("observed_at"))[:10] != observation_stamp[:10]
-                    )
-                    self._load_soc_cache[subentry_id] = {
-                        "entity_id": soc_entity,
-                        "soc": raw_soc,
-                        "ts": observation_stamp,
-                        "observed_at": observation_stamp,
-                    }
-                    if changed:
-                        self._save_persistent_state()
-                elif cached is not None and cached.get("entity_id") == soc_entity:
-                    # Older stores have only ts. If a publication time exists
-                    # it always governs expiry, even when a reread saved a newer ts.
-                    observation_stamp = cached.get("observed_at")
-                    stored = (
-                        cached.get("ts")
-                        if observation_stamp is None
-                        else observation_stamp
-                    )
-                    parsed = (
-                        dt_util.parse_datetime(stored)
-                        if isinstance(stored, str)
-                        else None
-                    )
-                    value = cached.get("soc")
-                    if (
-                        isinstance(value, (int, float))
-                        and not isinstance(value, bool)
-                        and 0.0 <= value <= 100.0
-                        and self._load_soc_within_window(parsed, now)
-                    ):
-                        soc = value
-                        soc_stamp = parsed
-                        observation_source = "cached"
+                elif (
+                    soc_source_sleeping(source)
+                    and subentry_id not in self._load_soc_stale
+                    and subentry_id not in self._load_freeze_stale
+                    and (cached := self._cached_load_soc(subentry_id, soc_entity, now))
+                    is not None
+                ):
+                    soc, soc_stamp, observation_stamp = cached
+                    observation_source = "cached"
             self._load_soc_observations[subentry_id] = self._soc_observation(
                 soc, observation_source, observation_stamp, now
             )
@@ -3568,6 +3590,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ),
             ):
                 available = False
+            if (
+                soc_entity
+                and live_soc is not None
+                and soc_stamp is not None
+                and subentry_id not in self._load_soc_stale
+                and subentry_id not in self._load_freeze_stale
+            ):
+                self._remember_load_soc(subentry_id, soc_entity, live_soc, soc_stamp)
             # F5 (2026-07-24): a LATCHED power warning (full tank — real draw
             # near 0 W despite an active recommendation) feeds the MEASURED
             # Ist-Leistung into planning so the planner stops booking phantom

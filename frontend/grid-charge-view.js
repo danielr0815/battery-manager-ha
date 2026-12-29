@@ -1,6 +1,7 @@
 import { quantity, timeRange } from "./presentation.js";
 import { esc } from "./shared.js";
 import { gridChargeText } from "./grid-charge-translations.js";
+import { dateTimeFormat, repeatedTime } from "./time.js";
 
 const percent = (value) => Math.min(100, Math.max(0, value));
 
@@ -80,6 +81,25 @@ const energy = (hass, wh) =>
 const fact = (label, text) =>
   `<div><dt>${label}</dt><dd>${esc(text)}</dd></div>`;
 
+function estimatedPlan(hass, job, t) {
+  if (Number.isFinite(job.soc) || !Number.isFinite(job.cached_soc)) return "";
+  const measured = Date.parse(job.cached_soc_at);
+  let timestamp = t("unknown_report_time");
+  if (Number.isFinite(measured)) {
+    const format = dateTimeFormat(hass, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      ...(repeatedTime(hass, measured) ? { timeZoneName: "shortOffset" } : {}),
+    });
+    timestamp = `<time datetime="${new Date(measured).toISOString()}">${esc(format.format(measured))}</time>`;
+  }
+  const soc = quantity(hass, job.cached_soc, "%", 1);
+  return `<p class="grid-charge-muted" data-grid-estimate><strong>${t("estimated_plan")}</strong> · ${t("last_soc_report")} ${esc(soc)} · ${timestamp}. ${t("charge_needs_live_soc")}</p>`;
+}
+
 export function gridChargePlan(hass, job, key) {
   const t = (id) => gridChargeText(hass, id);
   const charging = intervals(job.intervals);
@@ -94,6 +114,7 @@ export function gridChargePlan(hass, job, key) {
     .join("");
   return `<div class="grid-charge-plan">
     <p class="grid-charge-subtitle">${t("plan")}</p>
+    ${estimatedPlan(hass, job, t)}
     <dl class="grid-charge-facts">
       ${fact(t("window"), gridChargeRange(hass, job.start, job.end))}
       ${fact(t("plan"), gridChargeRange(hass, job.planned_start, job.planned_end))}

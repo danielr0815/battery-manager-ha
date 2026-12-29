@@ -58,6 +58,11 @@ const strings = {
     choose: "Choose an occurrence",
     optimize: "Prefer the cheapest available intervals",
     plan: "Planned charging",
+    estimated_plan: "Estimated plan",
+    last_soc_report: "Last reported charge",
+    unknown_report_time: "Time unknown",
+    charge_needs_live_soc:
+      "Charging starts only after the battery reports its current charge level.",
     required: "Energy needed",
     deficit: "Uncovered energy",
     cost: "Estimated cost",
@@ -139,6 +144,11 @@ const strings = {
     choose: "Auftreten wählen",
     optimize: "Günstigste verfügbare Intervalle bevorzugen",
     plan: "Geplante Ladung",
+    estimated_plan: "Geschätzter Plan",
+    last_soc_report: "Zuletzt gemeldeter Ladezustand",
+    unknown_report_time: "Messzeit unbekannt",
+    charge_needs_live_soc:
+      "Die Ladung startet erst, wenn der Speicher seinen aktuellen Ladestand meldet.",
     required: "Benötigte Energie",
     deficit: "Ungedeckte Energie",
     cost: "Geschätzte Kosten",
