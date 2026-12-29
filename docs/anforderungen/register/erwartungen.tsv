@@ -3827,7 +3827,7 @@ TEST-03284.E01	BM-PLAN-107	direkt	*	Zwei überlappende Preisintervalle lösen vo
 TEST-03285.E01	BM-PLAN-105	direkt	*	Ein Ziel am Ende eines Fensters mit Sekundenbruchteil wird genau bis zum Ende eingeplant und bleibt erreichbar.	
 TEST-03286.E01	BM-PLAN-112	direkt	*	Der zusätzliche Durchleitungsbedarf lässt nur 500 W Ladeleistung für B2 übrig. Abgerechnet werden 500 Wh Ladung dieses Speichers.	
 TEST-03287.E01	BM-PLAN-108	direkt	*	Nach einem Abschnitt mit bekanntem Preis wird die nötige Restenergie spät in einem Abschnitt ohne Preis gebucht. Die Kostenschätzung bleibt unbekannt.	
-TEST-03288.E01	BM-PLAN-107	direkt	*	Der Bedarf von 750 Wh wird in den günstigeren Abschnitten gedeckt. Bei einem Preisgleichstand gilt der frühere Abschnitt. Die Kostensumme entspricht 0,01375 EUR.	
+TEST-03288.E01	BM-PLAN-107	direkt	*	Der Bedarf von 750 Wh wird in den günstigeren Abschnitten gedeckt. Bei 750 Wh betragen die Kosten 0,01375 EUR. Bei 500 Wh wird nur die frühere der beiden gleich teuren Viertelstunden gewählt, die Kosten betragen 0,00125 EUR. Die Zusammenfassung der beiden gleich teuren Viertelstunden ändert weder belegte Zeit noch Energie oder Kosten.	
 TEST-03289.E01	BM-PLAN-111	direkt	*	Zwei preislich geeignete getrennte Mindestläufe decken den Bedarf zu 0,01025 EUR und lassen kein Restziel offen.	
 TEST-03290.E01	BM-PLAN-111	direkt	*	Der günstige Preisabschnitt wird um seinen Nachbarabschnitt verlängert, damit der Mindestlauf durchgehend erfüllt ist.	
 TEST-03291.E01	BM-PLAN-111	direkt	*	Zwei Mindestläufe von 45 und 30 Minuten füllen den Zielbedarf bei 15 Minuten Mindestpause. Nur bekannte Abschnitte mit Preis null werden gebucht.	
@@ -4073,3 +4073,57 @@ TEST-03494.E01	ADR-098	thematisch	*	Ein frisch initialisiertes Git-Repository mi
 TEST-03493.E01	ADR-098	thematisch	*	Die Vorschau startet keinen Prozess. Die Ausführung verwendet denselben angekündigten Befehl im Projektverzeichnis und reicht dessen Fehlerstatus weiter.	
 TEST-03492.E01	ADR-098	thematisch	*	Scheitert die automatische Git-Ermittlung, meldet der Plan den Grund, startet alle Vollprofile und gibt den Fehlerstatus eines fehlgeschlagenen Profils zurück.	
 TEST-03507.E01	ADR-098	thematisch	*	Die Git-Ermittlung liest nur den vorgesehenen Projektarbeitsbaum, selbst wenn Git-Verzeichnis, Arbeitsbaum und Index auf ein zweites Repository zeigen. Ein Unterverzeichnis lehnt die Ermittlung als Projektwurzel ab.	
+TEST-03519.E01	ADR-098	thematisch	*	Der Supervisor startet die unveränderte Auswahl erst nach exakt 30 virtuellen Sekunden und hält dabei exklusiv die Ausführungssperre.	
+TEST-03517.E01	ADR-098	thematisch	*	Ein neuer Vordergrundlauf entwertet den alten Auftrag vor der Ausführung und übernimmt dessen offene Selektoren ohne Duplikate.	
+TEST-03510.E01	ADR-098	thematisch	*	Eine Änderung während der Ruhezeit entwertet die Hintergrundprüfung und erhält die offenen Selektoren für einen neuen Plan.	
+TEST-03516.E01	ADR-098	thematisch	*	Ein fehlgeschlagener Vordergrundlauf hält die zusammengeführte Auswahl zurück und bleibt nach erfolgreicher Vollprüfung als letzter Fehler sichtbar.	
+TEST-03514.E01	ADR-098	thematisch	*	Vollprüfungsfehler, aktive Vordergrundprüfung und unterbrochene Vordergrundprüfung ergeben jeweils einen Status ungleich null.	
+TEST-03518.E01	ADR-098	thematisch	*	Nach einer Änderung verliert der bisher erfolgreiche Lauf seine Gültigkeit und ein Vollerfolg für den alten Fingerabdruck bleibt veraltet.	
+TEST-03513.E01	ADR-098	thematisch	*	Der Supervisor verwirft Exit null eines Hintergrundprozesses, wenn der Quellfingerabdruck nicht mehr übereinstimmt.	
+TEST-03512.E01	ADR-098	thematisch	*	In getrennten Arbeitsverzeichnissen überlappen sich exklusive Vordergrundläufe ohne gemeinsame Sperren oder Statusdaten.	
+TEST-03509.E01	ADR-098	thematisch	*	Der Hintergrundprozess erhält nur die feste Hintergrundoption, literale Selektoren über JSON und getrennte Log- und Coverage-Dateien und hält einen Fehler samt offenen Selektoren fest.	
+TEST-03515.E01	ADR-098	thematisch	*	Ein Vordergrundlauf stoppt den Hintergrundlauf samt seinem signalresistenten Nachfahren, lässt eine unabhängige Prozessgruppe laufen und erhält die offene Auswahl.	
+TEST-03511.E01	ADR-098	thematisch	*	Der tatsächlich gestartete Supervisor entwertet den Auftrag bei nicht lesbarem Quellfingerabdruck, erhält die Auswahl und startet kein Testkommando.	
+TEST-03520.E01	ADR-098	thematisch	*	Zwei problematische Messungen unter zehn ergeben acht Zieltreffer. Lastspitzen bleiben enthalten und ohne Messwert bleibt die Zeit unbekannt.	
+TEST-03523.E01	ADR-098	thematisch	*	Mindestens zwanzig unterschiedliche Messszenarien beziehen sich auf vorhandene Quellen oder zugeordnete Anforderungen.	
+TEST-03522.E01	ADR-098	thematisch	*	JUnit und Phasenbericht liefern dieselbe Definition samt Variante. Ein übersprungener Fall trägt keine erfolgreiche Messung bei.	
+TEST-03521.E01	ADR-098	thematisch	*	Zwei Tests mit denselben Fixture-Argumenten erscheinen gemeinsam. Nur der Test mit indirektem Prüforakel ist ein Kandidat für die fachliche Sichtung.	
+TEST-03532.E01	ADR-098	thematisch	*	Ein Dateiziel umfasst alle Einzelfälle unabhängig von der Eingabereihenfolge. Unbekannte Testnamen führen zum Fehler.	
+TEST-03531.E01	ADR-098	thematisch	*	Parametrisierungen derselben Klassenmethode bleiben erhalten. Eine ähnlich benannte andere Methode wird zurückgewiesen.	
+TEST-03525.E01	ADR-098	thematisch	*	Nur identische Sammlungen mit vollständig erfolgreichen Phasen beider Fälle liefern Erfolg und genau eine erste Fachmeldung.	
+TEST-03530.E01	ADR-098	thematisch	*	Ein Titel mit Sonderzeichen ist exakt auswählbar. Browser-Vorlagen ergeben mehrere konkrete Titel und doppelte Ziele scheitern.	
+TEST-03526.E01	ADR-098	thematisch	*	Gemessene Ausführungen ergänzen nur bekannte Testpfade im Projekt. Unlesbare Zusatzdaten liefern keine neue Zuordnung.	
+TEST-03527.E01	ADR-098	thematisch	*	Jede Mutation besitzt eine registrierte Referenz. Fehlende oder mehrdeutige Ausdrücke brechen die Gegenprobe ab.	
+TEST-03529.E01	ADR-098	thematisch	*	Der Schattenlauf übergibt Git, Pfade, Regeln und Bereich gemeinsam und startet keine Tests.	
+TEST-03528.E01	ADR-098	thematisch	*	Leere, fehlgeschlagene oder veraltete Prüfungen liefern einen Fehler. Nur erfolgreiche Vordergrundläufe können offene Nachbarprüfungen einplanen.	
+TEST-03524.E01	ADR-098	thematisch	*	Die Vollprüfung verwendet alle drei Profile und meldet auch bei genau einem fehlgeschlagenen Profil einen Fehler.	
+TEST-03534.E01	ADR-098	thematisch	*	Die pfadspezifischen Schutzfälle für Netzladung einschließlich Aktualitätsgrenze und Preisgleichstand werden im Vordergrund gewählt und der Wiederanlauf bleibt in der Hintergrundauswahl.	
+TEST-03541.E01	ADR-098	thematisch	*	Die Optimierungsschutzfälle gehen der unmittelbar gekoppelten Regression voraus und die Langmatrix läuft im Hintergrund.	
+TEST-03540.E01	ADR-098	thematisch	*	Index und Arbeitsbaum tragen auch bei einer Rückänderung getrennte Symbole bei, der explizite Test bleibt erhalten und transitive Importe werden im Hintergrund geprüft.	
+TEST-03536.E01	ADR-098	thematisch	*	Ein unbekannter Pfad veranlasst die breite Hintergrundprüfung, während neue und umbenannte Definitionen sämtliche Varianten behalten.	
+TEST-03542.E01	ADR-098	thematisch	*	Die Änderung einer als Hilfsmodul importierten Testdatei führt zu deren Ausführung und der vollständigen funktionalen Python-Prüfung.	
+TEST-03538.E01	ADR-098	thematisch	*	Regel und ADR verbinden genaue Python- und JavaScript-Testnamen einschließlich Zusatzbezügen, während verwandte Browsertests den Hintergrund ergänzen.	
+TEST-03535.E01	ADR-098	thematisch	*	Eine geänderte JavaScript-Definition behält ihren Registernamen einschließlich Template-Ausdruck und Sonderzeichen.	
+TEST-03539.E01	ADR-098	thematisch	*	Das geänderte Produktionssymbol und entfernte ADR-Zeilen behalten ihre fachlichen Zuordnungen in der Hintergrundprüfung.	
+TEST-03533.E01	ADR-098	thematisch	*	Begleitdokumente wählen die Registerprüfung und beobachtete Testdateien erweitern ausschließlich den Hintergrund.	
+TEST-03537.E01	ADR-098	thematisch	*	Die direkt betroffenen Python- und JavaScript-Definitionen mit Importaliasen folgen im Vordergrund auf den Schutztest und die zugehörigen Dateiprüfungen laufen im Hintergrund.	
+TEST-03508.E01	ADR-057	thematisch	*	Bei regulärer Planrücknahme fallen nur entbehrliche Aktoren ab. Gate vor nachgelagerten Ausgängen, bei leerer Kette zuletzt der Eingang. Weiter benötigte bestätigte Pfade bleiben ohne neue Pause erhalten.	TEST-01516
+TEST-03544.E01	ADR-098	thematisch	*	Ein veralteter Testname oder ein entfernter Browserfall löst die zuständige vollständige Funktions- und Registerprüfung aus. Andere vorgemerkte Ziele bleiben erhalten.	
+TEST-03543.E01	ADR-098	thematisch	*	Jeder Kurztest verweist auf eine vorhandene Definition und jeder hinterlegte Pfadfilter erfasst eine vorhandene Datei.	
+TEST-03545.E01	ADR-098	thematisch	*	Die explizite Testdatei erhält Git-Löschungen und den R4-Rückfall; geänderte parametrisierte T3-Definitionen behalten alle Varianten im Hintergrund.	
+TEST-03549.E01	ADR-098	thematisch	*	Eine neue nicht ignorierte Datei an der Repository-Wurzel und jede Änderung ihres Inhalts entwerten den veröffentlichten Prüfstand; eine ignorierte Datei tut dies nicht.	
+TEST-03548.E01	ADR-098	thematisch	*	Ein neuer HEAD mit identischem Baum und ein geänderter Git-Index bei wiederhergestelltem Arbeitsbaum entwerten unabhängig voneinander den Prüfstand.	
+TEST-03546.E01	ADR-098	thematisch	*	Der Entwicklungsfingerabdruck enthält den Text eines Symlinks und bleibt bei Änderung der Datei außerhalb des Arbeitsverzeichnisses unverändert.	
+TEST-03547.E01	ADR-098	thematisch	*	Ein echtes Vordergrund-Kind hält die Ausführungssperre nach Ende des Lease-Aufrufers und gibt sie beim Ende über IPC wieder frei.	
+TEST-03554.E01	ADR-098	thematisch	*	Eine erfolgreiche Messung im aktuellen Stand bewahrt den vorigen fehlgeschlagenen Vordergrundstatus samt Fehlermeldung und startet keinen Hintergrundlauf.	
+TEST-03552.E01	ADR-098	thematisch	*	Eine Messung erzeugt ohne vorherige Prüfung keinen grünen Status und lässt einen überholten Prüferfolg auch bei einer anschließenden aktuellen Messung veraltet.	
+TEST-03555.E01	ADR-098	thematisch	*	Eine aktuelle Messung setzt wartende oder zurückgestellte Hintergrundprüfungen mit denselben Selektoren und einer neuen Generation fort.	
+TEST-03553.E01	ADR-098	thematisch	*	Eine erfolgreiche Messung auf neuen Quellen entwertet die alte Hintergrundgeneration, behält deren offene Selektoren und startet diese erst nach neuer Planung.	
+TEST-03551.E01	ADR-098	thematisch	*	Bei fremden Git-Umgebungsvariablen bleibt der Fingerabdruck des angegebenen Git-Arbeitsverzeichnisses unverändert; ein Unterverzeichnis wird als Projektbasis abgelehnt.	
+TEST-03550.E01	ADR-098	thematisch	*	Ein Git-Aufruf mit einem Zeitlimit von 30 Sekunden liefert bei Zeitüberschreitung einen eindeutigen Fehler und keinen gültigen Quellfingerabdruck.	
+TEST-03556.E01	ADR-098	thematisch	*	Ein isoliertes Git-Repo liefert die echte Symbolauswahl für robust_power_estimate, die Produktdatei bleibt unverändert und eine abweichende Fixture wird abgewiesen.	
+TEST-03559.E01	ADR-098	thematisch	*	Ein übersprungenes Modul oder abgewählte Fälle eines Workers entwerten die Sammlung trotz übereinstimmender Falllisten.	
+TEST-03557.E01	ADR-098	thematisch	*	Enthält der Ergebnisbericht nur eines von zwei Testmodulen, scheitert der funktionale Gesamtvergleich und benennt die ausgelassene Definition.	
+TEST-03558.E01	ADR-098	thematisch	*	Die Übergabe an pytest erhält die Schutzfälle vor einem späteren Fall aus der ersten Datei.	
+TEST-03561.E01	ADR-098	thematisch	*	Eine reine Umsortierung bleibt zulässig. Die stille Entfernung einer einzelnen Parametrisierung entwertet den Lauf sowohl seriell als auch im Worker.	
+TEST-03560.E01	ADR-098	thematisch	*	Das vollständige Frontend-Profil erkennt verschachtelte Node- und Browserfälle unter ihren vollständigen relativen Pfaden.	

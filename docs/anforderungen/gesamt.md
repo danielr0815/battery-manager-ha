@@ -4637,7 +4637,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_confirmed_target_and_elapsed_end_produce_no_offer](../../tests/core/test_grid_charge_plan.py#L62) · [test_fall_back_uses_each_occurrence_of_the_local_hour_once](../../tests/core/test_grid_charge_plan.py#L357) · [test_immediate_respects_inclusive_start_and_accounts_for_input_losses](../../tests/core/test_grid_charge_plan.py#L50) · [test_partial_second_rounding_does_not_make_the_target_unreachable](../../tests/core/test_grid_charge_plan.py#L333) · [test_finite_window_expires_at_its_exclusive_end](../../tests/ha/test_grid_charge.py#L471) · [test_immediate_and_explicit_orders_are_stored_as_utc_intervals](../../tests/ha/test_grid_inputs.py#L69)
+**Prüfhinweis** [test_confirmed_target_and_elapsed_end_produce_no_offer](../../tests/core/test_grid_charge_plan.py#L62) · [test_fall_back_uses_each_occurrence_of_the_local_hour_once](../../tests/core/test_grid_charge_plan.py#L380) · [test_immediate_respects_inclusive_start_and_accounts_for_input_losses](../../tests/core/test_grid_charge_plan.py#L50) · [test_partial_second_rounding_does_not_make_the_target_unreachable](../../tests/core/test_grid_charge_plan.py#L356) · [test_finite_window_expires_at_its_exclusive_end](../../tests/ha/test_grid_charge.py#L471) · [test_immediate_and_explicit_orders_are_stored_as_utc_intervals](../../tests/ha/test_grid_inputs.py#L69)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4675,7 +4675,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_overlapping_prices_are_rejected](../../tests/core/test_grid_charge_plan.py#L326) · [test_price_optimization_uses_cheapest_real_segments_with_early_tie_break](../../tests/core/test_grid_charge_plan.py#L72) · [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L483) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L198) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213)
+**Prüfhinweis** [test_overlapping_prices_are_rejected](../../tests/core/test_grid_charge_plan.py#L349) · [test_price_optimization_uses_cheapest_real_segments_with_early_tie_break](../../tests/core/test_grid_charge_plan.py#L72) · [test_price_window_waits_for_selected_tariff_and_limit_releases_without_pv](../../tests/ha/test_grid_charge.py#L483) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L198) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L157) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L236)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4694,7 +4694,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_price_gaps_are_unknown_and_dispatch_by_remaining_time](../../tests/core/test_grid_charge_plan.py#L91)
+**Prüfhinweis** [test_price_gaps_are_unknown_and_dispatch_by_remaining_time](../../tests/core/test_grid_charge_plan.py#L114)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4713,7 +4713,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_house_headroom_is_required_for_an_indivisible_charger](../../tests/core/test_grid_charge_plan.py#L274) · [test_house_load_step_at_discharge_confirmation_prevents_gate_start](../../tests/ha/test_grid_charge.py#L1862) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1583) · [test_headroom_counts_discharge_and_deducts_own_measured_loads_once](../../tests/ha/test_grid_inputs.py#L142) · [test_binary_single_charger_requires_full_device_capacity](../../tests/ha/test_grid_storage.py#L628) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_forecast_budget_still_applies_with_no_fallback_headroom](../../tests/core/test_grid_charge_plan.py#L267) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L233) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L134) · [test_house_load_without_import_limit_uses_legacy_headroom](../../tests/core/test_grid_charge_plan.py#L258) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L213) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_house_load_step_limits_execution_without_changing_forecast](../../tests/ha/test_grid_charge.py#L1623) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1723) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1690) · [test_allocation_uses_expected_load_and_configured_fallback](../../tests/ha/test_grid_inputs.py#L289) · [test_consumption_forecast_uses_only_valid_utc_ac_intervals](../../tests/ha/test_grid_inputs.py#L249) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
+**Prüfhinweis** [test_house_headroom_is_required_for_an_indivisible_charger](../../tests/core/test_grid_charge_plan.py#L297) · [test_house_load_step_at_discharge_confirmation_prevents_gate_start](../../tests/ha/test_grid_charge.py#L1862) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1583) · [test_headroom_counts_discharge_and_deducts_own_measured_loads_once](../../tests/ha/test_grid_inputs.py#L142) · [test_binary_single_charger_requires_full_device_capacity](../../tests/ha/test_grid_storage.py#L628) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L171) · [test_forecast_budget_still_applies_with_no_fallback_headroom](../../tests/core/test_grid_charge_plan.py#L290) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L256) · [test_house_load_profile_controls_price_selection_with_fallback_gaps](../../tests/core/test_grid_charge_plan.py#L157) · [test_house_load_without_import_limit_uses_legacy_headroom](../../tests/core/test_grid_charge_plan.py#L281) · [test_redundant_forecast_edges_preserve_fixed_charger_price_selection](../../tests/core/test_grid_charge_plan.py#L236) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L198) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L186) · [test_house_load_step_limits_execution_without_changing_forecast](../../tests/ha/test_grid_charge.py#L1623) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1723) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1690) · [test_allocation_uses_expected_load_and_configured_fallback](../../tests/ha/test_grid_inputs.py#L289) · [test_consumption_forecast_uses_only_valid_utc_ac_intervals](../../tests/ha/test_grid_inputs.py#L249) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4732,7 +4732,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_deadline_then_input_priority_with_parallel_adjustable_charging](../../tests/core/test_grid_charge_plan.py#L102) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1583) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1690)
+**Prüfhinweis** [test_deadline_then_input_priority_with_parallel_adjustable_charging](../../tests/core/test_grid_charge_plan.py#L125) · [test_parallel_orders_reserve_house_headroom_after_a_real_load_step](../../tests/ha/test_grid_charge.py#L1583) · [test_live_headroom_keeps_deadline_priority_and_full_portable_power](../../tests/ha/test_grid_charge.py#L1690)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4751,7 +4751,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_earliest_restart_and_minimum_rest_across_price_intervals](../../tests/core/test_grid_charge_plan.py#L346) · [test_indivisible_charger_skips_infeasible_minimum_on_time](../../tests/core/test_grid_charge_plan.py#L340) · [test_minimum_on_time_spans_real_price_boundaries](../../tests/core/test_grid_charge_plan.py#L281) · [test_price_selection_can_combine_two_separate_minimum_on_runs](../../tests/core/test_grid_charge_plan.py#L300) · [test_price_selection_extends_a_run_through_its_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L289) · [test_price_selection_preserves_a_fractional_tail_with_two_legal_runs](../../tests/core/test_grid_charge_plan.py#L440) · [test_too_short_residual_headroom_keeps_the_lower_priority_charger_off](../../tests/core/test_grid_charge_plan.py#L317) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156) · [test_nonuniform_tariff_boundaries_keep_two_legal_zero_price_runs](../../tests/core/test_grid_charge_plan.py#L476) · [test_uniform_price_search_combines_cheapest_compatible_runs](../../tests/core/test_grid_charge_plan.py#L458) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L233)
+**Prüfhinweis** [test_earliest_restart_and_minimum_rest_across_price_intervals](../../tests/core/test_grid_charge_plan.py#L369) · [test_indivisible_charger_skips_infeasible_minimum_on_time](../../tests/core/test_grid_charge_plan.py#L363) · [test_minimum_on_time_spans_real_price_boundaries](../../tests/core/test_grid_charge_plan.py#L304) · [test_price_selection_can_combine_two_separate_minimum_on_runs](../../tests/core/test_grid_charge_plan.py#L323) · [test_price_selection_extends_a_run_through_its_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L312) · [test_price_selection_preserves_a_fractional_tail_with_two_legal_runs](../../tests/core/test_grid_charge_plan.py#L463) · [test_too_short_residual_headroom_keeps_the_lower_priority_charger_off](../../tests/core/test_grid_charge_plan.py#L340) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156) · [test_nonuniform_tariff_boundaries_keep_two_legal_zero_price_runs](../../tests/core/test_grid_charge_plan.py#L499) · [test_uniform_price_search_combines_cheapest_compatible_runs](../../tests/core/test_grid_charge_plan.py#L481) · [test_house_load_pause_respects_restart_and_minimum_dwell](../../tests/core/test_grid_charge_plan.py#L256)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -4770,7 +4770,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_passthrough_reserves_power_without_creating_a_second_charge](../../tests/core/test_grid_charge_plan.py#L124) · [test_active_passthrough_stays_in_house_demand_without_a_second_booking](../../tests/ha/test_grid_inputs.py#L319) · [test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it](../../tests/ha/test_grid_inputs.py#L363) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L148) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L175) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L163) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1723) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
+**Prüfhinweis** [test_passthrough_reserves_power_without_creating_a_second_charge](../../tests/core/test_grid_charge_plan.py#L147) · [test_active_passthrough_stays_in_house_demand_without_a_second_booking](../../tests/ha/test_grid_inputs.py#L319) · [test_new_b2_path_reserves_b1_overhead_before_the_site_meter_sees_it](../../tests/ha/test_grid_inputs.py#L363) · [test_forecast_budget_reserves_parallel_charging_and_passthrough](../../tests/core/test_grid_charge_plan.py#L171) · [test_shared_route_output_reservations_follow_staggered_orders](../../tests/core/test_grid_charge_plan.py#L198) · [test_shared_route_outputs_are_counted_once_for_parallel_orders](../../tests/core/test_grid_charge_plan.py#L186) · [test_live_dispatch_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_charge.py#L1723) · [test_forecast_reserves_shared_cascade_outputs_once](../../tests/ha/test_grid_inputs.py#L406)
 
 **Anwendungsfälle** [UC-0068](#uc-0068)
 
@@ -6802,7 +6802,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_grid_guard_stops_independent_load_while_start_waits](../../tests/ha/test_load_grid_safety.py#L798)
+**Prüfhinweis** [test_grid_guard_stops_independent_load_while_start_waits](../../tests/ha/test_load_grid_safety.py#L818)
 
 **Anwendungsfälle** [UC-0029](#uc-0029)
 
@@ -7002,7 +7002,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_clock_reversal_restarts_guard_timing](../../tests/core/test_grid_charge_plan.py#L431) · [test_guard_uses_strict_thresholds_and_exact_continuous_durations](../../tests/core/test_grid_charge_plan.py#L407) · [test_invalid_power_unsets_the_pending_guard_timer](../../tests/core/test_grid_charge_plan.py#L423)
+**Prüfhinweis** [test_clock_reversal_restarts_guard_timing](../../tests/core/test_grid_charge_plan.py#L454) · [test_guard_uses_strict_thresholds_and_exact_continuous_durations](../../tests/core/test_grid_charge_plan.py#L430) · [test_invalid_power_unsets_the_pending_guard_timer](../../tests/core/test_grid_charge_plan.py#L446)
 
 **Anwendungsfälle** [UC-0069](#uc-0069)
 
@@ -7466,7 +7466,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** TC · [test_explicit_load_outage_revokes_accepted_wake_and_recovers](../../tests/ha/test_cascade_manager.py#L7144), [test_cascade_source_lost_during_root_on_never_opens_next_gate](../../tests/ha/test_cascade_manager.py#L7189), [test_root_recovery_ignores_unneeded_load_witness](../../tests/ha/test_cascade_manager.py#L7224)
+**Prüfhinweis** TC · [test_explicit_load_outage_revokes_accepted_wake_and_recovers](../../tests/ha/test_cascade_manager.py#L7205), [test_cascade_source_lost_during_root_on_never_opens_next_gate](../../tests/ha/test_cascade_manager.py#L7250), [test_root_recovery_ignores_unneeded_load_witness](../../tests/ha/test_cascade_manager.py#L7285)
 
 **Anwendungsfälle** [UC-0037](#uc-0037)
 
@@ -7734,7 +7734,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TN · [test_actual_import_overrides_pv_forecast_inverter_and_min_runtime](../../tests/ha/test_load_grid_safety.py#L55), [test_import_during_confirmation_revokes_start](../../tests/ha/test_load_grid_safety.py#L128), [test_stale_or_partial_measurements_do_not_fabricate_import](../../tests/ha/test_load_grid_safety.py#L271)
+**Prüfhinweis** TN · [test_actual_import_overrides_pv_forecast_inverter_and_min_runtime](../../tests/ha/test_load_grid_safety.py#L72), [test_import_during_confirmation_revokes_start](../../tests/ha/test_load_grid_safety.py#L145), [test_stale_or_partial_measurements_do_not_fabricate_import](../../tests/ha/test_load_grid_safety.py#L288)
 
 **Anwendungsfälle** [UC-0037](#uc-0037)
 
@@ -8078,7 +8078,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TC · [test_root_to_aux_keeps_terminal_powered](../../tests/ha/test_cascade_manager.py#L5047), [test_aux_to_root_preserves_still_needed_outputs](../../tests/ha/test_cascade_manager.py#L4975), [test_aux_to_root_respects_blocked_input](../../tests/ha/test_cascade_manager.py#L5022)
+**Prüfhinweis** TC · [test_root_to_aux_keeps_terminal_powered](../../tests/ha/test_cascade_manager.py#L5108), [test_aux_to_root_preserves_still_needed_outputs](../../tests/ha/test_cascade_manager.py#L5036), [test_aux_to_root_respects_blocked_input](../../tests/ha/test_cascade_manager.py#L5083)
 
 **Anwendungsfälle** [UC-0042](#uc-0042)
 
@@ -8097,7 +8097,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TC · [test_safe_off_withdraws_all_gates_before_upstream_outputs](../../tests/ha/test_cascade_manager.py#L5575), [test_member_release_keeps_manual_actors_and_stops_only_claimed_enabled_path](../../tests/ha/test_cascade_manager.py#L6235) · [test_disable_during_leaf_confirmation_prevents_next_gate_start](../../tests/ha/test_cascade_handover.py#L18)
+**Prüfhinweis** TC · [test_safe_off_withdraws_all_gates_before_upstream_outputs](../../tests/ha/test_cascade_manager.py#L5636), [test_member_release_keeps_manual_actors_and_stops_only_claimed_enabled_path](../../tests/ha/test_cascade_manager.py#L6296) · [test_disable_during_leaf_confirmation_prevents_next_gate_start](../../tests/ha/test_cascade_handover.py#L18)
 
 **Anwendungsfälle** [UC-0042](#uc-0042)
 
@@ -8116,7 +8116,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TC · [test_member_release_keeps_manual_actors_and_stops_only_claimed_enabled_path](../../tests/ha/test_cascade_manager.py#L6235), [test_cascade_late_confirmation_cannot_reclaim_after_member_off_on](../../tests/ha/test_cascade_manager.py#L6273) · [test_cancelled_disable_retains_one_tracked_stop](../../tests/ha/test_cascade_handover.py#L82)
+**Prüfhinweis** TC · [test_member_release_keeps_manual_actors_and_stops_only_claimed_enabled_path](../../tests/ha/test_cascade_manager.py#L6296), [test_cascade_late_confirmation_cannot_reclaim_after_member_off_on](../../tests/ha/test_cascade_manager.py#L6334) · [test_cancelled_disable_retains_one_tracked_stop](../../tests/ha/test_cascade_handover.py#L82)
 
 **Anwendungsfälle** [UC-0042](#uc-0042)
 
@@ -8173,7 +8173,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TC · [test_terminal_tool_action_rejects_unsafe_start_and_can_be_cancelled](../../tests/ha/test_cascade_manager.py#L3837), [test_terminal_tool_action_global_cancel_and_failed_recovery](../../tests/ha/test_cascade_manager.py#L3966), [test_new_terminal_test_rejects_already_released_member](../../tests/ha/test_cascade_manager.py#L6501) · [test_terminal_cleanup_only_blocks_its_own_safety_stop](../../tests/ha/test_cascade_handover.py#L137)
+**Prüfhinweis** TC · [test_terminal_tool_action_rejects_unsafe_start_and_can_be_cancelled](../../tests/ha/test_cascade_manager.py#L3837), [test_terminal_tool_action_global_cancel_and_failed_recovery](../../tests/ha/test_cascade_manager.py#L3966), [test_new_terminal_test_rejects_already_released_member](../../tests/ha/test_cascade_manager.py#L6562) · [test_terminal_cleanup_only_blocks_its_own_safety_stop](../../tests/ha/test_cascade_handover.py#L137)
 
 **Anwendungsfälle** [UC-0043](#uc-0043)
 
@@ -12033,7 +12033,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_invalid_charge_request_is_rejected](../../tests/core/test_grid_charge_plan.py#L398) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L57) · [test_invalid_order_rejects_missing_dates_elapsed_end_and_excess_soc](../../tests/ha/test_grid_inputs.py#L107) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156) · [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L417) · [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L378) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L307) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L619)
+**Prüfhinweis** [test_invalid_charge_request_is_rejected](../../tests/core/test_grid_charge_plan.py#L421) · [grid charge payload preserves exact existing boundaries and limits price choice to a window](../../tests/frontend/grid-charge.test.mjs#L57) · [test_invalid_order_rejects_missing_dates_elapsed_end_and_excess_soc](../../tests/ha/test_grid_inputs.py#L107) · [test_storage_mapping_keeps_device_maximum_and_reserves_largest_demand](../../tests/ha/test_grid_inputs.py#L156) · [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [test_main_charge_completes_only_at_live_soc_then_restores_interlock](../../tests/ha/test_grid_charge.py#L417) · [test_portable_charge_waits_for_confirmed_discharge_block_and_stops_on_grid_loss](../../tests/ha/test_grid_charge.py#L378) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L307) · [test_start_restores_only_valid_bound_order_and_tracks_soc_events](../../tests/ha/test_grid_charge.py#L619)
 
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
@@ -14756,7 +14756,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Weitere Prüfungen** [GAP-0011](#gap-0011)
 
-**Implementierung** [`check_runner_evidence`](../../scripts/check_test_execution.py#L181), [`verify_inventory`](../../scripts/check_test_execution.py#L133), [`trace`](../../scripts/check_traceability.py#L219), [`pytest_collection_modifyitems`](../../scripts/pytest_order.py#L16), [`check_adr_tables`](../../scripts/requirements/catalog.py#L77), [`check_decision_context`](../../scripts/requirements/catalog.py#L233), [`check_effects`](../../scripts/requirements/catalog.py#L370), [`decision_sections`](../../scripts/requirements/catalog.py#L217), [`browser_execution`](../../scripts/requirements/execution_evidence.py#L122), [`node_execution`](../../scripts/requirements/execution_evidence.py#L112), [`pytest_collection`](../../scripts/requirements/execution_evidence.py#L83), [`CollectionEvidence.pytest_sessionfinish`](../../scripts/requirements/execution_pytest.py#L85), [`validate_history`](../../scripts/requirements/register.py#L74), [`export`](../../scripts/requirements/render.py#L182), [`review_test_sources`](../../scripts/requirements/revision.py#L66), [`check`](../../scripts/requirements/validation.py#L126), [`commands`](../../scripts/test_plan.py#L399), [`git_paths`](../../scripts/test_plan.py#L184), [`make_plan`](../../scripts/test_plan.py#L327), [`rule_tests`](../../scripts/test_plan.py#L263), [`definitions`](../../scripts/update_test_references.py#L39)
+**Implementierung** [`check_runner_evidence`](../../scripts/check_test_execution.py#L181), [`verify_inventory`](../../scripts/check_test_execution.py#L133), [`trace`](../../scripts/check_traceability.py#L219), [`series`](../../scripts/dev_benchmark.py#L312), [`verify_python`](../../scripts/dev_cases.py#L57), [`observed`](../../scripts/dev_context.py#L21), [`changes`](../../scripts/dev_impact.py#L163), [`measure`](../../scripts/dev_mutations.py#L152), [`Recorder`](../../scripts/dev_pytest.py#L54), [`exclusive`](../../scripts/dev_queue.py#L323), [`status`](../../scripts/dev_queue.py#L488), [`report`](../../scripts/dev_report.py#L88), [`execute`](../../scripts/dev_run.py#L222), [`select`](../../scripts/dev_select.py#L517), [`develop`](../../scripts/dev_workflow.py#L67), [`full`](../../scripts/dev_workflow.py#L19), [`pytest_collection_modifyitems`](../../scripts/pytest_order.py#L16), [`check_adr_tables`](../../scripts/requirements/catalog.py#L77), [`check_decision_context`](../../scripts/requirements/catalog.py#L233), [`check_effects`](../../scripts/requirements/catalog.py#L370), [`decision_sections`](../../scripts/requirements/catalog.py#L217), [`browser_execution`](../../scripts/requirements/execution_evidence.py#L122), [`node_execution`](../../scripts/requirements/execution_evidence.py#L112), [`pytest_collection`](../../scripts/requirements/execution_evidence.py#L83), [`CollectionEvidence.pytest_sessionfinish`](../../scripts/requirements/execution_pytest.py#L85), [`validate_history`](../../scripts/requirements/register.py#L74), [`export`](../../scripts/requirements/render.py#L182), [`review_test_sources`](../../scripts/requirements/revision.py#L66), [`check`](../../scripts/requirements/validation.py#L126), [`commands`](../../scripts/test_plan.py#L400), [`git_paths`](../../scripts/test_plan.py#L185), [`make_plan`](../../scripts/test_plan.py#L328), [`rule_tests`](../../scripts/test_plan.py#L264), [`definitions`](../../scripts/update_test_references.py#L39)
 
 <a id="adr-099"></a>
 #### ADR-099 · PV-Übernahme im laufenden Betrieb

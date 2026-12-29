@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.86.0] - 2026-12-29
+
+### Added
+
+- Die Teststrategie 2.0 ergänzt die Entwicklung um `--dev` für kurze
+  Regressionen und risikobasierte Hintergrundprüfungen. `--status` zeigt den
+  Prüfstand. `--full` startet die vollständigen lokalen Abnahmeprofile.
+- Ein Qualitätsbericht zeigt langsame Tests und mögliche Nachweislücken.
+  Sieben Gegenproben prüfen, ob die Kurztests typische Fehler erkennen. Die
+  Steuerung in Home Assistant bleibt unverändert.
+
 ## [0.85.0] - 2026-12-28
 
 ### Added

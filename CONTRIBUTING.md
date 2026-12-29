@@ -55,7 +55,15 @@ override and restores the older version pinned by the HA test fixture.
 
 ## Running the tests — note the split
 
-Preview checks for local changes with `uv run --locked python -m scripts.test_plan`.
+For quick development feedback on Linux or WSL run
+`uv run --locked python -m scripts.test_plan --dev` after a coherent change.
+Add `--rule BM-LAST-098` to include a specific contract alongside the Git diff.
+Use `--dev --shadow` to inspect the exact selection or `--area grid-charge` to
+run an area on its own. Check background results with `--status`. Use `--full`
+for the complete local profiles on a stable revision. See the
+[development workflow](docs/TESTKONZEPT.md#6-bedienung) for setup and limits.
+
+Preview file-based checks for local changes with `uv run --locked python -m scripts.test_plan`.
 To run a focused selection, add a path or `--rule BM-LAST-098` and `--run`.
 Unknown inputs select all three check profiles, which require the
 [local runner](docs/CODEX_FRAMEWORK.md). See the [test plan](docs/TESTKONZEPT.md).

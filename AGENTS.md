@@ -67,6 +67,16 @@ mypy darin aus (`devcontainers/ci`); lokal geht das mit der devcontainer-CLI
 
 ## Tests
 
+Nach jedem zusammenhängenden Änderungsschritt startet Codex selbst
+`uv run --locked python -m scripts.test_plan --dev`. Zusätzliche Regeln
+mit `--rule` ergänzen die Git-Auswahl. Bei Fehlern zuerst Ursache klären,
+korrigieren und die betroffenen Prüfungen wiederholen. Offene Hintergrundläufe
+mit `--status` prüfen und Fehlermeldungen bei der nächsten Statusmeldung
+weitergeben. Auf stabilem Stand `--full` für die drei vollständigen lokalen
+Profile ausführen, anschließend die unabhängige Prüfung und CI beachten.
+Eine Kurzregression ersetzt keine Abnahme. Details und Nachweisgrenzen
+stehen im [Testkonzept](docs/TESTKONZEPT.md#6-bedienung).
+
 Für Änderungen im Arbeitsbaum zeigt `uv run --locked python -m scripts.test_plan`
 die betroffenen Prüfungen an. Mit `--run` wird der Plan ausgeführt.
 Für eine gezielte Entwicklungsprüfung können Pfade oder `--rule BM-LAST-098`

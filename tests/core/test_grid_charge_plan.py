@@ -87,6 +87,29 @@ def test_price_optimization_uses_cheapest_real_segments_with_early_tie_break():
     assert plan.remaining_wh == 0
     assert plan.cost_eur == pytest.approx(0.01375)
 
+    # A provider may combine adjacent equal-priced deliveries. The boundary
+    # changes, but the dispatch, energy and bill must remain equivalent.
+    combined = (price(0, 30, 50), price(60, 75, -45), price(120, 150, 100))
+    (merged,) = schedule(NOW, (req,), combined, 1000)
+    assert intervals(merged) == [
+        (at(0), at(30), 1000, 50),
+        (at(60), at(75), 1000, -45),
+    ]
+    assert merged.need_wh == plan.need_wh
+    assert merged.remaining_wh == plan.remaining_wh
+    assert merged.cost_eur == pytest.approx(plan.cost_eur)
+
+    # Only one of the two equal prices fits. Merely returning both in
+    # chronological order cannot prove the earlier-delivery tie break.
+    (limited,) = schedule(NOW, (replace(req, target_soc=60),), prices, 1000)
+    assert intervals(limited) == [
+        (at(0), at(15), 1000, 50),
+        (at(60), at(75), 1000, -45),
+    ]
+    assert limited.need_wh == 500
+    assert limited.remaining_wh == 0
+    assert limited.cost_eur == pytest.approx(0.00125)
+
 
 def test_price_gaps_are_unknown_and_dispatch_by_remaining_time():
     req = request(optimize=True, end=at(90))

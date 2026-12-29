@@ -1,0 +1,71 @@
+Bereich	Stufe	Test	Pfad
+cascade	T0	TEST-00115	
+cascade	T0	TEST-00131	
+cascade	T0	TEST-03508	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01383	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01398	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01464	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01497	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01508	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01515	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01519	custom_components/battery_manager/cascade_manager.py
+cascade	T1	TEST-01525	custom_components/battery_manager/cascade_manager.py
+cascade	T3	TEST-00129	
+cascade	T3	TEST-00299	
+cascade	T3	TEST-01416	
+cascade	T3	TEST-01456	
+cascade	T3	TEST-01458	
+cascade	T3	TEST-01516	
+configuration	T0	TEST-01634	
+fossibot	T0	TEST-01952	
+fossibot	T0	TEST-01957	
+fossibot	T1	TEST-01497	
+fossibot	T1	TEST-01499	
+fossibot	T1	TEST-01956	
+fossibot	T3	TEST-01457	
+grid-charge	T0	TEST-03273	custom_components/battery_manager/grid_storage.py
+grid-charge	T0	TEST-03274	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T0	TEST-03277	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T0	TEST-03277	custom_components/battery_manager/grid_charge.py
+grid-charge	T0	TEST-03277	custom_components/battery_manager/grid_control.py
+grid-charge	T0	TEST-03278	custom_components/battery_manager/grid_inputs.py
+grid-charge	T0	TEST-03282	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T0	TEST-03305	custom_components/battery_manager/grid_charge.py
+grid-charge	T0	TEST-03311	custom_components/battery_manager/grid_charge.py
+grid-charge	T0	TEST-03320	custom_components/battery_manager/grid_control.py
+grid-charge	T0	TEST-03320	custom_components/battery_manager/grid_setpoint.py
+grid-charge	T0	TEST-03321	custom_components/battery_manager/grid_inputs.py
+grid-charge	T0	TEST-03337	custom_components/battery_manager/grid_inputs.py
+grid-charge	T0	TEST-03342	custom_components/battery_manager/grid_settings.py
+grid-charge	T0	TEST-03354	custom_components/battery_manager/grid_storage.py
+grid-charge	T1	TEST-03273	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T1	TEST-03287	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T1	TEST-03288	custom_components/battery_manager/core/grid_charge.py
+grid-charge	T3	TEST-03276	
+grid-charge	T3	TEST-03357	
+grid-charge	T3	TEST-03381	
+optimization	T0	TEST-00502	
+optimization	T0	TEST-00534	
+optimization	T1	TEST-00331	
+optimization	T3	TEST-00299	
+optimization	T3	TEST-00611	
+supply	T0	TEST-00353	
+supply	T0	TEST-00660	
+supply	T0	TEST-03101	
+supply	T0	TEST-03102	
+supply	T1	TEST-00303	custom_components/battery_manager/core/psu_supply.py
+supply	T1	TEST-02248	custom_components/battery_manager/load_*.py
+supply	T1	TEST-02259	custom_components/battery_manager/load_*.py
+supply	T2	TEST-02241	
+supply	T2	TEST-02243	
+supply	T3	TEST-01824	
+supply	T3	TEST-02930	
+ui	T0	TEST-01087	frontend/appliances*.js
+ui	T0	TEST-01087	frontend/styles/appliances.css
+ui	T0	TEST-01115	
+ui	T0	TEST-01128	frontend/cascade-card.js
+ui	T0	TEST-03294	frontend/grid-charge*.js
+ui	T0	TEST-03294	frontend/styles/grid-charge.css
+ui	T1	TEST-03295	frontend/grid-charge-time.js
+ui	T2	TEST-03269	frontend/grid-charge*.js
+ui	T2	TEST-03270	frontend/grid-charge*.js

@@ -4817,6 +4817,67 @@ async def test_root_transition_matrix_preserves_retained_actors(
     assert off_outputs == sorted(off_outputs, reverse=True)
 
 
+@pytest.mark.parametrize(
+    ("after", "off_actors"),
+    [
+        pytest.param(14, ("input_boolean.charge_b1",), id="one-gate"),
+        pytest.param(
+            2,
+            (
+                "input_boolean.charge_b1",
+                "input_boolean.charge_b3",
+                "switch.b3_output",
+                "switch.b2_output",
+            ),
+            id="terminal-withdrawn",
+        ),
+        pytest.param(
+            0,
+            (
+                "input_boolean.charge_b1",
+                "input_boolean.charge_b2",
+                "input_boolean.charge_b3",
+                "switch.b3_output",
+                "switch.b2_output",
+                "switch.b1_output",
+                "switch.bad_waschmaschine",
+            ),
+            id="no-consumer",
+        ),
+    ],
+)
+async def test_root_withdrawal_keeps_only_the_confirmed_supply_path(
+    freezer, after, off_actors
+):
+    """A smaller Root plan withdraws gates before their outputs."""
+    now = datetime(2026, 9, 6, 10, tzinfo=UTC)
+    freezer.move_to(now)
+    count = 3
+    all_on = 15
+    c, manager = _root_transition_case(now, count, all_on)
+    all_actors = _root_transition_vector(count, all_on)
+    live = (
+        SurplusLoadState("b1", soc_percent=50),
+        SurplusLoadState("b2", soc_percent=50),
+        SurplusLoadState("b3", soc_percent=50),
+        SurplusLoadState("leaf"),
+    )
+
+    await manager._apply_one(
+        "chain", _root_transition_plan(now, count, after), live, now
+    )
+
+    assert c.calls == [(actor, False) for actor in off_actors]
+    assert {actor for actor in all_actors if c._entity_is_on(actor)} == (
+        set(all_actors) - set(off_actors)
+    )
+    state = manager._state("chain")
+    assert set(state["actor_off_since"]) == set(off_actors)
+    assert state["phase"] == ("root" if after else "idle")
+    assert state["enabled"] is True
+    assert state["fault"] is None
+
+
 async def test_waiting_charge_does_not_stop_retained_root_consumers(freezer):
     now = datetime(2026, 9, 6, 10, tzinfo=UTC)
     freezer.move_to(now)

@@ -191,6 +191,9 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --locked --group dev
 
+      # Development selector tests parse real JavaScript changes with Acorn.
+      - run: npm ci
+
       # Core gate: the pure planner core is kept at 100 % coverage — a
       # separate fast step (no HA test helpers) ahead of the full suite.
       - name: Core coverage gate (100 %)
@@ -260,7 +263,8 @@ jobs:
         uses: "devcontainers/ci@v0.3.1900000450"
         with:
           runCmd: >-
-            uv run pytest tests/core -p no:homeassistant --cov=custom_components/battery_manager/core --cov-fail-under=100
+            npm ci
+            && uv run pytest tests/core -p no:homeassistant --cov=custom_components/battery_manager/core --cov-fail-under=100
             && uv run pytest tests -q --cov --cov-report=json
             && uv run python scripts/check_module_coverage.py
             && uv run ruff check custom_components tests scripts

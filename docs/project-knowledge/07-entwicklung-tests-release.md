@@ -1,5 +1,12 @@
 # Entwicklung, Tests, Release
 
+## Kurze Rückmeldung bei der Entwicklung
+
+Nach einem Änderungsschritt startet Codex
+`uv run --locked python -m scripts.test_plan --dev`. Für die manuelle Nutzung
+gilt derselbe Befehl. Die [Bedienung](../TESTKONZEPT.md#6-bedienung) erklärt
+die Risikoauswahl, die Warteschlange und die Auswertung von Laufzeiten.
+
 ## Prüfablauf ab 0.85.0
 
 Das [Testkonzept](../TESTKONZEPT.md) beschreibt die schnelle Auswahl bei

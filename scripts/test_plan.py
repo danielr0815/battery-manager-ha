@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -442,13 +443,59 @@ def commands(plan: Plan) -> list[tuple[str, ...]]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    start = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", metavar="PROJEKTPFAD")
     parser.add_argument("--rule", action="append", default=[], metavar="ID")
     parser.add_argument(
+        "--area",
+        action="append",
+        default=[],
+        metavar="BEREICH",
+        help="Bereich ausführen, z. B. grid-charge",
+    )
+    parser.add_argument(
+        "--shadow",
+        action="store_true",
+        help="Nur die Auswahl von --dev oder --area anzeigen",
+    )
+    parser.add_argument(
+        "--reuse",
+        action="store_true",
+        help="Nur für --full identische Abnahmebelege wiederverwenden",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dev",
+        action="store_true",
+        help="Git-Änderungen und explizite Ziele gemeinsam prüfen",
+    )
+    mode.add_argument("--full", action="store_true", help="Alle lokalen Abnahmeprofile")
+    mode.add_argument("--status", action="store_true", help="Hintergrundstatus")
+    mode.add_argument(
         "--run", action="store_true", help="Prüfplan nach Vorschau ausführen"
     )
     args = parser.parse_intermixed_args(argv)
+    if args.reuse and not args.full:
+        parser.error("--reuse erfordert --full")
+    if args.shadow and not (args.dev or args.area):
+        parser.error("--shadow erfordert --dev oder --area")
+    if (args.status or args.full) and (args.paths or args.rule or args.area):
+        parser.error("--full und --status sind nicht auf Teilmengen beschränkt")
+    if args.run and args.area:
+        parser.error("--area läuft eigenständig oder mit --dev")
+    if args.dev or args.area or args.status or args.full:
+        from scripts import dev_queue, dev_workflow
+
+        try:
+            if args.status:
+                return dev_queue.status(ROOT)
+            if args.full:
+                return dev_workflow.full(ROOT, args.reuse)
+            return dev_workflow.develop(args, start, ROOT)
+        except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
+            print(f"Prüfung unvollständig · {error}", file=sys.stderr)
+            return 1
     origin = "Explizite Eingaben"
     if not args.paths and not args.rule:
         origin = "Git-Index, Arbeitsbaum und neue Dateien"
@@ -478,21 +525,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     for command in steps:
         print(shlex.join(command), flush=True)
     if args.run:
-        status = 0
-        for command in steps:
-            try:
-                code = subprocess.run(command, cwd=ROOT, check=False).returncode
-            except OSError as error:
-                print(
-                    f"Prüfung konnte nicht gestartet werden: {error}", file=sys.stderr
-                )
-                code = 1
-            if code:
-                status = status or (128 - code if code < 0 else code)
-                if not full:
-                    break
-        return status
+        # Keep the original file-based commands, including the fallback when
+        # Git cannot be queried. Only POSIX checkouts can have a local worker.
+        if os.name == "posix" and (ROOT / ".git").exists():
+            from scripts import dev_queue
+
+            with dev_queue.exclusive(ROOT) as lease:
+                try:
+                    fingerprint = dev_queue.source_fingerprint(ROOT)
+                except OSError:
+                    fingerprint = None
+                status = run_steps(steps, full, pass_fds=dev_queue.pass_locks())
+                if fingerprint is not None:
+                    if status:
+                        lease.fail(fingerprint)
+                    elif not lease.resume(fingerprint):
+                        return 1
+                return status
+        return run_steps(steps, full)
     return 0
+
+
+def run_steps(steps, full, **options):
+    status = 0
+    for command in steps:
+        try:
+            code = subprocess.run(command, cwd=ROOT, check=False, **options).returncode
+        except OSError as error:
+            print(f"Prüfung konnte nicht gestartet werden: {error}", file=sys.stderr)
+            code = 1
+        if code:
+            status = status or (128 - code if code < 0 else code)
+            if not full:
+                break
+    return status
 
 
 if __name__ == "__main__":

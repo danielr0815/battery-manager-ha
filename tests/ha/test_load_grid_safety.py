@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from test_frontend import _find_forecast_state
 from test_load_switching import (
     ENABLE,
@@ -21,8 +22,10 @@ from test_load_switching import (
 from custom_components.battery_manager.const import (
     CONF_LOAD_CONTROL_SWITCH,
     CONF_LOAD_POWER_W,
+    DOMAIN,
     INPUT_OFF_POLICY_KEEP,
 )
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.load_actuation import (
     LoadAction,
     reconcile_feedback,
@@ -34,6 +37,20 @@ from custom_components.battery_manager.load_safety import (
 )
 
 GRID = "sensor.net_grid"
+
+
+@pytest.fixture
+async def grid_reader(hass):
+    """Provide real HA states and the power reader without running a plan."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"operation_import_power_entity": GRID}, version=2
+    )
+    entry.add_to_hass(hass)
+    coordinator = BatteryManagerCoordinator(hass, entry, defer_startup=True)
+    try:
+        yield coordinator
+    finally:
+        coordinator.cleanup()
 
 
 async def rig(hass, calls):
@@ -262,14 +279,17 @@ async def test_keep_on_timer_rechecks_do_not_replace_dispatched_grid_stop(
         ("2000", "Wh", False),
     ],
 )
-async def test_meter_sign_units_and_noise(hass, value, unit, blocked):
-    c, *_ = await rig(hass, [])
+async def test_meter_sign_units_and_noise(hass, grid_reader, value, unit, blocked):
+    c = grid_reader
     hass.states.async_set(GRID, value, {"unit_of_measurement": unit})
     assert start_blocked(c) is blocked
 
 
-async def test_stale_or_partial_measurements_do_not_fabricate_import(hass, freezer):
-    c, *_ = await rig(hass, [])
+async def test_stale_or_partial_measurements_do_not_fabricate_import(
+    hass, freezer, grid_reader
+):
+    c = grid_reader
+    hass.states.async_set(GRID, "2000", {"unit_of_measurement": "W"})
     c.raw_config["live_ac_grid_power_entity"] = GRID
     freezer.tick(timedelta(seconds=31))
     assert grid_import_w(c) is None
