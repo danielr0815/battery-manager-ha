@@ -377,7 +377,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-LAST-061 · Programmauswahl für Vorschau](05-verbraucher.md#bm-last-061) | Zugeordnet | B/R | HA | 1 |  |
 | [BM-LAST-062 · Geschaltete Geräteversorgung](05-verbraucher.md#bm-last-062) | Zugeordnet | B/L | HA | 2 |  |
 | [BM-LAST-063 · Optionale Ausfallsperre für Haushaltsgeräte](05-verbraucher.md#bm-last-063) | Zugeordnet | B/L | HA | 2 |  |
-| [BM-LAST-064 · Geräteenergie im Verbrauchsprofil](05-verbraucher.md#bm-last-064) | Zugeordnet | B/L | HA | 2 |  |
+| [BM-LAST-064 · Geräteenergie im Verbrauchsprofil](05-verbraucher.md#bm-last-064) | Zugeordnet | B/L | HA | 9 |  |
 | [BM-LAST-065 · Geräteempfehlung zur manuellen Nutzung](05-verbraucher.md#bm-last-065) | Zugeordnet | B/R | Kern + HA + Browser | 4 |  |
 | [BM-LAST-070 · Erreichbarer Tageshöchststand](05-verbraucher.md#bm-last-070) | Zugeordnet | B/R | Kern | 2 |  |
 | [BM-LAST-072 · Mindestladeziel eines Speichers](05-verbraucher.md#bm-last-072) | Zugeordnet | B/R | Kern | 3 |  |
@@ -544,16 +544,16 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-155 · Netzladespur in der SOC-Prognose](06-betrieb.md#bm-bet-155) | Browser | 1 |
 | [BM-BET-156 · Eigener Menüeintrag](06-betrieb.md#bm-bet-156) | HA und Browser | 4 |
 | [BM-BET-157 · Anlage ohne gültigen Plan](06-betrieb.md#bm-bet-157) | HA | 2 |
-| [BM-BET-158 · Rechte für Geräte und Quellen](06-betrieb.md#bm-bet-158) | HA | 2 |
+| [BM-BET-158 · Rechte für Geräte und Quellen](06-betrieb.md#bm-bet-158) | HA | 3 |
 | [BM-BET-159 · Kompakte Karten und Vollansicht](06-betrieb.md#bm-bet-159) | Browser | 3 |
-| [BM-BET-160 · Kennwerte und Gültigkeit](06-betrieb.md#bm-bet-160) | Browser und Node | 5 |
-| [BM-BET-161 · Leistung, Energie und Preise je Intervall](06-betrieb.md#bm-bet-161) | HA und Node | 2 |
-| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 3 |
-| [BM-BET-163 · Gefilterte Planung und Schutzmeldungen](06-betrieb.md#bm-bet-163) | Browser und Node | 3 |
-| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | Browser und Node | 4 |
+| [BM-BET-160 · Kennwerte und Gültigkeit](06-betrieb.md#bm-bet-160) | Browser und Node | 11 |
+| [BM-BET-161 · Leistung, Energie und Preise je Intervall](06-betrieb.md#bm-bet-161) | HA und Browser und Node | 6 |
+| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 7 |
+| [BM-BET-163 · Gefilterte Planung und Schutzmeldungen](06-betrieb.md#bm-bet-163) | HA und Browser und Node | 8 |
+| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 7 |
 | [BM-BET-165 · Navigation und stabile Geräteauswahl](06-betrieb.md#bm-bet-165) | Browser | 4 |
-| [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 2 |
-| [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser | 3 |
+| [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 3 |
+| [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser und Node | 4 |
 | [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | Browser und Node | 3 |
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |

@@ -179,7 +179,11 @@ test("all five compact defaults link to their section without full reports or HA
   const links = page.getByRole("link");
   await expect(links).toHaveCount(5);
   for (const [kind, path, values] of [
-    ["forecast", "plan", ["SOC 63 %", "Expected minimum 44 %", "Pool"]],
+    [
+      "forecast",
+      "plan?window=48",
+      ["SOC 63 %", "Expected minimum 44 %", "Selected period", "Pool"],
+    ],
     ["consumption", "plan/consumption", ["600 W", "75 %"]],
     ["loads", "devices/loads", ["1 / 1 scheduled now", "180 W", "Pool"]],
     ["cascade", "devices/cascades", ["B1 32 %", "B2 70 %", "recharge pending"]],
@@ -213,10 +217,57 @@ test("all five compact defaults link to their section without full reports or HA
   await expect(first).toContainText("SOC 54 %");
   await expect(first).toBeFocused();
   await first.press("Enter");
-  await expect(page).toHaveURL(/\/battery-manager\/plan$/);
+  await expect(page).toHaveURL(/\/battery-manager\/plan\?window=48$/);
   expect(await page.evaluate(() => window.calls)).toEqual([
     { type: "battery_manager/inventory" },
   ]);
+});
+
+test("compact forecast opens the same custom period and keeps it through planning navigation", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const attributes = window.hass.states["sensor.plan"].attributes;
+    const start = Date.parse(attributes.forecast[0].t);
+    attributes.forecast = [0, 20, 30, 48, 72].map((hours, i) => ({
+      t: new Date(start + hours * 3600000).toISOString(),
+      soc: [61, 58, 46, 40, 35][i],
+    }));
+    window.addCard("forecast", { hours: 31.5 });
+  });
+  const compact = page.locator('[data-compact="forecast"]');
+  await expect(compact).toContainText("Expected minimum 46 %");
+  const period = await compact.getByText(/^Selected period/).textContent();
+  await compact.click();
+  await expect(page).toHaveURL(/\/battery-manager\/plan\?window=31.5$/);
+  await page.evaluate(() => {
+    window.inventory.features = {};
+    const panel = document.createElement("battery-manager-panel");
+    document.body.replaceChildren(panel);
+    panel.hass = window.hass;
+  });
+  const windowLabel = page.locator("[data-plan-range]");
+  const customRange = page.getByRole("button", { name: "31.5 h" });
+  const minimum = page.locator(".bp-summary");
+  await expect(windowLabel).toHaveText(
+    period.replace("Selected period", "Time range"),
+  );
+  await expect(customRange).toHaveAttribute("aria-pressed", "true");
+  await expect(minimum).toContainText("Minimum 46 %");
+  await page.getByRole("link", { name: "Balance", exact: true }).click();
+  await expect(page).toHaveURL(/\/plan\/balance\?at=\d+(\.\d+)?&window=31.5$/);
+  await expect(customRange).toHaveAttribute("aria-pressed", "true");
+  await expect(minimum).toContainText("Minimum 46 %");
+  await page.getByRole("button", { name: "24 h" }).click();
+  await expect(page).toHaveURL(/\/plan\/balance\?.*window=24$/);
+  await expect(minimum).toContainText("Minimum 58 %");
+  await page.getByRole("link", { name: "Planning", exact: true }).click();
+  await expect(page).toHaveURL(/\/plan\?.*window=24$/);
+  await expect(page.getByRole("button", { name: "24 h" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });
 
 test("compact fallback retains live readings and drops recommendations on invalidation and user change", async ({
@@ -397,7 +448,7 @@ test("compact cards follow a renamed SOC role and navigate with touch without sc
   await expect(link).toContainText("SOC 31 %");
   await expect(link).not.toContainText("63 %");
   await link.tap();
-  await expect(page).toHaveURL(/\/battery-manager\/plan$/);
+  await expect(page).toHaveURL(/\/battery-manager\/plan\?window=48$/);
   expect(
     await page.evaluate(() => window.calls.map((request) => request.type)),
   ).toEqual(["battery_manager/inventory", "battery_manager/inventory"]);

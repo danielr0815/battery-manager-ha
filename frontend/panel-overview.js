@@ -26,7 +26,7 @@ export function notices({ hass, rows, attributes, quality, main }) {
       `<a href="${base}/operations">${icon("chart-timeline-variant")}${status === "recalculating" ? t("Neuberechnung läuft", "Recalculating") : t("Kein gültiger Plan. Quellen prüfen", "No valid plan. Check inputs")}${icon("chevron-right")}</a>`,
     );
   }
-  const warnings = rows.filter((row) => row.problem);
+  const warnings = rows.filter((row) => row.problem && !row.reported);
   if (warnings.length)
     notices.push(
       `<a href="${base}/devices/issues">${icon("alert-outline")}${deviceLabel(warnings[0])} · ${esc(warnings[0].problem)}${warnings.length > 1 ? ` (+${warnings.length - 1})` : ""}${icon("chevron-right")}</a>`,
@@ -57,7 +57,11 @@ function energy({ hass, main, powers }) {
     [
       "grid",
       "transmission-tower",
-      powers.grid < 0 ? t("Einspeisung", "Export") : t("Netzbezug", "Import"),
+      powers.grid < 0
+        ? t("Einspeisung", "Export")
+        : powers.grid > 0
+          ? t("Netzbezug", "Import")
+          : t("Netz", "Grid"),
       1,
     ],
     ["house", "home-outline", t("Haus", "House"), -1],
@@ -74,11 +78,26 @@ function energy({ hass, main, powers }) {
   ].filter(
     ([role]) =>
       main?.entities[role] ||
+      (role === "pv" && main?.entities.pv_generation) ||
       (role === "grid" &&
         main?.entities.grid_import &&
         main?.entities.grid_export),
   );
-  if (!nodes.length && !main?.entities.dc24 && !main?.entities.dc48) return "";
+  const pathsMeasured = [
+    ["residual", t("AC-Restlast (berechnet)", "Net AC demand (calculated)")],
+    ["psu24", t("24 V · AC-Aufnahme", "24 V · AC input")],
+    ["dc24", t("24 V · DC-Abgabe", "24 V · DC output")],
+    ["psu48", t("48 V · AC-Aufnahme", "48 V · AC input")],
+    ["dc48", t("48 V · DC-Abgabe", "48 V · DC output")],
+  ].filter(([role]) =>
+    role === "residual"
+      ? !main?.entities.house &&
+        main?.entities.ac_grid &&
+        main?.entities.ac_input &&
+        main?.entities.ac_output
+      : main?.entities[role],
+  );
+  if (!nodes.length && !pathsMeasured.length) return "";
   // Each leg describes a meter relative to the bus, never a reconstructed
   // source-to-consumer allocation. Suppress arrows for contradictory evidence.
   const possible = nodes.filter(([role]) => powers[role] != null);
@@ -104,11 +123,10 @@ function energy({ hass, main, powers }) {
     <path d="M201 132l-10 15h8l-1 11 11-16h-9z" fill="currentColor"/>
   </svg>`
     : "";
-  const dc = ["dc24", "dc48"]
-    .filter((role) => main?.entities[role])
+  const dc = pathsMeasured
     .map(
-      (role) =>
-        `<span>${role.slice(2)} V · ${quantity(hass, powers[role], "W", 0)}</span>`,
+      ([role, label]) =>
+        `<span>${label} · ${quantity(hass, powers[role], "W", 0)}</span>`,
     )
     .join("");
   return `<section class="surface energy"><h2>${t("Energiefluss jetzt", "Power now")}</h2><div class="${flow ? "flow" : "readings"}">${diagram}${nodes.map(show).join("")}</div>${dc ? `<div class="dc">${dc}</div>` : ""}</section>`;

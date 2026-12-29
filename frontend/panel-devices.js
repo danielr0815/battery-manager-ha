@@ -143,7 +143,7 @@ export function deviceDetail(context, row) {
   const t = translate(hass);
   const parent = row.kind === "cascade" ? row : row.parent;
   const decision = row.decision ?? row.load ?? row.cascade;
-  const lines = executionLines(hass, decision?.execution);
+  const lines = executionLines(hass, decision?.execution, row.load);
   if (decision?.input_control)
     lines.push(inputControlReport(hass, decision.input_control));
   if (decision?.storage) lines.push(storageReport(hass, decision.storage));

@@ -7,6 +7,7 @@ import { QualityDisplay } from "./quality.js";
 import { esc } from "./shared.js";
 import { localize } from "./translations.js";
 import { compactText, summaryFor, targets } from "./compact-summary.js";
+import { planQuery } from "./panel-plan-model.js";
 
 export function validateView(config) {
   if (config?.view != null && !["compact", "full"].includes(config.view))
@@ -349,7 +350,7 @@ class CompactView {
           ? `/devices/item/${encodeURIComponent(config.appliance_ids[0])}`
           : "/devices/appliances",
     }[kind];
-    const href = `/battery-manager${path}`;
+    const href = `/battery-manager${path}${planQuery(null, summary.window)}`;
     replaceCardHTML(
       card,
       `<style>${shared}\n${styles}</style><ha-card>

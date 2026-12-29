@@ -26,11 +26,20 @@ export function planCharts(hass, t, model, range) {
     </div>`;
   const bar = (s, top, bottom, kind = "") =>
     `<rect class="${kind}" x="${position(s.start)}" width="${position(s.end) - position(s.start)}" y="${top}" height="${bottom - top}"/>`;
-  const chart = (id, name, color, series, field, unit, showBand = false) => {
+  const chart = (
+    id,
+    name,
+    color,
+    series,
+    field,
+    unit,
+    { showBand = false, peak = 0 } = {},
+  ) => {
     const slots = series.filter((s) => visible(s) && Number.isFinite(s[field]));
     const values = slots.map((s) => s[field]);
     const high = Math.max(
       values.every((v) => v === 0) ? 1 : 0,
+      peak,
       ...values,
       ...(showBand ? slots.map((s) => s.high ?? 0) : []),
     );
@@ -117,6 +126,12 @@ export function planCharts(hass, t, model, range) {
       )
       .join("")}</div>`;
   };
+  const pairedPeak = (a, b) =>
+    model.slots
+      .filter(visible)
+      .reduce((max, slot) => Math.max(max, slot[a] ?? 0, slot[b] ?? 0), 1);
+  const gridPeak = pairedPeak("imported", "exported");
+  const batteryPeak = pairedPeak("batteryCharge", "batteryDischarge");
   return {
     soc,
     demand: () =>
@@ -129,7 +144,9 @@ export function planCharts(hass, t, model, range) {
         "W",
       ),
     pv: () =>
-      chart("pv", t("pv"), "var(--bp-gold)", model.slots, "pv", "W", true),
+      chart("pv", t("pv"), "var(--bp-gold)", model.slots, "pv", "W", {
+        showBand: true,
+      }),
     price: () =>
       chart(
         "price",
@@ -147,6 +164,7 @@ export function planCharts(hass, t, model, range) {
         model.slots,
         "imported",
         "W",
+        { peak: gridPeak },
       ),
     exported: () =>
       chart(
@@ -156,6 +174,27 @@ export function planCharts(hass, t, model, range) {
         model.slots,
         "exported",
         "W",
+        { peak: gridPeak },
+      ),
+    batteryCharge: () =>
+      chart(
+        "batteryCharge",
+        t("batteryCharge"),
+        "var(--bp-green)",
+        model.slots,
+        "batteryCharge",
+        "W",
+        { peak: batteryPeak },
+      ),
+    batteryDischarge: () =>
+      chart(
+        "batteryDischarge",
+        t("batteryDischarge"),
+        "var(--bp-plum)",
+        model.slots,
+        "batteryDischarge",
+        "W",
+        { peak: batteryPeak },
       ),
     lanes,
     axis,

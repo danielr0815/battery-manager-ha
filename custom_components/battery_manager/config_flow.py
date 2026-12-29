@@ -35,6 +35,7 @@ from .const import (
     CONF_APPLIANCE_ENERGY_ENTITY,
     CONF_APPLIANCE_NAME,
     CONF_APPLIANCE_OFF_THRESHOLD_W,
+    CONF_APPLIANCE_OFFLINE_WHEN_OFF,
     CONF_APPLIANCE_OPPORTUNISTIC,
     CONF_APPLIANCE_POWER_ENTITY,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
@@ -2197,16 +2198,15 @@ class ApplianceSubentryFlow(ConfigSubentryFlow):
                 description={"suggested_value": data.get(CONF_APPLIANCE_SUPPLY_SWITCH)},
             )
         ] = _entity("switch")
-        schema[
-            vol.Optional(
-                CONF_APPLIANCE_SUSPEND_ON_MISSING,
-                description={
-                    "suggested_value": data.get(
-                        CONF_APPLIANCE_SUSPEND_ON_MISSING, False
-                    )
-                },
-            )
-        ] = selector.BooleanSelector()
+        for option in (
+            CONF_APPLIANCE_SUSPEND_ON_MISSING,
+            CONF_APPLIANCE_OFFLINE_WHEN_OFF,
+        ):
+            schema[
+                vol.Optional(
+                    option, description={"suggested_value": data.get(option, False)}
+                )
+            ] = selector.BooleanSelector()
         for key in (
             CONF_APPLIANCE_POWER_ENTITY,
             CONF_APPLIANCE_ENERGY_ENTITY,

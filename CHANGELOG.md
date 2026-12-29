@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.87.1] - 2026-12-29
+
+### Fixed
+
+- Geringere Netzteilaufnahme kann den prognostizierten Bezug bis auf
+  null reduzieren. Ein Restbetrag erzeugt keine fiktive Einspeisung mehr.
+- Beim Wechsel von einer kompakten Karte zur Planung bleibt der gewählte
+  Prognosezeitraum erhalten. Direkt aufeinanderfolgende HA-Zeitpunkte mit
+  Mikrosekunden erzeugen keine künstlichen Datenlücken mehr.
+- Ein bestätigter ausgeschalteter Speichereingang ohne offenen Auftrag
+  löst keine Bestätigungswarnung aus. Leistungsmessung, gespeicherte
+  Warnung und tatsächliche Ausfälle werden getrennt dargestellt.
+- Das AC-Lernen berücksichtigt nachweislich ausgeschaltete Geräte und
+  prüft widersprüchliche Zähler, Laufmeldungen und Aufzeichnungslücken.
+
+### Added
+
+- **Planung → Bilanz** zeigt geplante Ladung und Entladung des
+  Hauptspeichers getrennt von Netzbezug und Einspeisung. Der positive
+  Grundsollwert der Regelung wird erläutert.
+- Weitere konfigurierte Messquellen ergänzen die Übersicht. AC-Aufnahme
+  und DC-Abgabe der Netzteile sind getrennt beschriftet.
+- Die Netzladung zeigt auch bei inaktiven Aufträgen den letzten bekannten
+  Ladestand mit Messzeit. Bedienaktionen und bekannte Spülprogramme sind
+  verständlicher benannt.
+- Die optionale Einstellung **Gerät ist im ausgeschalteten Zustand offline**
+  ermöglicht bei geeigneten Geräten einen belegten Stillstand im AC-Lernprofil.
+  Sie bleibt beim Update ausgeschaltet.
+
 ## [0.87.0] - 2026-12-29
 
 ### Added

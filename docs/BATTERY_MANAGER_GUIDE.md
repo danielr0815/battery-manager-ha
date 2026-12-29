@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.87.0 vom 29.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.87.1 vom 29.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -36,6 +36,47 @@ Wenn Sie eine externe Messquelle in HA umbenennen, folgt die Anzeige dem
 Registrierungseintrag im laufenden Betrieb. Ändern Sie die zugehörige
 Entitäts-ID auch in der Einrichtung des Battery Managers, bevor Sie die
 Integration neu laden. Die Steuerung verwendet die gespeicherte Zuordnung.
+
+### Was die Bilanz zeigt
+
+Öffnen Sie **Planung → Bilanz**. Unter **Geplante Energie im Zeitraum**
+stehen die Summen in kWh. Wählen Sie eine Uhrzeit, um die mittlere Leistung
+in W und die Energie des Abschnitts in Wh zu vergleichen.
+
+- **Netzeinspeisung** ist die prognostizierte Abgabe ins öffentliche Netz.
+  Ein vorgezogener Einspeiseauftrag wird gesondert ausgewiesen.
+- **Hauptspeicher lädt** zeigt die nach Ladeverlusten gespeicherte Energie.
+  **Hauptspeicher entlädt** zeigt die dem Speicher entnommene Energie.
+  Ein Zeitabschnitt kann mehrere Schaltzustände umfassen.
+- **Netzladung → Speicher → Gemessene Ladeenergie** zeigt die einem
+  konkreten Auftrag zuordenbare Messung. Die gesamte PV-Ladung des Tages
+  lässt sich daraus nicht ablesen.
+
+Ein positiver **Netz-Grundsollwert** gilt für die Regelung. Die Prognose
+nimmt keinen durchgehenden Mindestbezug an. Sinkt die geschätzte Aufnahme
+eines Netzteils, kann der prognostizierte Netzbezug bis auf null fallen.
+Aus der verbleibenden Differenz lässt sich keine Einspeisung ableiten.
+
+In der Übersicht bedeutet **AC-Restlast** die verbleibende Leistung aus
+Netzsaldo plus AC-Ausgang minus AC-Eingang des Wechselrichters, mindestens
+null. Sie ersetzt keine direkte Messung des Brutto-Hausverbrauchs.
+Netzteilaufnahme auf der AC-Seite und DC-Abgabe beschreiben unterschiedliche
+Messstellen. Addieren Sie diese Leistungswerte nicht.
+
+### Haushaltsgeräte ohne Strom im Ruhezustand
+
+Bearbeiten Sie das Haushaltsgerät in der Battery-Manager-Integration.
+Aktivieren Sie **Gerät ist im ausgeschalteten Zustand offline** nur dann,
+wenn die getrennten Quellen für Lauferkennung und Leistung nach dem
+Ausschalten gemeinsam ausfallen. Die Einstellung ist standardmäßig aus.
+**Beobachtung bei fehlenden Sensoren aussetzen** hat Vorrang.
+
+Für die Übernahme als Stillstand braucht der Verbrauchslerner eine
+belegte Abschaltung und eine Nullmessung vor den beiden Ausfallmeldungen
+im selben Aufzeichnungslauf. Eine aktive Programmphase, widersprüchliche
+Werte oder fehlende Nachweise lassen die betroffene Stunde offen. Aus
+der Anzeige „Offline“ allein folgt kein Verbrauch von 0 Wh. Die Einstellung
+kann bereits fehlende Aufzeichnungen nicht wiederherstellen.
 
 ### Dashboard-Karten nach dem Update
 

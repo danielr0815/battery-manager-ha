@@ -1072,7 +1072,7 @@ export class BatteryManagerCascadeCard extends HTMLElement {
           `${esc(localize(this._hass, "card_earliest_start_after_minimum_pause"))}: ${esc(when)}`,
         );
       }
-      messages.push(...executionLines(this._hass, decision.execution));
+      messages.push(...executionLines(this._hass, decision.execution, cascade));
       if (cascade.members?.length && decision.input_control)
         messages.push(inputControlReport(this._hass, decision.input_control));
       if (cascade.members?.length && decision.storage)

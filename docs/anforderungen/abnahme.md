@@ -6,6 +6,10 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.12 für 0.87.1
+
+Die [präzisierten Regeln](zuordnung.md#fassung-112-für-0871) verbinden Recorder- und Rechteprüfungen in Python mit Prüfungen der Zeitachse, Bilanz und Darstellung im Frontend. Das [Prüfregister](pruefregister.md) führt die Einzelerwartungen. Die Standortprüfung prüft die tatsächliche Zuordnung, Aktualität und Verfügbarkeit der Messquellen ohne Geräteaktion.
+
 ## Fassung 1.11 für 0.87.0
 
 Die [Seitenleiste und die fünf Karten](06-betrieb.md#battery-manager-in-der-seitenleiste) werden mit lokalen Browserfällen, Zeitreihen und HA-Tests geprüft. Eine isolierte HA-Instanz prüft Anmeldung, Menü, Modulversion, Energiefluss, Navigation und erneutes Laden. Weitere Fälle prüfen Rechteverlust bei unveränderten Sensorwerten, verspätete Antworten, gleich benannte Speicher, B2 über B1, fehlende Pläne, Zeitumstellungen, Bedienung per Tastatur und Touch sowie schmale und vergrößerte Ansichten.

@@ -906,6 +906,7 @@ export class BatteryManagerForecastCard extends HTMLElement {
         )} (${detail}${powerDetail})${active}${offWindow}${wait}${release}${rejection}${executionLines(
           this._hass,
           load.execution,
+          load,
         )
           .map((text) => ` · ${text}`)
           .join("")}</span>`;

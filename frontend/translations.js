@@ -414,6 +414,10 @@ export const STRINGS = {
     card_recommendation_off: "Recommendation: off",
     card_recommendation_unknown: "Recommendation unknown",
     card_unavailable: "Unavailable",
+    card_power_missing: "No power reading",
+    card_power_missing_latched:
+      "No power reading · previous deviation recorded",
+    card_power_latched: "Stored power warning",
     card_power_draw_differs_from_expectation:
       "Power draw differs from expectation",
     card_stale_telemetry_blocks_execution: "Stale telemetry blocks execution",
@@ -1132,6 +1136,10 @@ export const STRINGS = {
     card_recommendation_off: "Empfehlung: aus",
     card_recommendation_unknown: "Empfehlung unbekannt",
     card_unavailable: "Nicht verfügbar",
+    card_power_missing: "Keine Leistungsmessung",
+    card_power_missing_latched:
+      "Keine Leistungsmessung · frühere Abweichung gespeichert",
+    card_power_latched: "Gespeicherte Leistungswarnung",
     card_power_draw_differs_from_expectation:
       "Leistungsaufnahme weicht von der Erwartung ab",
     card_stale_telemetry_blocks_execution:

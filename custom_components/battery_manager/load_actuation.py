@@ -28,6 +28,7 @@ from .const import (
     CONF_LOAD_MIN_RUNTIME_MIN,
     CONF_LOAD_OUTPUT_POWER_ENTITY,
     CONF_LOAD_OUTPUT_SWITCH,
+    CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_REQUIRE_POWER_FEEDBACK,
     INPUT_OFF_POLICY_ALWAYS,
     INPUT_OFF_POLICY_AUTO,
@@ -1446,14 +1447,32 @@ def input_diagnostics(c: BatteryManagerCoordinator, load_id: str) -> dict[str, A
 
     def state(key: str) -> bool | None:
         entity = data.get(key)
-        return c._entity_tristate(entity) if entity else None
+        if not entity:
+            return None
+        report = c.hass.states.get(entity)
+        if not report or any(
+            report.attributes.get(flag) for flag in (ATTR_RESTORED, ATTR_ASSUMED_STATE)
+        ):
+            return None
+        return c._entity_tristate(entity)
 
     def power(key: str) -> float | None:
         entity = data.get(key)
         return c._read_power_w(entity) if entity else None
 
+    # The filtered planning sample deliberately excludes manual draws. A
+    # latched deviation may also outlive its last measurement (including 0 W).
+    meter_id = data.get(CONF_LOAD_POWER_ENTITY)
+    meter = c.hass.states.get(meter_id) if meter_id else None
     return {
         "input_control": {
+            "meter_w": c._reserve_power(meter_id)
+            if meter
+            and not any(
+                meter.attributes.get(flag)
+                for flag in (ATTR_RESTORED, ATTR_ASSUMED_STATE)
+            )
+            else None,
             "input_on": state(CONF_LOAD_CONTROL_SWITCH),
             "charge_enable": state(CONF_LOAD_CHARGE_ENABLE),
             "charging": state(CONF_LOAD_CHARGING_FEEDBACK_ENTITY),

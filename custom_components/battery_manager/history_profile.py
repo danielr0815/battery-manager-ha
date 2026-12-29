@@ -27,17 +27,20 @@ from typing import Any
 from uuid import uuid4
 
 from homeassistant.components.recorder import get_instance, history
+from homeassistant.components.recorder.db_schema import RecorderRuns
 from homeassistant.components.recorder.statistics import (
     list_statistic_ids,
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.const import ATTR_ASSUMED_STATE, ATTR_RESTORED, STATE_UNAVAILABLE
+from homeassistant.core import CoreState, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from sqlalchemy import or_, select
 
 from .appliance_learning import confirmed_state, measurement
 from .const import (
@@ -46,6 +49,8 @@ from .const import (
     CONF_AC_BALANCE_OUT,
     CONF_AC_LOAD_ENTITY,
     CONF_APPLIANCE_DETECTION_ENTITY,
+    CONF_APPLIANCE_ENERGY_ENTITY,
+    CONF_APPLIANCE_OFFLINE_WHEN_OFF,
     CONF_APPLIANCE_POWER_ENTITY,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
     CONF_APPLIANCE_SUPPLY_SWITCH,
@@ -2563,6 +2568,17 @@ class ProfileLearner:
                 stat_ids.add(load["power_entity"])
         for appliance in appliances:
             stat_ids.add(appliance["detection_entity"])
+        appliance_counters = {
+            entity
+            for appliance in appliances
+            if (entity := appliance.get("energy_entity"))
+            # A counter must describe one appliance, without repeating
+            # a household, support or separately modelled load meter.
+            and entity not in stat_ids
+            and sum(item.get("energy_entity") == entity for item in appliances) == 1
+            and entity not in (cfg.get(key) for key in SUPPORT_POWER_ENTITY_KEYS)
+        }
+        stat_ids.update(appliance_counters)
         stat_ids.update(cfg[key] for key in SUPPORT_POWER_ENTITY_KEYS if cfg.get(key))
         # Battery voltage is fetched (when configured) as the 48 V gate signal:
         # the PSU self-gates above its output voltage, so its energy is
@@ -2592,9 +2608,11 @@ class ProfileLearner:
                 )
             )
         # A lone reading before the window must not suppress a load's
-        # switch fallback or an appliance's state history. Only PSU counters
+        # switch fallback or an appliance's state history. Dedicated counters
         # need a preceding physical hour to establish their first delta.
-        counters = {cfg[k] for k in _ENERGY_KEYS.values() if cfg.get(k) in stats}
+        counters = {
+            cfg[k] for k in _ENERGY_KEYS.values() if cfg.get(k) in stats
+        } | appliance_counters
         prior: dict[str, list[dict[str, Any]]] = {}
         if counters:
             prior = await self._recorder_job(
@@ -2616,6 +2634,23 @@ class ProfileLearner:
             for entity_id, rows in stats.items()
         }
         psu_maps = hour_maps.copy()
+        epoch_start = _stored_datetime(epoch["start"])
+        appliance_energy = {
+            entity: _rows_to_hour_map(
+                [
+                    row
+                    for stamp, row in _physical_rows(
+                        [*prior.get(entity, []), *stats[entity]]
+                    ).items()
+                    if stamp >= epoch_start.timestamp()
+                ],
+                meta_by_id[entity],
+                require_state_agreement=True,
+            )
+            for entity in appliance_counters & stats.keys()
+            if meta_by_id[entity].get("has_sum")
+            and compatible_meter(meta_by_id[entity], energy=True)
+        }
         conflicts = conflicting_meters(cfg)
         # Recorder returns the requested W/kWh, regardless of the native
         # unit in metadata. Reject a wrong quantity before using any row.
@@ -2757,7 +2792,18 @@ class ProfileLearner:
         # uncovered switch history) still exclude the hour.
         appliance_series = (
             await self._appliance_subtractions(
-                appliances, days, start_local, end_local, hour_maps, available
+                appliances,
+                days,
+                start_local,
+                end_local,
+                hour_maps,
+                {
+                    entity
+                    for entity, meta in meta_by_id.items()
+                    if not meta.get("has_sum") and compatible_meter(meta)
+                },
+                appliance_energy,
+                epoch_start,
             )
             if missing["ac"]
             else {}
@@ -3362,14 +3408,30 @@ class ProfileLearner:
         start: datetime,
         end: datetime,
         hour_maps: dict[str, HourMap],
-        available: set[str],
+        power_statistics: set[str],
+        energy_maps: dict[str, HourMap],
+        epoch_start: datetime,
     ) -> dict[str, list[list[float | None]]]:
         """Subtract measured energy or use an explicitly witnessed full idle/off hour."""
         result: dict[str, list[list[float | None]]] = {day: [] for day in days}
         for appliance in appliances:
             entity = appliance["detection_entity"]
+            phase = appliance.get("phase_entity")
+            power = appliance.get("power_entity")
             switch = appliance.get("supply_switch")
-            guarded = bool(switch or appliance.get("suspend_on_missing"))
+            offline_mode = (
+                appliance.get("offline_when_off")
+                and not switch
+                and not appliance.get("suspend_on_missing")
+            )
+            energy_entity = appliance.get("energy_entity")
+            counter = energy_maps.get(energy_entity) if energy_entity else None
+            guarded = bool(
+                switch
+                or appliance.get("suspend_on_missing")
+                or offline_mode
+                or energy_entity
+            )
             if not guarded and entity in hour_maps:
                 # Historical opt-in contract for statistics-backed household
                 # devices that go offline when idle (operator rule 2026-07-04).
@@ -3382,78 +3444,216 @@ class ProfileLearner:
                         ]
                     )
                 continue
-            metered = guarded and (
-                bool(appliance.get("power_entity")) or entity in available
+            metered = guarded and (bool(power) or entity in power_statistics)
+            history_start = (
+                max(
+                    dt_util.as_utc(epoch_start),
+                    dt_util.as_utc(start) - timedelta(days=_GAP_RETRY_DAYS),
+                )
+                if switch
+                else start
             )
             changes, _ = await self._state_changes(
                 entity,
-                start,
+                history_start,
                 end,
                 _positive_power
                 if metered
-                else _running_predicate(appliance["power_threshold_w"]),
+                else _running_predicate(
+                    None if guarded else appliance["power_threshold_w"]
+                ),
                 confirmed=True,
+                valid_power=bool(power),
+                recorded_only=bool(switch),
             )
-            idle = on_fractions(
-                [(at, active is False) for at, active in changes], start, end
+            switch_changes: list[tuple[datetime, bool | None]] = []
+            if switch:
+                switch_changes, _ = await self._state_changes(
+                    switch, history_start, end, _is_off, confirmed=True
+                )
+            off_spans = on_spans(switch_changes, start, end)
+            off = _span_hours(off_spans, start, end)
+            # A pre-switch reading cannot prove consumption after power returns.
+            measurement_changes: list[tuple[datetime, bool | None]] = sorted(
+                [(at, None) for at, state in switch_changes if state is not True]
+                + changes,
+                key=lambda item: item[0].timestamp(),
             )
+            if offline_mode and phase and power:
+                known_idle, known_measurements = await self._appliance_offline_evidence(
+                    phase, power, start, end, epoch_start
+                )
+            else:
+                known_idle = on_spans(
+                    [(at, active is False) for at, active in measurement_changes],
+                    start,
+                    end,
+                )
+                known_measurements = on_spans(
+                    [(at, active is not None) for at, active in measurement_changes],
+                    start,
+                    end,
+                )
+            zero_hours = _span_hours(merge_spans([*off_spans, *known_idle]), start, end)
             # Carrying an old power level across a supply edge does not
             # constitute another measurement. Keep the actual report hour.
             positive_reports = {
                 (at.date().isoformat(), at.hour)
                 for at, active in changes
-                if active is True and at >= start
+                if active is True and at.timestamp() >= start.timestamp()
             }
-            unknown = on_fractions(
-                [(at, active is None) for at, active in changes], start, end
+            measured_hours = _span_hours(known_measurements, start, end)
+            running = on_fractions(
+                [(at, active is True) for at, active in changes], start, end
             )
-            off = {}
-            if switch:
-                switch_changes, _ = await self._state_changes(
-                    switch, start, end, _is_off, confirmed=True
+            phase_running = {}
+            if phase:
+                phase_changes, _ = await self._state_changes(
+                    phase,
+                    start,
+                    end,
+                    _running_predicate(None),
+                    confirmed=True,
                 )
-                off = on_fractions(
-                    [(at, value is True) for at, value in switch_changes], start, end
+                phase_running = on_fractions(
+                    [(at, active is True) for at, active in phase_changes], start, end
                 )
             for day in days:
-                series = _day_series(hour_maps.get(entity, HourMap()), day)
+                series = _day_series(
+                    hour_maps.get(entity, HourMap())
+                    if entity in power_statistics
+                    else HourMap(),
+                    day,
+                )
+                energy = (
+                    _day_series(counter, day) if counter is not None else [None] * 24
+                )
                 durations = local_hour_durations(
                     date.fromisoformat(day), dt_util.get_default_time_zone()
                 )
                 for hour, duration in enumerate(durations):
                     key = (day, hour)
                     measured = series[hour]
+                    measured_counter = energy[hour]
                     off_hours = off.get(key, 0.0)
-                    if duration > 0 and math.isclose(
-                        off_hours, duration, rel_tol=0, abs_tol=1e-12
-                    ):
-                        # A nonzero reading disagrees with a full supply-off hour.
-                        # Preserve the conflict instead of rewriting it as zero.
+                    can_be_zero = (
+                        measured in (None, 0.0)
+                        and key not in positive_reports
+                        and _full_hour(zero_hours.get(key, 0.0), duration)
+                    )
+                    if _full_hour(off_hours, duration):
+                        # Keep power and counter contradictions visible.
                         series[hour] = (
                             0.0
-                            if measured in (None, 0.0) and key not in positive_reports
+                            if can_be_zero and measured_counter in (None, 0.0)
                             else None
                         )
-                    elif metered:
-                        # An hourly mean may only cover the powered part. An LTS
-                        # row alone cannot repair known within-hour interruptions.
-                        if (
-                            off_hours > 0
-                            or unknown.get(key, 0.0) > 0
-                            or (measured is not None and measured < 0)
-                        ):
-                            series[hour] = None
-                    else:
+                    elif measured_counter is not None:
+                        # A zero counter cannot erase another source's run.
                         series[hour] = (
-                            0.0
-                            if duration > 0
-                            and math.isclose(
-                                idle.get(key, 0.0), duration, rel_tol=0, abs_tol=1e-12
+                            None
+                            if measured_counter == 0.0
+                            and (
+                                running.get(key, 0.0) > 0 or measured not in (None, 0.0)
                             )
-                            else None
+                            else measured_counter
                         )
+                    elif can_be_zero:
+                        series[hour] = 0.0
+                    elif (
+                        not metered
+                        or off_hours > 0
+                        or measured is not None
+                        and measured <= 0
+                        or (measurement_changes or offline_mode)
+                        and not _full_hour(measured_hours.get(key, 0.0), duration)
+                    ):
+                        # A zero mean cannot establish coverage. Positive LTS
+                        # is usable without raw history unless we can see a gap.
+                        series[hour] = None
+                    if series[hour] == 0.0 and phase_running.get(key, 0.0) > 0:
+                        # Every zero source conflicts with a witnessed cycle,
+                        # including an apparently flat independent counter.
+                        series[hour] = None
                 result[day].append(series)
         return result
+
+    async def _appliance_offline_evidence(
+        self,
+        phase: str,
+        power: str,
+        start: datetime,
+        end: datetime,
+        epoch_start: datetime,
+    ) -> tuple[list[Span], list[Span]]:
+        """Bound each measured and witnessed idle interval to one recorder run."""
+        lookback = max(
+            dt_util.as_utc(epoch_start),
+            dt_util.as_utc(start) - timedelta(days=_GAP_RETRY_DAYS),
+        )
+        stop = dt_util.as_utc(end)
+        recorder = get_instance(self.hass)
+
+        def fetch() -> tuple[list[Span], list[Span]]:
+            idle: list[Span] = []
+            measured: list[Span] = []
+            with recorder.get_session() as session:
+                runs = session.scalars(
+                    select(RecorderRuns)
+                    .where(
+                        RecorderRuns.start < stop,
+                        or_(RecorderRuns.end.is_(None), RecorderRuns.end > lookback),
+                        RecorderRuns.closed_incorrect.is_(False),
+                    )
+                    .order_by(RecorderRuns.start)
+                ).all()
+                for run in runs:
+                    # SQLite/MySQL may deserialize Recorder UTC as naive.
+                    left = max(
+                        lookback,
+                        run.start.replace(tzinfo=run.start.tzinfo or dt_util.UTC),
+                    )
+                    right = (
+                        min(stop, run.end.replace(tzinfo=run.end.tzinfo or dt_util.UTC))
+                        if run.end
+                        else stop
+                    )
+                    states = history.get_full_significant_states_with_session(
+                        self.hass,
+                        session,
+                        left,
+                        right,
+                        entity_ids=[phase, power],
+                        include_start_time_state=False,
+                        significant_changes_only=False,
+                    )
+                    idle.extend(
+                        _reported_offline_spans(states, phase, power, left, right)
+                    )
+                    readings = [
+                        (
+                            state.last_updated,
+                            measurement(state, "power")
+                            if confirmed_state(state) is not None
+                            else None,
+                        )
+                        for state in states.get(power, [])
+                    ]
+                    idle.extend(
+                        on_spans(
+                            [(at, watts == 0.0) for at, watts in readings], left, right
+                        )
+                    )
+                    measured.extend(
+                        on_spans(
+                            [(at, watts is not None) for at, watts in readings],
+                            left,
+                            right,
+                        )
+                    )
+            return idle, merge_spans(measured)
+
+        return await self._recorder_job(fetch)
 
     def _subtractions(
         self,
@@ -3526,18 +3726,34 @@ class ProfileLearner:
             elif subentry.subentry_type == SUBENTRY_TYPE_APPLIANCE and data.get(
                 CONF_APPLIANCE_DETECTION_ENTITY
             ):
+                phase = data[CONF_APPLIANCE_DETECTION_ENTITY]
+                power = data.get(CONF_APPLIANCE_POWER_ENTITY)
+                switch = data.get(CONF_APPLIANCE_SUPPLY_SWITCH)
+                suspend = bool(data.get(CONF_APPLIANCE_SUSPEND_ON_MISSING))
+                energy = data.get(CONF_APPLIANCE_ENERGY_ENTITY)
+                offline = bool(
+                    data.get(CONF_APPLIANCE_OFFLINE_WHEN_OFF)
+                    and power
+                    and power != phase
+                )
                 appliances.append(
                     {
-                        "supply_switch": data.get(CONF_APPLIANCE_SUPPLY_SWITCH),
-                        "suspend_on_missing": bool(
-                            data.get(CONF_APPLIANCE_SUSPEND_ON_MISSING)
-                        ),
-                        "power_entity": data.get(CONF_APPLIANCE_POWER_ENTITY),
-                        "detection_entity": data.get(CONF_APPLIANCE_POWER_ENTITY)
-                        or data[CONF_APPLIANCE_DETECTION_ENTITY],
+                        "supply_switch": switch,
+                        "suspend_on_missing": suspend,
+                        "power_entity": power,
+                        "detection_entity": power or phase,
                         "power_threshold_w": float(
                             data.get(CONF_APPLIANCE_POWER_THRESHOLD_W, 10.0)
                         ),
+                        **(
+                            {"phase_entity": phase}
+                            if power
+                            and power != phase
+                            and (switch or suspend or energy or offline)
+                            else {}
+                        ),
+                        **({"offline_when_off": True} if offline else {}),
+                        **({"energy_entity": energy} if energy else {}),
                     }
                 )
         return loads, appliances
@@ -3556,6 +3772,8 @@ class ProfileLearner:
         predicate: Callable[[str], bool | None],
         *,
         confirmed: bool = False,
+        valid_power: bool = False,
+        recorded_only: bool = False,
     ) -> tuple[list[tuple[datetime, bool | None]], datetime | None]:
         """Predicate changes in weekly chunks, plus the coverage start.
 
@@ -3583,6 +3801,7 @@ class ProfileLearner:
                     query_start,
                     dt_util.as_utc(chunk_end),
                     entity_ids=[entity_id],
+                    include_start_time_state=not recorded_only,
                     significant_changes_only=False,
                 )
                 if confirmed
@@ -3605,7 +3824,10 @@ class ProfileLearner:
                 raw = confirmed_state(state) if confirmed else state.state
                 if raw in (None, "unknown", "unavailable", ""):
                     active = None
-                elif state.attributes.get("unit_of_measurement") in ("W", "kW"):
+                elif valid_power or state.attributes.get("unit_of_measurement") in (
+                    "W",
+                    "kW",
+                ):
                     watts = measurement(state, "power")
                     active = predicate(str(watts)) if watts is not None else None
                 else:
@@ -3675,6 +3897,68 @@ class ProfileLearner:
 # ----------------------------------------------------------------------
 
 
+def _full_hour(coverage: float, duration: float) -> bool:
+    return duration > 0 and math.isclose(coverage, duration, rel_tol=0, abs_tol=1e-12)
+
+
+def _span_hours(
+    spans: list[Span], start: datetime, end: datetime
+) -> dict[tuple[str, int], float]:
+    return on_fractions(
+        [
+            (dt_util.as_local(dt_util.utc_from_timestamp(edge)), active)
+            for left, right in spans
+            for edge, active in ((left, True), (right, False))
+        ],
+        start,
+        end,
+    )
+
+
+def _reported_offline_spans(
+    states: dict[str, list[State]],
+    phase: str,
+    power: str,
+    start: datetime,
+    end: datetime,
+) -> list[Span]:
+    changes = sorted(
+        (
+            (state.last_updated, entity, state)
+            for entity, rows in states.items()
+            for state in rows
+        ),
+        key=lambda item: item[0].timestamp(),
+    )
+    certified_idle: set[str] = set()
+    offline: set[str] = set()
+    spans: list[tuple[datetime, bool | None]] = []
+    for at, entity, state in changes:
+        if (
+            state.state == STATE_UNAVAILABLE
+            and not state.attributes.get(ATTR_RESTORED)
+            and not state.attributes.get(ATTR_ASSUMED_STATE)
+            and entity in certified_idle
+        ):
+            offline.add(entity)
+        else:
+            offline.discard(entity)
+            raw = confirmed_state(state)
+            if raw is not None and (
+                raw.casefold() in {"off", "power_off"}
+                if entity == phase
+                else measurement(state, "power") == 0.0
+            ):
+                certified_idle.add(entity)
+            else:
+                # Another dropout, an active cycle, or an unconfirmed report
+                # ends the attribution episode for both telemetry sources.
+                certified_idle.clear()
+                offline.clear()
+        spans.append((at, phase in offline and power in offline))
+    return on_spans(spans, start, end)
+
+
 def _is_on(state: str) -> bool:
     return state == "on"
 
@@ -3709,17 +3993,24 @@ def _positive_power(state: str) -> bool | None:
     try:
         watts = float(state)
     except ValueError:
-        return None
+        # A detector can have older numeric statistics and now report a
+        # cycle phase. Its running report still contradicts a zero delta.
+        return True if state.lower() in APPLIANCE_RUNNING_STATES else None
     return watts > 0 if math.isfinite(watts) and watts >= 0 else None
 
 
-def _running_predicate(threshold_w: float) -> Callable[[str], bool | None]:
+def _running_predicate(threshold_w: float | None) -> Callable[[str], bool | None]:
     def _running(state: str) -> bool | None:
         try:
             watts = float(state)
         except ValueError:
             phase = state.lower()
-            if phase in APPLIANCE_RUNNING_STATES:
+            if phase in APPLIANCE_RUNNING_STATES or phase in {
+                "pause",
+                "paused",
+                "rinse_hold",
+                "actionrequired",
+            }:
                 return True
             if phase in {
                 "off",
@@ -3737,7 +4028,10 @@ def _running_predicate(threshold_w: float) -> Callable[[str], bool | None]:
             }:
                 return False
             return None
-        return watts >= threshold_w if math.isfinite(watts) and watts >= 0 else None
+        if not math.isfinite(watts) or watts < 0:
+            return None
+        # A cycle start threshold is not a measurement of zero consumption.
+        return watts > 0 if threshold_w is None else watts >= threshold_w
 
     return _running
 
@@ -3760,7 +4054,12 @@ def _physical_rows(rows: list[dict[str, Any]]) -> dict[float, dict[str, Any]]:
     return indexed
 
 
-def _counter_wh(row: dict[str, Any], prior: dict[str, Any] | None) -> float | None:
+def _counter_wh(
+    row: dict[str, Any],
+    prior: dict[str, Any] | None,
+    *,
+    require_state_agreement: bool = False,
+) -> float | None:
     # HA's change spans any gap back to the last available sum and uses
     # zero before the first one. Neither is a measured single-hour delta.
     if prior is None or row.get("last_reset") != prior.get("last_reset"):
@@ -3772,7 +4071,15 @@ def _counter_wh(row: dict[str, Any], prior: dict[str, Any] | None) -> float | No
     old, new = _finite_reading(prior.get("state")), _finite_reading(row.get("state"))
     if old is not None and new is not None and new < old:
         return None
-    return (after - before) * 1000
+    change = after - before
+    if require_state_agreement and (
+        old is None
+        or new is None
+        or not math.isclose(change, new - old, rel_tol=1e-9, abs_tol=1e-9)
+    ):
+        # A reset can be hidden even when the new register value is greater.
+        return None
+    return change * 1000
 
 
 def _rows_to_hour_map(
@@ -3781,6 +4088,7 @@ def _rows_to_hour_map(
     *,
     household: bool = False,
     fallback: list[dict[str, Any]] | None = None,
+    require_state_agreement: bool = False,
 ) -> HourMap:
     """Choose one W/kWh sample per physical hour, then fold local Wh."""
     counter = bool(meta and meta.get("has_sum"))
@@ -3797,7 +4105,11 @@ def _rows_to_hour_map(
     for stamp in by_time.keys() | power.keys():
         row = by_time.get(stamp, {})
         if counter and not household:
-            wh = _counter_wh(row, by_time.get(stamp - 3600))
+            wh = _counter_wh(
+                row,
+                by_time.get(stamp - 3600),
+                require_state_agreement=require_state_agreement,
+            )
             if wh is None:
                 wh = _finite_reading(power.get(stamp, {}).get("mean"))
         elif counter:

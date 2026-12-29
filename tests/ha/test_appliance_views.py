@@ -115,10 +115,20 @@ async def test_sensors_remain_available_without_forecast_and_keep_attributes_sma
         "reasons": ["disabled"],
     }
     assert coordinator.data is None
-    for sensor in sensors.values():
+    for role, sensor in sensors.items():
         attrs = sensor.extra_state_attributes
         assert "history" not in attrs and "profiles" not in attrs
-        assert len(attrs) <= 4
+        if role == "status":
+            assert set(attrs) == {
+                "entry_id",
+                "appliance_id",
+                "revision",
+                "recommendation",
+                "observation_block",
+            }
+            assert attrs["observation_block"] is None
+        else:
+            assert len(attrs) <= 4
     view = coordinator.appliances.snapshot(key)
     assert view["learning"]["profiles"][0]["selected"]
     assert not view["learning"]["device_profile"]["selected"]
@@ -833,15 +843,16 @@ async def test_switched_program_and_duration_require_an_actual_new_report(
 
 
 @pytest.mark.parametrize("suspend", [False, True])
+@pytest.mark.parametrize("recommend", [False, True])
 async def test_configured_sensor_dropout_can_suspend_one_appliance(
-    hass, freezer, suspend
+    hass, freezer, suspend, recommend
 ):
     freezer.move_to(NOW)
     c, key = _coordinator(
         hass,
         supply_switch="switch.upstream",
         suspend_on_missing=suspend,
-        opportunistic_start=True,
+        opportunistic_start=recommend,
     )
     c.cleanup()
     try:
@@ -856,8 +867,14 @@ async def test_configured_sensor_dropout_can_suspend_one_appliance(
         assert view["status"] == ("unknown" if suspend else "running")
         sources = {v["kind"]: v for v in view["sources"]}
         assert sources["power"]["status"] == "unavailable"
+        attrs = _sensors(c, key)["status"].extra_state_attributes
+        assert attrs["observation_block"] == (
+            "observation_suspended" if suspend else None
+        )
         if suspend:
-            assert view["recommendation"]["reasons"] == ["observation_suspended"]
+            assert view["recommendation"]["reasons"] == [
+                "observation_suspended" if recommend else "disabled"
+            ]
             assert not view["learning"]["history"][-1]["accepted"]
         _observe(hass, freezer, c, 3, "finished", energy=200)
         assert c.appliances.snapshot(key)["learning"]["sample_count"] == (

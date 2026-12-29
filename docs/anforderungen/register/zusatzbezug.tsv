@@ -9,9 +9,11 @@ TEST-00494	ADR-027	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfs
 TEST-00693	ADR-017	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-00881	ADR-028	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-00895	ADR-031	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-01569	ADR-002	Die erneute Gerätekonfiguration prüft Formular, Vorbelegung und Speicherung des Untereintrags.
 TEST-01896	ADR-048	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-01907	ADR-048	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-02133	ADR-099	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-02392	ADR-056	Die Diagnose führt Messwerte getrennt von der Freigabe und Rückmeldung der Ausführung.
 TEST-02448	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-02449	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-02451	ADR-029	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.

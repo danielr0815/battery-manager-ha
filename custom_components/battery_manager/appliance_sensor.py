@@ -106,6 +106,8 @@ class ApplianceSensor(BatteryManagerEntity, SensorEntity):
             case "status":
                 attrs.update(
                     revision=snapshot["revision"],
+                    # Recommendations can be disabled while observation is suspended.
+                    observation_block=snapshot["observation_block"],
                     recommendation=snapshot["recommendation"],
                 )
             case "program":

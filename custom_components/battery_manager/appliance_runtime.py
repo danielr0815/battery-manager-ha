@@ -102,6 +102,7 @@ class ApplianceSnapshot(TypedDict):
     program: str | None
     program_source: str | None
     observation: Observation
+    observation_block: str | None
     planning: PlanningValues
     learning: dict[str, Any]
     recommendation: Recommendation
@@ -480,6 +481,7 @@ class ApplianceRuntime:
             if program
             else None,
             "observation": observation,
+            "observation_block": block,
             "planning": planning,
             "learning": learning,
             "recommendation": self._recommendation(key, data, now),

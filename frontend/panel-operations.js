@@ -9,6 +9,18 @@ import {
   sourceHealthReport,
 } from "./reports.js";
 
+const controlLabels = {
+  reset: ["Laufzeit zurücksetzen", "Reset runtime"],
+  calibrate: ["Verbraucher kalibrieren", "Calibrate load"],
+  takeover: ["Eingang manuell übernehmen", "Take manual control of input"],
+  reset_fault: ["Störung quittieren", "Acknowledge fault"],
+  manual24: ["Manuelle 24-V-Versorgung", "Manual 24 V support"],
+  manual48: ["Manuelle 48-V-Versorgung", "Manual 48 V support"],
+  feedin: ["Automatische Einspeisung", "Automatic feed-in"],
+  automation: ["Automatik für Geräte", "Automatic device control"],
+  vacation: ["Urlaubsmodus", "Vacation mode"],
+};
+
 const consequences = {
   reset: [
     "Die erfasste Laufzeit wird zurückgesetzt.",
@@ -102,7 +114,7 @@ function command(context, row, role) {
     service: button ? "press" : "turn_" + target,
     data: { entity_id: id },
     target,
-    name: entity.attributes?.friendly_name ?? id,
+    name: t(...controlLabels[role]),
     source: entity.state,
     confirm: t(...consequences[role]),
     value: button

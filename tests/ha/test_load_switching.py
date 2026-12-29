@@ -5039,6 +5039,12 @@ async def test_auto_input_holds_for_mapped_output_even_at_zero_w(
         "held_passthrough" if output_state == "on" else "held_unknown"
     )
     assert diag["output_power_w"] == 0.0
+    assert diag["input_on"] is True
+    for flag in ("assumed_state", "restored"):
+        hass.states.async_set(PLUG, "off", {flag: True})
+        assert (
+            input_diagnostics(coordinator, load_id)["input_control"]["input_on"] is None
+        )
 
 
 async def test_output_off_cleanup_works_without_plan_and_preserves_charge_timestamps(
@@ -5653,6 +5659,16 @@ async def test_recommendation_only_input_diagnostics_preserve_unknown_feedback(h
     assert control["charge_enable"] is None
     assert control["charging"] is None
     assert control["paused_input_power_w"] is None
+    for raw, attrs, expected in (
+        ("unavailable", {}, None),
+        ("0", {"unit_of_measurement": "W"}, 0),
+        ("0.2", {"unit_of_measurement": "kW"}, 200),
+        ("200", {"unit_of_measurement": "W", "restored": True}, None),
+    ):
+        hass.states.async_set(POWER_FEEDBACK, raw, attrs)
+        evidence = input_diagnostics(coordinator, load_id)["input_control"]
+        assert evidence["meter_w"] == expected
+        assert coordinator._get_load_states()[0].measured_power_w is None
     reconcile_feedback(coordinator)
 
 

@@ -362,6 +362,11 @@ def _forecast_fields(
                 "pv_wh": slot.pv_wh,
                 "pv_p10_wh": slot.pv_p10_wh if band else None,
                 "pv_p90_wh": slot.pv_p90_wh if band else None,
+                # Stored and withdrawn energy at the battery boundary. The
+                # display-only PSU correction below changes neither quantity.
+                "battery_charge_wh": flow.battery_charge_wh,
+                "battery_discharge_wh": flow.battery_discharge_wh,
+                "feedin_wh": flow.feedin_wh,
                 "ac_w": round(slot.ac_wh / slot.duration, 1),
                 "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
                 **project_consumption(slot, flow, config.support, profile_diag),
@@ -371,11 +376,18 @@ def _forecast_fields(
             }
         )
     grid_forecast = projected_grid(trajectory, consumption_forecast)
-    for details, interval, flow in zip(
-        hourly_details, consumption_forecast, grid_forecast.flows, strict=True
+    for details, interval, flow, simulated in zip(
+        hourly_details,
+        consumption_forecast,
+        grid_forecast.flows,
+        trajectory.flows,
+        strict=True,
     ):
         interval["grid_import_wh"] = flow.grid_import_wh
         interval["grid_export_wh"] = flow.grid_export_wh
+        interval["grid_export_adjustment_wh"] = (
+            flow.grid_export_wh - simulated.grid_export_wh
+        )
         details["grid_import_wh"] = flow.grid_import_wh
         details["grid_export_wh"] = flow.grid_export_wh
         details["psu_grid_import_wh"] = flow.psu_grid_import_wh

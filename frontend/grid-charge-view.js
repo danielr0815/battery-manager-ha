@@ -81,7 +81,7 @@ const energy = (hass, wh) =>
 const fact = (label, text) =>
   `<div><dt>${label}</dt><dd>${esc(text)}</dd></div>`;
 
-function estimatedPlan(hass, job, t) {
+function lastReportedSoc(hass, job, t, estimate = false) {
   if (Number.isFinite(job.soc) || !Number.isFinite(job.cached_soc)) return "";
   const measured = Date.parse(job.cached_soc_at);
   let timestamp = t("unknown_report_time");
@@ -97,7 +97,9 @@ function estimatedPlan(hass, job, t) {
     timestamp = `<time datetime="${new Date(measured).toISOString()}">${esc(format.format(measured))}</time>`;
   }
   const soc = quantity(hass, job.cached_soc, "%", 1);
-  return `<p class="grid-charge-muted" data-grid-estimate><strong>${t("estimated_plan")}</strong> · ${t("last_soc_report")} ${esc(soc)} · ${timestamp}. ${t("charge_needs_live_soc")}</p>`;
+  const label = estimate ? `<strong>${t("estimated_plan")}</strong> · ` : "";
+  const hint = estimate ? `. ${t("charge_needs_live_soc")}` : "";
+  return `<p class="grid-charge-muted" ${estimate ? "data-grid-estimate" : "data-grid-last-soc"}>${label}${t("last_soc_report")} ${esc(soc)} · ${timestamp}${hint}</p>`;
 }
 
 export function gridChargePlan(hass, job, key) {
@@ -114,7 +116,7 @@ export function gridChargePlan(hass, job, key) {
     .join("");
   return `<div class="grid-charge-plan">
     <p class="grid-charge-subtitle">${t("plan")}</p>
-    ${estimatedPlan(hass, job, t)}
+    ${lastReportedSoc(hass, job, t, true)}
     <dl class="grid-charge-facts">
       ${fact(t("window"), gridChargeRange(hass, job.start, job.end))}
       ${fact(t("plan"), gridChargeRange(hass, job.planned_start, job.planned_end))}
@@ -149,6 +151,7 @@ export function gridChargeLive(hass, storage) {
     ${knownSoc ? `<span class="grid-charge-fill" style="width:${percent(storage.soc)}%"></span>` : ""}
     ${Number.isFinite(target) ? `<span class="grid-charge-target" style="left:${percent(target)}%"></span>` : ""}
   </div>
+  ${storage.active ? "" : lastReportedSoc(hass, storage, t)}
   <dl class="grid-charge-facts">
     ${fact(t("measured_power"), value(hass, storage.power_w, "W", 0))}
     ${fact(t("measured_charge"), energy(hass, storage.charged_wh))}

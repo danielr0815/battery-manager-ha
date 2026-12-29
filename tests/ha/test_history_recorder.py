@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun import freeze_time
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.db_schema import RecorderRuns
 from homeassistant.components.recorder.models.statistics import StatisticMeanType
 from homeassistant.components.recorder.statistics import async_import_statistics
 from homeassistant.config_entries import ConfigSubentryData
@@ -36,7 +38,11 @@ from custom_components.battery_manager.const import (
     CONF_AC_BALANCE_OUT,
     CONF_AC_LOAD_ENTITY,
     CONF_APPLIANCE_DETECTION_ENTITY,
+    CONF_APPLIANCE_ENERGY_ENTITY,
+    CONF_APPLIANCE_OFFLINE_WHEN_OFF,
+    CONF_APPLIANCE_POWER_ENTITY,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
+    CONF_APPLIANCE_SUSPEND_ON_MISSING,
     CONF_BATTERY_VOLTAGE_ENTITY,
     CONF_DC_BALANCE_IN,
     CONF_DC_BALANCE_OUT,
@@ -1443,6 +1449,343 @@ async def test_meter_gap_preserves_legacy_or_explicit_suspension(hass, strict):
     assert hour["dc"][:2] == [150, 150]
     epoch = learner.data["configuration_epochs"][-1]
     assert epoch["appliances"][0]["suspend_on_missing"] is strict
+
+
+async def test_ac_learns_when_zero_power_and_confirmed_off_cover_the_hour(hass):
+    day = DAYS[0]
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+                    CONF_APPLIANCE_POWER_ENTITY: "sensor.plug",
+                    "supply_switch": "switch.supply",
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house"},
+    )
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(500)))
+    for hour, minute, relay, watts in (
+        (0, 0, "on", "0"),
+        (0, 20, "off", "unavailable"),
+        (1, 15, "on", None),
+        (2, 0, None, "20"),
+        (2, 20, "off", "unavailable"),
+    ):
+        with freeze_time(_at(day, hour, minute)):
+            if relay is not None:
+                hass.states.async_set("switch.supply", relay)
+            if watts is not None:
+                hass.states.async_set(
+                    "sensor.plug", watts, {"unit_of_measurement": "W"}
+                )
+            await async_wait_recording_done(hass)
+    await _run_pinned(learner)
+    assert learner.data["daily_hours"][day]["ac"][:4] == [500, None, None, 500]
+
+
+@pytest.mark.parametrize("suspend", [False, True])
+async def test_offline_opt_in_requires_joint_explicit_shutdown_in_one_recorder_run(
+    hass, suspend
+):
+    day = DAYS[0]
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+                    CONF_APPLIANCE_POWER_ENTITY: "sensor.plug",
+                    CONF_APPLIANCE_OFFLINE_WHEN_OFF: True,
+                    CONF_APPLIANCE_SUSPEND_ON_MISSING: suspend,
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house", CONF_DC_LOAD_ENTITY: "sensor.dc"},
+    )
+    recorder = get_instance(hass)
+
+    def historical_runs():
+        with recorder.get_session() as session:
+            session.add_all(
+                [
+                    RecorderRuns(start=_at(day, 0), end=_at(day, 7)),
+                    RecorderRuns(start=_at(day, 7, 15), end=_at(day, 12)),
+                ]
+            )
+            session.commit()
+
+    await recorder.async_add_executor_job(historical_runs)
+    for entity, watts in (("sensor.house", 500), ("sensor.dc", 125)):
+        await _import(hass, _power_meta(entity), _power_rows(_all_hours(watts)))
+    await _import(hass, _power_meta("sensor.plug"), _power_rows({(day, 1): 40}))
+    for hour, minute, phase, watts, unit in (
+        (0, 5, "off", "0", "W"),
+        (0, 30, "unavailable", "unavailable", "W"),
+        (3, 5, "running", None, "W"),
+        (3, 10, "unavailable", None, "W"),
+        (4, 20, "power_off", "0", "V"),
+        (4, 30, "unavailable", "unavailable", "V"),
+        (5, 20, "power_off", "0", "kW"),
+        (5, 30, "unavailable", "unavailable", "kW"),
+        (9, 50, "power_off", "0", "W"),
+        (10, 30, "unavailable", "unavailable", "W"),
+        (11, 15, "power_off", "0", "W"),
+    ):
+        with freeze_time(_at(day, hour, minute)):
+            hass.states.async_set("sensor.phase", phase)
+            if watts is not None:
+                hass.states.async_set(
+                    "sensor.plug", watts, {"unit_of_measurement": unit}
+                )
+            await async_wait_recording_done(hass)
+    await _run_pinned(learner)
+
+    daily = learner.data["daily_hours"][day]
+    assert daily["ac"][:11] == [
+        None,
+        None,
+        None if suspend else 500,
+        None,
+        None,
+        None,
+        None if suspend else 500,
+        None,
+        None,
+        None,
+        None if suspend else 500,
+    ]
+    if not suspend:
+        # A real zero publication can complete an offline hour, but it
+        # cannot establish power past the recorded end of this run.
+        assert daily["ac"][11:13] == [500, None]
+    assert daily["dc"] == [125] * 24
+
+
+async def test_appliance_counter_uses_adjacent_rows_within_its_binding(hass):
+    day = DAYS[0]
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+                    CONF_APPLIANCE_ENERGY_ENTITY: "sensor.usage",
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house"},
+    )
+    previous_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(500)))
+    await _import(
+        hass,
+        _energy_meta("sensor.usage"),
+        [
+            {"start": _at(previous_day, 23), "sum": 4.0, "state": 4.0},
+            {"start": _at(day, 0), "sum": 4.0, "state": 4.0},
+            {"start": _at(day, 1), "sum": 4.125, "state": 4.125},
+            {"start": _at(day, 2), "sum": 4.125, "state": 4.125},
+            {"start": _at(day, 4), "sum": 4.250, "state": 4.250},
+            {"start": _at(day, 5), "sum": 4.375, "state": 0.125},
+            {"start": _at(day, 6), "sum": 4.500, "state": 0.250},
+            {"start": _at(day, 7), "sum": 4.500, "state": 0.250},
+        ],
+    )
+    with freeze_time(_at(day, 7, 20)):
+        hass.states.async_set("sensor.phase", "running")
+        await async_wait_recording_done(hass)
+    await _run_pinned(learner)
+    _assert_series(
+        learner.data["daily_hours"][day]["ac"][:8],
+        [None, 375, 500, None, None, None, 375, None],
+    )
+
+
+@pytest.mark.parametrize(
+    ("zero_source", "watts"),
+    [
+        ("counter", "unavailable"),
+        ("counter", "0"),
+        ("lts", None),
+        ("history", "0"),
+        ("relay", "unavailable"),
+        ("below-threshold", None),
+    ],
+)
+async def test_appliance_zero_energy_conflict_excludes_only_ac(
+    hass, zero_source, watts
+):
+    day = DAYS[0]
+    below_threshold = zero_source == "below-threshold"
+    appliance = {
+        CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+        CONF_APPLIANCE_SUSPEND_ON_MISSING: True,
+    }
+    if not below_threshold:
+        appliance[CONF_APPLIANCE_POWER_ENTITY] = "sensor.plug"
+    if zero_source in {"counter", "below-threshold"}:
+        appliance[CONF_APPLIANCE_ENERGY_ENTITY] = "sensor.usage"
+    if zero_source == "relay":
+        appliance["supply_switch"] = "switch.supply"
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data=appliance,
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house", CONF_DC_LOAD_ENTITY: "sensor.dc"},
+    )
+    for entity, value in (("sensor.house", 500), ("sensor.dc", 125)):
+        await _import(hass, _power_meta(entity), _power_rows(_all_hours(value)))
+    if zero_source == "lts":
+        await _import(
+            hass, _power_meta("sensor.plug"), _power_rows({(day, 1): 0, (day, 2): 0})
+        )
+    if zero_source in {"counter", "below-threshold"}:
+        await _import(
+            hass,
+            _energy_meta("sensor.usage"),
+            _counter_rows(
+                {
+                    (day, hour): 0
+                    for hour in range(3)
+                    if hour != 1 or not below_threshold
+                }
+            ),
+        )
+    with freeze_time(_at(day, 0)):
+        if watts is not None:
+            hass.states.async_set("sensor.plug", watts, {"unit_of_measurement": "W"})
+        if zero_source == "relay":
+            hass.states.async_set("switch.supply", "off")
+        await async_wait_recording_done(hass)
+    attrs = {"unit_of_measurement": "W"} if below_threshold else {}
+    with freeze_time(_at(day, 1, 15)):
+        hass.states.async_set(
+            "sensor.phase",
+            "5" if below_threshold else "paused" if zero_source == "lts" else "running",
+            attrs,
+        )
+        await async_wait_recording_done(hass)
+    with freeze_time(_at(day, 1, 45)):
+        hass.states.async_set("sensor.phase", "0" if below_threshold else "off", attrs)
+        if zero_source == "lts":
+            hass.states.async_set("sensor.plug", "0", {"unit_of_measurement": "W"})
+        await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    daily = learner.data["daily_hours"][day]
+    assert daily["ac"][1] is None
+    assert daily["ac"][2] == 500
+    assert daily["dc"] == [125] * 24
+    assert learner.data["diagnostics"]["excluded_hours"][day]["ac"]["1"] == [
+        "appliance_unresolved"
+    ]
+
+
+async def test_appliance_zero_statistics_require_timely_power_after_supply_edge(hass):
+    day = DAYS[0]
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+                    CONF_APPLIANCE_POWER_ENTITY: "sensor.plug",
+                    "supply_switch": "switch.supply",
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house"},
+    )
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(500)))
+    await _import(
+        hass,
+        _power_meta("sensor.plug"),
+        _power_rows({(day, hour): 0 for hour in range(6)}),
+    )
+    for hour, minute, relay, watts in (
+        (0, 0, "on", None),
+        (0, 30, None, "0"),
+        (2, 15, "off", None),
+        (2, 45, "on", None),
+        (4, 30, None, "0.0"),
+    ):
+        with freeze_time(_at(day, hour, minute)):
+            if relay is not None:
+                hass.states.async_set("switch.supply", relay)
+            if watts is not None:
+                hass.states.async_set(
+                    "sensor.plug", watts, {"unit_of_measurement": "W"}
+                )
+            await async_wait_recording_done(hass)
+
+    await _run_pinned(learner)
+
+    assert learner.data["daily_hours"][day]["ac"][:6] == [
+        None,
+        500,
+        None,
+        None,
+        None,
+        500,
+    ]
+
+
+async def test_appliance_counter_rejects_adjusted_sum_disagreeing_with_register(hass):
+    day = DAYS[0]
+    learner = _learner(
+        hass,
+        subentries=[
+            ConfigSubentryData(
+                data={
+                    CONF_APPLIANCE_DETECTION_ENTITY: "sensor.phase",
+                    CONF_APPLIANCE_ENERGY_ENTITY: "sensor.usage",
+                },
+                subentry_type=SUBENTRY_TYPE_APPLIANCE,
+                title="Washer",
+                unique_id=None,
+            ),
+        ],
+        **{CONF_AC_LOAD_ENTITY: "sensor.house"},
+    )
+    await _import(hass, _power_meta("sensor.house"), _power_rows(_all_hours(500)))
+    await _import(
+        hass,
+        {**_energy_meta("sensor.usage"), "unit_of_measurement": "Wh"},
+        [
+            {"start": _at(day, hour), "sum": total, "state": state}
+            for hour, (total, state) in enumerate(
+                [(10100, 100), (10300, 200), (10300, 250), (10375, 325), (10375, 325)]
+            )
+        ],
+    )
+
+    await _run_pinned(learner)
+
+    _assert_series(
+        learner.data["daily_hours"][day]["ac"][:5], [None, None, None, 425, 500]
+    )
 
 
 @pytest.mark.parametrize("with_power", [False, True])

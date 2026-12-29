@@ -8,7 +8,7 @@ import {
 } from "./presentation.js";
 import { PlanDisplay } from "./plan-state.js";
 import { QualityDisplay } from "./quality.js";
-import { dateTimeFormat, selectionTime } from "./time.js";
+import { dateTimeFormat, endMs, instantMs, selectionTime } from "./time.js";
 import {
   consumption_card_style_0,
   consumption_card_style_1,
@@ -323,7 +323,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     let points = a.consumption_forecast
       .filter((p) => p && p.t != null)
       .map((p) => ({
-        time: new Date(p.t).getTime(),
+        time: instantMs(p.t),
         duration: num(p.duration_h),
         ac: num(p.ac_w) ?? 0,
         dc48: num(p.dc48_w) ?? 0,
@@ -343,12 +343,9 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     points = points.map((p, i) => ({
       ...p,
       end:
-        p.time +
-        (p.duration > 0
-          ? Math.round(p.duration * 3600000)
-          : i + 1 < points.length
-            ? points[i + 1].time - p.time
-            : 3600000),
+        p.duration > 0
+          ? endMs(Math.round(p.time * 1000), p.duration)
+          : (points[i + 1]?.time ?? p.time + 3600000),
     }));
     if (!points.length) return this._message(t("no_data"));
     const horizonMs = Number(this._config.hours) * 3600000;

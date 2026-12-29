@@ -31,6 +31,26 @@ geänderte Entitäts-IDs, entfernte Ziele, Neustart und Rollenwechsel. Der
 Eintrag muss nach Reload genau einmal vorhanden sein. Ein belegter Pfad
 darf weder überschrieben noch beim Entladen entfernt werden.
 
+### Korrekturen ab 0.87.1
+
+Die [Bedienhinweise](BATTERY_MANAGER_GUIDE.md#was-die-bilanz-zeigt)
+beschreiben die Messgrenzen. Bei gleicher Planung öffnen Kompaktkarte
+und Planungsseite denselben Zeitausschnitt. Eine Intervallgrenze mit
+Mikrosekunden bleibt bei der Auswahl und Summierung erhalten. Auch ein
+gebrochenes Ende am ersten oder zweiten Kalendertag muss terminieren.
+
+Bei 9,6 Wh Netzteilabgabe und 89 % Wirkungsgrad ergibt das Modell rund
+10,8 Wh Aufnahme. Ein korrigierter Verbrauch von 7,2 Wh bei 0 Wh Bezug
+und 0 Wh Einspeisung lässt beide Netzwerte auf null. Die Differenz von
+rund 3,6 Wh beweist weder Netzeinspeisung noch Ladung. Ein höherer
+Verbrauch kann vorhandene Einspeisung mindern. Die Prüfung umfasst auch
+getrennte Import- und Exportanteile innerhalb derselben Stunde.
+
+Die Anzeige trennt ein inaktives Ladegerät von einem offenen Schaltauftrag.
+Gespeicherte Abweichungen sind keine aktuellen Leistungsmesswerte.
+Fehlende Rückmeldungen während eines laufenden Programms und eine
+ausgesetzte Beobachtung bleiben auch ohne Startempfehlungen sichtbar.
+
 ## Entwurf
 
 Ein natives Custom Panel unter `/battery-manager` verwendet dieselbe
@@ -79,3 +99,18 @@ Leserecht an der aktuellen Entitäts-ID. Eine unter dem alten Namen neu
 angelegte Entität darf die Rolle nicht übernehmen. Bei abweichendem Namen
 weist die Oberfläche auf die notwendige Änderung der Integrationseinstellung
 hin. Das Panel ändert weder die Konfiguration noch die Aktorzuordnung.
+
+Die Bilanz übernimmt die Energieflüsse aus dem veröffentlichten Plan.
+`battery_charge_wh` und `battery_discharge_wh` beziehen sich auf die
+Speichergrenze. `grid_export_adjustment_wh` beschreibt die Änderung
+des Exports durch die Aufnahmeprognose. Ein positiver `grid_baseline_w`
+kennzeichnet den Grundsollwert der Regelung. Weder der Sollwert noch
+eine Leistungsdifferenz werden als gemessene Ladung dargestellt.
+
+Für die AC-Restlast gilt dieselbe Vorzeichenkonvention wie in der
+Live-AC-Regelung. Ohne drei unterschiedliche, aktuelle und zugängliche
+Messstellen bleibt die Restlast unbekannt. Die zusätzliche PV-Quelle
+belegt keine AC-Kopplung. Der Gerätestatus veröffentlicht
+`observation_block` unabhängig von der Startempfehlung. Die Anzeige
+verwendet `input_control.meter_w` als Messung am Planzeitpunkt,
+getrennt vom geglätteten Planungswert und der Abweichungsdiagnose.

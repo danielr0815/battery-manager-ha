@@ -416,6 +416,52 @@ test("grid charge labels sleeping storage estimates in status and preview until 
   }
 });
 
+test("inactive grid charge keeps the last reported SOC and time apart from live readings", async ({
+  page,
+}) => {
+  await mount(page, "loads");
+  const sleeping = {
+    ...idle,
+    storage_id: "B1",
+    kind: "load",
+    soc: null,
+    cached_soc: 56.8,
+    cached_soc_at: "2027-10-31T01:30:00Z",
+  };
+  await publish(page, [sleeping], "de");
+  await summary(page).click();
+  await page.getByRole("button", { name: "Ladeziel festlegen" }).click();
+  const target = page.locator(".grid-charge-editor input[name=target]");
+  await target.fill("82");
+
+  const readings = page.locator("[data-grid-readings]");
+  const last = readings.locator("[data-grid-last-soc]");
+  await expect(last).toContainText("Zuletzt gemeldeter Ladezustand 56,8 %");
+  await expect(last.locator("time")).toHaveText(/31\.10\.2027.*02:30 GMT\+1/);
+  await expect(readings.locator(".grid-charge-fill")).toHaveCount(0);
+  await expect(page.locator("[data-grid-estimate]")).toHaveCount(0);
+  expect(await calls(page)).toEqual([]);
+
+  const finished = { ...sleeping, status: "completed", cached_soc: 60 };
+  await publish(page, [finished]);
+  await expect(last).toContainText("60 %");
+  await publish(page, [{ ...finished, cached_soc_at: "2027-10-31T02:30:00Z" }]);
+  await expect(last.locator("time")).toHaveAttribute(
+    "datetime",
+    "2027-10-31T02:30:00.000Z",
+  );
+  await expect(readings.locator(".grid-charge-fill")).toHaveCount(0);
+
+  await publish(page, [{ ...finished, soc: 61.2 }]);
+  await expect(last).toHaveCount(0);
+  await expect(readings.locator(".grid-charge-fill")).toHaveAttribute(
+    "style",
+    "width:61.2%",
+  );
+  await expect(target).toHaveValue("82");
+  expect(await calls(page)).toEqual([]);
+});
+
 test("grid charge edits, retries a service error and cancels a single live request", async ({
   page,
 }) => {

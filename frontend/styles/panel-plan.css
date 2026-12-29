@@ -253,7 +253,7 @@
   fill: var(--bm-muted);
   opacity: 0.13;
 }
-.bm-plan :is(.bp-lanes, .bp-days, [data-slot]) {
+.bm-plan :is(.bp-lanes, .bp-days, .bp-balance, [data-slot]) {
   border-top: 1px solid var(--bm-divider);
   padding-top: 16px;
   margin-top: 18px;

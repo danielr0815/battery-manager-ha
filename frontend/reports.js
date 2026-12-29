@@ -1,3 +1,4 @@
+import { confirmationPending } from "./device-status.js";
 import { localize } from "./translations.js";
 import { dateTimeFormat } from "./time.js";
 import { esc } from "./shared.js";
@@ -432,7 +433,7 @@ export function sourceHealthReport(hass, health) {
   return `<details data-view-key="source-health" style="padding:12px"><summary>${esc(t("report_sources"))}</summary><div data-scroll-key="source-health-table" style="overflow-x:auto"><table><thead><tr>${["report_source", "report_source_status", "report_source_value", "report_source_reported"].map((key) => `<th scope="col">${esc(t(key))}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
-export function executionLines(hass, execution) {
+export function executionLines(hass, execution, load) {
   if (!execution || typeof execution !== "object") return [];
   const lines = [];
   const t = (key) => localize(hass, key);
@@ -447,7 +448,7 @@ export function executionLines(hass, execution) {
     lines.push(
       `${esc(t("waiting_stability"))} · ${esc(t("stable_progress"))}: ${esc(execution.stable_plans)} / ${esc(execution.required_stable_plans)}`,
     );
-  if (execution.confirmation_pending)
+  if (confirmationPending(execution, load))
     lines.push(esc(t("confirmation_pending")));
   if (
     [

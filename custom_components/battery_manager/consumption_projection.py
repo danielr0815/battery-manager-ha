@@ -80,12 +80,12 @@ def project_consumption(
 
     intake = sum(projected.values())
     delta = intake - sum(modeled.values())
-    # Preserve simultaneous import/export from distinct substeps. Only additional
-    # consumption can absorb existing export in this slot-level approximation.
-    grid = max(0.0, flow.grid_import_wh + delta)
-    if delta > 0:
-        grid = flow.grid_import_wh + max(0.0, delta - flow.grid_export_wh)
-    export = max(0.0, flow.grid_export_wh + (grid - flow.grid_import_wh) - delta)
+    # A smaller estimate can displace imports, but does not establish a path
+    # to the grid. In particular, with the inverter off a profile residual
+    # cannot prove either export or battery charging. Keep distinct substeps.
+    absorbed = min(flow.grid_export_wh, max(0.0, delta))
+    grid = max(0.0, flow.grid_import_wh + delta - absorbed)
+    export = flow.grid_export_wh - absorbed
     result: dict[str, Any] = {
         "psu24_ac_w": round(projected["24"] / slot.duration, 1),
         "psu48_ac_w": round(projected["48"] / slot.duration, 1),

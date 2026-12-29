@@ -1,3 +1,31 @@
+/** HA publishes ISO instants to microseconds. Date.parse drops the last three digits. */
+export function instantUs(value) {
+  const parsed = Date.parse(value);
+  const fraction =
+    typeof value === "string" && value.match(/T\d\d:\d\d:\d\d\.\d{3}(\d{1,3})/);
+  return parsed * 1000 + (fraction ? Number(fraction[1].padEnd(3, "0")) : 0);
+}
+
+export const instantMs = (value) => instantUs(value) / 1000;
+export const endMs = (startUs, hours) =>
+  (startUs + Math.round(hours * 3600000000)) / 1000;
+
+/** Integrate only windows with full, unambiguous half-open coverage. */
+export function coveredSegments(points, start, end) {
+  if (start >= end) return [];
+  const segments = [];
+  let cursor = start;
+  for (const [index, point] of points.entries()) {
+    const from = Math.max(start, point.start);
+    const to = Math.min(end, point.end);
+    if (to <= from) continue;
+    if (from !== cursor) return [];
+    segments.push([index, (to - from) / 3600000]);
+    cursor = to;
+  }
+  return cursor === end ? segments : [];
+}
+
 /** Calendar labels always use the configured HA zone, including accessibility. */
 export function dateTimeFormat(hass, options) {
   return new Intl.DateTimeFormat(hass?.language || "en", {
@@ -13,6 +41,20 @@ export function selectionTime(hass, time) {
     minute: "2-digit",
     ...(repeatedTime(hass, time) ? { timeZoneName: "shortOffset" } : {}),
   }).format(time);
+}
+export function rangeTime(hass, { start, end }) {
+  const fmt = dateTimeFormat(hass, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(offsetAt(hass, start) !== offsetAt(hass, end) ||
+    repeatedTime(hass, start) ||
+    repeatedTime(hass, end)
+      ? { timeZoneName: "shortOffset" }
+      : {}),
+  });
+  return fmt.format(start) + " – " + fmt.format(end);
 }
 export function localHour(hass, time) {
   return Number(

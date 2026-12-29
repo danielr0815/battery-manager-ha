@@ -1,11 +1,17 @@
+import { programLabel } from "./program-label.js";
+import {
+  confirmationPending,
+  offlineAppliance,
+  powerIssue,
+} from "./device-status.js";
 import { applianceText } from "./appliances-translations.js";
 import { remainingConsumption } from "./compact-series.js";
 import { quantity } from "./presentation.js";
 import { qualityLocale } from "./quality-translations.js";
 import { MAX_POINTS, num } from "./shared.js";
-import { planSeries } from "./panel-plan-model.js";
+import { forecastWindow, planSeries } from "./panel-plan-model.js";
 import { deviceRows, upcoming, watts } from "./panel-model.js";
-import { selectionTime } from "./time.js";
+import { rangeTime, selectionTime } from "./time.js";
 import { localize, uiLanguage } from "./translations.js";
 
 const labels = {
@@ -95,13 +101,11 @@ function forecast({ hass, roles, plan, config, inventory, t }) {
   // The forecast entity's numeric state is a one-hour prediction, never SOC now.
   const value = `SOC ${soc(hass, roles.soc)}`;
   const lines = [];
-  const points = planSeries(plan)?.curve;
-  if (!points) return { value, lines };
-  const t0 = points[0]?.time;
-  const end = t0 + config.hours * 3600000;
-  const visible = points.filter((p) => p.time <= end);
-  const t1 = visible.at(-1)?.time;
-  if (!(t1 > t0)) return { value, lines };
+  const series = planSeries(plan);
+  const range = series && forecastWindow(series, config.hours);
+  if (!range) return { value, lines };
+  const { start: t0, end: t1 } = range;
+  const visible = series.curve.filter((p) => p.time <= t1);
   const minimum = visible.reduce((a, b) => (a.soc <= b.soc ? a : b));
   lines.push(
     `${t("minimum")} ${quantity(hass, minimum.soc, "%")} · ${selectionTime(hass, minimum.time)}`,
@@ -117,16 +121,24 @@ function forecast({ hass, roles, plan, config, inventory, t }) {
     lines.push(
       `${selectionTime(hass, next.time)} · ${next.title} · ${next.action}`,
     );
-  const stride = Math.ceil(visible.length / MAX_POINTS);
-  const coordinates = visible
-    .filter((p, i) => i % stride === 0 || p === minimum || p.time === t1)
+  lines.push(
+    `${localize(hass, "card_selected_period")} · ${rangeTime(hass, range)}`,
+  );
+  const firstBeyond = series.curve[visible.length];
+  // The SVG clips the same connecting line as the panel at a partial horizon.
+  const chartPoints = firstBeyond ? [...visible, firstBeyond] : visible;
+  const stride = Math.ceil(chartPoints.length / MAX_POINTS);
+  const coordinates = chartPoints
+    .filter(
+      (p, i) => i % stride === 0 || p === minimum || i >= visible.length - 1,
+    )
     .map(
       (p) =>
         `${(((p.time - t0) * 128) / (t1 - t0) + 1).toFixed(2)},${(33 - Math.max(0, Math.min(p.soc, 100)) * 0.32).toFixed(2)}`,
     )
     .join(" ");
   const chart = `<svg viewBox="0 0 130 34" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" points="${coordinates}"/></svg>`;
-  return { value, lines, chart };
+  return { value, lines, chart, window: range.id };
 }
 
 function consumption({ hass, plan, quality, t }) {
@@ -276,7 +288,7 @@ function appliances({ hass, devices, t, advice }) {
     const remaining = reading(hass, d.entities?.remaining);
     return [
       d.name,
-      program,
+      programLabel(program, hass.language),
       status === "paused" && t("paused"),
       remaining &&
         quantity(
@@ -329,7 +341,10 @@ export function summaryFor(context) {
     kind === "forecast" ? context.inventory.devices : devices
   ).filter((d) => {
     const status = reading(hass, d.entities?.status);
-    if (d.kind === "appliance") return !status || status.state === "error";
+    if (d.kind === "appliance")
+      return (
+        (!status && !offlineAppliance(hass, d)) || status?.state === "error"
+      );
     const phase = reading(hass, d.entities?.phase);
     if (
       d.kind === "cascade" &&
@@ -340,16 +355,16 @@ export function summaryFor(context) {
       return true;
     const decision = attrs?.load_decisions?.[d.id];
     const load = byId.get(d.id);
-    if (
-      reading(hass, d.entities?.warning)?.state === "on" ||
-      reading(hass, d.entities?.fault)?.state === "on"
-    )
-      return true;
+    const issue = powerIssue(
+      load,
+      reading(hass, d.entities?.warning)?.state === "on",
+    );
     return (
+      reading(hass, d.entities?.fault)?.state === "on" ||
       load?.soc_stale ||
-      load?.power_warning ||
+      (issue && issue !== "offline") ||
       load?.available === false ||
-      (decision ?? load)?.execution?.confirmation_pending ||
+      confirmationPending((decision ?? load)?.execution, load) ||
       (decision ?? load)?.execution?.phase === "restart_reconciliation" ||
       load?.feedin_waiting_for_confirmation ||
       decision?.waiting_for_confirmation

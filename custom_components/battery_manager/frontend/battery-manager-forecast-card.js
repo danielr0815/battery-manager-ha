@@ -332,6 +332,9 @@ var STRINGS = {
     card_recommendation_off: "Recommendation: off",
     card_recommendation_unknown: "Recommendation unknown",
     card_unavailable: "Unavailable",
+    card_power_missing: "No power reading",
+    card_power_missing_latched: "No power reading \xB7 previous deviation recorded",
+    card_power_latched: "Stored power warning",
     card_power_draw_differs_from_expectation: "Power draw differs from expectation",
     card_stale_telemetry_blocks_execution: "Stale telemetry blocks execution",
     card_state_of_charge_at_plan_start_charge_target: "State of charge at plan start / charge target",
@@ -918,6 +921,9 @@ var STRINGS = {
     card_recommendation_off: "Empfehlung: aus",
     card_recommendation_unknown: "Empfehlung unbekannt",
     card_unavailable: "Nicht verf\xFCgbar",
+    card_power_missing: "Keine Leistungsmessung",
+    card_power_missing_latched: "Keine Leistungsmessung \xB7 fr\xFChere Abweichung gespeichert",
+    card_power_latched: "Gespeicherte Leistungswarnung",
     card_power_draw_differs_from_expectation: "Leistungsaufnahme weicht von der Erwartung ab",
     card_stale_telemetry_blocks_execution: "Veraltete Telemetrie blockiert die Ausf\xFChrung",
     card_state_of_charge_at_plan_start_charge_target: "Ladestand am Planstart / Ladeziel",
@@ -1967,6 +1973,27 @@ var PLANNED_LAYER_COLOR = "var(--bmpc-planned-layer-color, #ef6c00)";
 var LOADS_CARD_TYPE = "battery-manager-loads-card";
 
 // frontend/time.js
+function instantUs(value2) {
+  const parsed = Date.parse(value2);
+  const fraction = typeof value2 === "string" && value2.match(/T\d\d:\d\d:\d\d\.\d{3}(\d{1,3})/);
+  return parsed * 1e3 + (fraction ? Number(fraction[1].padEnd(3, "0")) : 0);
+}
+var instantMs = (value2) => instantUs(value2) / 1e3;
+var endMs = (startUs, hours) => (startUs + Math.round(hours * 36e8)) / 1e3;
+function coveredSegments(points, start, end) {
+  if (start >= end) return [];
+  const segments = [];
+  let cursor = start;
+  for (const [index, point] of points.entries()) {
+    const from = Math.max(start, point.start);
+    const to = Math.min(end, point.end);
+    if (to <= from) continue;
+    if (from !== cursor) return [];
+    segments.push([index, (to - from) / 36e5]);
+    cursor = to;
+  }
+  return cursor === end ? segments : [];
+}
 function dateTimeFormat(hass, options) {
   return new Intl.DateTimeFormat(hass?.language || "en", {
     timeZone: hass?.config?.time_zone || "UTC",
@@ -1980,6 +2007,16 @@ function selectionTime(hass, time) {
     minute: "2-digit",
     ...repeatedTime(hass, time) ? { timeZoneName: "shortOffset" } : {}
   }).format(time);
+}
+function rangeTime(hass, { start, end }) {
+  const fmt = dateTimeFormat(hass, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...offsetAt(hass, start) !== offsetAt(hass, end) || repeatedTime(hass, start) || repeatedTime(hass, end) ? { timeZoneName: "shortOffset" } : {}
+  });
+  return fmt.format(start) + " \u2013 " + fmt.format(end);
 }
 function offsetAt(hass, time) {
   const fmt = dateTimeFormat(hass, { timeZoneName: "shortOffset" });
@@ -2862,6 +2899,60 @@ function renderHistory(info, selected, t, number) {
     <p>${t("unknown_note")}</p><table aria-label="${t("history")}" data-quality-windows><thead><tr><th scope="col">${t("metric")}</th>${periods.map((period) => `<th scope="col">${period} h</th>`).join("")}</tr></thead>${compare}${learning}</table>`;
 }
 
+// frontend/program-label.js
+var dishwasherPrograms = {
+  auto1: "Auto 1",
+  auto2: "Auto 2",
+  auto3: "Auto 3",
+  eco50: "Eco 50",
+  glas40: ["Glas 40", "Glass 40"],
+  intensiv70: ["Intensiv 70", "Intensive 70"],
+  machinecare: ["Maschinenpflege", "Machine care"],
+  nightwash: ["Nachtprogramm", "Night wash"],
+  normal65: "Normal 65",
+  prerinse: ["Vorsp\xFClen", "Pre-rinse"],
+  quick45: ["Schnell 45", "Quick 45"],
+  short60: ["Kurz 60", "Short 60"]
+};
+function programLabel(value2, language = "en") {
+  if (typeof value2 !== "string") return value2;
+  const key = /^dishcare[._]dishwasher[._]program[._](.+)$/i.exec(value2)?.[1].toLowerCase();
+  if (!Object.hasOwn(dishwasherPrograms, key)) return value2;
+  const label = dishwasherPrograms[key];
+  return Array.isArray(label) ? label[/^de(?:-|$)/i.test(language) ? 0 : 1] : label;
+}
+
+// frontend/device-status.js
+function idle(execution, load) {
+  const requests = execution?.actor_requests;
+  return execution?.phase === "idle" && requests != null && typeof requests === "object" && !Array.isArray(requests) && !Object.keys(requests).length && !execution.check_at && load?.active === false && load.input_control?.input_on !== true && !load.input_control?.charging && !load.input_control?.charge_enable && !load.charging_active && !load.input_control?.meter_w && !load.observed_power_w;
+}
+function confirmationPending(execution, load) {
+  return Boolean(
+    execution?.confirmation_pending && !(idle(execution, load) && load.input_control?.input_on === false)
+  );
+}
+function powerIssue(load, warning = false) {
+  if (!load?.power_warning && !warning) return;
+  const reading2 = load?.input_control?.meter_w;
+  if (reading2 === null) {
+    if (load.expected_power_w === null && load.measured_power_w === null && idle(load.execution, load))
+      return "offline";
+    return load.measured_power_w != null ? "card_power_missing_latched" : "card_power_missing";
+  }
+  if (Number.isFinite(reading2) && (!load.active || reading2 !== load.measured_power_w))
+    return "card_power_latched";
+  return "card_power_draw_differs_from_expectation";
+}
+function offlineAppliance(hass, device) {
+  const entity = (role) => hass.states?.[device.entities?.[role]];
+  const reasons = entity("status")?.attributes?.recommendation?.reasons;
+  const absent = (role) => ["unknown", "unavailable"].includes(entity(role)?.state);
+  return device.kind === "appliance" && entity("status")?.state === "unknown" && entity("status")?.attributes?.observation_block === null && Array.isArray(reasons) && !reasons.some(
+    (r) => ["observation_suspended", "supply_conflict"].includes(r)
+  ) && device.entities.power !== device.entities.detection && entity("power")?.state === "unavailable" && entity("detection")?.state === "unavailable" && entity("remaining")?.state === "unknown" && entity("expected_end")?.state === "unknown" && (!device.entities.remaining_time || absent("remaining_time"));
+}
+
 // frontend/appliances-translations.js
 var TEXT = {
   en: {
@@ -3123,20 +3214,6 @@ function firstInstantOfDay(start, end, dayKey, day) {
   }
   return start;
 }
-function daySegments(points, start, end) {
-  if (start >= end) return [];
-  const segments = [];
-  let cursor = start;
-  for (const [index, point] of points.entries()) {
-    const from = Math.max(cursor, point.time);
-    const to = Math.min(end, point.end);
-    if (to <= from) continue;
-    if (from > cursor) return [];
-    segments.push([index, (to - from) / 36e5]);
-    cursor = to;
-  }
-  return cursor === end ? segments : [];
-}
 function localDaySegments(points, t0, t1, timeZone) {
   const dateFmt = new Intl.DateTimeFormat("sv-SE", {
     year: "numeric",
@@ -3146,30 +3223,34 @@ function localDaySegments(points, t0, t1, timeZone) {
   });
   const dayKey = (time) => dateFmt.format(time);
   const calendarDay = Date.parse(dayKey(t0));
-  const boundary = (days) => firstInstantOfDay(
-    t0,
-    Math.floor(t1),
-    dayKey,
-    new Date(calendarDay + days * 864e5).toISOString().slice(0, 10)
+  const boundary = (days) => Math.min(
+    t1,
+    firstInstantOfDay(
+      Math.ceil(t0),
+      Math.ceil(t1),
+      dayKey,
+      new Date(calendarDay + days * 864e5).toISOString().slice(0, 10)
+    )
   );
   const tomorrow = boundary(1);
+  const intervals3 = points.map(({ time, end }) => ({ start: time, end }));
   return [
-    daySegments(points, t0, tomorrow),
-    daySegments(points, tomorrow, boundary(2))
+    coveredSegments(intervals3, t0, tomorrow),
+    coveredSegments(intervals3, tomorrow, boundary(2))
   ];
 }
 function remainingConsumption(hass, values) {
   if (!Array.isArray(values)) return {};
-  const points = values.filter((p) => p && Number.isFinite(Date.parse(p.t))).map((p) => {
-    const time = Date.parse(p.t);
+  const points = values.filter(Boolean).map((p) => {
+    const startUs = instantUs(p.t);
     const layers = [p.ac_w, p.dc24_w, p.dc48_w, p.loads_w].map(num);
     const power = layers.every(Number.isFinite) ? layers.reduce((a, b) => a + b, 0) : void 0;
     return {
-      time,
-      end: time + Math.round(num(p.duration_h) * 36e5),
+      time: startUs / 1e3,
+      end: endMs(startUs, num(p.duration_h)),
       power
     };
-  }).sort((a, b) => a.time - b.time);
+  }).filter((p) => Number.isFinite(p.time)).sort((a, b) => a.time - b.time);
   if (!points.length) return {};
   for (const [i, point] of points.entries()) {
     if (!Number.isFinite(point.end))
@@ -3191,13 +3272,20 @@ function remainingConsumption(hass, values) {
 
 // frontend/panel-plan-model.js
 var HOUR = 36e5;
+var BALANCE_FLOWS = {
+  imported: "grid_import_wh",
+  exported: "grid_export_wh",
+  batteryCharge: "battery_charge_wh",
+  batteryDischarge: "battery_discharge_wh"
+};
+var flowKeys = Object.keys(BALANCE_FLOWS);
 var percent2 = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
 var rows = (items) => Array.isArray(items) ? items.slice(0, 4096).filter((v) => v && typeof v === "object") : [];
 function intervals(items) {
   return rows(items).map((item) => ({
     ...item,
-    start: Date.parse(item.start),
-    end: Date.parse(item.end)
+    start: instantMs(item.start),
+    end: instantMs(item.end)
   })).filter((item) => item.end > item.start);
 }
 var inSlot = (slots, time) => slots.find((s) => s.start <= time && time < s.end);
@@ -3205,7 +3293,7 @@ function planSeries(state2) {
   if (!state2 || ["unavailable", "unknown"].includes(state2.state)) return;
   const a = state2.attributes;
   const curve = rows(a?.forecast).map((p) => ({
-    time: Date.parse(p.t),
+    time: instantMs(p.t),
     soc: p.soc,
     feedin: p.feedin
   }));
@@ -3226,35 +3314,62 @@ function planSeries(state2) {
     });
   const operating = a.soc_expectation?.status === "available" && a.soc_expectation.operating_forecast === true;
   const supply = estimated ? outlook : operating ? a.soc_expectation : void 0;
-  const time = Number.isFinite(supply?.end_at) ? supply.end_at * 1e3 : Date.parse(supply?.end_at);
+  const time = Number.isFinite(supply?.end_at) ? supply.end_at * 1e3 : instantMs(supply?.end_at);
   const i = curve.findIndex((point) => point.time >= time);
   if (i > 0 && time < curve[i].time && percent2(supply.end_soc)) {
     curve.splice(i, 0, { time, soc: supply.end_soc });
   }
   const slots = rows(a.consumption_forecast).filter((p) => Number.isFinite(p.duration_h) && p.duration_h > 0).map((p) => {
-    const start2 = Date.parse(p.t);
+    const startUs = instantUs(p.t);
     const power = (wh) => Number.isFinite(wh) && wh >= 0 ? wh / p.duration_h : void 0;
     const pv = power(p.pv_wh);
     const low = power(p.pv_p10_wh);
     const high = power(p.pv_p90_wh);
     const consumers = [p.ac_w, p.dc24_w, p.dc48_w, p.loads_w];
+    const flows = flowKeys.map((key) => {
+      const w = power(p[BALANCE_FLOWS[key]]);
+      return [key, w < 1e-8 ? 0 : w];
+    });
     return {
       ...p,
-      start: start2,
-      end: start2 + Math.round(p.duration_h * HOUR),
+      start: startUs / 1e3,
+      end: endMs(startUs, p.duration_h),
       pv,
       ...low <= pv && pv <= high && low < high ? { low, high } : {},
       demand: consumers.every(Number.isFinite) ? consumers.reduce((a2, b) => a2 + b) : void 0,
-      imported: power(p.grid_import_wh),
-      exported: power(p.grid_export_wh)
+      ...Object.fromEntries(flows)
     };
-  }).filter((p) => Number.isFinite(p.end) && p.start < p.end);
+  }).filter((p) => Number.isFinite(p.end) && p.start < p.end).sort((a2, b) => a2.start - b.start);
   const prices = intervals(a.market_prices).filter(
     (p) => Number.isFinite(p.eur_per_mwh)
   );
   return { start, end, curve, slots, prices, feedin, estimated };
 }
-function planWindows(hass, { start, end }, overview) {
+function balanceTotals(slots, { start, end }) {
+  const segments = coveredSegments(slots, start, end);
+  return Object.fromEntries(
+    flowKeys.map((key) => [
+      key,
+      segments.length && segments.every(([i]) => Number.isFinite(slots[i][key])) ? segments.reduce((sum, [i, hours]) => sum + slots[i][key] * hours, 0) / 1e3 : void 0
+    ])
+  );
+}
+function planInterval(value2) {
+  if (["today", "tomorrow", "entire"].includes(value2)) return value2;
+  const hours = Number(value2);
+  return Number.isFinite(hours) && hours > 0 ? String(hours) : null;
+}
+function planQuery(at, interval) {
+  const params = new URLSearchParams();
+  if (Number.isFinite(at)) params.set("at", at);
+  if (interval) params.set("window", interval);
+  return params.size ? "?" + params.toString() : "";
+}
+function forecastWindow({ start, end }, hours) {
+  const windowEnd = Math.min(end, start + hours * HOUR);
+  return windowEnd > start ? { id: String(hours), start, end: windowEnd } : void 0;
+}
+function planWindows(hass, { start, end }, overview, requested) {
   const ranges = [];
   if (!overview) {
     const fmt = new Intl.DateTimeFormat("en-GB", {
@@ -3265,27 +3380,31 @@ function planWindows(hass, { start, end }, overview) {
     for (const id of ["today", "tomorrow"]) {
       if (day >= end) break;
       const label = fmt.format(day);
-      let low = day;
-      let high = Math.min(end, day + 27 * HOUR);
+      let low = Math.floor(day);
+      let high = Math.ceil(Math.min(end, day + 27 * HOUR));
       while (high - low > 1) {
-        const mid = Math.floor((high + low) / 2);
+        const mid = low + Math.floor((high - low) / 2);
         if (fmt.format(mid) === label) low = mid;
         else high = mid;
       }
-      ranges.push({ id, start: day, end: high });
-      day = high;
+      const boundary = Math.min(end, high);
+      ranges.push({ id, start: day, end: boundary });
+      day = boundary;
     }
   }
-  for (const hours of [24, 48, 168]) {
-    if (hours === 168 && (overview || end - start < hours * HOUR)) break;
-    if (hours === 48 && end - start <= 24 * HOUR) continue;
-    ranges.push({
-      id: String(hours),
-      start,
-      end: Math.min(end, start + hours * HOUR)
-    });
+  const durations = [24];
+  if (end - start > 24 * HOUR) durations.push(48);
+  if (!overview && end - start >= 168 * HOUR) durations.push(168);
+  const customHours = Number(requested);
+  if (!overview && customHours > 0 && !durations.includes(customHours)) {
+    durations.push(customHours);
+    durations.sort((a, b) => a - b);
   }
-  if (!overview && ranges.at(-1).end < end)
+  for (const hours of durations) {
+    const range = forecastWindow({ start, end }, hours);
+    if (range) ranges.push(range);
+  }
+  if (!overview && (ranges.at(-1).end < end || requested === "entire"))
     ranges.push({ id: "entire", start, end });
   return ranges;
 }
@@ -3553,11 +3672,16 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
     "house",
     "power",
     "dc24",
-    "dc48"
+    "dc48",
+    "pv_generation",
+    "ac_input",
+    "ac_output",
+    "psu24",
+    "psu48"
   ]) {
     const source = state(hass, main, role);
     const value2 = watts(source);
-    if (value2 == null || value2 < 0 && !["power", "grid"].includes(role))
+    if (value2 == null || value2 < 0 && !["power", "grid", "ac_input", "ac_output"].includes(role))
       continue;
     const publication2 = Date.parse(source.last_reported ?? source.last_updated);
     const health = list(attributes?.source_health).filter(
@@ -3571,11 +3695,25 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
       publication2 || 0,
       ...health.map((row) => Date.parse(row.reported_at) || 0)
     );
-    const maxAge = ["grid", "power"].includes(role) ? 3e4 : 3e5;
+    const maxAge = [
+      "grid",
+      "power",
+      "ac_input",
+      "ac_output",
+      "psu24",
+      "psu48"
+    ].includes(role) ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
     if (!reported || reported > now || now - reported > maxAge) continue;
     expire(reported + maxAge + 1);
     result[role] = value2;
   }
+  const ids = main?.entities ?? {};
+  if (!ids.pv && result.pv_generation != null) result.pv = result.pv_generation;
+  if (!ids.house && ids.ac_grid && ids.ac_grid === ids.grid && (/* @__PURE__ */ new Set([ids.grid, ids.ac_input, ids.ac_output])).size === 3 && [result.grid, result.ac_output, result.ac_input].every(Number.isFinite))
+    result.residual = Math.max(
+      0,
+      result.grid + result.ac_output - result.ac_input
+    );
   if (result.grid == null && result.grid_import != null && result.grid_export != null)
     result.grid = result.grid_import - result.grid_export;
   return result;
@@ -3624,8 +3762,11 @@ function deviceRows(hass, inventory, attributes, powers) {
     const level = soc2 ?? stored;
     const status = get("status") ?? get("phase");
     const fault = get("automation")?.attributes?.fault || get("fault")?.state === "on" || cascade2?.fault || ["error", "fault"].includes(status?.state);
-    const pending = (decision ?? load)?.execution?.confirmation_pending;
-    const problem = fault ? t("St\xF6rung", "Fault") : pending ? t("Best\xE4tigung ausstehend", "Awaiting confirmation") : load?.power_warning || get("warning")?.state === "on" ? t("Abweichende Leistung", "Unexpected power") : ["fault", "blocked", "expired"].includes(charge?.status) ? gridChargeText(hass, charge.status) : status?.state === "unavailable" ? t("Nicht erreichbar", "Unavailable") : "";
+    const pending = confirmationPending((decision ?? load)?.execution, load);
+    const issue = powerIssue(load, get("warning")?.state === "on");
+    const noReading = t("Keine Leistungsmessung", "No power reading");
+    const inactive = issue === "offline";
+    const problem = fault ? t("St\xF6rung", "Fault") : pending ? t("Best\xE4tigung ausstehend", "Awaiting confirmation") : issue && !inactive ? issue === "card_power_draw_differs_from_expectation" ? t("Abweichende Leistung", "Unexpected power") : localize(hass, issue) : ["fault", "blocked", "expired"].includes(charge?.status) ? gridChargeText(hass, charge.status) : status?.state === "unavailable" || kind === "appliance" && status?.state === "unknown" && !offlineAppliance(hass, device) ? t("Nicht erreichbar", "Unavailable") : "";
     const power = kind === "main" && powers ? powers.power : watts(get("power")) ?? num(charge?.power_w);
     const active = ["charging", "starting"].includes(charge?.status) || [
       "running",
@@ -3640,7 +3781,13 @@ function deviceRows(hass, inventory, attributes, powers) {
     const planned = Boolean(
       charge?.active || load?.planned_energy_kwh > 0 || cascade2?.planned_root_energy_kwh > 0 || cascade2?.planned_aux_energy_kwh > 0
     );
-    const label = problem || (charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && power ? power > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : power === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t("Keine aktuelle R\xFCckmeldung", "No current feedback"));
+    const label = problem || (inactive ? noReading : offlineAppliance(hass, device) ? t(
+      "Offline \xB7 kein aktueller Programmstatus",
+      "Offline \xB7 no current program status"
+    ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && power ? power > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : power === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
+      "Keine aktuelle R\xFCckmeldung",
+      "No current feedback"
+    ));
     const storedText = stored != null ? t("Letzter Stand", "Last reading") + " \xB7 " + moment(hass, cachedAt) : "";
     return {
       ...device,
@@ -3652,6 +3799,8 @@ function deviceRows(hass, inventory, attributes, powers) {
       decision,
       cascade: cascade2,
       problem,
+      // Detailed load protection notices are already visible above every tab.
+      reported: !fault && (pending || load?.power_warning && !inactive) && !!loads2.get(id),
       active,
       planned,
       label,
@@ -3840,13 +3989,11 @@ function soc(hass, id) {
 function forecast({ hass, roles, plan, config, inventory, t }) {
   const value2 = `SOC ${soc(hass, roles.soc)}`;
   const lines = [];
-  const points = planSeries(plan)?.curve;
-  if (!points) return { value: value2, lines };
-  const t0 = points[0]?.time;
-  const end = t0 + config.hours * 36e5;
-  const visible = points.filter((p) => p.time <= end);
-  const t1 = visible.at(-1)?.time;
-  if (!(t1 > t0)) return { value: value2, lines };
+  const series = planSeries(plan);
+  const range = series && forecastWindow(series, config.hours);
+  if (!range) return { value: value2, lines };
+  const { start: t0, end: t1 } = range;
+  const visible = series.curve.filter((p) => p.time <= t1);
   const minimum = visible.reduce((a, b) => a.soc <= b.soc ? a : b);
   lines.push(
     `${t("minimum")} ${quantity(hass, minimum.soc, "%")} \xB7 ${selectionTime(hass, minimum.time)}`
@@ -3862,12 +4009,19 @@ function forecast({ hass, roles, plan, config, inventory, t }) {
     lines.push(
       `${selectionTime(hass, next.time)} \xB7 ${next.title} \xB7 ${next.action}`
     );
-  const stride = Math.ceil(visible.length / MAX_POINTS);
-  const coordinates = visible.filter((p, i) => i % stride === 0 || p === minimum || p.time === t1).map(
+  lines.push(
+    `${localize(hass, "card_selected_period")} \xB7 ${rangeTime(hass, range)}`
+  );
+  const firstBeyond = series.curve[visible.length];
+  const chartPoints = firstBeyond ? [...visible, firstBeyond] : visible;
+  const stride = Math.ceil(chartPoints.length / MAX_POINTS);
+  const coordinates = chartPoints.filter(
+    (p, i) => i % stride === 0 || p === minimum || i >= visible.length - 1
+  ).map(
     (p) => `${((p.time - t0) * 128 / (t1 - t0) + 1).toFixed(2)},${(33 - Math.max(0, Math.min(p.soc, 100)) * 0.32).toFixed(2)}`
   ).join(" ");
   const chart = `<svg viewBox="0 0 130 34" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" points="${coordinates}"/></svg>`;
-  return { value: value2, lines, chart };
+  return { value: value2, lines, chart, window: range.id };
 }
 function consumption({ hass, plan, quality, t }) {
   const attrs2 = plan?.attributes;
@@ -3988,7 +4142,7 @@ function appliances({ hass, devices, t, advice }) {
     const remaining = reading(hass, d.entities?.remaining);
     return [
       d.name,
-      program,
+      programLabel(program, hass.language),
       status === "paused" && t("paused"),
       remaining && quantity(
         hass,
@@ -4031,15 +4185,18 @@ function summaryFor(context) {
   const byId = new Map(list2(attrs2?.loads).map((item) => [item.load_id, item]));
   const conditions = (kind === "forecast" ? context.inventory.devices : devices).filter((d) => {
     const status = reading(hass, d.entities?.status);
-    if (d.kind === "appliance") return !status || status.state === "error";
+    if (d.kind === "appliance")
+      return !status && !offlineAppliance(hass, d) || status?.state === "error";
     const phase = reading(hass, d.entities?.phase);
     if (d.kind === "cascade" && (["fault", "hands_off"].includes(phase?.state) || phase?.attributes?.fault || phase?.attributes?.hands_off))
       return true;
     const decision = attrs2?.load_decisions?.[d.id];
     const load = byId.get(d.id);
-    if (reading(hass, d.entities?.warning)?.state === "on" || reading(hass, d.entities?.fault)?.state === "on")
-      return true;
-    return load?.soc_stale || load?.power_warning || load?.available === false || (decision ?? load)?.execution?.confirmation_pending || (decision ?? load)?.execution?.phase === "restart_reconciliation" || load?.feedin_waiting_for_confirmation || decision?.waiting_for_confirmation;
+    const issue = powerIssue(
+      load,
+      reading(hass, d.entities?.warning)?.state === "on"
+    );
+    return reading(hass, d.entities?.fault)?.state === "on" || load?.soc_stale || issue && issue !== "offline" || load?.available === false || confirmationPending((decision ?? load)?.execution, load) || (decision ?? load)?.execution?.phase === "restart_reconciliation" || load?.feedin_waiting_for_confirmation || decision?.waiting_for_confirmation;
   });
   if (conditions.length)
     warnings.push(
@@ -4313,7 +4470,7 @@ var CompactView = class {
       cascade: "/devices/cascades",
       appliances: config.appliance_ids?.length === 1 && !mismatch ? `/devices/item/${encodeURIComponent(config.appliance_ids[0])}` : "/devices/appliances"
     }[kind];
-    const href = `/battery-manager${path2}`;
+    const href = `/battery-manager${path2}${planQuery(null, summary.window)}`;
     replaceCardHTML(
       card,
       `<style>${shared_default}
@@ -4442,7 +4599,7 @@ function value(hass, input, unit, digits) {
 }
 var energy = (hass, wh) => value(hass, Number.isFinite(wh) ? wh / 1e3 : null, "kWh", 3);
 var fact = (label, text2) => `<div><dt>${label}</dt><dd>${esc(text2)}</dd></div>`;
-function estimatedPlan(hass, job, t) {
+function lastReportedSoc(hass, job, t, estimate = false) {
   if (Number.isFinite(job.soc) || !Number.isFinite(job.cached_soc)) return "";
   const measured2 = Date.parse(job.cached_soc_at);
   let timestamp = t("unknown_report_time");
@@ -4458,7 +4615,9 @@ function estimatedPlan(hass, job, t) {
     timestamp = `<time datetime="${new Date(measured2).toISOString()}">${esc(format.format(measured2))}</time>`;
   }
   const soc2 = quantity(hass, job.cached_soc, "%", 1);
-  return `<p class="grid-charge-muted" data-grid-estimate><strong>${t("estimated_plan")}</strong> \xB7 ${t("last_soc_report")} ${esc(soc2)} \xB7 ${timestamp}. ${t("charge_needs_live_soc")}</p>`;
+  const label = estimate ? `<strong>${t("estimated_plan")}</strong> \xB7 ` : "";
+  const hint = estimate ? `. ${t("charge_needs_live_soc")}` : "";
+  return `<p class="grid-charge-muted" ${estimate ? "data-grid-estimate" : "data-grid-last-soc"}>${label}${t("last_soc_report")} ${esc(soc2)} \xB7 ${timestamp}${hint}</p>`;
 }
 function gridChargePlan(hass, job, key) {
   const t = (id) => gridChargeText(hass, id);
@@ -4472,7 +4631,7 @@ function gridChargePlan(hass, job, key) {
   ).join("");
   return `<div class="grid-charge-plan">
     <p class="grid-charge-subtitle">${t("plan")}</p>
-    ${estimatedPlan(hass, job, t)}
+    ${lastReportedSoc(hass, job, t, true)}
     <dl class="grid-charge-facts">
       ${fact(t("window"), gridChargeRange(hass, job.start, job.end))}
       ${fact(t("plan"), gridChargeRange(hass, job.planned_start, job.planned_end))}
@@ -4505,6 +4664,7 @@ function gridChargeLive(hass, storage2) {
     ${knownSoc ? `<span class="grid-charge-fill" style="width:${percent3(storage2.soc)}%"></span>` : ""}
     ${Number.isFinite(target) ? `<span class="grid-charge-target" style="left:${percent3(target)}%"></span>` : ""}
   </div>
+  ${storage2.active ? "" : lastReportedSoc(hass, storage2, t)}
   <dl class="grid-charge-facts">
     ${fact(t("measured_power"), value(hass, storage2.power_w, "W", 0))}
     ${fact(t("measured_charge"), energy(hass, storage2.charged_wh))}
@@ -4720,6 +4880,8 @@ var GridChargeDisplay = class {
           node.textContent = storage2.panelContext ?? "";
       if ([
         "soc",
+        "cached_soc",
+        "cached_soc_at",
         "target_soc",
         "max_soc",
         "max_target_soc",
@@ -4732,7 +4894,7 @@ var GridChargeDisplay = class {
           item.querySelector("[data-grid-readings]"),
           gridChargeLive(hass, storage2)
         );
-      if (storage2.active !== old.active || storage2.active && [
+      if (storage2.active !== old.active || storage2.active && (Number.isFinite(storage2.soc) !== Number.isFinite(old.soc) || [
         "start",
         "end",
         "planned_start",
@@ -4746,7 +4908,7 @@ var GridChargeDisplay = class {
         "intervals"
       ].some(
         (field) => JSON.stringify(storage2[field]) !== JSON.stringify(old[field])
-      ))
+      )))
         updateDisclosure(
           item.querySelector("[data-grid-plan]"),
           storage2.active ? gridChargePlan(hass, storage2, key) : ""
@@ -4974,9 +5136,10 @@ function protectionNotices(hass, items = [], decisions = {}) {
       item.execution,
       ...[...ids].map((id) => decisions?.[id]?.execution)
     ];
+    const power = powerIssue(item);
     const checks = [
       [
-        events.some((event) => event?.confirmation_pending),
+        events.some((event) => confirmationPending(event, item)),
         "confirmation_pending"
       ],
       [
@@ -4986,7 +5149,7 @@ function protectionNotices(hass, items = [], decisions = {}) {
       [item.fault, "cascade_phase_fault"],
       [item.hands_off, "cascade_phase_hands_off"],
       [item.soc_stale, "card_stale_telemetry_blocks_execution"],
-      [item.power_warning, "card_power_draw_differs_from_expectation"],
+      [power && power !== "offline", power],
       [item.available === false, "card_unavailable"],
       [
         item.feedin_waiting_for_confirmation || [...ids].some((id) => decisions?.[id]?.waiting_for_confirmation),
@@ -5002,7 +5165,7 @@ function protectionNotices(hass, items = [], decisions = {}) {
 }
 
 // frontend/switching.js
-function switchingLanes(attributes, t0, t1, showSupplies, t) {
+function switchingLanes(attributes, t0, t1, showSupplies, t, parseTime = Date.parse) {
   const source = Array.isArray(attributes.switching_schedule) ? attributes.switching_schedule.slice(0, 4096) : [];
   return [
     ["inverter_on", "inverter_lane", "INV", "#ab78e8"],
@@ -5013,8 +5176,8 @@ function switchingLanes(attributes, t0, t1, showSupplies, t) {
   ].map(([key, name, shortName, color]) => {
     const schedule = [];
     const intervals3 = source.filter((b) => b && typeof b[key] === "boolean").map((b) => ({
-      start: Math.max(t0, Date.parse(b.start)),
-      end: Math.min(t1, Date.parse(b.end)),
+      start: Math.max(t0, parseTime(b.start)),
+      end: Math.min(t1, parseTime(b.end)),
       on: b[key]
     })).filter(
       (b) => Number.isFinite(b.start) && Number.isFinite(b.end) && b.end > b.start
@@ -5421,7 +5584,7 @@ function sourceHealthReport(hass, health) {
   }).join("");
   return `<details data-view-key="source-health" style="padding:12px"><summary>${esc(t("report_sources"))}</summary><div data-scroll-key="source-health-table" style="overflow-x:auto"><table><thead><tr>${["report_source", "report_source_status", "report_source_value", "report_source_reported"].map((key) => `<th scope="col">${esc(t(key))}</th>`).join("")}</tr></thead><tbody>${rows2}</tbody></table></div></details>`;
 }
-function executionLines(hass, execution) {
+function executionLines(hass, execution, load) {
   if (!execution || typeof execution !== "object") return [];
   const lines = [];
   const t = (key) => localize(hass, key);
@@ -5436,7 +5599,7 @@ function executionLines(hass, execution) {
     lines.push(
       `${esc(t("waiting_stability"))} \xB7 ${esc(t("stable_progress"))}: ${esc(execution.stable_plans)} / ${esc(execution.required_stable_plans)}`
     );
-  if (execution.confirmation_pending)
+  if (confirmationPending(execution, load))
     lines.push(esc(t("confirmation_pending")));
   if ([
     "waking",
@@ -6499,7 +6662,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         load.name ?? "?"
       )} (${detail}${powerDetail})${active}${offWindow}${wait}${release}${rejection}${executionLines(
         this._hass,
-        load.execution
+        load.execution,
+        load
       ).map((text3) => ` \xB7 ${text3}`).join("")}</span>`;
     }).join("");
     const dailyArr = Array.isArray(a.daily) ? a.daily : null;
@@ -7025,7 +7189,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
   _renderChart(stateObj, t) {
     const a = stateObj.attributes;
     let points = a.consumption_forecast.filter((p) => p && p.t != null).map((p) => ({
-      time: new Date(p.t).getTime(),
+      time: instantMs(p.t),
       duration: num(p.duration_h),
       ac: num(p.ac_w) ?? 0,
       dc48: num(p.dc48_w) ?? 0,
@@ -7043,7 +7207,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     points.sort((a2, b) => a2.time - b.time);
     points = points.map((p, i) => ({
       ...p,
-      end: p.time + (p.duration > 0 ? Math.round(p.duration * 36e5) : i + 1 < points.length ? points[i + 1].time - p.time : 36e5)
+      end: p.duration > 0 ? endMs(Math.round(p.time * 1e3), p.duration) : points[i + 1]?.time ?? p.time + 36e5
     }));
     if (!points.length) return this._message(t("no_data"));
     const horizonMs = Number(this._config.hours) * 36e5;
@@ -8373,7 +8537,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
           `${esc(localize(this._hass, "card_earliest_start_after_minimum_pause"))}: ${esc(when)}`
         );
       }
-      messages.push(...executionLines(this._hass, decision.execution));
+      messages.push(...executionLines(this._hass, decision.execution, cascade2));
       if (cascade2.members?.length && decision.input_control)
         messages.push(inputControlReport(this._hass, decision.input_control));
       if (cascade2.members?.length && decision.storage)
@@ -8819,7 +8983,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     const action = next ? next.start <= at ? `${t("plan_active")} ${this._time(next.end, true)} \xB7 ${quantity(this._hass, (next.end - at) / 6e4, "min")} ${t("presence_remaining")}` : `${t("next_run")} \xB7 ${timeRange(this._hass, next.start, next.end)} \xB7 ${quantity(this._hass, (next.end - next.start) / 6e4, "min")}` : t("plan_unassigned");
     return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(state2)}</span>`}</header>
       ${load.available === false ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
-      ${load.power_warning ? `<p class="fault">${esc(localize(this._hass, "card_power_draw_differs_from_expectation"))}</p>` : ""}
+      ${powerIssue(load) === "offline" ? `<p class="muted">${esc(localize(this._hass, "card_power_missing"))}</p>` : load.power_warning ? `<p class="fault">${esc(localize(this._hass, powerIssue(load)))}</p>` : ""}
       ${load.soc_stale ? `<p class="fault">${esc(localize(this._hass, "card_stale_telemetry_blocks_execution"))}</p>` : ""}
       ${load.target_soc_percent != null && num(load.soc_percent) === void 0 ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
       ${this._quality.invalid ? "" : `<p class="next-action">${esc(action)}</p>`}
@@ -9134,7 +9298,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     const count = num(profile.count) ?? 0;
     const statisticalLabel = count === 1 ? "single" : count > 1 ? "median" : "no_data";
     const range = (low, high, unit, factor = 1) => num(low) !== void 0 && num(high) !== void 0 ? `${this._number(num(low) * factor, unit)} \u2013 ${this._number(num(high) * factor, unit)}` : "\u2014";
-    return `<div class="profile"><h4>${esc(device ? this._t("device_profile") : profile.program || this._t("unassigned"))}${profile.selected ? ` \xB7 ${esc(this._t("selected_profile"))}` : ""}</h4>
+    return `<div class="profile"><h4>${esc(device ? this._t("device_profile") : programLabel(profile.program, this._hass?.language) || this._t("unassigned"))}${profile.selected ? ` \xB7 ${esc(this._t("selected_profile"))}` : ""}</h4>
       <p class="muted">${esc(this._t(statisticalLabel))} \xB7 ${esc(this._t("samples"))}: ${esc(this._number(count, "", 0))}</p>
       <div class="metrics">${this._metric("energy", this._number(profile.energy_wh, "Wh"))}${device ? "" : this._metric("duration", num(profile.duration_h) === void 0 ? "\u2014" : this._number(num(profile.duration_h) * 60, "min"))}</div>
       <p class="muted">${esc(this._t("observed_range"))} \xB7 ${esc(this._t("energy"))}: ${esc(range(profile.energy_min_wh, profile.energy_max_wh, "Wh"))}${device ? "" : ` \xB7 ${esc(this._t("duration"))}: ${esc(range(profile.duration_min_h, profile.duration_max_h, "min", 60))}`}</p>
@@ -9144,7 +9308,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     const rows2 = list3(appliance.learning?.history);
     if (!rows2.length)
       return `<p class="muted">${esc(this._t("no_history"))}</p>`;
-    return `<div class="table-scroll" data-scroll-key="history-${esc(appliance.id)}"><table><thead><tr>${["program", "started_at", "ended_at", "duration", "energy", "learning"].map((key) => `<th scope="col">${esc(this._t(key))}</th>`).join("")}</tr></thead><tbody>${rows2.map((row) => `<tr><td>${esc(row.program || this._t("unassigned"))}</td><td>${esc(this._time(row.started_at))}</td><td>${esc(this._time(row.ended_at))}</td><td>${esc(num(row.duration_h) === void 0 ? "\u2014" : this._number(num(row.duration_h) * 60, "min"))}</td><td>${esc(this._number(row.energy_wh, "Wh"))}<br><span class="muted">${esc(this._t(row.measurement_source || "none"))}</span></td><td>${esc(this._t(row.accepted ? "accepted" : "rejected"))}<br>${esc(this._t(row.complete ? "complete" : "incomplete"))}${this._reasons(row.reasons)}${this._reasons(row.warnings)}</td></tr>`).join("")}</tbody></table></div>`;
+    return `<div class="table-scroll" data-scroll-key="history-${esc(appliance.id)}"><table><thead><tr>${["program", "started_at", "ended_at", "duration", "energy", "learning"].map((key) => `<th scope="col">${esc(this._t(key))}</th>`).join("")}</tr></thead><tbody>${rows2.map((row) => `<tr><td>${esc(programLabel(row.program, this._hass?.language) || this._t("unassigned"))}</td><td>${esc(this._time(row.started_at))}</td><td>${esc(this._time(row.ended_at))}</td><td>${esc(num(row.duration_h) === void 0 ? "\u2014" : this._number(num(row.duration_h) * 60, "min"))}</td><td>${esc(this._number(row.energy_wh, "Wh"))}<br><span class="muted">${esc(this._t(row.measurement_source || "none"))}</span></td><td>${esc(this._t(row.accepted ? "accepted" : "rejected"))}<br>${esc(this._t(row.complete ? "complete" : "incomplete"))}${this._reasons(row.reasons)}${this._reasons(row.warnings)}</td></tr>`).join("")}</tbody></table></div>`;
   }
   _sources(appliance) {
     const rows2 = list3(appliance.sources);
@@ -9179,7 +9343,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     ].includes(reported) ? reported : "unknown";
     const profileBody = `${learning.device_profile && typeof learning.device_profile === "object" ? this._profile(learning.device_profile, true) : ""}${profiles.map((profile) => this._profile(profile)).join("")}`;
     return `<section class="appliance" data-view-key="appliance-${esc(appliance.id)}"><div class="heading"><h3>${esc(appliance.name || appliance.id)}</h3><span class="status">${esc(this._t(status === "error" ? "device_error" : status))}</span></div>
-      <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(appliance.program || "\u2014")}</p>
+      <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(programLabel(appliance.program, this._hass?.language) || "\u2014")}</p>
       ${status === "idle" ? `<p>${esc(this._t(recommendation.allowed === true ? "recommendation_yes" : recommendation.allowed === false ? "recommendation_no" : "recommendation_unknown"))}</p>${this._reasons(recommendation.reasons)}` : ""}
       ${status !== "idle" || [observation.power_w, observation.remaining_minutes, observation.expected_end, observation.cycle_energy_wh].some((v) => v != null) ? `<div class="metrics">${this._metric("remaining", this._number(observation.remaining_minutes, "min"), observation.remaining_source)}${this._metric("expected_end", this._time(observation.expected_end))}${this._metric("power", this._number(observation.power_w, "W"))}${this._metric("cycle_energy", this._number(observation.cycle_energy_wh, "Wh"), observation.energy_source)}</div>` : ""}
       ${observation.started_at ? `<p class="muted">${esc(this._t("started_at"))}: ${esc(this._time(observation.started_at))} \xB7 ${esc(this._t(observation.complete ? "complete" : "incomplete"))}</p>` : ""}
@@ -9490,11 +9654,12 @@ function planCharts(hass, t, model, range) {
       </div>
     </div>`;
   const bar = (s, top, bottom, kind = "") => `<rect class="${kind}" x="${position(s.start)}" width="${position(s.end) - position(s.start)}" y="${top}" height="${bottom - top}"/>`;
-  const chart = (id, name, color, series, field, unit, showBand = false) => {
+  const chart = (id, name, color, series, field, unit, { showBand = false, peak = 0 } = {}) => {
     const slots = series.filter((s) => visible(s) && Number.isFinite(s[field]));
     const values = slots.map((s) => s[field]);
     const high = Math.max(
       values.every((v) => v === 0) ? 1 : 0,
+      peak,
       ...values,
       ...showBand ? slots.map((s) => s.high ?? 0) : []
     );
@@ -9557,6 +9722,9 @@ function planCharts(hass, t, model, range) {
       (time) => `<span>${esc(fmt.format(time))}${transition ? " " + esc(offsetAt(hass, time)) : ""}</span>`
     ).join("")}</div>`;
   };
+  const pairedPeak = (a, b) => model.slots.filter(visible).reduce((max, slot) => Math.max(max, slot[a] ?? 0, slot[b] ?? 0), 1);
+  const gridPeak = pairedPeak("imported", "exported");
+  const batteryPeak = pairedPeak("batteryCharge", "batteryDischarge");
   return {
     soc: soc2,
     demand: () => chart(
@@ -9567,7 +9735,9 @@ function planCharts(hass, t, model, range) {
       "demand",
       "W"
     ),
-    pv: () => chart("pv", t("pv"), "var(--bp-gold)", model.slots, "pv", "W", true),
+    pv: () => chart("pv", t("pv"), "var(--bp-gold)", model.slots, "pv", "W", {
+      showBand: true
+    }),
     price: () => chart(
       "price",
       t("price"),
@@ -9582,7 +9752,8 @@ function planCharts(hass, t, model, range) {
       "var(--bp-blue)",
       model.slots,
       "imported",
-      "W"
+      "W",
+      { peak: gridPeak }
     ),
     exported: () => chart(
       "exported",
@@ -9590,7 +9761,26 @@ function planCharts(hass, t, model, range) {
       "var(--bp-green)",
       model.slots,
       "exported",
-      "W"
+      "W",
+      { peak: gridPeak }
+    ),
+    batteryCharge: () => chart(
+      "batteryCharge",
+      t("batteryCharge"),
+      "var(--bp-green)",
+      model.slots,
+      "batteryCharge",
+      "W",
+      { peak: batteryPeak }
+    ),
+    batteryDischarge: () => chart(
+      "batteryDischarge",
+      t("batteryDischarge"),
+      "var(--bp-plum)",
+      model.slots,
+      "batteryDischarge",
+      "W",
+      { peak: batteryPeak }
     ),
     lanes,
     axis
@@ -9598,7 +9788,7 @@ function planCharts(hass, t, model, range) {
 }
 
 // frontend/styles/panel-plan.css
-var panel_plan_default = '.bm-plan {\n  --bp-blue: var(--info-color, #2979c3);\n  --bp-green: var(--success-color, #29876a);\n  --bp-plum: var(--deep-purple-color, #9562be);\n  --bp-gold: var(--amber-color, #bf811d);\n  --bp-gutter: 3.75rem;\n  container-type: inline-size;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  color: var(--bm-text);\n  padding: clamp(12px, 2vw, 24px);\n  min-width: 0;\n  overflow-wrap: anywhere;\n  font-variant-numeric: tabular-nums;\n}\n.bm-plan :is(a, button, summary, input) {\n  font: inherit;\n  color: inherit;\n  cursor: pointer;\n  box-sizing: border-box;\n  min-height: 42px;\n  max-width: 100%;\n}\n.bm-plan button,\n.bm-plan input {\n  border-radius: 9px;\n  border: 1px solid var(--bm-divider);\n  color: var(--bm-text);\n  background: var(--bm-surface);\n  padding: 6px 12px;\n}\n.bm-plan a {\n  display: inline-flex;\n  align-items: center;\n  text-decoration: none;\n  color: var(--bm-accent);\n  font-weight: 550;\n}\n.bm-plan a:hover {\n  text-decoration: underline;\n}\n.bm-plan :focus-visible {\n  outline: 2px solid var(--bm-accent);\n  outline-offset: 3px;\n}\n.bm-plan nav,\n.bm-plan .bp-windows,\n.bm-plan .bp-heading,\n.bm-plan .bp-summary,\n.bm-plan .collection {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n}\n.bm-plan nav {\n  border-bottom: 1px solid var(--bm-divider);\n  margin: 0 0 16px;\n  gap: 0 20px;\n}\n.bm-plan nav a {\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n.bm-plan nav a[aria-current] {\n  color: var(--bm-text);\n  border-color: var(--bm-accent);\n}\n.bm-plan .bp-heading {\n  justify-content: space-between;\n}\n.bm-plan .bp-windows {\n  padding: 3px;\n  border-radius: 12px;\n  background: var(--bm-control);\n  gap: 3px;\n}\n.bm-plan .bp-windows button {\n  flex-grow: 1;\n  border: none;\n  background: transparent;\n}\n.bm-plan .bp-windows button[aria-pressed="true"] {\n  background: var(--bm-surface);\n  color: var(--bm-text);\n  box-shadow: 0 1px 4px #0002;\n  font-weight: 600;\n}\n.bm-plan :is(button:disabled, button[aria-disabled="true"]) {\n  opacity: 0.55;\n  cursor: default;\n}\n.bm-plan h3,\n.bm-plan h4,\n.bm-plan p {\n  margin: 0;\n  line-height: 1.45;\n}\n.bm-plan h3 {\n  font-size: 1.08rem;\n  font-weight: 600;\n}\n.bm-plan h4 {\n  margin-top: 16px;\n}\n.bm-plan p,\n.bm-plan .bp-summary {\n  font-size: 0.92rem;\n  color: var(--bm-muted);\n  margin: 8px 0;\n}\n.bm-plan .bp-summary span:first-child {\n  color: var(--bm-text);\n  font-weight: 550;\n}\n.bm-plan .bp-time {\n  display: flex;\n  gap: 8px;\n  justify-content: center;\n  align-items: center;\n  text-align: center;\n  margin: 4px auto 12px;\n}\n.bm-plan .bp-time button {\n  padding: 0;\n  min-width: 42px;\n  font-size: 1.6rem;\n  line-height: 1;\n}\n.bm-plan .bp-time time {\n  min-width: min(8.5rem, 40cqi);\n  font-weight: 600;\n}\n.bm-plan .bp-row {\n  margin-top: 12px;\n}\n.bm-plan .bp-legend {\n  display: flex;\n  gap: 4px 12px;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  margin-bottom: 6px;\n  font-size: 0.94rem;\n}\n.bm-plan .bp-legend span:before {\n  content: "";\n  display: inline-block;\n  vertical-align: middle;\n  width: 0.68rem;\n  height: 0.68rem;\n  border-radius: 50%;\n  margin-inline-end: 0.42rem;\n  background: var(--ink);\n}\n.bm-plan .bp-chart {\n  display: grid;\n  grid-template-columns: var(--bp-gutter) minmax(0, 1fr);\n}\n.bm-plan .bp-scale {\n  font-size: 0.77rem;\n  text-align: right;\n  padding-inline-end: 8px;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  line-height: 1;\n  color: var(--bm-muted);\n}\n.bm-plan .bp-plot {\n  position: relative;\n  cursor: crosshair;\n  touch-action: pan-y;\n  height: clamp(68px, 11cqi, 105px);\n  color: var(--ink);\n}\n.bm-plan [data-track="soc"] .bp-plot {\n  height: clamp(120px, 20cqi, 185px);\n}\n.bm-plan .bp-plot svg {\n  width: 100%;\n  height: 100%;\n  display: block;\n  overflow: hidden;\n}\n.bm-plan .bp-plot svg * {\n  vector-effect: non-scaling-stroke;\n}\n.bm-plan .bp-grid {\n  stroke: var(--bm-divider);\n  stroke-width: 1;\n}\n.bm-plan .bp-area {\n  fill: currentColor;\n  opacity: 0.14;\n}\n.bm-plan .bp-band {\n  fill: currentColor;\n  opacity: 0.35;\n}\n.bm-plan .bp-stroke {\n  stroke: currentColor;\n  stroke-width: 2.5;\n  stroke-linejoin: round;\n  fill: none;\n}\n.bm-plan .bp-threshold {\n  stroke: var(--bp-gold);\n  stroke-dasharray: 6 4;\n  stroke-width: 1.5;\n}\n.bm-plan .bp-reserve {\n  fill: var(--bm-error);\n  opacity: 0.11;\n}\n.bm-plan .bp-cursor {\n  position: absolute;\n  pointer-events: none;\n  left: var(--bp-position);\n  top: 0;\n  bottom: 0;\n  border-inline-start: 2px solid var(--bm-text);\n  transform: translateX(-1px);\n}\n.bm-plan .bp-cursor:before {\n  position: absolute;\n  content: "";\n  border: 4px solid transparent;\n  border-top: 6px solid var(--bm-text);\n  top: 0;\n  left: -5px;\n}\n.bm-plan .bp-axis {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  margin: 6px 0 12px var(--bp-gutter);\n  color: var(--bm-muted);\n  font-size: 0.8rem;\n}\n.bm-plan .bp-axis span:last-child {\n  text-align: right;\n}\n.bm-plan .bp-slim .bp-plot {\n  height: 16px;\n  background: var(--bm-control);\n}\n.bm-plan .bp-on {\n  fill: currentColor;\n}\n.bm-plan .bp-off {\n  fill: var(--bm-muted);\n  opacity: 0.13;\n}\n.bm-plan :is(.bp-lanes, .bp-days, [data-slot]) {\n  border-top: 1px solid var(--bm-divider);\n  padding-top: 16px;\n  margin-top: 18px;\n}\n.bm-plan dl {\n  margin: 8px 0 0;\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));\n  gap: 12px;\n}\n.bm-plan dt {\n  color: var(--bm-muted);\n  font-size: 0.86rem;\n}\n.bm-plan dd {\n  margin: 3px 0 0;\n  font-weight: 600;\n}\n.bm-plan details {\n  margin-top: 14px;\n}\n.bm-plan summary {\n  line-height: 1.5;\n  padding-block: 10px;\n  font-weight: 550;\n}\n.bm-plan ul {\n  padding-inline-start: 18px;\n  margin: 6px 0;\n}\n.bm-plan li {\n  line-height: 1.5;\n  margin: 6px 0;\n}\n.bm-plan li button {\n  color: var(--bm-accent);\n  background: none;\n  border: none;\n  padding: 0;\n  text-align: start;\n}\n.bm-plan .collection {\n  margin: 18px 0 10px;\n}\n.bm-plan .collection label {\n  display: grid;\n  gap: 4px;\n  max-width: 100%;\n}\n.bm-plan .fault,\n.bm-plan .forecast-note {\n  border-inline-start: 3px solid var(--bp-gold);\n  padding: 6px 12px;\n  color: var(--bm-text);\n}\n@container (max-width: 420px) {\n  .bm-plan .bp-axis span:nth-child(2) {\n    display: none;\n  }\n  .bm-plan nav {\n    gap: 0 14px;\n  }\n  .bm-plan .bp-windows {\n    width: 100%;\n  }\n  .bm-plan .bp-windows button {\n    padding: 4px 8px;\n  }\n  .bm-plan .bp-time time {\n    font-size: 0.94rem;\n  }\n}\n';
+var panel_plan_default = '.bm-plan {\n  --bp-blue: var(--info-color, #2979c3);\n  --bp-green: var(--success-color, #29876a);\n  --bp-plum: var(--deep-purple-color, #9562be);\n  --bp-gold: var(--amber-color, #bf811d);\n  --bp-gutter: 3.75rem;\n  container-type: inline-size;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  color: var(--bm-text);\n  padding: clamp(12px, 2vw, 24px);\n  min-width: 0;\n  overflow-wrap: anywhere;\n  font-variant-numeric: tabular-nums;\n}\n.bm-plan :is(a, button, summary, input) {\n  font: inherit;\n  color: inherit;\n  cursor: pointer;\n  box-sizing: border-box;\n  min-height: 42px;\n  max-width: 100%;\n}\n.bm-plan button,\n.bm-plan input {\n  border-radius: 9px;\n  border: 1px solid var(--bm-divider);\n  color: var(--bm-text);\n  background: var(--bm-surface);\n  padding: 6px 12px;\n}\n.bm-plan a {\n  display: inline-flex;\n  align-items: center;\n  text-decoration: none;\n  color: var(--bm-accent);\n  font-weight: 550;\n}\n.bm-plan a:hover {\n  text-decoration: underline;\n}\n.bm-plan :focus-visible {\n  outline: 2px solid var(--bm-accent);\n  outline-offset: 3px;\n}\n.bm-plan nav,\n.bm-plan .bp-windows,\n.bm-plan .bp-heading,\n.bm-plan .bp-summary,\n.bm-plan .collection {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n}\n.bm-plan nav {\n  border-bottom: 1px solid var(--bm-divider);\n  margin: 0 0 16px;\n  gap: 0 20px;\n}\n.bm-plan nav a {\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n.bm-plan nav a[aria-current] {\n  color: var(--bm-text);\n  border-color: var(--bm-accent);\n}\n.bm-plan .bp-heading {\n  justify-content: space-between;\n}\n.bm-plan .bp-windows {\n  padding: 3px;\n  border-radius: 12px;\n  background: var(--bm-control);\n  gap: 3px;\n}\n.bm-plan .bp-windows button {\n  flex-grow: 1;\n  border: none;\n  background: transparent;\n}\n.bm-plan .bp-windows button[aria-pressed="true"] {\n  background: var(--bm-surface);\n  color: var(--bm-text);\n  box-shadow: 0 1px 4px #0002;\n  font-weight: 600;\n}\n.bm-plan :is(button:disabled, button[aria-disabled="true"]) {\n  opacity: 0.55;\n  cursor: default;\n}\n.bm-plan h3,\n.bm-plan h4,\n.bm-plan p {\n  margin: 0;\n  line-height: 1.45;\n}\n.bm-plan h3 {\n  font-size: 1.08rem;\n  font-weight: 600;\n}\n.bm-plan h4 {\n  margin-top: 16px;\n}\n.bm-plan p,\n.bm-plan .bp-summary {\n  font-size: 0.92rem;\n  color: var(--bm-muted);\n  margin: 8px 0;\n}\n.bm-plan .bp-summary span:first-child {\n  color: var(--bm-text);\n  font-weight: 550;\n}\n.bm-plan .bp-time {\n  display: flex;\n  gap: 8px;\n  justify-content: center;\n  align-items: center;\n  text-align: center;\n  margin: 4px auto 12px;\n}\n.bm-plan .bp-time button {\n  padding: 0;\n  min-width: 42px;\n  font-size: 1.6rem;\n  line-height: 1;\n}\n.bm-plan .bp-time time {\n  min-width: min(8.5rem, 40cqi);\n  font-weight: 600;\n}\n.bm-plan .bp-row {\n  margin-top: 12px;\n}\n.bm-plan .bp-legend {\n  display: flex;\n  gap: 4px 12px;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  margin-bottom: 6px;\n  font-size: 0.94rem;\n}\n.bm-plan .bp-legend span:before {\n  content: "";\n  display: inline-block;\n  vertical-align: middle;\n  width: 0.68rem;\n  height: 0.68rem;\n  border-radius: 50%;\n  margin-inline-end: 0.42rem;\n  background: var(--ink);\n}\n.bm-plan .bp-chart {\n  display: grid;\n  grid-template-columns: var(--bp-gutter) minmax(0, 1fr);\n}\n.bm-plan .bp-scale {\n  font-size: 0.77rem;\n  text-align: right;\n  padding-inline-end: 8px;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  line-height: 1;\n  color: var(--bm-muted);\n}\n.bm-plan .bp-plot {\n  position: relative;\n  cursor: crosshair;\n  touch-action: pan-y;\n  height: clamp(68px, 11cqi, 105px);\n  color: var(--ink);\n}\n.bm-plan [data-track="soc"] .bp-plot {\n  height: clamp(120px, 20cqi, 185px);\n}\n.bm-plan .bp-plot svg {\n  width: 100%;\n  height: 100%;\n  display: block;\n  overflow: hidden;\n}\n.bm-plan .bp-plot svg * {\n  vector-effect: non-scaling-stroke;\n}\n.bm-plan .bp-grid {\n  stroke: var(--bm-divider);\n  stroke-width: 1;\n}\n.bm-plan .bp-area {\n  fill: currentColor;\n  opacity: 0.14;\n}\n.bm-plan .bp-band {\n  fill: currentColor;\n  opacity: 0.35;\n}\n.bm-plan .bp-stroke {\n  stroke: currentColor;\n  stroke-width: 2.5;\n  stroke-linejoin: round;\n  fill: none;\n}\n.bm-plan .bp-threshold {\n  stroke: var(--bp-gold);\n  stroke-dasharray: 6 4;\n  stroke-width: 1.5;\n}\n.bm-plan .bp-reserve {\n  fill: var(--bm-error);\n  opacity: 0.11;\n}\n.bm-plan .bp-cursor {\n  position: absolute;\n  pointer-events: none;\n  left: var(--bp-position);\n  top: 0;\n  bottom: 0;\n  border-inline-start: 2px solid var(--bm-text);\n  transform: translateX(-1px);\n}\n.bm-plan .bp-cursor:before {\n  position: absolute;\n  content: "";\n  border: 4px solid transparent;\n  border-top: 6px solid var(--bm-text);\n  top: 0;\n  left: -5px;\n}\n.bm-plan .bp-axis {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  margin: 6px 0 12px var(--bp-gutter);\n  color: var(--bm-muted);\n  font-size: 0.8rem;\n}\n.bm-plan .bp-axis span:last-child {\n  text-align: right;\n}\n.bm-plan .bp-slim .bp-plot {\n  height: 16px;\n  background: var(--bm-control);\n}\n.bm-plan .bp-on {\n  fill: currentColor;\n}\n.bm-plan .bp-off {\n  fill: var(--bm-muted);\n  opacity: 0.13;\n}\n.bm-plan :is(.bp-lanes, .bp-days, .bp-balance, [data-slot]) {\n  border-top: 1px solid var(--bm-divider);\n  padding-top: 16px;\n  margin-top: 18px;\n}\n.bm-plan dl {\n  margin: 8px 0 0;\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));\n  gap: 12px;\n}\n.bm-plan dt {\n  color: var(--bm-muted);\n  font-size: 0.86rem;\n}\n.bm-plan dd {\n  margin: 3px 0 0;\n  font-weight: 600;\n}\n.bm-plan details {\n  margin-top: 14px;\n}\n.bm-plan summary {\n  line-height: 1.5;\n  padding-block: 10px;\n  font-weight: 550;\n}\n.bm-plan ul {\n  padding-inline-start: 18px;\n  margin: 6px 0;\n}\n.bm-plan li {\n  line-height: 1.5;\n  margin: 6px 0;\n}\n.bm-plan li button {\n  color: var(--bm-accent);\n  background: none;\n  border: none;\n  padding: 0;\n  text-align: start;\n}\n.bm-plan .collection {\n  margin: 18px 0 10px;\n}\n.bm-plan .collection label {\n  display: grid;\n  gap: 4px;\n  max-width: 100%;\n}\n.bm-plan .fault,\n.bm-plan .forecast-note {\n  border-inline-start: 3px solid var(--bp-gold);\n  padding: 6px 12px;\n  color: var(--bm-text);\n}\n@container (max-width: 420px) {\n  .bm-plan .bp-axis span:nth-child(2) {\n    display: none;\n  }\n  .bm-plan nav {\n    gap: 0 14px;\n  }\n  .bm-plan .bp-windows {\n    width: 100%;\n  }\n  .bm-plan .bp-windows button {\n    padding: 4px 8px;\n  }\n  .bm-plan .bp-time time {\n    font-size: 0.94rem;\n  }\n}\n';
 
 // frontend/panel-plan.js
 var words = {
@@ -9635,8 +9825,10 @@ var words = {
   ],
   band: ["PV-Band P10 bis P90", "PV range P10 to P90"],
   imported: ["Netzbezug", "Grid import"],
-  exported: ["Einspeisung", "Grid export"],
-  gridCharge: ["Netzladung", "Grid charging"],
+  exported: ["Netzeinspeisung", "Grid export"],
+  batteryCharge: ["Hauptspeicher l\xE4dt", "Main battery charging"],
+  batteryDischarge: ["Hauptspeicher entl\xE4dt", "Main battery discharging"],
+  gridCharge: ["Netzladeauftrag", "Grid charging order"],
   measured: ["R\xFCckmeldung jetzt", "Reported now"],
   switching: ["Schaltplan", "Switching schedule"],
   auxiliary: ["Endlast aus Speicher", "Load supplied by storage"],
@@ -9653,8 +9845,33 @@ var words = {
   loads: ["\xDCberschusslasten", "Surplus loads"],
   prevented: ["Vermiedene Einspeisung", "Avoided export"],
   selectedEnergy: [
-    "Energie im gesamten Zeitabschnitt",
-    "Energy for the whole interval"
+    "Geplante Leistung und Energie im Zeitabschnitt",
+    "Planned power and energy for the interval"
+  ],
+  balanceRange: [
+    "Geplante Energie im Zeitraum",
+    "Planned energy for the period"
+  ],
+  gridBaseline: ["Netz-Grundsollwert", "Grid control baseline"],
+  gridBaselineHint: [
+    "Die Regelung ber\xFCcksichtigt diese Vorgabe. Der geplante Netzbezug kann darunter liegen.",
+    "Control uses this target. Planned grid import may be lower."
+  ],
+  batteryBalanceHint: [
+    "Ladung gibt die gespeicherte Energie an, Entladung die dem Speicher entnommene Energie.",
+    "Charging shows the energy stored. Discharging shows the energy drawn from the battery."
+  ],
+  exportAdjustment: [
+    "H\xF6herer Netzteilverbrauch senkt die prognostizierte Netzeinspeisung um",
+    "Higher power supply consumption reduces forecast grid export by"
+  ],
+  noExportOrder: [
+    "Aus dieser Korrektur folgt kein Einspeiseauftrag.",
+    "This adjustment does not schedule grid export."
+  ],
+  advancedExport: [
+    "Geplante vorgezogene Einspeisung",
+    "Planned advance export"
   ],
   power: ["Mittlere Leistung", "Average power"],
   baseline: ["AC inkl. Haushaltsger\xE4te", "AC including appliances"],
@@ -9684,7 +9901,7 @@ var words = {
   ]
 };
 var route = (section) => "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
-var pageLink = (path2, text2, active = false) => `<a href="${esc(path2)}" data-plan-path="${esc(path2)}" data-focus-key="${esc(path2)}" ${active ? 'aria-current="page"' : ""}>${esc(text2)}</a>`;
+var pageLink = (path2, text2, active = false, query = "") => `<a href="${esc(path2 + query)}" data-plan-path="${esc(path2)}" data-focus-key="${esc(path2)}" ${active ? 'aria-current="page"' : ""}>${esc(text2)}</a>`;
 var facts = (values) => `<dl>${values.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 var visibleIn = (range) => (s) => s.start < range.end && s.end > range.start;
 var tone = "var(--bp-green)";
@@ -9707,7 +9924,7 @@ var PanelPlan = class {
     this.host.removeEventListener("click", this.onClick);
     this.host.replaceChildren();
   }
-  update(hass, inventory, section, at, plan) {
+  update(hass, inventory, section, at, plan, interval = null) {
     const overview = section === "overview";
     const main = inventory.devices.find((d) => d.kind === "main");
     const support = ["support24", "support48"].map(
@@ -9719,6 +9936,7 @@ var PanelPlan = class {
       hass.config?.time_zone,
       section,
       at,
+      interval,
       support,
       charges
     ]);
@@ -9731,8 +9949,10 @@ var PanelPlan = class {
       this.followStart = true;
     }
     const routeChanged = at !== this.routeAt || this.section !== section;
+    const intervalChanged = interval !== this.routeInterval;
     this.context = context;
     this.routeAt = at;
+    this.routeInterval = interval;
     this.section = section;
     this.plan = plan;
     this.inventory = inventory;
@@ -9741,10 +9961,13 @@ var PanelPlan = class {
     this.charges = charges;
     this.support = support;
     this.t = (key) => words[key]?.[hass.language?.startsWith("de") ? 0 : 1] ?? localize(hass, key);
-    if (routeChanged && Number.isFinite(at)) {
+    if ((routeChanged || intervalChanged) && Number.isFinite(at)) {
       this.at = at;
       this.followStart = false;
+    } else if (at == null && (intervalChanged || routeChanged)) {
+      this.followStart = true;
     }
+    if (intervalChanged) this.interval = interval;
     this.model = planSeries(plan);
     if (!this.model) {
       updateDisclosure(
@@ -9757,9 +9980,11 @@ var PanelPlan = class {
     this.model.floor = a.battery_min_soc_percent;
     if (a.reserve?.mode !== "active")
       this.model.threshold = a.soc_threshold_percent;
-    this.windows = planWindows(hass, this.model, overview);
+    this.windows = planWindows(hass, this.model, overview, interval);
     const covers = (r) => this.followStart || this.at >= r.start && this.at <= r.end;
-    this.range = this.windows.find((r) => r.id === this.interval && covers(r)) ?? this.windows.find(
+    this.range = this.windows.find(
+      (r) => r.id === this.interval && (interval != null || covers(r))
+    ) ?? this.windows.find(
       (r) => ["24", "48", "168", "entire"].includes(r.id) && covers(r)
     ) ?? this.windows.find((r) => r.id === "24");
     this.removed = this.at != null && !covers(this.range);
@@ -9775,12 +10000,12 @@ var PanelPlan = class {
       ...this.inventory.features.market ? ["prices"] : [],
       "balance"
     ];
-    return this.overview ? "" : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id)).join("")}</nav>`;
+    return this.overview ? "" : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
   }
   tracks() {
     const { hass, inventory, t, model, range } = this;
     const a = this.plan.attributes;
-    const pinned = switchingLanes(a, range.start, range.end, true, t).filter(
+    const pinned = switchingLanes(a, range.start, range.end, true, t, instantMs).filter(
       (lane, i) => !i || inventory.features[i === 1 ? "support24" : "support48"]
     ).map((lane) => ({
       ...lane,
@@ -9855,9 +10080,10 @@ var PanelPlan = class {
   render() {
     const { hass, t, model, range, overview, section } = this;
     const a = this.plan.attributes;
+    const baseline = a.grid_baseline_w;
     const nav = this.navigation();
     const filters = this.windows.map(
-      ({ id }) => `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${t(id)}</button>`
+      ({ id }) => `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`
     ).join("");
     const graph = planCharts(hass, t, model, range);
     const min = model.curve.filter((p) => p.time >= range.start && p.time <= range.end).reduce((m, p) => !m || p.soc < m.soc ? p : m, null);
@@ -9873,7 +10099,13 @@ var PanelPlan = class {
       soc: ["soc", "demand", "pv", "price"],
       consumption: ["demand", "pv", "soc", "price"],
       prices: ["price", "soc", "demand", "pv"],
-      balance: ["imported", "exported", "soc", "demand", "pv", "price"]
+      balance: [
+        ...Object.keys(BALANCE_FLOWS),
+        "soc",
+        "demand",
+        "pv",
+        "price"
+      ]
     }[section];
     const charts = primary.filter((id) => id !== "price" || showPrices).map((id) => graph[id]()).join("");
     const missingPrices = showPrices && !model.prices.some(visibleIn(range));
@@ -9902,8 +10134,10 @@ var PanelPlan = class {
           ${overview ? `<h3>${t("overview")}</h3>` : ""}
           <div class="bp-windows" role="group" aria-label="${t("range")}">${filters}</div>
         </div>
+        <p data-plan-range>${t("range")} \xB7 ${esc(rangeTime(hass, range))}</p>
         <div class="bp-summary">${summary}</div>
         ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
+        ${section === "balance" && Number.isFinite(baseline) && baseline > 0 ? `<p>${t("gridBaseline")} +${quantity(hass, baseline, "W")} \xB7 ${t("gridBaselineHint")}</p>` : ""}
         <div class="bp-time">
           ${arrow(-1, "previous", "\u2039")}<time aria-live="polite"></time>${arrow(1, "next", "\u203A")}
         </div>
@@ -9914,7 +10148,7 @@ var PanelPlan = class {
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
           ${explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
-          ${section === "balance" ? this.daily() : ""}
+          ${section === "balance" ? this.balance() + this.daily() : ""}
           ${lanes}
           ${feedinDecisions(hass, a.feedin_decisions)}
         `}
@@ -9966,6 +10200,13 @@ var PanelPlan = class {
         ])
       )}`;
     }).join("")}</section>`;
+  }
+  balance() {
+    const { hass, t, model, range } = this;
+    const totals = balanceTotals(model.slots, range);
+    return `<section class="bp-balance"><h3>${t("balanceRange")}</h3>
+      ${facts(Object.entries(totals).map(([key, kwh]) => [t(key), quantity(hass, kwh, "kWh", 3)]))}
+      <p>${t("batteryBalanceHint")}</p></section>`;
   }
   blockText(block) {
     const { t, hass } = this;
@@ -10046,8 +10287,13 @@ var PanelPlan = class {
         )
       );
     }
-    for (const link of root.querySelectorAll("[data-plan-path]"))
-      link.setAttribute("href", link.dataset.planPath + "?at=" + at);
+    for (const link of root.querySelectorAll("[data-plan-path]")) {
+      const path2 = link.dataset.planPath;
+      link.setAttribute(
+        "href",
+        path2 + planQuery(at, path2.startsWith(route("soc")) ? range.id : null)
+      );
+    }
     const info = root.querySelector("[data-slot]");
     if (info) info.innerHTML = this.slotDetails(slot);
   }
@@ -10055,20 +10301,30 @@ var PanelPlan = class {
     const { hass, t, section } = this;
     if (!slot) return `<p>${t("noSlot")}</p>`;
     const period = [slot.start, slot.end].map((time) => selectionTime(hass, time)).join(" \u2013 ");
-    const balance = section === "balance";
-    const fields = balance ? [
-      ["pv", "pv_wh"],
-      ["imported", "grid_import_wh"],
-      ["exported", "grid_export_wh"]
-    ] : [
+    if (section === "balance") {
+      const fields2 = { pv: "pv_wh", ...BALANCE_FLOWS };
+      const adjustment = slot.grid_export_adjustment_wh;
+      const corrected = Number.isFinite(adjustment) && adjustment <= -0.05;
+      const advance = slot.feedin_wh;
+      return `<h3>${t("selectedEnergy")}</h3><p>${esc(period)}</p>
+        ${facts(
+        Object.entries(fields2).map(([key, energy3]) => [
+          t(key),
+          Number.isFinite(slot[key]) ? `${quantity(hass, slot[key], "W", 1)} \xB7 ${quantity(hass, slot[key] === 0 ? 0 : slot[energy3], "Wh", 1)}` : "\u2014"
+        ])
+      )}
+        ${corrected ? `<p>${t("exportAdjustment")} ${quantity(hass, -adjustment, "Wh", 1)}.${advance === 0 ? " " + t("noExportOrder") : ""}</p>` : ""}
+        ${Number.isFinite(advance) && advance > 0 ? `<p>${t("advancedExport")} \xB7 ${quantity(hass, advance, "Wh", 1)}</p>` : ""}`;
+    }
+    const fields = [
       ["baseline", "ac_w"],
       ["48 V", "dc48_w"],
       ["24 V", "dc24_w"],
       ["loads", "loads_w"],
       ["acTotal", "ac_total_w"]
     ];
-    return `<h3>${t(balance ? "selectedEnergy" : "power")}</h3><p>${esc(period)}${balance ? "" : " \xB7 " + t("estimate")}</p>
-      ${facts(fields.map(([name, key]) => [t(name), quantity(hass, slot[key], balance ? "Wh" : "W", 1)]))}`;
+    return `<h3>${t("power")}</h3><p>${esc(period)} \xB7 ${t("estimate")}</p>
+      ${facts(fields.map(([name, key]) => [t(name), quantity(hass, slot[key], "W", 1)]))}`;
   }
   bind() {
     const { host, stops } = this;
@@ -10080,6 +10336,7 @@ var PanelPlan = class {
       button.onclick = () => step(Number(button.dataset.direction));
     for (const button of host.querySelectorAll("[data-window]"))
       button.onclick = () => {
+        if (button.dataset.window === this.interval) return;
         this.interval = button.dataset.window;
         this.range = this.windows.find((r) => r.id === this.interval);
         this.removed = false;
@@ -10088,6 +10345,10 @@ var PanelPlan = class {
           this.followStart = true;
         }
         this.render();
+        if (!this.overview)
+          this.navigate(
+            route(this.section) + planQuery(this.followStart ? null : this.at, this.interval)
+          );
       };
     for (const button of host.querySelectorAll("[data-instant]"))
       button.onclick = () => this.select(Number(button.dataset.instant));
@@ -10140,7 +10401,7 @@ function notices({ hass, rows: rows2, attributes, quality, main }) {
       `<a href="${base}/operations">${icon("chart-timeline-variant")}${status === "recalculating" ? t("Neuberechnung l\xE4uft", "Recalculating") : t("Kein g\xFCltiger Plan. Quellen pr\xFCfen", "No valid plan. Check inputs")}${icon("chevron-right")}</a>`
     );
   }
-  const warnings = rows2.filter((row) => row.problem);
+  const warnings = rows2.filter((row) => row.problem && !row.reported);
   if (warnings.length)
     notices2.push(
       `<a href="${base}/devices/issues">${icon("alert-outline")}${deviceLabel(warnings[0])} \xB7 ${esc(warnings[0].problem)}${warnings.length > 1 ? ` (+${warnings.length - 1})` : ""}${icon("chevron-right")}</a>`
@@ -10169,7 +10430,7 @@ function energy2({ hass, main, powers }) {
     [
       "grid",
       "transmission-tower",
-      powers.grid < 0 ? t("Einspeisung", "Export") : t("Netzbezug", "Import"),
+      powers.grid < 0 ? t("Einspeisung", "Export") : powers.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
       1
     ],
     ["house", "home-outline", t("Haus", "House"), -1],
@@ -10180,9 +10441,18 @@ function energy2({ hass, main, powers }) {
       -1
     ]
   ].filter(
-    ([role]) => main?.entities[role] || role === "grid" && main?.entities.grid_import && main?.entities.grid_export
+    ([role]) => main?.entities[role] || role === "pv" && main?.entities.pv_generation || role === "grid" && main?.entities.grid_import && main?.entities.grid_export
   );
-  if (!nodes.length && !main?.entities.dc24 && !main?.entities.dc48) return "";
+  const pathsMeasured = [
+    ["residual", t("AC-Restlast (berechnet)", "Net AC demand (calculated)")],
+    ["psu24", t("24 V \xB7 AC-Aufnahme", "24 V \xB7 AC input")],
+    ["dc24", t("24 V \xB7 DC-Abgabe", "24 V \xB7 DC output")],
+    ["psu48", t("48 V \xB7 AC-Aufnahme", "48 V \xB7 AC input")],
+    ["dc48", t("48 V \xB7 DC-Abgabe", "48 V \xB7 DC output")]
+  ].filter(
+    ([role]) => role === "residual" ? !main?.entities.house && main?.entities.ac_grid && main?.entities.ac_input && main?.entities.ac_output : main?.entities[role]
+  );
+  if (!nodes.length && !pathsMeasured.length) return "";
   const possible = nodes.filter(([role]) => powers[role] != null);
   const direction = ([role, , , sign]) => Math.sign(powers[role]) * sign;
   const flow = possible.some((node) => direction(node) > 0) && possible.some((node) => direction(node) < 0);
@@ -10202,8 +10472,8 @@ function energy2({ hass, main, powers }) {
     <circle cx="200" cy="145" r="20" fill="var(--bm-control)"/>
     <path d="M201 132l-10 15h8l-1 11 11-16h-9z" fill="currentColor"/>
   </svg>` : "";
-  const dc = ["dc24", "dc48"].filter((role) => main?.entities[role]).map(
-    (role) => `<span>${role.slice(2)} V \xB7 ${quantity(hass, powers[role], "W", 0)}</span>`
+  const dc = pathsMeasured.map(
+    ([role, label]) => `<span>${label} \xB7 ${quantity(hass, powers[role], "W", 0)}</span>`
   ).join("");
   return `<section class="surface energy"><h2>${t("Energiefluss jetzt", "Power now")}</h2><div class="${flow ? "flow" : "readings"}">${diagram}${nodes.map(show).join("")}</div>${dc ? `<div class="dc">${dc}</div>` : ""}</section>`;
 }
@@ -10270,6 +10540,17 @@ function overviewBottom({ hass, rows: rows2, attributes }) {
 }
 
 // frontend/panel-operations.js
+var controlLabels = {
+  reset: ["Laufzeit zur\xFCcksetzen", "Reset runtime"],
+  calibrate: ["Verbraucher kalibrieren", "Calibrate load"],
+  takeover: ["Eingang manuell \xFCbernehmen", "Take manual control of input"],
+  reset_fault: ["St\xF6rung quittieren", "Acknowledge fault"],
+  manual24: ["Manuelle 24-V-Versorgung", "Manual 24 V support"],
+  manual48: ["Manuelle 48-V-Versorgung", "Manual 48 V support"],
+  feedin: ["Automatische Einspeisung", "Automatic feed-in"],
+  automation: ["Automatik f\xFCr Ger\xE4te", "Automatic device control"],
+  vacation: ["Urlaubsmodus", "Vacation mode"]
+};
 var consequences = {
   reset: [
     "Die erfasste Laufzeit wird zur\xFCckgesetzt.",
@@ -10357,7 +10638,7 @@ function command(context, row, role) {
     service: button ? "press" : "turn_" + target,
     data: { entity_id: id },
     target,
-    name: entity.attributes?.friendly_name ?? id,
+    name: t(...controlLabels[role]),
     source: entity.state,
     confirm: t(...consequences[role]),
     value: button ? t("Ausf\xFChren", "Run") : target === "on" ? t("Einschalten", "Turn on") : t("Ausschalten", "Turn off")
@@ -10576,7 +10857,7 @@ function deviceDetail(context, row) {
   const t = translate(hass);
   const parent = row.kind === "cascade" ? row : row.parent;
   const decision = row.decision ?? row.load ?? row.cascade;
-  const lines = executionLines(hass, decision?.execution);
+  const lines = executionLines(hass, decision?.execution, row.load);
   if (decision?.input_control)
     lines.push(inputControlReport(hass, decision.input_control));
   if (decision?.storage) lines.push(storageReport(hass, decision.storage));
@@ -10602,9 +10883,16 @@ function route2() {
     id = "";
   }
   const at = Number(url.searchParams.get("at"));
-  return { page, section, id, at: Number.isFinite(at) && at > 0 ? at : null };
+  const interval = planInterval(url.searchParams.get("window"));
+  return {
+    page,
+    section,
+    id,
+    at: Number.isFinite(at) && at > 0 ? at : null,
+    interval
+  };
 }
-function navigation({ hass, inventory, main }, { page }) {
+function navigation({ hass, inventory, main }, { page, interval, at }) {
   const t = translate(hass);
   const tabs = [
     ["", t("\xDCbersicht", "Overview")],
@@ -10614,7 +10902,7 @@ function navigation({ hass, inventory, main }, { page }) {
   if (inventory.features.grid_charge)
     tabs.push(["charge", t("Netzladung", "Grid charging")]);
   tabs.push(["operations", t("Betrieb", "Operation")]);
-  const link = ([key, label]) => `<a href="${base}${key ? "/" + key : ""}" data-focus-key="tab-${key}" ${key === page ? 'aria-current="page"' : ""}>${label}</a>`;
+  const link = ([key, label]) => `<a href="${base}${key ? "/" + key : ""}${key === "plan" && page === "plan" ? esc(planQuery(at, interval)) : ""}" data-focus-key="tab-${key}" ${key === page ? 'aria-current="page"' : ""}>${label}</a>`;
   const more = tabs.slice(3);
   if (!more.length) return tabs.map(link).join("");
   return `${tabs.map(link).join("")}<details class="more" data-view-key="more">
@@ -10801,7 +11089,7 @@ var BatteryManagerPanel = class extends HTMLElement {
       address.page = "devices";
       address.section = "";
     }
-    const { page, section, id, at } = address;
+    const { page, section, id, at, interval } = address;
     const source = state(hass, main, "forecast");
     this.quality.read(hass, source, main?.entities.forecast);
     const owner = source?.attributes?.quality_entry_id;
@@ -10875,7 +11163,7 @@ var BatteryManagerPanel = class extends HTMLElement {
     let full;
     const chart = (view) => {
       this.plan ??= new PanelPlan(this.element("chart"), navigate);
-      this.plan.update(hass, inventory, view, at, plan);
+      this.plan.update(hass, inventory, view, at, plan, interval);
     };
     if (page === "plan") {
       chart(

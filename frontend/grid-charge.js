@@ -286,6 +286,8 @@ export class GridChargeDisplay {
       if (
         [
           "soc",
+          "cached_soc",
+          "cached_soc_at",
           "target_soc",
           "max_soc",
           "max_target_soc",
@@ -302,22 +304,23 @@ export class GridChargeDisplay {
       if (
         storage.active !== old.active ||
         (storage.active &&
-          [
-            "start",
-            "end",
-            "planned_start",
-            "planned_end",
-            "need_wh",
-            "cached_soc",
-            "cached_soc_at",
-            "remaining_wh",
-            "cost_eur",
-            "prices",
-            "intervals",
-          ].some(
-            (field) =>
-              JSON.stringify(storage[field]) !== JSON.stringify(old[field]),
-          ))
+          (Number.isFinite(storage.soc) !== Number.isFinite(old.soc) ||
+            [
+              "start",
+              "end",
+              "planned_start",
+              "planned_end",
+              "need_wh",
+              "cached_soc",
+              "cached_soc_at",
+              "remaining_wh",
+              "cost_eur",
+              "prices",
+              "intervals",
+            ].some(
+              (field) =>
+                JSON.stringify(storage[field]) !== JSON.stringify(old[field]),
+            )))
       )
         updateDisclosure(
           item.querySelector("[data-grid-plan]"),

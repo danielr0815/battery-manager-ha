@@ -3,7 +3,14 @@ import { dateTimeFormat } from "./time.js";
 
 // Separate from the hourly SOC samples: a five-minute source change must
 // survive chart downsampling and another device switching in the same hour.
-export function switchingLanes(attributes, t0, t1, showSupplies, t) {
+export function switchingLanes(
+  attributes,
+  t0,
+  t1,
+  showSupplies,
+  t,
+  parseTime = Date.parse,
+) {
   const source = Array.isArray(attributes.switching_schedule)
     ? attributes.switching_schedule.slice(0, 4096)
     : [];
@@ -20,8 +27,8 @@ export function switchingLanes(attributes, t0, t1, showSupplies, t) {
     const intervals = source
       .filter((b) => b && typeof b[key] === "boolean")
       .map((b) => ({
-        start: Math.max(t0, Date.parse(b.start)),
-        end: Math.min(t1, Date.parse(b.end)),
+        start: Math.max(t0, parseTime(b.start)),
+        end: Math.min(t1, parseTime(b.end)),
         on: b[key],
       }))
       .filter(

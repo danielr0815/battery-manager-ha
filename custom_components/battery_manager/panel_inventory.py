@@ -9,7 +9,7 @@ from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.helpers import entity_registry as er
 
-from . import grid_settings
+from . import dc24_stability, grid_settings
 from .appliance_api import readable_appliances
 from .appliance_runtime import SOURCE_KEYS
 from .appliance_sensor import APPLIANCE_SENSORS
@@ -30,8 +30,10 @@ from .const import (
     CONF_LOAD_SOC_ENTITY,
     CONF_SOC_ENTITY,
     CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY,
+    CONF_SUPPORT_DC24_POWER_ENTITY,
     CONF_SUPPORT_DC24_SWITCH,
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
+    CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_SWITCH,
     DOMAIN,
     ENTITY_FEEDIN_MODE,
@@ -90,6 +92,11 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
             "grid": grid_settings.grid_meter(cfg),
             "grid_import": cfg.get("operation_import_power_entity"),
             "grid_export": cfg.get("operation_export_power_entity"),
+            # Source boundaries matter: AC solar and PSU intake are not DC telemetry.
+            "pv_generation": cfg.get(dc24_stability.PV_ENTITY),
+            "ac_grid": cfg.get("live_ac_grid_power_entity"),
+            "psu24": cfg.get(CONF_SUPPORT_DC24_POWER_ENTITY),
+            "psu48": cfg.get(CONF_SUPPORT_DC48_POWER_ENTITY),
             "ac_input": cfg.get("live_ac_input_power_entity"),
             "ac_output": cfg.get("live_ac_output_power_entity"),
             "dc24": cfg.get(CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY),

@@ -545,3 +545,83 @@ test("late auxiliary cascade intervals remain linked and a removed last charging
   await expect(page.getByRole("searchbox")).toHaveValue("");
   await expect(page.locator(".device")).toHaveCount(5);
 });
+
+test("overview shows net AC demand and separate PSU input without duplicate idle warnings", async ({
+  page,
+}) => {
+  await open(page, "", true);
+  await page.evaluate(async () => {
+    const roles = window.inventory.devices[0].entities;
+    delete roles.house;
+    delete roles.pv;
+    Object.assign(roles, {
+      pv_generation: "sensor.pv",
+      ac_grid: "sensor.net",
+      ac_input: "sensor.in",
+      ac_output: "sensor.out",
+      psu24: "sensor.psu",
+    });
+    window.inventory.devices.push({
+      kind: "storage",
+      id: "one",
+      name: "Storage",
+      entities: {},
+    });
+    for (const [id, value] of [
+      ["in", 100],
+      ["out", 270],
+      ["psu", 38],
+    ]) {
+      const entity_id = "sensor." + id;
+      window.publish(entity_id, {
+        ...window.site.states["sensor.net"],
+        entity_id,
+        state: String(value),
+      });
+    }
+    const attributes = window.site.states["sensor.plan"].attributes;
+    window.publish("sensor.plan", {
+      attributes: {
+        ...attributes,
+        loads: [
+          {
+            load_id: "one",
+            name: "Storage",
+            active: false,
+            input_control: { input_on: false },
+            execution: {
+              phase: "idle",
+              confirmation_pending: true,
+              actor_requests: {},
+            },
+          },
+        ],
+      },
+    });
+    await window.refresh();
+  });
+  const diagram = page.locator(".energy");
+  await expect(diagram).toContainText("420 W");
+  await expect(diagram).toContainText("AC-Restlast (berechnet) · 190 W");
+  await expect(diagram).toContainText("24 V · AC-Aufnahme · 38 W");
+  await expect(diagram).not.toContainText("DC-Abgabe");
+  await expect(page.locator("#alerts")).not.toContainText(/bestätigung/i);
+  await page.evaluate(() => {
+    const a = window.site.states["sensor.plan"].attributes;
+    const load = a.loads[0];
+    window.publish("sensor.plan", {
+      attributes: {
+        ...a,
+        loads: [
+          {
+            ...load,
+            execution: { ...load.execution, actor_requests: { input: true } },
+          },
+        ],
+      },
+    });
+  });
+  await expect(page.locator("#alerts")).toHaveText(
+    "Storage · Gerätebestätigung ausstehend",
+  );
+});

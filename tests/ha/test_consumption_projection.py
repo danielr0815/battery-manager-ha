@@ -243,3 +243,41 @@ def test_projected_grid_balances_daily_totals_and_preserves_original_dispatch():
         FLOW, grid_import_wh=210, psu_grid_import_wh=110
     )
     assert trajectory.flows[0].psu_grid_import_wh is None
+
+
+@pytest.mark.parametrize(("import_wh", "export_wh"), [(0, 0), (2, 0), (0, 18), (2, 18)])
+def test_lower_psu_intake_never_invents_export_or_battery_energy(import_wh, export_wh):
+    """The last quarter hour needs 7.2 Wh instead of 10.79 Wh. No new source."""
+    start = datetime(2026, 12, 30, 12, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    slot = replace(SLOT, start=start, duration=1, hour_of_day=12, pv_wh=344.32)
+    flow = replace(
+        FLOW,
+        grid_import_wh=import_wh,
+        grid_export_wh=export_wh,
+        psu24_delivered_wh=9.6,
+        psu48_delivered_wh=0,
+        support_dc48=False,
+        battery_charge_wh=45,
+        battery_discharge_wh=0,
+        switching_schedule=(
+            SwitchingInterval(start, end - timedelta(minutes=15), False, False, False),
+            SwitchingInterval(end - timedelta(minutes=15), end, False, True, False),
+        ),
+    )
+    plan = Trajectory(
+        flows=(flow,),
+        total_import_wh=import_wh,
+        total_export_wh=export_wh,
+        end_soc_percent=39,
+    )
+    profile = {"psu_learning": {"24": {"hours": 4, "on_w": 28.8}}}
+    point = project_consumption(slot, flow, replace(SUPPORT, psu24_eta=0.89), profile)
+    assert point["psu24_ac_w"] == 7.2
+    assert point["grid_import_w"] == 0
+    assert point["grid_export_w"] == export_wh
+    actual = projected_grid(plan, [{"duration_h": 1, **point}])
+    assert actual.total_export_wh == export_wh
+    assert actual.total_import_wh == 0
+    assert actual.flows[0].battery_charge_wh == 45
+    assert actual.flows[0].battery_discharge_wh == 0

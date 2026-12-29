@@ -1999,7 +1999,11 @@ async def test_direct_helper_baseline_round_trip_and_restart(
     rig.direct(20)
     await rig.hass.async_block_till_done()
 
+    from custom_components.battery_manager.sensor import BatteryManagerSocForecastSensor
+
     assert rig.grid.setpoint.baseline_w == 20
+    sensor = BatteryManagerSocForecastSensor(rig.c)
+    assert sensor.extra_state_attributes["grid_baseline_w"] == 20
     assert gs.BASELINE not in rig.c.raw_config
     assert rig.calls == []
     assert (

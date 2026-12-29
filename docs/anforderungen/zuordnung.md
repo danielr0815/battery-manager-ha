@@ -14,6 +14,15 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.12 für 0.87.1
+
+| Bereich | Präzisierte Fachregeln |
+|---|---|
+| AC-Verbrauchslernen | [BM-LAST-064](05-verbraucher.md#bm-last-064) |
+| Messquellen und gespeicherte Speicherstände | [BM-BET-158](06-betrieb.md#bm-bet-158) · [BM-BET-164](06-betrieb.md#bm-bet-164) · [BM-BET-166](06-betrieb.md#bm-bet-166) |
+| Zeitgenaue Prognose, Zeitraumwechsel und Bilanz | [BM-BET-160](06-betrieb.md#bm-bet-160) · [BM-BET-161](06-betrieb.md#bm-bet-161) · [BM-BET-162](06-betrieb.md#bm-bet-162) |
+| Gerätemeldungen und Bezeichnungen | [BM-BET-160](06-betrieb.md#bm-bet-160) · [BM-BET-163](06-betrieb.md#bm-bet-163) · [BM-BET-167](06-betrieb.md#bm-bet-167) |
+
 ## Fassung 1.11 für 0.87.0
 
 [Battery Manager in der Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)

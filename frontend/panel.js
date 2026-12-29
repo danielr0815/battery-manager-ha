@@ -13,6 +13,7 @@ import {
 import { QualityDisplay } from "./quality.js";
 import { GridChargeDisplay } from "./grid-charge.js";
 import { PanelPlan } from "./panel-plan.js";
+import { planInterval, planQuery } from "./panel-plan-model.js";
 import { updateDisclosure } from "./dom.js";
 import { quantity } from "./presentation.js";
 import { authorizedHass, navigate, subscribeInventory } from "./panel-data.js";
@@ -52,9 +53,16 @@ function route() {
     id = "";
   }
   const at = Number(url.searchParams.get("at"));
-  return { page, section, id, at: Number.isFinite(at) && at > 0 ? at : null };
+  const interval = planInterval(url.searchParams.get("window"));
+  return {
+    page,
+    section,
+    id,
+    at: Number.isFinite(at) && at > 0 ? at : null,
+    interval,
+  };
 }
-function navigation({ hass, inventory, main }, { page }) {
+function navigation({ hass, inventory, main }, { page, interval, at }) {
   const t = translate(hass);
   const tabs = [
     ["", t("Übersicht", "Overview")],
@@ -65,7 +73,7 @@ function navigation({ hass, inventory, main }, { page }) {
     tabs.push(["charge", t("Netzladung", "Grid charging")]);
   tabs.push(["operations", t("Betrieb", "Operation")]);
   const link = ([key, label]) =>
-    `<a href="${base}${key ? "/" + key : ""}" data-focus-key="tab-${key}" ${key === page ? 'aria-current="page"' : ""}>${label}</a>`;
+    `<a href="${base}${key ? "/" + key : ""}${key === "plan" && page === "plan" ? esc(planQuery(at, interval)) : ""}" data-focus-key="tab-${key}" ${key === page ? 'aria-current="page"' : ""}>${label}</a>`;
   const more = tabs.slice(3);
   if (!more.length) return tabs.map(link).join("");
   return `${tabs.map(link).join("")}<details class="more" data-view-key="more">
@@ -271,7 +279,7 @@ class BatteryManagerPanel extends HTMLElement {
       address.page = "devices";
       address.section = "";
     }
-    const { page, section, id, at } = address;
+    const { page, section, id, at, interval } = address;
     const source = state(hass, main, "forecast");
     this.quality.read(hass, source, main?.entities.forecast);
     const owner = source?.attributes?.quality_entry_id;
@@ -362,7 +370,7 @@ class BatteryManagerPanel extends HTMLElement {
     let full;
     const chart = (view) => {
       this.plan ??= new PanelPlan(this.element("chart"), navigate);
-      this.plan.update(hass, inventory, view, at, plan);
+      this.plan.update(hass, inventory, view, at, plan, interval);
     };
     if (page === "plan") {
       chart(

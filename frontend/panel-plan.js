@@ -13,14 +13,17 @@ import {
 } from "./reports.js";
 import { esc } from "./shared.js";
 import { switchingLanes } from "./switching.js";
-import { dateTimeFormat, selectionTime } from "./time.js";
+import { dateTimeFormat, instantMs, rangeTime, selectionTime } from "./time.js";
 import { localize } from "./translations.js";
 import { planCharts } from "./panel-plan-charts.js";
 import { chargePath, devicePath } from "./panel-model.js";
 import {
+  BALANCE_FLOWS,
+  balanceTotals,
   chargingPlans,
   inSlot,
   intervals,
+  planQuery,
   planSeries,
   planWindows,
   rows,
@@ -62,8 +65,10 @@ const words = {
   ],
   band: ["PV-Band P10 bis P90", "PV range P10 to P90"],
   imported: ["Netzbezug", "Grid import"],
-  exported: ["Einspeisung", "Grid export"],
-  gridCharge: ["Netzladung", "Grid charging"],
+  exported: ["Netzeinspeisung", "Grid export"],
+  batteryCharge: ["Hauptspeicher lädt", "Main battery charging"],
+  batteryDischarge: ["Hauptspeicher entlädt", "Main battery discharging"],
+  gridCharge: ["Netzladeauftrag", "Grid charging order"],
   measured: ["Rückmeldung jetzt", "Reported now"],
   switching: ["Schaltplan", "Switching schedule"],
   auxiliary: ["Endlast aus Speicher", "Load supplied by storage"],
@@ -80,8 +85,33 @@ const words = {
   loads: ["Überschusslasten", "Surplus loads"],
   prevented: ["Vermiedene Einspeisung", "Avoided export"],
   selectedEnergy: [
-    "Energie im gesamten Zeitabschnitt",
-    "Energy for the whole interval",
+    "Geplante Leistung und Energie im Zeitabschnitt",
+    "Planned power and energy for the interval",
+  ],
+  balanceRange: [
+    "Geplante Energie im Zeitraum",
+    "Planned energy for the period",
+  ],
+  gridBaseline: ["Netz-Grundsollwert", "Grid control baseline"],
+  gridBaselineHint: [
+    "Die Regelung berücksichtigt diese Vorgabe. Der geplante Netzbezug kann darunter liegen.",
+    "Control uses this target. Planned grid import may be lower.",
+  ],
+  batteryBalanceHint: [
+    "Ladung gibt die gespeicherte Energie an, Entladung die dem Speicher entnommene Energie.",
+    "Charging shows the energy stored. Discharging shows the energy drawn from the battery.",
+  ],
+  exportAdjustment: [
+    "Höherer Netzteilverbrauch senkt die prognostizierte Netzeinspeisung um",
+    "Higher power supply consumption reduces forecast grid export by",
+  ],
+  noExportOrder: [
+    "Aus dieser Korrektur folgt kein Einspeiseauftrag.",
+    "This adjustment does not schedule grid export.",
+  ],
+  advancedExport: [
+    "Geplante vorgezogene Einspeisung",
+    "Planned advance export",
   ],
   power: ["Mittlere Leistung", "Average power"],
   baseline: ["AC inkl. Haushaltsgeräte", "AC including appliances"],
@@ -112,8 +142,8 @@ const words = {
 };
 const route = (section) =>
   "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
-const pageLink = (path, text, active = false) =>
-  `<a href="${esc(path)}" data-plan-path="${esc(path)}" data-focus-key="${esc(path)}" ${active ? 'aria-current="page"' : ""}>${esc(text)}</a>`;
+const pageLink = (path, text, active = false, query = "") =>
+  `<a href="${esc(path + query)}" data-plan-path="${esc(path)}" data-focus-key="${esc(path)}" ${active ? 'aria-current="page"' : ""}>${esc(text)}</a>`;
 const facts = (values) =>
   `<dl>${values.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 const visibleIn = (range) => (s) => s.start < range.end && s.end > range.start;
@@ -148,7 +178,7 @@ export class PanelPlan {
     this.host.replaceChildren();
   }
 
-  update(hass, inventory, section, at, plan) {
+  update(hass, inventory, section, at, plan, interval = null) {
     const overview = section === "overview";
     const main = inventory.devices.find((d) => d.kind === "main");
     const support = ["support24", "support48"].map(
@@ -160,6 +190,7 @@ export class PanelPlan {
       hass.config?.time_zone,
       section,
       at,
+      interval,
       support,
       charges,
     ]);
@@ -176,8 +207,10 @@ export class PanelPlan {
       this.followStart = true;
     }
     const routeChanged = at !== this.routeAt || this.section !== section;
+    const intervalChanged = interval !== this.routeInterval;
     this.context = context;
     this.routeAt = at;
+    this.routeInterval = interval;
     this.section = section;
     this.plan = plan;
     this.inventory = inventory;
@@ -188,10 +221,13 @@ export class PanelPlan {
     this.t = (key) =>
       words[key]?.[hass.language?.startsWith("de") ? 0 : 1] ??
       localize(hass, key);
-    if (routeChanged && Number.isFinite(at)) {
+    if ((routeChanged || intervalChanged) && Number.isFinite(at)) {
       this.at = at;
       this.followStart = false;
+    } else if (at == null && (intervalChanged || routeChanged)) {
+      this.followStart = true;
     }
+    if (intervalChanged) this.interval = interval;
     this.model = planSeries(plan);
     if (!this.model) {
       updateDisclosure(
@@ -204,13 +240,15 @@ export class PanelPlan {
     this.model.floor = a.battery_min_soc_percent;
     if (a.reserve?.mode !== "active")
       this.model.threshold = a.soc_threshold_percent;
-    this.windows = planWindows(hass, this.model, overview);
+    this.windows = planWindows(hass, this.model, overview, interval);
     // Let an untouched view follow the rolling horizon. Only an explicit
     // selection should warn when its absolute instant expires.
     const covers = (r) =>
       this.followStart || (this.at >= r.start && this.at <= r.end);
     this.range =
-      this.windows.find((r) => r.id === this.interval && covers(r)) ??
+      this.windows.find(
+        (r) => r.id === this.interval && (interval != null || covers(r)),
+      ) ??
       this.windows.find(
         (r) => ["24", "48", "168", "entire"].includes(r.id) && covers(r),
       ) ??
@@ -231,13 +269,13 @@ export class PanelPlan {
     ];
     return this.overview
       ? ""
-      : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id)).join("")}</nav>`;
+      : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
   }
 
   tracks() {
     const { hass, inventory, t, model, range } = this;
     const a = this.plan.attributes;
-    const pinned = switchingLanes(a, range.start, range.end, true, t)
+    const pinned = switchingLanes(a, range.start, range.end, true, t, instantMs)
       .filter(
         (lane, i) =>
           !i || inventory.features[i === 1 ? "support24" : "support48"],
@@ -325,11 +363,12 @@ export class PanelPlan {
   render() {
     const { hass, t, model, range, overview, section } = this;
     const a = this.plan.attributes;
+    const baseline = a.grid_baseline_w;
     const nav = this.navigation();
     const filters = this.windows
       .map(
         ({ id }) =>
-          `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${t(id)}</button>`,
+          `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`,
       )
       .join("");
     const graph = planCharts(hass, t, model, range);
@@ -358,7 +397,13 @@ export class PanelPlan {
           soc: ["soc", "demand", "pv", "price"],
           consumption: ["demand", "pv", "soc", "price"],
           prices: ["price", "soc", "demand", "pv"],
-          balance: ["imported", "exported", "soc", "demand", "pv", "price"],
+          balance: [
+            ...Object.keys(BALANCE_FLOWS),
+            "soc",
+            "demand",
+            "pv",
+            "price",
+          ],
         }[section];
     const charts = primary
       .filter((id) => id !== "price" || showPrices)
@@ -395,8 +440,10 @@ export class PanelPlan {
           ${overview ? `<h3>${t("overview")}</h3>` : ""}
           <div class="bp-windows" role="group" aria-label="${t("range")}">${filters}</div>
         </div>
+        <p data-plan-range>${t("range")} · ${esc(rangeTime(hass, range))}</p>
         <div class="bp-summary">${summary}</div>
         ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
+        ${section === "balance" && Number.isFinite(baseline) && baseline > 0 ? `<p>${t("gridBaseline")} +${quantity(hass, baseline, "W")} · ${t("gridBaselineHint")}</p>` : ""}
         <div class="bp-time">
           ${arrow(-1, "previous", "‹")}<time aria-live="polite"></time>${arrow(1, "next", "›")}
         </div>
@@ -410,7 +457,7 @@ export class PanelPlan {
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
           ${explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
-          ${section === "balance" ? this.daily() : ""}
+          ${section === "balance" ? this.balance() + this.daily() : ""}
           ${lanes}
           ${feedinDecisions(hass, a.feedin_decisions)}
         `
@@ -474,6 +521,14 @@ export class PanelPlan {
           )}`;
         })
         .join("")}</section>`;
+  }
+
+  balance() {
+    const { hass, t, model, range } = this;
+    const totals = balanceTotals(model.slots, range);
+    return `<section class="bp-balance"><h3>${t("balanceRange")}</h3>
+      ${facts(Object.entries(totals).map(([key, kwh]) => [t(key), quantity(hass, kwh, "kWh", 3)]))}
+      <p>${t("batteryBalanceHint")}</p></section>`;
   }
 
   blockText(block) {
@@ -572,8 +627,13 @@ export class PanelPlan {
         ),
       );
     }
-    for (const link of root.querySelectorAll("[data-plan-path]"))
-      link.setAttribute("href", link.dataset.planPath + "?at=" + at);
+    for (const link of root.querySelectorAll("[data-plan-path]")) {
+      const path = link.dataset.planPath;
+      link.setAttribute(
+        "href",
+        path + planQuery(at, path.startsWith(route("soc")) ? range.id : null),
+      );
+    }
     const info = root.querySelector("[data-slot]");
     if (info) info.innerHTML = this.slotDetails(slot);
   }
@@ -584,22 +644,32 @@ export class PanelPlan {
     const period = [slot.start, slot.end]
       .map((time) => selectionTime(hass, time))
       .join(" – ");
-    const balance = section === "balance";
-    const fields = balance
-      ? [
-          ["pv", "pv_wh"],
-          ["imported", "grid_import_wh"],
-          ["exported", "grid_export_wh"],
-        ]
-      : [
-          ["baseline", "ac_w"],
-          ["48 V", "dc48_w"],
-          ["24 V", "dc24_w"],
-          ["loads", "loads_w"],
-          ["acTotal", "ac_total_w"],
-        ];
-    return `<h3>${t(balance ? "selectedEnergy" : "power")}</h3><p>${esc(period)}${balance ? "" : " · " + t("estimate")}</p>
-      ${facts(fields.map(([name, key]) => [t(name), quantity(hass, slot[key], balance ? "Wh" : "W", 1)]))}`;
+    if (section === "balance") {
+      const fields = { pv: "pv_wh", ...BALANCE_FLOWS };
+      const adjustment = slot.grid_export_adjustment_wh;
+      const corrected = Number.isFinite(adjustment) && adjustment <= -0.05;
+      const advance = slot.feedin_wh;
+      return `<h3>${t("selectedEnergy")}</h3><p>${esc(period)}</p>
+        ${facts(
+          Object.entries(fields).map(([key, energy]) => [
+            t(key),
+            Number.isFinite(slot[key])
+              ? `${quantity(hass, slot[key], "W", 1)} · ${quantity(hass, slot[key] === 0 ? 0 : slot[energy], "Wh", 1)}`
+              : "—",
+          ]),
+        )}
+        ${corrected ? `<p>${t("exportAdjustment")} ${quantity(hass, -adjustment, "Wh", 1)}.${advance === 0 ? " " + t("noExportOrder") : ""}</p>` : ""}
+        ${Number.isFinite(advance) && advance > 0 ? `<p>${t("advancedExport")} · ${quantity(hass, advance, "Wh", 1)}</p>` : ""}`;
+    }
+    const fields = [
+      ["baseline", "ac_w"],
+      ["48 V", "dc48_w"],
+      ["24 V", "dc24_w"],
+      ["loads", "loads_w"],
+      ["acTotal", "ac_total_w"],
+    ];
+    return `<h3>${t("power")}</h3><p>${esc(period)} · ${t("estimate")}</p>
+      ${facts(fields.map(([name, key]) => [t(name), quantity(hass, slot[key], "W", 1)]))}`;
   }
 
   bind() {
@@ -615,6 +685,7 @@ export class PanelPlan {
       button.onclick = () => step(Number(button.dataset.direction));
     for (const button of host.querySelectorAll("[data-window]"))
       button.onclick = () => {
+        if (button.dataset.window === this.interval) return;
         this.interval = button.dataset.window;
         this.range = this.windows.find((r) => r.id === this.interval);
         this.removed = false;
@@ -627,6 +698,11 @@ export class PanelPlan {
           this.followStart = true;
         }
         this.render();
+        if (!this.overview)
+          this.navigate(
+            route(this.section) +
+              planQuery(this.followStart ? null : this.at, this.interval),
+          );
       };
     for (const button of host.querySelectorAll("[data-instant]"))
       button.onclick = () => this.select(Number(button.dataset.instant));

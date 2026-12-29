@@ -1,6 +1,15 @@
+import { coveredSegments, endMs, instantMs, instantUs } from "./time.js";
+
 // Plan slots, price intervals and switch edges have different clocks. Keep
 // their original instants, including both occurrences of a repeated hour.
 export const HOUR = 3600000;
+export const BALANCE_FLOWS = {
+  imported: "grid_import_wh",
+  exported: "grid_export_wh",
+  batteryCharge: "battery_charge_wh",
+  batteryDischarge: "battery_discharge_wh",
+};
+const flowKeys = Object.keys(BALANCE_FLOWS);
 const percent = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
 export const rows = (items) =>
   Array.isArray(items)
@@ -11,8 +20,8 @@ export function intervals(items) {
   return rows(items)
     .map((item) => ({
       ...item,
-      start: Date.parse(item.start),
-      end: Date.parse(item.end),
+      start: instantMs(item.start),
+      end: instantMs(item.end),
     }))
     .filter((item) => item.end > item.start);
 }
@@ -24,7 +33,7 @@ export function planSeries(state) {
   if (!state || ["unavailable", "unknown"].includes(state.state)) return;
   const a = state.attributes;
   const curve = rows(a?.forecast).map((p) => ({
-    time: Date.parse(p.t),
+    time: instantMs(p.t),
     soc: p.soc,
     feedin: p.feedin,
   }));
@@ -71,7 +80,7 @@ export function planSeries(state) {
       : undefined;
   const time = Number.isFinite(supply?.end_at)
     ? supply.end_at * 1000
-    : Date.parse(supply?.end_at);
+    : instantMs(supply?.end_at);
   const i = curve.findIndex((point) => point.time >= time);
   if (i > 0 && time < curve[i].time && percent(supply.end_soc)) {
     curve.splice(i, 0, { time, soc: supply.end_soc });
@@ -79,34 +88,71 @@ export function planSeries(state) {
   const slots = rows(a.consumption_forecast)
     .filter((p) => Number.isFinite(p.duration_h) && p.duration_h > 0)
     .map((p) => {
-      const start = Date.parse(p.t);
+      const startUs = instantUs(p.t);
       const power = (wh) =>
         Number.isFinite(wh) && wh >= 0 ? wh / p.duration_h : undefined;
       const pv = power(p.pv_wh);
       const low = power(p.pv_p10_wh);
       const high = power(p.pv_p90_wh);
       const consumers = [p.ac_w, p.dc24_w, p.dc48_w, p.loads_w];
+      const flows = flowKeys.map((key) => {
+        const w = power(p[BALANCE_FLOWS[key]]);
+        return [key, w < 1e-8 ? 0 : w];
+      });
       return {
         ...p,
-        start,
-        end: start + Math.round(p.duration_h * HOUR),
+        start: startUs / 1000,
+        end: endMs(startUs, p.duration_h),
         pv,
         ...(low <= pv && pv <= high && low < high ? { low, high } : {}),
         demand: consumers.every(Number.isFinite)
           ? consumers.reduce((a, b) => a + b)
           : undefined,
-        imported: power(p.grid_import_wh),
-        exported: power(p.grid_export_wh),
+        ...Object.fromEntries(flows),
       };
     })
-    .filter((p) => Number.isFinite(p.end) && p.start < p.end);
+    .filter((p) => Number.isFinite(p.end) && p.start < p.end)
+    .sort((a, b) => a.start - b.start);
   const prices = intervals(a.market_prices).filter((p) =>
     Number.isFinite(p.eur_per_mwh),
   );
   return { start, end, curve, slots, prices, feedin, estimated };
 }
 
-export function planWindows(hass, { start, end }, overview) {
+export function balanceTotals(slots, { start, end }) {
+  const segments = coveredSegments(slots, start, end);
+  return Object.fromEntries(
+    flowKeys.map((key) => [
+      key,
+      segments.length && segments.every(([i]) => Number.isFinite(slots[i][key]))
+        ? segments.reduce((sum, [i, hours]) => sum + slots[i][key] * hours, 0) /
+          1000
+        : undefined,
+    ]),
+  );
+}
+
+export function planInterval(value) {
+  if (["today", "tomorrow", "entire"].includes(value)) return value;
+  const hours = Number(value);
+  return Number.isFinite(hours) && hours > 0 ? String(hours) : null;
+}
+
+export function planQuery(at, interval) {
+  const params = new URLSearchParams();
+  if (Number.isFinite(at)) params.set("at", at);
+  if (interval) params.set("window", interval);
+  return params.size ? "?" + params.toString() : "";
+}
+
+export function forecastWindow({ start, end }, hours) {
+  const windowEnd = Math.min(end, start + hours * HOUR);
+  return windowEnd > start
+    ? { id: String(hours), start, end: windowEnd }
+    : undefined;
+}
+
+export function planWindows(hass, { start, end }, overview, requested) {
   const ranges = [];
   if (!overview) {
     // Find actual local midnights. Adding 24 hours skips or repeats an hour
@@ -119,27 +165,33 @@ export function planWindows(hass, { start, end }, overview) {
     for (const id of ["today", "tomorrow"]) {
       if (day >= end) break;
       const label = fmt.format(day);
-      let low = day;
-      let high = Math.min(end, day + 27 * HOUR);
+      // Keep the search on integer milliseconds so each midpoint progresses.
+      // Rounding the start down keeps a sub-millisecond instant before midnight.
+      let low = Math.floor(day);
+      let high = Math.ceil(Math.min(end, day + 27 * HOUR));
       while (high - low > 1) {
-        const mid = Math.floor((high + low) / 2);
+        const mid = low + Math.floor((high - low) / 2);
         if (fmt.format(mid) === label) low = mid;
         else high = mid;
       }
-      ranges.push({ id, start: day, end: high });
-      day = high;
+      const boundary = Math.min(end, high);
+      ranges.push({ id, start: day, end: boundary });
+      day = boundary;
     }
   }
-  for (const hours of [24, 48, 168]) {
-    if (hours === 168 && (overview || end - start < hours * HOUR)) break;
-    if (hours === 48 && end - start <= 24 * HOUR) continue;
-    ranges.push({
-      id: String(hours),
-      start,
-      end: Math.min(end, start + hours * HOUR),
-    });
+  const durations = [24];
+  if (end - start > 24 * HOUR) durations.push(48);
+  if (!overview && end - start >= 168 * HOUR) durations.push(168);
+  const customHours = Number(requested);
+  if (!overview && customHours > 0 && !durations.includes(customHours)) {
+    durations.push(customHours);
+    durations.sort((a, b) => a - b);
   }
-  if (!overview && ranges.at(-1).end < end)
+  for (const hours of durations) {
+    const range = forecastWindow({ start, end }, hours);
+    if (range) ranges.push(range);
+  }
+  if (!overview && (ranges.at(-1).end < end || requested === "entire"))
     ranges.push({ id: "entire", start, end });
   return ranges;
 }

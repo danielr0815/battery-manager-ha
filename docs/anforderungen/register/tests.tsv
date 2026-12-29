@@ -3594,3 +3594,25 @@ TEST-03592	tests/browser/panel.spec.mjs	overview uses measured SOC, hides absent
 TEST-03593	tests/browser/panel.spec.mjs	rejected and unconfirmed cascade activations unlock safely without retrying
 TEST-03594	tests/browser/panel.spec.mjs	switch requests wait for actual feedback and require confirmation before dispatch
 TEST-03595	tests/browser/panel.spec.mjs	late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices
+TEST-03596	tests/browser/compact.spec.mjs	compact forecast opens the same custom period and keeps it through planning navigation
+TEST-03597	tests/browser/grid-charge.spec.mjs	inactive grid charge keeps the last reported SOC and time apart from live readings
+TEST-03598	tests/browser/panel-plan.spec.mjs	balance distinguishes paired grid flows, simultaneous main battery directions and export correction
+TEST-03599	tests/browser/panel.spec.mjs	overview shows net AC demand and separate PSU input without duplicate idle warnings
+TEST-03600	tests/frontend/device-labels.test.mjs	all entity control roles have distinct localized labels
+TEST-03601	tests/frontend/device-labels.test.mjs	appliance program is formatted in current status, history and profiles
+TEST-03602	tests/frontend/device-labels.test.mjs	program labels recognize known codes and preserve raw unknown or empty values
+TEST-03603	tests/frontend/panel-status.test.mjs	AC residual requires distinct fresh signed sources and never adds PV or either supply rail
+TEST-03604	tests/frontend/panel-status.test.mjs	an inactive missing meter is information, a running loss or a measured deviation remains a warning
+TEST-03605	tests/frontend/panel-status.test.mjs	idle off storage is quiet without clearing genuine protection or changing feed-in readiness
+TEST-03606	tests/frontend/panel-status.test.mjs	two explicitly offline appliance sources differ from lost running telemetry and a device error
+TEST-03607	tests/frontend/planning-display.test.mjs	a compact custom hours window uses the same range in planning and caps at the available plan
+TEST-03608	tests/frontend/planning-display.test.mjs	balance integrates four independent plan flows on a complete clipped interval and keeps gaps unknown
+TEST-03609	tests/frontend/planning-display.test.mjs	calendar plan windows retain fractional millisecond ends on either side of midnight
+TEST-03610	tests/frontend/planning-display.test.mjs	consumption and planning join exact HA microsecond edges and preserve a one-microsecond gap
+TEST-03611	tests/ha/test_consumption_projection.py	test_lower_psu_intake_never_invents_export_or_battery_energy
+TEST-03612	tests/ha/test_history_recorder.py	test_ac_learns_when_zero_power_and_confirmed_off_cover_the_hour
+TEST-03613	tests/ha/test_history_recorder.py	test_appliance_counter_rejects_adjusted_sum_disagreeing_with_register
+TEST-03614	tests/ha/test_history_recorder.py	test_appliance_counter_uses_adjacent_rows_within_its_binding
+TEST-03615	tests/ha/test_history_recorder.py	test_appliance_zero_energy_conflict_excludes_only_ac
+TEST-03616	tests/ha/test_history_recorder.py	test_appliance_zero_statistics_require_timely_power_after_supply_edge
+TEST-03617	tests/ha/test_history_recorder.py	test_offline_opt_in_requires_joint_explicit_shutdown_in_one_recorder_run

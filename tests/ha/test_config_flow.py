@@ -1447,6 +1447,7 @@ async def test_appliance_subentry_user_step_creates_entry(hass):
     assert {str(k) for k in result["data_schema"].schema} == set(APPLIANCE_PAYLOAD) | {
         "supply_switch",
         "suspend_on_missing",
+        "offline_when_off",
         "power_entity",
         "energy_entity",
         "total_time_entity",
@@ -1533,6 +1534,7 @@ async def test_appliance_subentry_reconfigure_updates_title_and_data(hass):
         **APPLIANCE_PAYLOAD,
         "supply_switch": "switch.supply",
         "suspend_on_missing": True,
+        "offline_when_off": True,
     }
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {**payload, "name": "DW 2026"}

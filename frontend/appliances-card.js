@@ -7,6 +7,7 @@ import {
 } from "./compact.js";
 import { subscribeInventory } from "./panel-data.js";
 import { quantity } from "./presentation.js";
+import { programLabel } from "./program-label.js";
 import { esc, num, DOCS_URL } from "./shared.js";
 import { dateTimeFormat } from "./time.js";
 import { replaceCardHTML } from "./dom.js";
@@ -362,7 +363,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       num(low) !== undefined && num(high) !== undefined
         ? `${this._number(num(low) * factor, unit)} – ${this._number(num(high) * factor, unit)}`
         : "—";
-    return `<div class="profile"><h4>${esc(device ? this._t("device_profile") : profile.program || this._t("unassigned"))}${profile.selected ? ` · ${esc(this._t("selected_profile"))}` : ""}</h4>
+    return `<div class="profile"><h4>${esc(device ? this._t("device_profile") : programLabel(profile.program, this._hass?.language) || this._t("unassigned"))}${profile.selected ? ` · ${esc(this._t("selected_profile"))}` : ""}</h4>
       <p class="muted">${esc(this._t(statisticalLabel))} · ${esc(this._t("samples"))}: ${esc(this._number(count, "", 0))}</p>
       <div class="metrics">${this._metric("energy", this._number(profile.energy_wh, "Wh"))}${device ? "" : this._metric("duration", num(profile.duration_h) === undefined ? "—" : this._number(num(profile.duration_h) * 60, "min"))}</div>
       <p class="muted">${esc(this._t("observed_range"))} · ${esc(this._t("energy"))}: ${esc(range(profile.energy_min_wh, profile.energy_max_wh, "Wh"))}${device ? "" : ` · ${esc(this._t("duration"))}: ${esc(range(profile.duration_min_h, profile.duration_max_h, "min", 60))}`}</p>
@@ -372,7 +373,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     const rows = list(appliance.learning?.history);
     if (!rows.length)
       return `<p class="muted">${esc(this._t("no_history"))}</p>`;
-    return `<div class="table-scroll" data-scroll-key="history-${esc(appliance.id)}"><table><thead><tr>${["program", "started_at", "ended_at", "duration", "energy", "learning"].map((key) => `<th scope="col">${esc(this._t(key))}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.program || this._t("unassigned"))}</td><td>${esc(this._time(row.started_at))}</td><td>${esc(this._time(row.ended_at))}</td><td>${esc(num(row.duration_h) === undefined ? "—" : this._number(num(row.duration_h) * 60, "min"))}</td><td>${esc(this._number(row.energy_wh, "Wh"))}<br><span class="muted">${esc(this._t(row.measurement_source || "none"))}</span></td><td>${esc(this._t(row.accepted ? "accepted" : "rejected"))}<br>${esc(this._t(row.complete ? "complete" : "incomplete"))}${this._reasons(row.reasons)}${this._reasons(row.warnings)}</td></tr>`).join("")}</tbody></table></div>`;
+    return `<div class="table-scroll" data-scroll-key="history-${esc(appliance.id)}"><table><thead><tr>${["program", "started_at", "ended_at", "duration", "energy", "learning"].map((key) => `<th scope="col">${esc(this._t(key))}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(programLabel(row.program, this._hass?.language) || this._t("unassigned"))}</td><td>${esc(this._time(row.started_at))}</td><td>${esc(this._time(row.ended_at))}</td><td>${esc(num(row.duration_h) === undefined ? "—" : this._number(num(row.duration_h) * 60, "min"))}</td><td>${esc(this._number(row.energy_wh, "Wh"))}<br><span class="muted">${esc(this._t(row.measurement_source || "none"))}</span></td><td>${esc(this._t(row.accepted ? "accepted" : "rejected"))}<br>${esc(this._t(row.complete ? "complete" : "incomplete"))}${this._reasons(row.reasons)}${this._reasons(row.warnings)}</td></tr>`).join("")}</tbody></table></div>`;
   }
   _sources(appliance) {
     const rows = list(appliance.sources);
@@ -429,7 +430,7 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       : "unknown";
     const profileBody = `${learning.device_profile && typeof learning.device_profile === "object" ? this._profile(learning.device_profile, true) : ""}${profiles.map((profile) => this._profile(profile)).join("")}`;
     return `<section class="appliance" data-view-key="appliance-${esc(appliance.id)}"><div class="heading"><h3>${esc(appliance.name || appliance.id)}</h3><span class="status">${esc(this._t(status === "error" ? "device_error" : status))}</span></div>
-      <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(appliance.program || "—")}</p>
+      <p>${esc(this._t(appliance.program_source === "selected" ? "selected" : appliance.program_source === "active" ? "active" : "program"))}: ${esc(programLabel(appliance.program, this._hass?.language) || "—")}</p>
       ${status === "idle" ? `<p>${esc(this._t(recommendation.allowed === true ? "recommendation_yes" : recommendation.allowed === false ? "recommendation_no" : "recommendation_unknown"))}</p>${this._reasons(recommendation.reasons)}` : ""}
       ${status !== "idle" || [observation.power_w, observation.remaining_minutes, observation.expected_end, observation.cycle_energy_wh].some((v) => v != null) ? `<div class="metrics">${this._metric("remaining", this._number(observation.remaining_minutes, "min"), observation.remaining_source)}${this._metric("expected_end", this._time(observation.expected_end))}${this._metric("power", this._number(observation.power_w, "W"))}${this._metric("cycle_energy", this._number(observation.cycle_energy_wh, "Wh"), observation.energy_source)}</div>` : ""}
       ${observation.started_at ? `<p class="muted">${esc(this._t("started_at"))}: ${esc(this._time(observation.started_at))} · ${esc(this._t(observation.complete ? "complete" : "incomplete"))}</p>` : ""}

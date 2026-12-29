@@ -59,6 +59,9 @@ async def site(hass):
             "feedin_battery_power_entity": "sensor.battery",
             "support_dc24_switch_entity": "switch.psu24",
             "support_dc24_output_power_entity": "sensor.psu24_power",
+            "support_dc24_power_entity": "sensor.psu24_input",
+            "support_dc48_power_entity": "sensor.psu48_input",
+            "dc24_live_pv_entity": "sensor.ac_solar",
             "support_dc48_switch_entity": "switch.psu48",
             "operation_pv_power_entity": "sensor.pv_w",
             "operation_house_power_entity": "sensor.house_w",
@@ -215,6 +218,12 @@ async def test_inventory_live_roles_and_ordered_members_survive_missing_plan(
         "sensor.house_w",
         "sensor.pv_w",
         "sensor.psu24_power",
+    )
+    assert (main["ac_grid"], main["pv_generation"], main["psu24"], main["psu48"]) == (
+        "sensor.net_w",
+        "sensor.ac_solar",
+        "sensor.psu24_input",
+        "sensor.psu48_input",
     )
     assert "private_target" not in repr(payload)
     assert "grid_charge" not in main
@@ -439,7 +448,16 @@ async def test_panel_forecast_uses_captured_pv_band_grid_and_spot_intervals(
     coordinator = entry.runtime_data
     sensor = BatteryManagerSocForecastSensor(coordinator)
     attrs = sensor.extra_state_attributes
+    assert attrs["grid_baseline_w"] == 0
     first, second = attrs["consumption_forecast"][:2]
+    for point, detail in zip(
+        attrs["consumption_forecast"], coordinator.data["hourly_details"], strict=True
+    ):
+        assert point["battery_charge_wh"] == detail["battery_charge_wh"]
+        assert point["battery_discharge_wh"] == detail["battery_discharge_wh"]
+        assert point["feedin_wh"] >= 0
+    assert first["battery_charge_wh"] > 0
+    assert first["grid_export_adjustment_wh"] == pytest.approx(0.0)
     assert first["duration_h"] == 0.5
     assert (first["pv_wh"], first["pv_p10_wh"], first["pv_p90_wh"]) == (500, 300, 700)
     assert (

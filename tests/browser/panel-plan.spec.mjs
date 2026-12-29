@@ -152,7 +152,7 @@ test("plan cursor synchronizes partial slots, charging edges, DST and deep links
   await expect(slider).toHaveAttribute("aria-valuenow", String(at(60)));
   await page.getByRole("link", { name: "Balance" }).click();
   expect(await page.evaluate(() => window.link)).toBe(
-    "/battery-manager/plan/balance?at=" + at(60),
+    "/battery-manager/plan/balance?at=" + at(60) + "&window=24",
   );
   await page.evaluate((at) => window.publish("balance", at), at(60));
   await expect(readout("imported")).toHaveText("240 W");
@@ -203,6 +203,90 @@ test("plan filter preserves protection and matching devices while touch, rights 
   await expect(page.locator("[data-track]")).toHaveCount(0);
 });
 
+test("balance distinguishes paired grid flows, simultaneous main battery directions and export correction", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    window.plan.attributes.grid_baseline_w = 20;
+    const slots = window.plan.attributes.consumption_forecast;
+    for (const slot of slots)
+      Object.assign(slot, { battery_charge_wh: 0, battery_discharge_wh: 0 });
+    Object.assign(slots[0], {
+      battery_charge_wh: 100,
+      battery_discharge_wh: 25,
+      grid_export_wh: 3.6,
+      grid_export_adjustment_wh: -3.6,
+      feedin_wh: 0,
+    });
+    Object.assign(slots[1], {
+      battery_discharge_wh: 75,
+      grid_export_wh: 8,
+      grid_export_adjustment_wh: -2,
+      feedin_wh: 5,
+    });
+    window.publish("balance", null);
+  });
+  const detail = page.locator("[data-slot]");
+  const totals = page.locator(".bp-balance");
+  const fact = (section, label) =>
+    section.locator("dl > div").filter({ hasText: label });
+  const readout = (key) => page.locator(`[data-track="${key}"] [data-readout]`);
+  const maximum = (key) =>
+    page.locator(`[data-track="${key}"] .bp-scale span`).first();
+  await expect(maximum("imported")).toHaveText("360");
+  await expect(maximum("exported")).toHaveText("360");
+  await expect(readout("exported")).toHaveText("7.2 W");
+  await expect(fact(detail, "Grid export")).toContainText("7.2 W · 3.6 Wh");
+  await expect(fact(detail, "Main battery charging")).toContainText(
+    "200 W · 100 Wh",
+  );
+  await expect(fact(detail, "Main battery discharging")).toContainText(
+    "50 W · 25 Wh",
+  );
+  await expect(fact(totals, "Main battery charging")).toContainText("0.1 kWh");
+  await expect(fact(totals, "Main battery discharging")).toContainText(
+    "0.1 kWh",
+  );
+  await expect(fact(totals, "Grid export")).toContainText("0.012 kWh");
+  await expect(detail).toContainText(
+    "Higher power supply consumption reduces forecast grid export by 3.6 Wh.",
+  );
+  await expect(detail).toContainText(
+    "This adjustment does not schedule grid export.",
+  );
+  await expect(
+    page.getByRole("link", { name: /Grid charging order · B1/ }),
+  ).toBeVisible();
+  await expect(page.getByText(/Grid control baseline/)).toContainText(
+    "Grid control baseline +20 W · Control uses this target. Planned grid import may be lower.",
+  );
+
+  const slider = page.getByRole("slider");
+  await slider.press("ArrowRight");
+  await slider.press("ArrowRight");
+  await expect(detail).toContainText(
+    "Higher power supply consumption reduces forecast grid export by 2 Wh.",
+  );
+  await expect(detail).toContainText("Planned advance export · 5 Wh");
+  await expect(detail).not.toContainText(
+    "This adjustment does not schedule grid export.",
+  );
+  await page.evaluate(() => {
+    window.plan = structuredClone(window.plan);
+    window.plan.attributes.grid_baseline_w = 0;
+    window.plan.attributes.consumption_forecast.pop();
+    window.publish("balance", null);
+  });
+  for (const flow of [
+    "Grid import",
+    "Grid export",
+    "Main battery charging",
+    "Main battery discharging",
+  ])
+    await expect(fact(totals, flow)).toContainText("—");
+  await expect(page.getByText(/Grid control baseline/)).toHaveCount(0);
+});
+
 test("German planning and overview fit narrow layouts and keep their absolute minimum and selection", async ({
   page,
 }) => {
@@ -236,7 +320,10 @@ test("German planning and overview fit narrow layouts and keep their absolute mi
   );
   await expect(
     page.getByRole("link", { name: /Planung öffnen/ }),
-  ).toHaveAttribute("href", "/battery-manager/plan?at=" + at(30));
+  ).toHaveAttribute(
+    "href",
+    "/battery-manager/plan?at=" + at(30) + "&window=24",
+  );
   await expect(page.getByRole("button", { name: "7 Tage" })).toHaveCount(0);
   await page.evaluate(() => window.view.destroy());
   await expect(page.locator(".bm-plan")).toHaveCount(0);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -767,6 +768,8 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
                         "input_control",
                         "storage",
                         "observed_power_w",
+                        "expected_power_w",
+                        "measured_power_w",
                         "learned_power_w",
                         "power_warning",
                         "soc_stale",
@@ -794,7 +797,11 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
         ]
         daily = data.get("daily_surplus") or []
         per_day_loads = _per_day_attrs(daily, "loads_kwh")
+        baseline = self.coordinator.grid_charge.setpoint.baseline_w
         return {
+            "grid_baseline_w": baseline
+            if isfinite(baseline) and baseline >= 0
+            else None,
             "forecast": data.get("soc_forecast") or [],
             "soc_expectation": data.get("soc_expectation"),
             "soc_outlook": data.get("soc_outlook"),

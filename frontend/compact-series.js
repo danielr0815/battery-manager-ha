@@ -1,4 +1,5 @@
 import { num } from "./shared.js";
+import { coveredSegments, endMs, instantUs } from "./time.js";
 
 function firstInstantOfDay(start, end, dayKey, day) {
   // Find the local date boundary without assuming a 24-hour day.
@@ -8,21 +9,6 @@ function firstInstantOfDay(start, end, dayKey, day) {
     else end = midpoint;
   }
   return start;
-}
-
-function daySegments(points, start, end) {
-  if (start >= end) return [];
-  const segments = [];
-  let cursor = start;
-  for (const [index, point] of points.entries()) {
-    const from = Math.max(cursor, point.time);
-    const to = Math.min(end, point.end);
-    if (to <= from) continue;
-    if (from > cursor) return [];
-    segments.push([index, (to - from) / 3600000]);
-    cursor = to;
-  }
-  return cursor === end ? segments : [];
 }
 
 export function localDaySegments(points, t0, t1, timeZone) {
@@ -35,35 +21,40 @@ export function localDaySegments(points, t0, t1, timeZone) {
   const dayKey = (time) => dateFmt.format(time);
   const calendarDay = Date.parse(dayKey(t0));
   const boundary = (days) =>
-    firstInstantOfDay(
-      t0,
-      Math.floor(t1),
-      dayKey,
-      new Date(calendarDay + days * 86400000).toISOString().slice(0, 10),
+    Math.min(
+      t1,
+      firstInstantOfDay(
+        Math.ceil(t0),
+        Math.ceil(t1),
+        dayKey,
+        new Date(calendarDay + days * 86400000).toISOString().slice(0, 10),
+      ),
     );
   const tomorrow = boundary(1);
+  const intervals = points.map(({ time, end }) => ({ start: time, end }));
   return [
-    daySegments(points, t0, tomorrow),
-    daySegments(points, tomorrow, boundary(2)),
+    coveredSegments(intervals, t0, tomorrow),
+    coveredSegments(intervals, tomorrow, boundary(2)),
   ];
 }
 
 export function remainingConsumption(hass, values) {
   if (!Array.isArray(values)) return {};
   const points = values
-    .filter((p) => p && Number.isFinite(Date.parse(p.t)))
+    .filter(Boolean)
     .map((p) => {
-      const time = Date.parse(p.t);
+      const startUs = instantUs(p.t);
       const layers = [p.ac_w, p.dc24_w, p.dc48_w, p.loads_w].map(num);
       const power = layers.every(Number.isFinite)
         ? layers.reduce((a, b) => a + b, 0)
         : undefined;
       return {
-        time,
-        end: time + Math.round(num(p.duration_h) * 3600000),
+        time: startUs / 1000,
+        end: endMs(startUs, num(p.duration_h)),
         power,
       };
     })
+    .filter((p) => Number.isFinite(p.time))
     .sort((a, b) => a.time - b.time);
   if (!points.length) return {};
   for (const [i, point] of points.entries()) {

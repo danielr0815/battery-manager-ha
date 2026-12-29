@@ -1,3 +1,4 @@
+import { confirmationPending, powerIssue } from "./device-status.js";
 import { esc } from "./shared.js";
 import { localize } from "./translations.js";
 
@@ -71,9 +72,10 @@ export function protectionNotices(hass, items = [], decisions = {}) {
         item.execution,
         ...[...ids].map((id) => decisions?.[id]?.execution),
       ];
+      const power = powerIssue(item);
       const checks = [
         [
-          events.some((event) => event?.confirmation_pending),
+          events.some((event) => confirmationPending(event, item)),
           "confirmation_pending",
         ],
         [
@@ -83,7 +85,7 @@ export function protectionNotices(hass, items = [], decisions = {}) {
         [item.fault, "cascade_phase_fault"],
         [item.hands_off, "cascade_phase_hands_off"],
         [item.soc_stale, "card_stale_telemetry_blocks_execution"],
-        [item.power_warning, "card_power_draw_differs_from_expectation"],
+        [power && power !== "offline", power],
         [item.available === false, "card_unavailable"],
         [
           item.feedin_waiting_for_confirmation ||
