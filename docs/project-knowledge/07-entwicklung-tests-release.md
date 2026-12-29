@@ -15,6 +15,10 @@ vier Worker und starten die aufwendigen Module früh. Zeilen- und
 Zweigabdeckung werden weiterhin in getrennten Durchläufen ermittelt.
 Die serielle Gegenprobe im Devcontainer bleibt bestehen.
 
+Nach bestandener Publikationsprüfung und gesicherten Nachweisen folgt
+[die lokale Bereinigung](../../CONTRIBUTING.md#local-cleanup-after-a-release)
+als letzter Release-Schritt.
+
 ## Abnahmestand 0.80.0
 
 Die [Matrix](../anforderungen/pruefregister.md#fassung-13-für-0800) verknüpft

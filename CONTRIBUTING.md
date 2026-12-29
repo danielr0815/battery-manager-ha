@@ -204,6 +204,41 @@ Explain the diff in your PR.
 - The device `sw_version` and the dashboard card version are derived from the
   manifest at runtime; they need no separate hand-maintained version.
 
+### Local cleanup after a release
+
+The last release step runs on the developer machine. Finish publication
+validation and save the release evidence in `.codex-artifacts/` first.
+Clean up only the repository being released. Get its root with
+`git rev-parse --show-toplevel` and its registered checkouts with
+`git worktree list --porcelain` from that root. Resolve candidate paths
+before deletion and require them to stay inside the corresponding checkout.
+Skip nested repositories, paths that resolve outside the checkout, and
+shared caches. Membership in a common parent directory is insufficient.
+
+1. Check `git status --short --branch`, `git worktree list --porcelain` and
+   `uv run --locked python -m scripts.test_plan --status` for each affected
+   checkout. Check for directly started tests and builds as well, and let
+   active jobs finish before touching their files. Use `df -h <path>` for
+   each affected filesystem and `du -sh` to estimate candidate sizes.
+2. Remove confirmed, reproducible byproducts of the finished release, such as
+   extra copies of the verified public source ZIP, temporary source snapshots,
+   or unused test caches. Leave staged and unstaged changes and untracked
+   work intact. Delete ignored files only after verifying they are
+   reproducible and contain no local work or unique evidence. Keep check logs,
+   coverage and identity evidence, release verification reports, and private
+   input archives. A commit does not preserve ignored files.
+3. Consider only obsolete worktrees registered to the release repository.
+   Skip worktrees with staged, unstaged or untracked changes. Confirm that the
+   commit is reachable from a published branch or tag and no process or open
+   task still uses the checkout. Check ignored files separately. Save any
+   needed ignored files, including evidence, in a durable location in the
+   primary checkout and verify those copies. Use `git worktree remove <path>`
+   without force only after those checks pass.
+4. Keep the active development environment. Before destructive cleanup, confirm the
+   exact paths unless their removal has already been authorized. Check disk
+   space again and record what was removed, skipped and how much space was
+   recovered in the local release notes.
+
 ## Submitting a PR
 
 1. Branch from `main`.

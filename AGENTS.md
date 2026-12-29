@@ -159,6 +159,11 @@ Bei nutzersichtbaren Änderungen beide bumpen + `CHANGELOG.md` (Keep a
 Changelog/SemVer); `sw_version` und Card-Version leiten sich zur Laufzeit aus
 dem Manifest ab.
 
+Nach erfolgreicher Publikationsprüfung und gesicherten Nachweisen
+[lokal aufräumen](CONTRIBUTING.md#local-cleanup-after-a-release). Das ist
+der letzte Schritt jedes Releases und gilt ausschließlich für dessen
+Repository. Lokale Änderungen und Prüfbelege bleiben erhalten.
+
 ## Konventionen
 
 - Kommentare dokumentieren das **Warum** (oft den Vorfall/Review, der eine
