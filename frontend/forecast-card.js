@@ -1,3 +1,4 @@
+import { withCardView, viewSchema, cardFieldLabel } from "./compact.js";
 import { GridChargeDisplay } from "./grid-charge.js";
 import { gridChargeText } from "./grid-charge-translations.js";
 import {
@@ -184,8 +185,9 @@ export class BatteryManagerForecastCard extends HTMLElement {
 
   static getConfigForm() {
     return {
-      computeLabel: (schema) => localize(null, `field_${schema.name}`),
+      computeLabel: cardFieldLabel,
       schema: [
+        viewSchema(),
         {
           name: "entity",
           required: true,
@@ -1268,7 +1270,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
 }
 
 if (!customElements.get(CARD_TYPE)) {
-  customElements.define(CARD_TYPE, BatteryManagerForecastCard);
+  customElements.define(
+    CARD_TYPE,
+    withCardView(BatteryManagerForecastCard, "forecast"),
+  );
 
   window.customCards = window.customCards || [];
   window.customCards.push({

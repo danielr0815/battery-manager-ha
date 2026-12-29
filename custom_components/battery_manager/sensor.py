@@ -685,6 +685,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             "live_ac",
             "load_grid_guard",
             "consumption_forecast",
+            "market_prices",
             "cascades",
             "load_decisions",
             "feedin_decisions",
@@ -845,7 +846,12 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
                 }
                 for load_id, item in (data.get("load_plans") or {}).items()
             },
-            "cascades": list((data.get("cascade_plans") or {}).values()),
+            # Like loads, cascades can share names. Keep the stable subentry
+            # identifier when flattening the keyed plan for the frontend.
+            "cascades": [
+                {**plan, "cascade_id": cascade_id}
+                for cascade_id, plan in (data.get("cascade_plans") or {}).items()
+            ],
             # Detected appliance runs (washer, dishwasher, …) as card lanes
             # (operator request 2026-08-08); [] when nothing is running.
             "appliances": data.get("appliance_plans") or [],
@@ -860,6 +866,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             # Consumption forecast card (v0.25.5): per-slot planned W split
             # by voltage level (AC / 48 V / 24 V) + planned surplus loads.
             "consumption_forecast": data.get("consumption_forecast") or [],
+            "market_prices": data.get("market_prices") or [],
             "gate_calibration": data.get("gate_calibration") or {},
             "coordinated_support": data.get("coordinated_support") or {},
             "reserve": data.get("reserve") or {},

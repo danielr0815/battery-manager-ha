@@ -1,0 +1,328 @@
+.bm-plan {
+  --bp-blue: var(--info-color, #2979c3);
+  --bp-green: var(--success-color, #29876a);
+  --bp-plum: var(--deep-purple-color, #9562be);
+  --bp-gold: var(--amber-color, #bf811d);
+  --bp-gutter: 3.75rem;
+  container-type: inline-size;
+  background: var(--bm-surface);
+  border: 1px solid var(--bm-divider);
+  border-radius: var(--ha-card-border-radius, 14px);
+  color: var(--bm-text);
+  padding: clamp(12px, 2vw, 24px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.bm-plan :is(a, button, summary, input) {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+  min-height: 42px;
+  max-width: 100%;
+}
+.bm-plan button,
+.bm-plan input {
+  border-radius: 9px;
+  border: 1px solid var(--bm-divider);
+  color: var(--bm-text);
+  background: var(--bm-surface);
+  padding: 6px 12px;
+}
+.bm-plan a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  color: var(--bm-accent);
+  font-weight: 550;
+}
+.bm-plan a:hover {
+  text-decoration: underline;
+}
+.bm-plan :focus-visible {
+  outline: 2px solid var(--bm-accent);
+  outline-offset: 3px;
+}
+.bm-plan nav,
+.bm-plan .bp-windows,
+.bm-plan .bp-heading,
+.bm-plan .bp-summary,
+.bm-plan .collection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.bm-plan nav {
+  border-bottom: 1px solid var(--bm-divider);
+  margin: 0 0 16px;
+  gap: 0 20px;
+}
+.bm-plan nav a {
+  color: var(--bm-muted);
+  border-bottom: 3px solid transparent;
+}
+.bm-plan nav a[aria-current] {
+  color: var(--bm-text);
+  border-color: var(--bm-accent);
+}
+.bm-plan .bp-heading {
+  justify-content: space-between;
+}
+.bm-plan .bp-windows {
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bm-control);
+  gap: 3px;
+}
+.bm-plan .bp-windows button {
+  flex-grow: 1;
+  border: none;
+  background: transparent;
+}
+.bm-plan .bp-windows button[aria-pressed="true"] {
+  background: var(--bm-surface);
+  color: var(--bm-text);
+  box-shadow: 0 1px 4px #0002;
+  font-weight: 600;
+}
+.bm-plan :is(button:disabled, button[aria-disabled="true"]) {
+  opacity: 0.55;
+  cursor: default;
+}
+.bm-plan h3,
+.bm-plan h4,
+.bm-plan p {
+  margin: 0;
+  line-height: 1.45;
+}
+.bm-plan h3 {
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+.bm-plan h4 {
+  margin-top: 16px;
+}
+.bm-plan p,
+.bm-plan .bp-summary {
+  font-size: 0.92rem;
+  color: var(--bm-muted);
+  margin: 8px 0;
+}
+.bm-plan .bp-summary span:first-child {
+  color: var(--bm-text);
+  font-weight: 550;
+}
+.bm-plan .bp-time {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  margin: 4px auto 12px;
+}
+.bm-plan .bp-time button {
+  padding: 0;
+  min-width: 42px;
+  font-size: 1.6rem;
+  line-height: 1;
+}
+.bm-plan .bp-time time {
+  min-width: min(8.5rem, 40cqi);
+  font-weight: 600;
+}
+.bm-plan .bp-row {
+  margin-top: 12px;
+}
+.bm-plan .bp-legend {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 0.94rem;
+}
+.bm-plan .bp-legend span:before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 0.68rem;
+  height: 0.68rem;
+  border-radius: 50%;
+  margin-inline-end: 0.42rem;
+  background: var(--ink);
+}
+.bm-plan .bp-chart {
+  display: grid;
+  grid-template-columns: var(--bp-gutter) minmax(0, 1fr);
+}
+.bm-plan .bp-scale {
+  font-size: 0.77rem;
+  text-align: right;
+  padding-inline-end: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  line-height: 1;
+  color: var(--bm-muted);
+}
+.bm-plan .bp-plot {
+  position: relative;
+  cursor: crosshair;
+  touch-action: pan-y;
+  height: clamp(68px, 11cqi, 105px);
+  color: var(--ink);
+}
+.bm-plan [data-track="soc"] .bp-plot {
+  height: clamp(120px, 20cqi, 185px);
+}
+.bm-plan .bp-plot svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: hidden;
+}
+.bm-plan .bp-plot svg * {
+  vector-effect: non-scaling-stroke;
+}
+.bm-plan .bp-grid {
+  stroke: var(--bm-divider);
+  stroke-width: 1;
+}
+.bm-plan .bp-area {
+  fill: currentColor;
+  opacity: 0.14;
+}
+.bm-plan .bp-band {
+  fill: currentColor;
+  opacity: 0.35;
+}
+.bm-plan .bp-stroke {
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  fill: none;
+}
+.bm-plan .bp-threshold {
+  stroke: var(--bp-gold);
+  stroke-dasharray: 6 4;
+  stroke-width: 1.5;
+}
+.bm-plan .bp-reserve {
+  fill: var(--bm-error);
+  opacity: 0.11;
+}
+.bm-plan .bp-cursor {
+  position: absolute;
+  pointer-events: none;
+  left: var(--bp-position);
+  top: 0;
+  bottom: 0;
+  border-inline-start: 2px solid var(--bm-text);
+  transform: translateX(-1px);
+}
+.bm-plan .bp-cursor:before {
+  position: absolute;
+  content: "";
+  border: 4px solid transparent;
+  border-top: 6px solid var(--bm-text);
+  top: 0;
+  left: -5px;
+}
+.bm-plan .bp-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0 12px var(--bp-gutter);
+  color: var(--bm-muted);
+  font-size: 0.8rem;
+}
+.bm-plan .bp-axis span:last-child {
+  text-align: right;
+}
+.bm-plan .bp-slim .bp-plot {
+  height: 16px;
+  background: var(--bm-control);
+}
+.bm-plan .bp-on {
+  fill: currentColor;
+}
+.bm-plan .bp-off {
+  fill: var(--bm-muted);
+  opacity: 0.13;
+}
+.bm-plan :is(.bp-lanes, .bp-days, [data-slot]) {
+  border-top: 1px solid var(--bm-divider);
+  padding-top: 16px;
+  margin-top: 18px;
+}
+.bm-plan dl {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));
+  gap: 12px;
+}
+.bm-plan dt {
+  color: var(--bm-muted);
+  font-size: 0.86rem;
+}
+.bm-plan dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+}
+.bm-plan details {
+  margin-top: 14px;
+}
+.bm-plan summary {
+  line-height: 1.5;
+  padding-block: 10px;
+  font-weight: 550;
+}
+.bm-plan ul {
+  padding-inline-start: 18px;
+  margin: 6px 0;
+}
+.bm-plan li {
+  line-height: 1.5;
+  margin: 6px 0;
+}
+.bm-plan li button {
+  color: var(--bm-accent);
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: start;
+}
+.bm-plan .collection {
+  margin: 18px 0 10px;
+}
+.bm-plan .collection label {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+}
+.bm-plan .fault,
+.bm-plan .forecast-note {
+  border-inline-start: 3px solid var(--bp-gold);
+  padding: 6px 12px;
+  color: var(--bm-text);
+}
+@container (max-width: 420px) {
+  .bm-plan .bp-axis span:nth-child(2) {
+    display: none;
+  }
+  .bm-plan nav {
+    gap: 0 14px;
+  }
+  .bm-plan .bp-windows {
+    width: 100%;
+  }
+  .bm-plan .bp-windows button {
+    padding: 4px 8px;
+  }
+  .bm-plan .bp-time time {
+    font-size: 0.94rem;
+  }
+}

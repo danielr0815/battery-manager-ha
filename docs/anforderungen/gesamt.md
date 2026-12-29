@@ -6,9 +6,9 @@
 
 Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertrag, I eine Rekonstruktion und E einen Vorschlag. Die zweite Angabe hält den historischen Umsetzungsstand fest. Ein Testverweis allein erteilt keine Freigabe.
 
-- [Anwendungsfälle](#teil-1) · 73
-- [Fachanforderungen](#teil-2) · 544
-- [Architekturentscheidungen](#teil-3) · 122
+- [Anwendungsfälle](#teil-1) · 78
+- [Fachanforderungen](#teil-2) · 557
+- [Architekturentscheidungen](#teil-3) · 130
 - [Offene Punkte und zusätzliche Prüfungen](#teil-4) · 19
 
 <a id="teil-1"></a>
@@ -1157,7 +1157,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Ziel** Plan, gemessene Leistung und Datenstand unterscheiden
 
-**Voraussetzungen** Prognosekarte mit gewählter Entität
+**Voraussetzungen** Prognosekarte in Vollansicht mit gewählter Entität
 
 **Auslöser** Aktualisierung, Datenverlust, Entitätswechsel oder Wahl eines Zeitabschnitts
 
@@ -1178,7 +1178,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Ziel** Zeitlich richtige Buchungen und Quellenergie sehen
 
-**Voraussetzungen** Plan für eigenständige Lasten, Kaskaden oder Verbrauch
+**Voraussetzungen** Ausführliche Karte mit Plan für eigenständige Lasten, Kaskaden oder Verbrauch
 
 **Auslöser** Lastreihenfolge, Zeitwahl oder lokaler Uhrwechsel
 
@@ -1245,7 +1245,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Auslöser** Geräteabfrage, Diagnosedownload, Endlasttest oder Historienreparatur
 
-**Normalablauf** Geräteabfrage authentifizieren, geladenen Eintrag und gewünschte Geräte eingrenzen und einen lernfreien Snapshot liefern. Endlasttest und Reparatur nur für die gewählte Kaskade bzw. bestätigten Zeitraum ausführen. Diagnose vor Herausgabe redigieren.
+**Normalablauf** Geräteabfrage authentifizieren, geladenen Eintrag und gewünschte Geräte nach Leserecht eingrenzen und einen lernfreien Snapshot liefern. Endlasttest und Reparatur nur für die gewählte Kaskade bzw. bestätigten Zeitraum ausführen. Diagnose vor Herausgabe redigieren.
 
 **Fehlerpfade** Fehlende Authentifizierung oder nicht eindeutige Auswahl verhindert die Aktion. Betriebsaufzeichnung verbleibt lokal.
 
@@ -1497,11 +1497,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Auslöser** Beobachtungsfenster wählen oder Karte öffnen
 
-**Normalablauf** Letzte 24, 72 oder 168 reale Stunden auswerten, passende Vergleichsprognose und Messgrenze wählen, Schaltanforderung, Dienst und physische Rückmeldung getrennt verdichten. Auswahl und Aufklappen in den fünf Karten per Tastatur ermöglichen.
+**Normalablauf** Letzte 24, 72 oder 168 reale Stunden auswerten, passende Vergleichsprognose und Messgrenze wählen, Schaltanforderung, Dienst und physische Rückmeldung getrennt verdichten. Auswahl und Aufklappen in der Vollansicht der fünf Karten per Tastatur ermöglichen.
 
 **Fehlerpfade** Unbelegte Beobachtungen bleiben unbekannt. Ein außerhalb der AC-Hausmessgrenze geplantes Gerät wird im Vergleich abgezogen. Verdichtung bleibt vom schreibgesperrten Betriebsarchiv unabhängig.
 
-**Ergebnis** Alle Karten zeigen je Eintrag dieselben passiven Kennzahlen samt Abdeckung und lokaler Auswahl.
+**Ergebnis** Alle ausführlichen Karten zeigen je Eintrag dieselben passiven Kennzahlen samt Abdeckung und lokaler Auswahl.
 
 **Anforderungen** [BM-BET-126](#bm-bet-126), [BM-BET-127](#bm-bet-127), [BM-BET-128](#bm-bet-128), [BM-BET-129](#bm-bet-129), [BM-BET-130](#bm-bet-130), [BM-BET-131](#bm-bet-131), [BM-BET-132](#bm-bet-132), [BM-BET-133](#bm-bet-133)
 
@@ -1535,17 +1535,122 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Ziel** Speicher auswählen und einmalige Ladung vorsehen, ändern oder abbrechen
 
-**Voraussetzungen** Freigegebene Speicherentität, HA-Ortszeit und berechtigtes Konto
+**Voraussetzungen** Freigegebene Speicherentität, HA-Ortszeit und Administratorkonto
 
-**Auslöser** Aufruf einer HA-Aktion oder Bedienung einer Karte
+**Auslöser** Aufruf einer HA-Aktion oder Bedienung einer ausführlichen Karte
 
 **Normalablauf** 1. Ziel und Zeit auswählen. 2. Serverseitige Vorschau lesen. 3. Auftrag speichern, ändern oder abbrechen. 4. Live-Status am Speicher verfolgen.
 
 **Fehlerpfade** Bei ungültiger Ortszeit oder einem Dienstfehler bleibt der Entwurf erhalten. Sperrgründe und unerreichbare Ziele sind in der Vorschau sichtbar.
 
-**Ergebnis** Die Karten und Entitäten zeigen denselben Auftragszustand sowie getrennte Plan- und Ist-Werte.
+**Ergebnis** Die ausführlichen Karten und Entitäten zeigen denselben Auftragszustand sowie getrennte Plan- und Ist-Werte.
 
 **Anforderungen** [BM-BET-145](#bm-bet-145), [BM-BET-146](#bm-bet-146), [BM-BET-148](#bm-bet-148), [BM-BET-149](#bm-bet-149), [BM-BET-150](#bm-bet-150), [BM-BET-151](#bm-bet-151), [BM-BET-152](#bm-bet-152), [BM-BET-153](#bm-bet-153), [BM-BET-154](#bm-bet-154), [BM-BET-155](#bm-bet-155), [BM-SIG-033](#bm-sig-033)
+
+<a id="uc-0074"></a>
+#### UC-0074 · Anlage aus der Seitenleiste öffnen
+
+[Quelle](anwendungsfaelle/06-betrieb.md#uc-0074)
+
+**Akteur** Betreiber und Home Assistant
+
+**Ziel** Messungen und nächste Aktionen beim aktuellen Anlagenstand überblicken
+
+**Voraussetzungen** Geladene Integration und aktives Konto
+
+**Auslöser** Menüeintrag wählen oder Seite neu laden
+
+**Normalablauf** Anlage abrufen, lesbare Rollen auflösen und Flüsse, Speicher, Prognose und Tageswerte vergleichen.
+
+**Fehlerpfade** Bei fehlendem Plan bleiben Messungen und Geräte zugänglich. Ein fremder Menüpfad bleibt erhalten. Ein Kontowechsel verwirft den bisherigen Bestand.
+
+**Ergebnis** Die Seite zeigt die belegten Werte der zugänglichen Anlage.
+
+**Anforderungen** [BM-BET-156](#bm-bet-156), [BM-BET-157](#bm-bet-157), [BM-BET-158](#bm-bet-158), [BM-BET-164](#bm-bet-164), [BM-BET-168](#bm-bet-168)
+
+<a id="uc-0075"></a>
+#### UC-0075 · Von der Kurzkarte zu den Details wechseln
+
+[Quelle](anwendungsfaelle/06-betrieb.md#uc-0075)
+
+**Akteur** Dashboard-Benutzer und Home Assistant
+
+**Ziel** Relevante Kennwerte lesen und bei Bedarf den ausführlichen Bericht öffnen
+
+**Voraussetzungen** Eine der fünf Lovelace-Karten
+
+**Auslöser** Karte antippen, Eingabetaste drücken oder Ansicht im Editor ändern
+
+**Normalablauf** Kennwert und Hinweise prüfen, dem Link folgen oder im Editor die Vollansicht wählen.
+
+**Fehlerpfade** Eine fehlende Messung bleibt unbekannt. Ein abgelaufener Plan entzieht Empfehlungen. Nach Rechteverlust entfällt die bisherige Gerätehistorie.
+
+**Ergebnis** Das passende Ziel ist geöffnet oder die bisherige Karte mit ihrer Konfiguration sichtbar.
+
+**Anforderungen** [BM-BET-159](#bm-bet-159), [BM-BET-160](#bm-bet-160), [BM-BET-168](#bm-bet-168)
+
+<a id="uc-0076"></a>
+#### UC-0076 · Prognose und Schaltspuren vergleichen
+
+[Quelle](anwendungsfaelle/06-betrieb.md#uc-0076)
+
+**Akteur** Betreiber und Home Assistant
+
+**Ziel** Planwerte am selben Zeitpunkt und für dieselbe Anlage vergleichen
+
+**Voraussetzungen** Gültiger Plan und lesbare Prognose
+
+**Auslöser** Zeitpunkt auf der Kurve auswählen oder einen Zeitlink öffnen
+
+**Normalablauf** Zeitraum wählen, Zeitmarke verschieben, Ertrag und Verbrauch ablesen, Gerät filtern und in die Detailansicht springen.
+
+**Fehlerpfade** Mess- und Preislücken bleiben offen. Eine Warnung außerhalb des Filters bleibt sichtbar. Ein Planverlust zieht die Spuren zurück.
+
+**Ergebnis** Zeitbezug, gewähltes Gerät und offene Bestätigungen sind eindeutig.
+
+**Anforderungen** [BM-BET-161](#bm-bet-161), [BM-BET-162](#bm-bet-162), [BM-BET-163](#bm-bet-163), [BM-BET-165](#bm-bet-165)
+
+<a id="uc-0077"></a>
+#### UC-0077 · Zusatzspeicher über einen vorgeschalteten Speicher laden
+
+[Quelle](anwendungsfaelle/06-betrieb.md#uc-0077)
+
+**Akteur** Administrator und Home Assistant
+
+**Ziel** Den vorgesehenen Speicher innerhalb des Bezugsrahmens laden
+
+**Voraussetzungen** Freigegebener Speicher und aktive Netzladefunktion
+
+**Auslöser** Ziel aus Übersicht oder Geräteliste öffnen
+
+**Normalablauf** Zielkennung, Ladeweg, letzten Messzeitpunkt und Spielraum prüfen. Ziel, Zeitfenster und Kosten in der Vorschau kontrollieren und den Auftrag ausdrücklich bestätigen.
+
+**Fehlerpfade** Ohne vollständigen Pfad entfallen unbelegte Zwischenschritte. Ein Planverlust lässt den Entwurf stehen. Beim Rollenwechsel entfällt der Zugriff.
+
+**Ergebnis** Der Auftrag und die Schaltmeldungen sind dem gewählten Speicher zugeordnet.
+
+**Anforderungen** [BM-BET-145](#bm-bet-145), [BM-BET-148](#bm-bet-148), [BM-BET-149](#bm-bet-149), [BM-BET-166](#bm-bet-166), [BM-BET-168](#bm-bet-168)
+
+<a id="uc-0078"></a>
+#### UC-0078 · Betriebsaktion kontrolliert auslösen
+
+[Quelle](anwendungsfaelle/06-betrieb.md#uc-0078)
+
+**Akteur** Berechtigter Betreiber und Home Assistant
+
+**Ziel** Eine Einstellung ändern und den gemeldeten Zustand prüfen
+
+**Voraussetzungen** Lesbare und für die Aktion freigegebene Entität
+
+**Auslöser** Bedienung unter Betrieb öffnen
+
+**Normalablauf** Ziel und Aktion prüfen, bestätigen, dann die Zustandsmeldung des Geräts abwarten.
+
+**Fehlerpfade** Bei Abbruch wird kein Dienst aufgerufen. Ablehnung und fehlende Bestätigung bleiben erkennbar. Ohne Steuerrecht entfällt die Bedienung.
+
+**Ergebnis** Der Betreiber kann den gewünschten Zustand mit der Rückmeldung vergleichen.
+
+**Anforderungen** [BM-BET-158](#bm-bet-158), [BM-BET-167](#bm-bet-167), [BM-BET-168](#bm-bet-168)
 
 <a id="teil-2"></a>
 ## Fachanforderungen
@@ -2991,7 +3096,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_sparse_weekends_and_retained_hours_survive_learning_and_reload](../../tests/ha/test_learning_evidence.py#L35) · [test_fetch_days_balance_cleaning_and_completeness](../../tests/ha/test_history_recorder.py#L284) · [consumption explains sparse and retained estimates (${language})](../../tests/browser/cards.spec.mjs#L402)
+**Prüfhinweis** [test_sparse_weekends_and_retained_hours_survive_learning_and_reload](../../tests/ha/test_learning_evidence.py#L35) · [test_fetch_days_balance_cleaning_and_completeness](../../tests/ha/test_history_recorder.py#L284) · [consumption explains sparse and retained estimates (${language})](../../tests/browser/cards.spec.mjs#L403)
 
 **Anwendungsfälle** [UC-0014](#uc-0014)
 
@@ -9030,7 +9135,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_card_resource_created_updated_never_duplicated](../../tests/ha/test_frontend.py#L175)
+**Prüfhinweis** [test_card_resource_created_updated_never_duplicated](../../tests/ha/test_frontend.py#L181)
 
 **Anwendungsfälle** [UC-0048](#uc-0048)
 
@@ -9041,7 +9146,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-002)
 
-**Vertrag** Die Prognosekarte muss die geplante Inverterfreigabe als eigene Größe neben angefordertem und gemeldetem Gerätelimit darstellen.
+**Vertrag** Die ausführliche Prognosekarte muss die geplante Inverterfreigabe als eigene Größe neben angefordertem und gemeldetem Gerätelimit darstellen.
 
 **Abnahmekriterium** Bei einem Planlimit von 0 W und bestätigtem Gerätelimit von 2300 W sind beide Werte ihren Rollen zugeordnet.
 
@@ -9060,7 +9165,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-003)
 
-**Vertrag** Eine Karte muss den zuletzt empfangenen Plan derselben Entität bei deren Ausfall als letzten bekannten Stand kennzeichnen.
+**Vertrag** Eine Karte in der Vollansicht muss den zuletzt empfangenen Plan derselben Entität bei deren Ausfall als letzten bekannten Stand kennzeichnen.
 
 **Abnahmekriterium** Entfernt HA während der Störung alle Attribute, bleibt der zuvor empfangene Plan als veraltet erkennbar.
 
@@ -9176,7 +9281,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-009)
 
-**Vertrag** Die Lastenkarte muss den ausgewählten Zeitraum beim Neusortieren der Lasten an derselben Last halten.
+**Vertrag** Die ausführliche Lastenkarte muss den ausgewählten Zeitraum beim Neusortieren der Lasten an derselben Last halten.
 
 **Abnahmekriterium** Nach vertauschter Reihenfolge behält die zuvor ausgewählte Last ihren Zeitraum.
 
@@ -9195,7 +9300,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-010)
 
-**Vertrag** Die Lastenkarte muss die kumulierte Energie für die tatsächlich gebuchten Teilintervalle ausweisen.
+**Vertrag** Die ausführliche Lastenkarte muss die kumulierte Energie für die tatsächlich gebuchten Teilintervalle ausweisen.
 
 **Abnahmekriterium** Die Summe der dargestellten Teilintervallenergien entspricht der veröffentlichten Buchung.
 
@@ -9214,7 +9319,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-011)
 
-**Vertrag** Die Kaskadenkarte muss die an der Endlast aus Speichern ankommende Energie als eigenen Bilanzwert ausweisen.
+**Vertrag** Die ausführliche Kaskadenkarte muss die an der Endlast aus Speichern ankommende Energie als eigenen Bilanzwert ausweisen.
 
 **Abnahmekriterium** Eingang, gespeicherte Energie und Entnahme einschließlich Verlusten erhöhen die Kennzahl „an Endlast“ nicht zusätzlich.
 
@@ -9271,7 +9376,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-014)
 
-**Vertrag** Die Diagramme müssen dem Benutzer die Auswahl der Prognosezeit über die Tastatur ermöglichen.
+**Vertrag** Die interaktiven Diagramme müssen dem Benutzer die Auswahl der Prognosezeit über die Tastatur ermöglichen.
 
 **Abnahmekriterium** Die Pfeiltasten bewegen den gemeinsamen Cursor zwischen den darstellbaren Zeiten.
 
@@ -9442,7 +9547,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-095)
 
-**Vertrag** Die Prognosekarte muss für die Einspeisespur die Energie des gerade ausgewählten Zeitabschnitts aus geplanter Leistung mal tatsächlicher Dauer anzeigen.
+**Vertrag** Die ausführliche Prognosekarte muss für die Einspeisespur die Energie des gerade ausgewählten Zeitabschnitts aus geplanter Leistung mal tatsächlicher Dauer anzeigen.
 
 **Abnahmekriterium** 100 W für 30 Minuten zeigen 50 Wh und der benachbarte Abschnitt mit 200 W für eine Stunde zeigt 200 Wh. Ein Wechsel an der Intervallgrenze übernimmt den Wert des neu ausgewählten Abschnitts.
 
@@ -9461,7 +9566,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-096)
 
-**Vertrag** Die Prognosekarte muss geplante Einspeiseenergie für heute und morgen aus den veröffentlichten Tageswerten anzeigen, wenn das Feld bereitgestellt ist.
+**Vertrag** Die ausführliche Prognosekarte muss geplante Einspeiseenergie für heute und morgen aus den veröffentlichten Tageswerten anzeigen, wenn das Feld bereitgestellt ist.
 
 **Abnahmekriterium** Die Karte mit `planned_feedin_kwh` weist die jeweiligen Werte aus. Eine Publikation ohne das Feld blendet die Angabe aus.
 
@@ -9638,7 +9743,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-029)
 
-**Vertrag** HA muss den Zugriff auf `battery_manager/appliances` an eine authentifizierte Verbindung binden.
+**Vertrag** HA muss den Zugriff auf `battery_manager/appliances` an eine authentifizierte Verbindung mit aktivem HA-Konto binden.
 
 **Abnahmekriterium** Der Zugriff ohne angemeldeten HA-Benutzer liefert keine Gerätesnapshots.
 
@@ -9657,9 +9762,9 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-030)
 
-**Vertrag** Die Abfrage `battery_manager/appliances` muss ohne `entry_id` die geladenen Einträge mit Kennung und Titel liefern.
+**Vertrag** Die Abfrage `battery_manager/appliances` muss ohne `entry_id` die für das Konto sichtbaren geladenen Einträge mit Kennung und Titel liefern.
 
-**Abnahmekriterium** Für einen geladenen Eintrag enthält die Antwort genau dessen ID und Titel.
+**Abnahmekriterium** Für einen zugänglichen geladenen Eintrag enthält die Antwort genau dessen ID und Titel.
 
 **Quelle** G
 
@@ -9676,9 +9781,9 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-031)
 
-**Vertrag** Die Geräteabfrage muss die Antwort bei gesetztem `appliance_ids` auf die angefragten Geräte des Eintrags beschränken.
+**Vertrag** Die Geräteabfrage muss die Antwort bei gesetztem `appliance_ids` auf die angefragten und lesbaren Geräte des Eintrags beschränken.
 
-**Abnahmekriterium** Eine fremde Geräte-ID ergibt `not_found`. Ein nicht geladener Eintrag ergibt `not_loaded`.
+**Abnahmekriterium** Bei Zugriff auf den Eintrag ergibt eine fremde oder gesperrte Geräte-ID `not_found`. Ein entladener oder unzugänglicher Eintrag ergibt `not_loaded`.
 
 **Quelle** G
 
@@ -10625,7 +10730,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-076)
 
-**Vertrag** Die Prognosekarte muss für die heutige Überschussbilanz den bereits realisierten Anteil kenntlich machen, wenn die Ist-Auswertung vorliegt.
+**Vertrag** Die ausführliche Prognosekarte muss für die heutige Überschussbilanz den bereits realisierten Anteil kenntlich machen, wenn die Ist-Auswertung vorliegt.
 
 **Abnahmekriterium** Mit Ist-Block ersetzt die Angabe heute/morgen samt Ist-Anteil die rein prognostizierten Zeilenanteile für Verlust und verhinderten Export. Ein positives Ist-Einspeiseintegral erhält eine eigene Angabe. Der kumulierte korrigierte Export gehört zum HA-Energiedashboard. Ohne Ist-Block erscheint die reine Prognose. Bei einem vorhandenen Block setzt die Karte einzelne fehlende Felder in der Bilanzzeile auf 0,0 kWh.
 
@@ -11026,7 +11131,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-084)
 
-**Vertrag** Die Verbrauchskarte muss bei einer ausgewählten Zeit in einer Lücke das Fehlen eines zugehörigen Slotwerts anzeigen.
+**Vertrag** Die ausführliche Verbrauchskarte muss bei einer ausgewählten Zeit in einer Lücke das Fehlen eines zugehörigen Slotwerts anzeigen.
 
 **Abnahmekriterium** 10:45 liegt im Intervall 10–11; ohne dieses Intervall erscheint kein Wert aus dem Nachbarslot.
 
@@ -11045,7 +11150,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-085)
 
-**Vertrag** Die Verbrauchskarte muss die dargestellte Energiemenge an der gewählten Horizontgrenze beschneiden.
+**Vertrag** Die ausführliche Verbrauchskarte muss die dargestellte Energiemenge an der gewählten Horizontgrenze beschneiden.
 
 **Abnahmekriterium** Ein Punkt genau am Ende fügt der Energiesumme keine weitere Stunde hinzu.
 
@@ -11572,7 +11677,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-131)
 
-**Vertrag** Alle fünf Karten müssen dieselbe aufklappbare Betriebsqualität je Konfigurationseintrag anbieten. Wartende Urlaubsübergabe und aktuelle Messungen bleiben auch bei fehlender numerischer Prognose auffindbar.
+**Vertrag** Alle fünf Karten müssen in der Vollansicht dieselbe aufklappbare Betriebsqualität je Konfigurationseintrag anbieten. Wartende Urlaubsübergabe und aktuelle Messungen bleiben auch bei fehlender numerischer Prognose auffindbar.
 
 **Abnahmekriterium** Alle Kartentypen zeigen die drei Fenster mit unbekannten Werten als Lücke. Bei verworfener Prognose bleiben Qualitätsabschnitt, Verwerfungsgrund und physische Rückmeldungen sichtbar. Der verknüpfte Status hat Vorrang vor einem noch scheinbar gültigen numerischen Stand. Fehlende, ältere oder einem anderen Eintrag zugeordnete Diagnosen können auch im Screenreader keine aktuelle Prognose begründen. Haushaltsgeräte-Hinweise warten auf die passende aktuelle Veröffentlichung. Der erste ungültige Status sperrt die aktuelle Empfehlung auch bei gleichem Zeitstempel. Eine explizit leere Diagnoseverknüpfung ist von einer älteren Karte ohne Verknüpfung zu unterscheiden. Bei unveränderter zugeordneter Registry lösen fremde Zustandsupdates keinen Vollscan aus. Eine neue Planquelle oder ein Wechsel der Quelle erfordert eine frische Geräteantwort. Die eindeutige Gerätezuordnung ermöglicht dieselbe gezielte Aktualisierung. Eine fremde oder mehrdeutige Diagnose sperrt die Empfehlung.
 
@@ -11580,7 +11685,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/80
 
-**Prüfhinweis** [all five cards show the shared live quality comparison for their entry](../../tests/browser/quality.spec.mjs#L250) · [live plan rejection keeps quality and measurement evidence available without presenting old estimates](../../tests/browser/quality.spec.mjs#L310) · [quality invalidates a numeric plan using the linked status before the numeric entity updates](../../tests/frontend/quality.test.mjs#L6) · [missing and invalid linked diagnostics cannot revive the last plan](../../tests/frontend/quality.test.mjs#L73) · [quality accepts only corroborated publication timestamps and entry identities](../../tests/frontend/quality.test.mjs#L138) · [missing or rejected diagnostics label retained charts for screen readers in both languages](../../tests/browser/quality.spec.mjs#L422) · [quality waits for the same publication and hides impossible percentages](../../tests/browser/quality.spec.mjs#L619) · [an appliance waits for fresh advice when planning vetoes first](../../tests/browser/quality.spec.mjs#L697) · [an appliance waits for fresh advice when quality vetoes first](../../tests/browser/quality.spec.mjs#L703) · [an appliance discovers a late-registered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L816) · [an appliance discovers a late-unregistered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L822) · [an appliance discovers a late-placeholder plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L834) · [an invalid update from either dedicated diagnosis vetoes the same published plan](../../tests/frontend/quality.test.mjs#L234) · [explicitly empty modern references are unsafe but an unlinked legacy plan is usable](../../tests/frontend/quality.test.mjs#L278) · [an appliance distinguishes an empty modern link from a legacy fixture](../../tests/browser/quality.spec.mjs#L786) · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L378) · [an appliance discovers a late-unregistered plan with mixed registry entries in ${language}](../../tests/browser/quality.spec.mjs#L828) · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L573) · [a foreign or ambiguous device diagnosis cannot justify start advice](../../tests/frontend/appliances-card.test.mjs#L637) · [a first plan arriving in place invalidates a pending advice response once](../../tests/frontend/appliances-card.test.mjs#L695) · [empty plan placeholders retain independent evidence only for their own entry](../../tests/browser/quality.spec.mjs#L905) · [conflicting plan device blocks advice on the first appliance publication](../../tests/browser/quality.spec.mjs#L966) · [narrow quality comparison keeps every window value with its unit at double zoom](../../tests/browser/quality.spec.mjs#L1025) · [appliance discovery checks published and registry ownership independently before fallback](../../tests/frontend/quality.test.mjs#L374) · [consumption presence follows entry assignment changes without a new sensor sample](../../tests/browser/quality.spec.mjs#L1069) · [foreign plan claims are rechecked with a stable registry without refreshing on unrelated publications](../../tests/frontend/appliances-card.test.mjs#L728) · [an appliance card remembers its linked entry when its plan entity disappears](../../tests/frontend/quality.test.mjs#L200) · [quality uses the appliance card entry ID before any forecast or device publishes](../../tests/frontend/quality.test.mjs#L46) · [a linked foreign diagnosis leaves only the last known plan in both languages](../../tests/browser/quality.spec.mjs#L481)
+**Prüfhinweis** [all five cards show the shared live quality comparison for their entry](../../tests/browser/quality.spec.mjs#L250) · [live plan rejection keeps quality and measurement evidence available without presenting old estimates](../../tests/browser/quality.spec.mjs#L310) · [quality invalidates a numeric plan using the linked status before the numeric entity updates](../../tests/frontend/quality.test.mjs#L6) · [missing and invalid linked diagnostics cannot revive the last plan](../../tests/frontend/quality.test.mjs#L73) · [quality accepts only corroborated publication timestamps and entry identities](../../tests/frontend/quality.test.mjs#L138) · [missing or rejected diagnostics label retained charts for screen readers in both languages](../../tests/browser/quality.spec.mjs#L422) · [quality waits for the same publication and hides impossible percentages](../../tests/browser/quality.spec.mjs#L619) · [an appliance waits for fresh advice when planning vetoes first](../../tests/browser/quality.spec.mjs#L697) · [an appliance waits for fresh advice when quality vetoes first](../../tests/browser/quality.spec.mjs#L703) · [an appliance discovers a late-registered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L816) · [an appliance discovers a late-unregistered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L822) · [an appliance discovers a late-placeholder plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L834) · [an invalid update from either dedicated diagnosis vetoes the same published plan](../../tests/frontend/quality.test.mjs#L234) · [explicitly empty modern references are unsafe but an unlinked legacy plan is usable](../../tests/frontend/quality.test.mjs#L278) · [an appliance distinguishes an empty modern link from a legacy fixture](../../tests/browser/quality.spec.mjs#L786) · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L386) · [an appliance discovers a late-unregistered plan with mixed registry entries in ${language}](../../tests/browser/quality.spec.mjs#L828) · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L581) · [a foreign or ambiguous device diagnosis cannot justify start advice](../../tests/frontend/appliances-card.test.mjs#L645) · [a first plan arriving in place invalidates a pending advice response once](../../tests/frontend/appliances-card.test.mjs#L703) · [empty plan placeholders retain independent evidence only for their own entry](../../tests/browser/quality.spec.mjs#L905) · [conflicting plan device blocks advice on the first appliance publication](../../tests/browser/quality.spec.mjs#L966) · [narrow quality comparison keeps every window value with its unit at double zoom](../../tests/browser/quality.spec.mjs#L1025) · [appliance discovery checks published and registry ownership independently before fallback](../../tests/frontend/quality.test.mjs#L374) · [consumption presence follows entry assignment changes without a new sensor sample](../../tests/browser/quality.spec.mjs#L1069) · [foreign plan claims are rechecked with a stable registry without refreshing on unrelated publications](../../tests/frontend/appliances-card.test.mjs#L736) · [an appliance card remembers its linked entry when its plan entity disappears](../../tests/frontend/quality.test.mjs#L200) · [quality uses the appliance card entry ID before any forecast or device publishes](../../tests/frontend/quality.test.mjs#L46) · [a linked foreign diagnosis leaves only the last known plan in both languages](../../tests/browser/quality.spec.mjs#L481)
 
 **Anwendungsfälle** [UC-0064](#uc-0064)
 
@@ -11593,7 +11698,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-132)
 
-**Vertrag** Zeitfenster, Aufklappzustände und Auswahl müssen per Tastatur bedienbar sein und bei separater Zustandsveröffentlichung erhalten bleiben. Die Qualitätsansicht muss Deutsch und Englisch und die vorgesehenen Breiten und Zoomstufen unterstützen.
+**Vertrag** Zeitfenster, Aufklappzustände und Auswahl der Vollansicht müssen per Tastatur bedienbar sein und bei separater Zustandsveröffentlichung erhalten bleiben. Die Qualitätsansicht muss Deutsch und Englisch und die vorgesehenen Breiten und Zoomstufen unterstützen.
 
 **Abnahmekriterium** Separates Publizieren erhält Tastaturfokus und Fensterwahl. Die Browserprüfung deckt 320, 390, 768 und 1200 px sowie 200 Prozent Zoom und die deutsche und englische Ansicht ab. Gründe der Versorgung und Eingabekennungen werden in beiden Sprachen erläutert.
 
@@ -11799,7 +11904,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/80
 
-**Prüfhinweis** [100 unrelated HA updates leave an open history intact with 5000 other entities](../../tests/browser/publications.spec.mjs#L4) · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L573) · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L378)
+**Prüfhinweis** [100 unrelated HA updates leave an open history intact with 5000 other entities](../../tests/browser/publications.spec.mjs#L4) · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L581) · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L386)
 
 **Anwendungsfälle** [UC-0050](#uc-0050)
 
@@ -11812,7 +11917,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-143)
 
-**Vertrag** Bei unabhängigen Aktualisierungen muss die Gerätekarte den Fokus und den Scrollstand des geöffneten Verlaufs erhalten.
+**Vertrag** Bei unabhängigen Aktualisierungen muss die ausführliche Gerätekarte den Fokus und den Scrollstand des geöffneten Verlaufs erhalten.
 
 **Abnahmekriterium** Bei 5.000 fremden Entitäten und 100 unabhängigen Updates bleibt der Tastaturfokus auf der geöffneten Überschrift und der zuvor eingestellte Scrollstand ist unverändert.
 
@@ -11864,7 +11969,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Prüfhinweis** [test_services_require_admin_enabled_storage_and_existing_order](../../tests/ha/test_grid_charge.py#L355)
 
-**Anwendungsfälle** [UC-0072](#uc-0072)
+**Anwendungsfälle** [UC-0072](#uc-0072), [UC-0077](#uc-0077)
 
 **Primäre ADR** [ADR-121](#adr-121)
 
@@ -11921,7 +12026,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Prüfhinweis** [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1886) · [test_services_preview_update_cancel_and_sensor_publication](../../tests/ha/test_grid_charge.py#L307)
 
-**Anwendungsfälle** [UC-0072](#uc-0072)
+**Anwendungsfälle** [UC-0072](#uc-0072), [UC-0077](#uc-0077)
 
 **Primäre ADR** [ADR-121](#adr-121)
 
@@ -11940,7 +12045,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Prüfhinweis** [grid charge preview distinguishes scheduled prices and energy from live readings before submitting a DST window](../../tests/browser/grid-charge.spec.mjs#L158) · [test_preview_identifies_live_obstacles_without_scheduling_or_actuating](../../tests/ha/test_grid_charge.py#L1886) · [test_allocation_uses_selected_tariff_and_marks_unknown_or_unreachable_preview](../../tests/ha/test_grid_inputs.py#L198) · [test_preview_price_series_respects_window_boundaries_and_retains_real_rates](../../tests/ha/test_grid_inputs.py#L342) · [grid charge labels sleeping storage estimates in status and preview until live SOC returns](../../tests/browser/grid-charge.spec.mjs#L324)
 
-**Anwendungsfälle** [UC-0072](#uc-0072)
+**Anwendungsfälle** [UC-0072](#uc-0072), [UC-0077](#uc-0077)
 
 **Primäre ADR** [ADR-121](#adr-121)
 
@@ -11949,7 +12054,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-150)
 
-**Vertrag** Prognose-, Lasten- und Kaskadenkarte müssen ihre Netzladeeinträge an den zugehörigen Live-Speicherentitäten erkennen.
+**Vertrag** Prognose-, Lasten- und Kaskadenkarte müssen in der Vollansicht für Administratoren ihre Netzladeeinträge an den zugehörigen Live-Speicherentitäten erkennen.
 
 **Abnahmekriterium** Die Netzladung erscheint auf jeder Karte zunächst eingeklappt. Bedienung per Tastatur und Zeiger ist möglich. Live-Aktualisierungen erhalten die gewählte Aufklappstellung und den Entwurf. Umbenannte Entitäten und Meldungen ohne PV-Plan gelten. Die Lastenkarte zeigt Einzelspeicher und die Kaskadenkarte Kaskadenmitglieder.
 
@@ -11968,7 +12073,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-151)
 
-**Vertrag** Die Karten müssen Zeitfenster in der HA-Ortszeit aufnehmen und mit eindeutigem UTC-Bezug übertragen.
+**Vertrag** Die ausführlichen Karten müssen für Administratoren Zeitfenster in der HA-Ortszeit aufnehmen und mit eindeutigem UTC-Bezug übertragen.
 
 **Abnahmekriterium** Neue Aufträge öffnen mit einem Zeitfenster vom Öffnungszeitpunkt bis genau 24 Stunden später und ausgeschalteter Preisoptimierung. Live-Meldungen verschieben den Entwurf nicht. Bei Zeitumstellung gilt die verstrichene Zeit. Die Karte wählt bei der Vorgabe die passende Ausprägung einer doppelten Ortszeit. Manuell eingegebene doppelte Zeiten erfordern eine Auswahl, ausgelassene Ortszeiten scheitern. Sofortladung bleibt wählbar. Bereits gespeicherte Grenzen bleiben bei Bearbeitung exakt erhalten.
 
@@ -11987,7 +12092,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-152)
 
-**Vertrag** Die Karten müssen speicherbezogen Vorschau, Beauftragung, Bearbeitung und Abbruch über die HA-Aktionen ermöglichen.
+**Vertrag** Die ausführlichen Karten müssen Administratoren speicherbezogen Vorschau, Beauftragung, Bearbeitung und Abbruch über die HA-Aktionen ermöglichen.
 
 **Abnahmekriterium** Ein Dienstfehler erhält den Entwurf zur Wiederholung. Eine nachfolgende Live-Meldung aktualisiert den sichtbaren Status. Die Vorschau bleibt bei einer Breite von 330 Pixeln bedienbar.
 
@@ -12044,7 +12149,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-155)
 
-**Vertrag** Die Prognosekarte muss die geplanten Ladeabschnitte des Hauptspeichers als eigene Spur auf der Zeitachse der SOC-Prognose zeigen.
+**Vertrag** Die ausführliche Prognosekarte muss Administratoren die geplanten Ladeabschnitte des Hauptspeichers als eigene Spur auf der Zeitachse der SOC-Prognose zeigen.
 
 **Abnahmekriterium** Die Balken bilden die geplanten Zeitgrenzen auf derselben Skala wie die SOC-Prognose ab. Die SOC-Kurve behält ihre Werte. Geplante Leistung wird separat in Watt angezeigt.
 
@@ -12057,6 +12162,253 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 **Anwendungsfälle** [UC-0072](#uc-0072)
 
 **Primäre ADR** [ADR-122](#adr-122)
+
+<a id="bm-bet-156"></a>
+#### BM-BET-156 · Eigener Menüeintrag
+
+[Quelle](06-betrieb.md#bm-bet-156)
+
+**Vertrag** Home Assistant muss nach erfolgreichem Einrichten genau einen eigenen Eintrag unter `/battery-manager` mit der versionierten Kartenressource bereitstellen.
+
+**Abnahmekriterium** Reload erhält ein funktionsfähiges Menü und den direkten Planeinstieg. Entladen entfernt nur den eigenen Eintrag. Ein belegter Pfad oder eine fehlgeschlagene Registrierung lässt die fremde Seite, den Download und die Planung unberührt.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [test_panel_reload_owns_only_its_registered_path](../../tests/ha/test_panel.py#L134) · [test_panel_never_overwrites_or_removes_foreign_path](../../tests/ha/test_panel.py#L163) · [test_panel_failure_keeps_inventory_and_planning_online](../../tests/ha/test_panel.py#L181) · [real HA sidebar opens the versioned panel and retains navigation across reload](../../tests/browser/panel-ha.spec.mjs#L53)
+
+**Anwendungsfälle** [UC-0074](#uc-0074)
+
+**Primäre ADR** [ADR-123](#adr-123)
+
+<a id="bm-bet-157"></a>
+#### BM-BET-157 · Anlage ohne gültigen Plan
+
+[Quelle](06-betrieb.md#bm-bet-157)
+
+**Vertrag** Die Geräteübersicht muss registrierte Rollen, freigegebene Funktionen und geordnete Kaskadenbeziehungen unabhängig von der Prognose beziehen.
+
+**Abnahmekriterium** Auch beim Warten auf die Erstplanung sind Hauptspeicher, Zusatzspeicher, Endlast und Haushaltsgeräte einander zugeordnet. Änderungen an Kennung, Bereich, Verfügbarkeit im Register oder Kontorechten lösen eine neue Abfrage aus.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L191) · [test_inventory_invalidations_follow_registry_and_account](../../tests/ha/test_panel.py#L254)
+
+**Anwendungsfälle** [UC-0074](#uc-0074)
+
+**Primäre ADR** [ADR-124](#adr-124)
+
+<a id="bm-bet-158"></a>
+#### BM-BET-158 · Rechte für Geräte und Quellen
+
+[Quelle](06-betrieb.md#bm-bet-158)
+
+**Vertrag** Die Bestandsabfrage muss Lesen und Bedienen je HA-Entität getrennt prüfen. Vollständige Haushaltsgerätedaten erfordern Leserechte an den eigenen Sensoren und allen im Snapshot verwendeten Quellen.
+
+**Abnahmekriterium** Verdeckte Geräte, Pfadteile und Quellen fehlen in der Antwort. Ein lesbarer Rohschalter gewährt keine Bedienung. Der Entzug einer einzelnen Quellfreigabe sperrt die Detailabfrage. Ein deaktiviertes Konto erhält keine Daten.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [test_inventory_read_and_control_are_independent](../../tests/ha/test_panel.py#L340) · [test_appliance_details_require_own_sensors_and_all_snapshot_sources](../../tests/ha/test_panel.py#L375)
+
+**Anwendungsfälle** [UC-0074](#uc-0074), [UC-0078](#uc-0078)
+
+**Primäre ADR** [ADR-124](#adr-124)
+
+<a id="bm-bet-159"></a>
+#### BM-BET-159 · Kompakte Karten und Vollansicht
+
+[Quelle](06-betrieb.md#bm-bet-159)
+
+**Vertrag** Alle fünf Kartentypen müssen ohne zusätzliche Konfiguration als bedienbarer Link mit Kennwerten und Hinweisen erscheinen. Editor und YAML müssen die bisherige Ansicht mit `view: full` anbieten.
+
+**Abnahmekriterium** Tastatur und Touch öffnen Planung, Verbrauch oder die passende Geräteliste ohne Schaltbefehl. Die Ansicht lässt sich auf derselben Karte wechseln. Name und Gerätefilter des Haushaltsgeräte-Editors bleiben erhalten.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [all five compact defaults link to their section without full reports or HA writes](../../tests/browser/compact.spec.mjs#L165) · [compact and full card views switch in place and the editors preserve user choices](../../tests/browser/compact.spec.mjs#L302) · [compact cards follow a renamed SOC role and navigate with touch without scanning other states](../../tests/browser/compact.spec.mjs#L366)
+
+**Anwendungsfälle** [UC-0075](#uc-0075)
+
+**Primäre ADR** [ADR-125](#adr-125)
+
+<a id="bm-bet-160"></a>
+#### BM-BET-160 · Kennwerte und Gültigkeit
+
+[Quelle](06-betrieb.md#bm-bet-160)
+
+**Vertrag** Die Kompaktkarten müssen den gemessenen SOC vom Prognoseminimum, die Verbrauchsprognose vom Profilstand und geplante Aktivität von gemessener Leistung trennen. Kaskaden zeigen Ladestände und Phase, Haushaltsgeräte Programm, Restzeit und eine aktuell belegte Startempfehlung.
+
+**Abnahmekriterium** Eine fehlende SOC-Messung bleibt unbekannt. Die Kurzkurve berücksichtigt das Ende der bedingten Versorgung. Verbrauchslücken ergeben keine Nullenergie. Ein abgelaufener Plan entfernt Kurve und Empfehlung, während verfügbare Messungen erhalten bleiben.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [compact forecast separates measured SOC from the conditional minimum and stale plans](../../tests/frontend/compact.test.mjs#L73) · [compact daily energy clips actual HA days and preserves gaps and unknown layers](../../tests/frontend/compact.test.mjs#L6) · [compact device selection preserves identities across duplicate names and hidden cascades](../../tests/frontend/compact.test.mjs#L45) · [compact fallback retains live readings and drops recommendations on invalidation and user change](../../tests/browser/compact.spec.mjs#L222) · [all five compact defaults link to their section without full reports or HA writes](../../tests/browser/compact.spec.mjs#L165)
+
+**Anwendungsfälle** [UC-0075](#uc-0075)
+
+**Primäre ADR** [ADR-125](#adr-125)
+
+<a id="bm-bet-161"></a>
+#### BM-BET-161 · Leistung, Energie und Preise je Intervall
+
+[Quelle](06-betrieb.md#bm-bet-161)
+
+**Vertrag** Die Planung muss Solarertrag samt verfügbarem Prognoseband, Bezug, Abgabe und Preise mit den Zeitgrenzen derselben Planung darstellen.
+
+**Abnahmekriterium** 500 Wh PV-Ertrag in einer halben Stunde gehören zu diesem Teilintervall. Für Leistungswerte zählt die tatsächliche Dauer. Eine fehlende Bandgrenze oder ein fehlendes Preisintervall bleibt offen. Negative und kostenlose Preise bleiben unterscheidbar.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [test_panel_forecast_uses_captured_pv_band_grid_and_spot_intervals](../../tests/ha/test_panel.py#L415) · [plan slots keep end-tagged feed-in independent of supply samples and price gaps](../../tests/frontend/panel-plan.test.mjs#L48)
+
+**Anwendungsfälle** [UC-0076](#uc-0076)
+
+**Primäre ADR** [ADR-126](#adr-126)
+
+<a id="bm-bet-162"></a>
+#### BM-BET-162 · Gemeinsame Zeitwahl
+
+[Quelle](06-betrieb.md#bm-bet-162)
+
+**Vertrag** Die Zeitwahl muss SOC, Verbrauch, PV, Preise, Bilanz und Schaltspuren an denselben absoluten Zeitpunkt binden. Ortskalendertage und feste Laufzeiten sind getrennt zu behandeln.
+
+**Abnahmekriterium** Eine Schaltkante nach fünf Minuten ist per Tastatur erreichbar. Die doppelte Ortsstunde erhält verschiedene UTC-Offsets. Fokus und Zeitpunkt bleiben bei erneuter Planpublikation erhalten, der Bereichswechsel übernimmt den Zeitpunkt.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [plan cursor synchronizes partial slots, charging edges, DST and deep links without fabricating samples](../../tests/browser/panel-plan.spec.mjs#L123) · [plan windows follow Berlin midnights across 23 and 25 hour days and cap elapsed horizons](../../tests/frontend/panel-plan.test.mjs#L20) · [late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices](../../tests/browser/panel.spec.mjs#L488)
+
+**Anwendungsfälle** [UC-0076](#uc-0076)
+
+**Primäre ADR** [ADR-126](#adr-126)
+
+<a id="bm-bet-163"></a>
+#### BM-BET-163 · Gefilterte Planung und Schutzmeldungen
+
+[Quelle](06-betrieb.md#bm-bet-163)
+
+**Vertrag** Der Plan muss auf schmalen und breiten Ansichten die Geräteauswahl und relevante Schutzmeldungen zugänglich halten. Netzladespuren erfordern Administratorrechte und eine aktive Zuordnung zu Eintrag und Speicher.
+
+**Abnahmekriterium** Die Suche nach einem gleichnamigen Gerät lässt eine offene Bestätigung eines anderen Geräts sichtbar. Ein Touch-Sprung übernimmt die Gerätekennung und den Zeitpunkt. Nach Rechteentzug oder Planverlust verschwinden unzulässige Spuren.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [plan filter preserves protection and matching devices while touch, rights and unavailable plans change](../../tests/browser/panel-plan.spec.mjs#L166) · [plan charge tracks use only active administrator-visible storage of the current entry](../../tests/frontend/panel-plan.test.mjs#L128) · [German planning and overview fit narrow layouts and keep their absolute minimum and selection](../../tests/browser/panel-plan.spec.mjs#L206)
+
+**Anwendungsfälle** [UC-0076](#uc-0076)
+
+**Primäre ADR** [ADR-126](#adr-126)
+
+<a id="bm-bet-164"></a>
+#### BM-BET-164 · Belegte Energieflüsse und Speicherstände
+
+[Quelle](06-betrieb.md#bm-bet-164)
+
+**Vertrag** Die Übersicht muss die Flussrichtung aus den verfügbaren Messungen bestimmen, die Tagesbilanz sowie nächste Ereignisse zeigen und gespeicherte Beobachtungen von aktuellen Ladeständen unterscheiden.
+
+**Abnahmekriterium** Ein saldierter Netzsensor hat Vorrang. Ersatzweise müssen beide Richtungen vorliegen. Falsche Einheiten und veraltete Messungen bleiben unberücksichtigt. Ein SOC von 0 % ist ein Messwert. Der letzte Stand eines schlafenden Speichers gilt nur für das passende Ziel.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [power flow uses measured signed watts once and withholds stale or assumed data](../../tests/frontend/panel.test.mjs#L81) · [sleeping battery observations stay distinct from live SOC, forecasts and another order](../../tests/frontend/panel.test.mjs#L127) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L158) · [real HA sidebar opens the versioned panel and retains navigation across reload](../../tests/browser/panel-ha.spec.mjs#L53)
+
+**Anwendungsfälle** [UC-0074](#uc-0074)
+
+**Primäre ADR** [ADR-127](#adr-127)
+
+<a id="bm-bet-165"></a>
+#### BM-BET-165 · Navigation und stabile Geräteauswahl
+
+[Quelle](06-betrieb.md#bm-bet-165)
+
+**Vertrag** Die Seite muss abhängig von Anlage und Zugriff die verfügbaren Bereiche anzeigen. Gleich benannte Geräte müssen über ihre stabile Kennung auffindbar bleiben.
+
+**Abnahmekriterium** Tastatur und Touch erreichen die verfügbaren Bereiche auf Deutsch und Englisch zwischen 320 und 1920 Pixeln einschließlich 200 % Zoom. Die Suche bleibt beim Zurückgehen erhalten. Ein entfallenes Ziel führt mit Hinweis zur Liste.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [adaptive panel stays navigable with keyboard and touch across themes, widths and zoom](../../tests/browser/panel.spec.mjs#L287) · [device search preserves equal names and identity while the registry changes](../../tests/browser/panel.spec.mjs#L331) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L158) · [late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices](../../tests/browser/panel.spec.mjs#L488)
+
+**Anwendungsfälle** [UC-0076](#uc-0076)
+
+**Primäre ADR** [ADR-127](#adr-127)
+
+<a id="bm-bet-166"></a>
+#### BM-BET-166 · Ladeweg und Ladeziel
+
+[Quelle](06-betrieb.md#bm-bet-166)
+
+**Vertrag** Die Seite muss Administratoren bei der Netzladung die ausgewählte Batterie, den bekannten Ladeweg und die verfügbare Bezugsleistung zur Prüfung zeigen.
+
+**Abnahmekriterium** Für B2 über B1 bleibt B2 das einzige Ziel. Fehlende Pfadteile werden nicht ergänzt. Export erhöht den Bezugsspielraum nicht. Meldungen und Planverlust erhalten Eingabe und Fokus. Nach Verlust der Administratorrechte verschwindet das Formular.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [charging B2 through B1 keeps its draft and focus through live updates and a lost plan](../../tests/browser/panel.spec.mjs#L226) · [duplicate storage names show a bounded path before submitting and export cannot inflate the import margin](../../tests/browser/panel.spec.mjs#L358)
+
+**Anwendungsfälle** [UC-0077](#uc-0077)
+
+**Primäre ADR** [ADR-128](#adr-128)
+
+<a id="bm-bet-167"></a>
+#### BM-BET-167 · Betrieb und Rückmeldung
+
+[Quelle](06-betrieb.md#bm-bet-167)
+
+**Vertrag** Betriebsaktionen müssen sich nach den Steuerrechten richten, die gewählte Entität eindeutig benennen und die Bestätigung des Aufrufs von der anschließenden Rückmeldung unterscheiden.
+
+**Abnahmekriterium** Abbrechen sendet keinen Befehl. Nach Bestätigung geht genau ein Schaltaufruf an das gewählte Ziel. Ablehnung oder ausbleibende Meldung geben die Bedienung mit Hinweis wieder frei. Es gibt keinen automatischen Wiederholungsversuch.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [switch requests wait for actual feedback and require confirmation before dispatch](../../tests/browser/panel.spec.mjs#L264) · [rejected and unconfirmed cascade activations unlock safely without retrying](../../tests/browser/panel.spec.mjs#L428) · [charging B2 through B1 keeps its draft and focus through live updates and a lost plan](../../tests/browser/panel.spec.mjs#L226)
+
+**Anwendungsfälle** [UC-0078](#uc-0078)
+
+**Primäre ADR** [ADR-129](#adr-129)
+
+<a id="bm-bet-168"></a>
+#### BM-BET-168 · Sitzungswechsel und Rechteentzug
+
+[Quelle](06-betrieb.md#bm-bet-168)
+
+**Vertrag** Panel, Karten und Geräteeditor müssen beim Wechsel von Konto, Rolle oder Verbindung geschützte Inhalte und ausstehende Antworten der vorigen Sitzung verwerfen. Ein Rechteentzug muss auch bei unveränderten Sensorzuständen wirken.
+
+**Abnahmekriterium** Nach Entzug der Freigabe verschwinden Lernhistorie, fremde Quellen und alte Empfehlungen. Ein verweigerter Geräteabruf darf keinen alten Verlauf als Ersatz zeigen. Eine verspätete Antwort kann weder den neuen Bestand noch die aktuelle Geräteansicht überschreiben.
+
+**Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+**Stand** B/L
+
+**Prüfhinweis** [inventory sharing discards obsolete responses, disconnected data and earlier permissions](../../tests/frontend/panel.test.mjs#L9) · [full cards and editor discard old sessions, delayed history and revoked sources without a sensor change](../../tests/browser/compact.spec.mjs#L406) · [compact fallback retains live readings and drops recommendations on invalidation and user change](../../tests/browser/compact.spec.mjs#L222)
+
+**Anwendungsfälle** [UC-0074](#uc-0074), [UC-0075](#uc-0075), [UC-0077](#uc-0077), [UC-0078](#uc-0078)
+
+**Primäre ADR** [ADR-130](#adr-130)
 
 <a id="teil-3"></a>
 ## Architekturentscheidungen
@@ -12082,7 +12434,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-001](#bm-anl-001), [BM-ANL-002](#bm-anl-002), [BM-ANL-003](#bm-anl-003)
 
-**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L361), [`BatteryManagerConfigFlow.async_step_control`](../../custom_components/battery_manager/config_flow.py#L1286), [`BatteryManagerConfigFlow.async_step_user`](../../custom_components/battery_manager/config_flow.py#L1113)
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L362), [`BatteryManagerConfigFlow.async_step_control`](../../custom_components/battery_manager/config_flow.py#L1286), [`BatteryManagerConfigFlow.async_step_user`](../../custom_components/battery_manager/config_flow.py#L1113)
 
 <a id="adr-002"></a>
 #### ADR-002 · Geräte nach Untereintrag
@@ -12105,7 +12457,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-004](#bm-anl-004), [BM-ANL-005](#bm-anl-005)
 
-**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L361), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L538), [`async_setup_entry`](../../custom_components/battery_manager/binary_sensor.py#L42), [`async_add_by_subentry`](../../custom_components/battery_manager/entity.py#L19), [`ensure_devices`](../../custom_components/battery_manager/entity.py#L41)
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L362), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L545), [`async_setup_entry`](../../custom_components/battery_manager/binary_sensor.py#L42), [`async_add_by_subentry`](../../custom_components/battery_manager/entity.py#L19), [`ensure_devices`](../../custom_components/battery_manager/entity.py#L41)
 
 <a id="adr-003"></a>
 #### ADR-003 · Speicher abhängig vom Lasttyp konfigurieren
@@ -12243,7 +12595,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-020](#bm-anl-020), [BM-ANL-021](#bm-anl-021), [BM-ANL-022](#bm-anl-022)
 
-**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L608)
+**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L615)
 
 <a id="adr-009"></a>
 #### ADR-009 · PV-Tagesanker nach Herkunft und Datum
@@ -12979,7 +13331,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-059](#bm-bet-059), [BM-BET-060](#bm-bet-060), [BM-BET-061](#bm-bet-061), [BM-BET-063](#bm-bet-063), [BM-PLAN-057](#bm-plan-057), [BM-PLAN-101](#bm-plan-101), [BM-PLAN-104](#bm-plan-104)
 
-**Implementierung** [`_async_setup_coordinator`](../../custom_components/battery_manager/__init__.py#L430), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L538), [`BatteryManagerCoordinator._async_planning_protection`](../../custom_components/battery_manager/coordinator.py#L4250), [`BatteryManagerCoordinator._async_update_data_serial`](../../custom_components/battery_manager/coordinator.py#L4487), [`BatteryManagerCoordinator._queue_plan_retry`](../../custom_components/battery_manager/coordinator.py#L4410), [`PlanningRunner.async_run`](../../custom_components/battery_manager/planning.py#L133), [`PlanningRunner.lead_seconds`](../../custom_components/battery_manager/planning.py#L110)
+**Implementierung** [`_async_setup_coordinator`](../../custom_components/battery_manager/__init__.py#L431), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L545), [`BatteryManagerCoordinator._async_planning_protection`](../../custom_components/battery_manager/coordinator.py#L4250), [`BatteryManagerCoordinator._async_update_data_serial`](../../custom_components/battery_manager/coordinator.py#L4487), [`BatteryManagerCoordinator._queue_plan_retry`](../../custom_components/battery_manager/coordinator.py#L4410), [`PlanningRunner.async_run`](../../custom_components/battery_manager/planning.py#L133), [`PlanningRunner.lead_seconds`](../../custom_components/battery_manager/planning.py#L110)
 
 <a id="adr-041"></a>
 #### ADR-041 · Begrenzte gemeinsame Marktsuche
@@ -13462,7 +13814,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-LAST-032](#bm-last-032), [BM-LAST-033](#bm-last-033), [BM-LAST-086](#bm-last-086), [BM-LAST-087](#bm-last-087), [BM-LAST-088](#bm-last-088)
 
-**Implementierung** [`BatteryManagerCoordinator._cached_load_soc`](../../custom_components/battery_manager/coordinator.py#L2548), [`BatteryManagerCoordinator._get_load_states`](../../custom_components/battery_manager/coordinator.py#L3409), [`BatteryManagerCoordinator._remember_load_soc`](../../custom_components/battery_manager/coordinator.py#L2523), [`BatteryManagerCoordinator._soc_observation`](../../custom_components/battery_manager/coordinator.py#L2574), [`BatteryManagerCoordinator._update_soc_stale`](../../custom_components/battery_manager/coordinator.py#L3186), [`BatteryManagerCoordinator._update_telemetry_freeze`](../../custom_components/battery_manager/coordinator.py#L3258), [`_usable_soc`](../../custom_components/battery_manager/core/cascade.py#L43), [`Storage.planning_soc`](../../custom_components/battery_manager/grid_inputs.py#L120), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L256), [`cached_soc`](../../custom_components/battery_manager/grid_storage.py#L277), [`remember_live_soc`](../../custom_components/battery_manager/grid_storage.py#L304), [`soc_source_sleeping`](../../custom_components/battery_manager/source_health.py#L41), [`BatteryManagerLoadsCard._socObservation`](../../frontend/loads-card.js#L105)
+**Implementierung** [`BatteryManagerCoordinator._cached_load_soc`](../../custom_components/battery_manager/coordinator.py#L2548), [`BatteryManagerCoordinator._get_load_states`](../../custom_components/battery_manager/coordinator.py#L3409), [`BatteryManagerCoordinator._remember_load_soc`](../../custom_components/battery_manager/coordinator.py#L2523), [`BatteryManagerCoordinator._soc_observation`](../../custom_components/battery_manager/coordinator.py#L2574), [`BatteryManagerCoordinator._update_soc_stale`](../../custom_components/battery_manager/coordinator.py#L3186), [`BatteryManagerCoordinator._update_telemetry_freeze`](../../custom_components/battery_manager/coordinator.py#L3258), [`_usable_soc`](../../custom_components/battery_manager/core/cascade.py#L43), [`Storage.planning_soc`](../../custom_components/battery_manager/grid_inputs.py#L120), [`allocation`](../../custom_components/battery_manager/grid_inputs.py#L256), [`cached_soc`](../../custom_components/battery_manager/grid_storage.py#L277), [`remember_live_soc`](../../custom_components/battery_manager/grid_storage.py#L304), [`soc_source_sleeping`](../../custom_components/battery_manager/source_health.py#L41), [`BatteryManagerLoadsCard._socObservation`](../../frontend/loads-card.js#L106)
 
 <a id="adr-062"></a>
 #### ADR-062 · Endlast und Wiederaufladung vor Zusatzladung
@@ -13531,7 +13883,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-027](#bm-bet-027), [BM-LAST-045](#bm-last-045), [BM-LAST-046](#bm-last-046), [BM-LAST-047](#bm-last-047)
 
-**Implementierung** [`_cascade_service_target`](../../custom_components/battery_manager/__init__.py#L788), [`CascadeManager._restore_terminal_test_snapshot`](../../custom_components/battery_manager/cascade_manager.py#L1505), [`CascadeManager.async_cancel_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L1940), [`CascadeManager.async_recover_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L2056), [`CascadeManager.async_test_terminal`](../../custom_components/battery_manager/cascade_manager.py#L1599)
+**Implementierung** [`_cascade_service_target`](../../custom_components/battery_manager/__init__.py#L795), [`CascadeManager._restore_terminal_test_snapshot`](../../custom_components/battery_manager/cascade_manager.py#L1505), [`CascadeManager.async_cancel_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L1940), [`CascadeManager.async_recover_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L2056), [`CascadeManager.async_test_terminal`](../../custom_components/battery_manager/cascade_manager.py#L1599)
 
 <a id="adr-065"></a>
 #### ADR-065 · Historische Messgrenze rekonstruieren
@@ -13554,7 +13906,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-028](#bm-bet-028), [BM-LAST-048](#bm-last-048), [BM-LAST-049](#bm-last-049), [BM-LAST-050](#bm-last-050), [BM-LAST-064](#bm-last-064), [BM-LAST-089](#bm-last-089)
 
-**Implementierung** [`_register_services`](../../custom_components/battery_manager/__init__.py#L217), [`ProfileLearner._appliance_subtractions`](../../custom_components/battery_manager/history_profile.py#L3358), [`ProfileLearner._fetch_configuration_epochs`](../../custom_components/battery_manager/history_profile.py#L2494), [`ProfileLearner._load_series`](../../custom_components/battery_manager/history_profile.py#L3340), [`ProfileLearner.async_repair_history`](../../custom_components/battery_manager/history_profile.py#L2402)
+**Implementierung** [`_register_services`](../../custom_components/battery_manager/__init__.py#L218), [`ProfileLearner._appliance_subtractions`](../../custom_components/battery_manager/history_profile.py#L3358), [`ProfileLearner._fetch_configuration_epochs`](../../custom_components/battery_manager/history_profile.py#L2494), [`ProfileLearner._load_series`](../../custom_components/battery_manager/history_profile.py#L3340), [`ProfileLearner.async_repair_history`](../../custom_components/battery_manager/history_profile.py#L2402)
 
 <a id="adr-066"></a>
 #### ADR-066 · Lauf und Programmwahl getrennt behandeln
@@ -13623,7 +13975,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-015](#bm-bet-015), [BM-BET-016](#bm-bet-016), [BM-BET-086](#bm-bet-086), [BM-LAST-065](#bm-last-065), [BM-LAST-090](#bm-last-090)
 
-**Implementierung** [`ApplianceRuntime._recommendation`](../../custom_components/battery_manager/appliance_runtime.py#L340), [`ApplianceRuntime.plan_failed`](../../custom_components/battery_manager/appliance_runtime.py#L335), [`ApplianceSensor.native_value`](../../custom_components/battery_manager/appliance_sensor.py#L72), [`appliance_windows`](../../custom_components/battery_manager/core/optimize.py#L827), [`BatteryManagerAppliancesCard._acceptsResponse`](../../frontend/appliances-card.js#L268), [`BatteryManagerAppliancesCard._refresh`](../../frontend/appliances-card.js#L216)
+**Implementierung** [`ApplianceRuntime._recommendation`](../../custom_components/battery_manager/appliance_runtime.py#L340), [`ApplianceRuntime.plan_failed`](../../custom_components/battery_manager/appliance_runtime.py#L335), [`ApplianceSensor.native_value`](../../custom_components/battery_manager/appliance_sensor.py#L72), [`appliance_windows`](../../custom_components/battery_manager/core/optimize.py#L827), [`BatteryManagerAppliancesCard._acceptsResponse`](../../frontend/appliances-card.js#L312), [`BatteryManagerAppliancesCard._refresh`](../../frontend/appliances-card.js#L234)
 
 <a id="adr-069"></a>
 #### ADR-069 · Auffällige Laufleistung getrennt behandeln
@@ -13692,7 +14044,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-008](#bm-bet-008), [BM-BET-009](#bm-bet-009), [BM-BET-010](#bm-bet-010), [BM-BET-011](#bm-bet-011), [BM-LAST-085](#bm-last-085)
 
-**Implementierung** [`execution_attributes`](../../custom_components/battery_manager/execution.py#L132), [`BatteryManagerCascadeCard._decisions`](../../frontend/cascade-card.js#L1050), [`BatteryManagerCascadeCard._energy`](../../frontend/cascade-card.js#L369), [`BatteryManagerLoadsCard._allCascades`](../../frontend/loads-card.js#L34), [`BatteryManagerLoadsCard._renderCascade`](../../frontend/loads-card.js#L130), [`executionLines`](../../frontend/reports.js#L435)
+**Implementierung** [`execution_attributes`](../../custom_components/battery_manager/execution.py#L132), [`BatteryManagerCascadeCard._decisions`](../../frontend/cascade-card.js#L1052), [`BatteryManagerCascadeCard._energy`](../../frontend/cascade-card.js#L371), [`BatteryManagerLoadsCard._allCascades`](../../frontend/loads-card.js#L35), [`BatteryManagerLoadsCard._renderCascade`](../../frontend/loads-card.js#L131), [`executionLines`](../../frontend/reports.js#L435)
 
 <a id="adr-072"></a>
 #### ADR-072 · Planstatus und Gerätewirklichkeit sichtbar halten
@@ -13715,7 +14067,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-001](#bm-bet-001), [BM-BET-002](#bm-bet-002), [BM-BET-003](#bm-bet-003), [BM-BET-004](#bm-bet-004), [BM-BET-005](#bm-bet-005), [BM-BET-006](#bm-bet-006), [BM-BET-120](#bm-bet-120)
 
-**Implementierung** [`_async_setup_card`](../../custom_components/battery_manager/__init__.py#L158), [`_coverage_intervals`](../../custom_components/battery_manager/market.py#L44), [`read_prices`](../../custom_components/battery_manager/market.py#L56), [`calculate`](../../custom_components/battery_manager/planning_cycle.py#L82), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L753), [`PlanningStatusSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L620), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L343), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1136), [`PlanDisplay.read`](../../frontend/plan-state.js#L4), [`coverageRows`](../../frontend/reports.js#L321), [`inverterControlReport`](../../frontend/reports.js#L268), [`reserveReport`](../../frontend/reports.js#L726), [`sourceHealthReport`](../../frontend/reports.js#L399), [`stateNotice`](../../frontend/reports.js#L248)
+**Implementierung** [`_async_setup_card`](../../custom_components/battery_manager/__init__.py#L159), [`_coverage_intervals`](../../custom_components/battery_manager/market.py#L44), [`read_prices`](../../custom_components/battery_manager/market.py#L56), [`calculate`](../../custom_components/battery_manager/planning_cycle.py#L82), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L754), [`PlanningStatusSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L620), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L321), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1138), [`PlanDisplay.read`](../../frontend/plan-state.js#L4), [`coverageRows`](../../frontend/reports.js#L321), [`inverterControlReport`](../../frontend/reports.js#L268), [`reserveReport`](../../frontend/reports.js#L726), [`sourceHealthReport`](../../frontend/reports.js#L399), [`stateNotice`](../../frontend/reports.js#L248)
 
 <a id="adr-073"></a>
 #### ADR-073 · Diagramme auf realer Zeitachse bedienen
@@ -13738,7 +14090,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-012](#bm-bet-012), [BM-BET-013](#bm-bet-013), [BM-BET-014](#bm-bet-014), [BM-BET-084](#bm-bet-084), [BM-BET-085](#bm-bet-085)
 
-**Implementierung** [`BatteryManagerCascadeCard._bindCharts`](../../frontend/cascade-card.js#L1258), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L343), [`BatteryManagerConsumptionCard._showSlot`](../../frontend/consumption-card.js#L1007), [`BatteryManagerForecastCard._onKeyDown`](../../frontend/forecast-card.js#L1073), [`dateTimeFormat`](../../frontend/time.js#L2), [`selectionTime`](../../frontend/time.js#L9)
+**Implementierung** [`BatteryManagerCascadeCard._bindCharts`](../../frontend/cascade-card.js#L1260), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L321), [`BatteryManagerConsumptionCard._showSlot`](../../frontend/consumption-card.js#L966), [`BatteryManagerForecastCard._onKeyDown`](../../frontend/forecast-card.js#L1075), [`dateTimeFormat`](../../frontend/time.js#L2), [`selectionTime`](../../frontend/time.js#L9)
 
 <a id="adr-074"></a>
 #### ADR-074 · Sprache nach Empfänger wählen
@@ -13761,7 +14113,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-017](#bm-bet-017), [BM-BET-018](#bm-bet-018), [BM-BET-019](#bm-bet-019), [BM-BET-020](#bm-bet-020), [BM-BET-078](#bm-bet-078), [BM-BET-079](#bm-bet-079), [BM-BET-080](#bm-bet-080)
 
-**Implementierung** [`format_hourly_details_table`](../../custom_components/battery_manager/debug_utils.py#L29), [`format_learned_profiles_table`](../../custom_components/battery_manager/debug_utils.py#L100), [`message`](../../custom_components/battery_manager/localization.py#L65), [`BatteryManagerCascadeCard._phaseTitle`](../../frontend/cascade-card.js#L954), [`localize`](../../frontend/translations.js#L1450), [`uiLanguage`](../../frontend/translations.js#L1440)
+**Implementierung** [`format_hourly_details_table`](../../custom_components/battery_manager/debug_utils.py#L29), [`format_learned_profiles_table`](../../custom_components/battery_manager/debug_utils.py#L100), [`message`](../../custom_components/battery_manager/localization.py#L65), [`BatteryManagerCascadeCard._phaseTitle`](../../frontend/cascade-card.js#L956), [`localize`](../../frontend/translations.js#L1450), [`uiLanguage`](../../frontend/translations.js#L1440)
 
 <a id="adr-075"></a>
 #### ADR-075 · Einspeiseplan als eigene Reihe veröffentlichen
@@ -13784,7 +14136,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-093](#bm-bet-093), [BM-BET-094](#bm-bet-094), [BM-BET-095](#bm-bet-095), [BM-BET-096](#bm-bet-096)
 
-**Implementierung** [`_forecast_fields`](../../custom_components/battery_manager/plan_publication.py#L254), [`async_setup_entry`](../../custom_components/battery_manager/sensor.py#L185), [`async_setup_entry`](../../custom_components/battery_manager/switch.py#L30), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1136), [`BatteryManagerForecastCard._statsLine`](../../frontend/forecast-card.js#L331)
+**Implementierung** [`_forecast_fields`](../../custom_components/battery_manager/plan_publication.py#L255), [`async_setup_entry`](../../custom_components/battery_manager/sensor.py#L185), [`async_setup_entry`](../../custom_components/battery_manager/switch.py#L30), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1138), [`BatteryManagerForecastCard._statsLine`](../../frontend/forecast-card.js#L333)
 
 <a id="adr-076"></a>
 #### ADR-076 · Dateiexporte lokal begrenzen
@@ -13807,7 +14159,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-021](#bm-bet-021), [BM-BET-022](#bm-bet-022), [BM-BET-023](#bm-bet-023), [BM-BET-024](#bm-bet-024), [BM-BET-089](#bm-bet-089), [BM-BET-092](#bm-bet-092)
 
-**Implementierung** [`_async_export_hourly_details`](../../custom_components/battery_manager/__init__.py#L889), [`_async_export_learned_profiles`](../../custom_components/battery_manager/__init__.py#L911), [`_async_write_export`](../../custom_components/battery_manager/__init__.py#L842), [`_validate_file_path`](../../custom_components/battery_manager/__init__.py#L95)
+**Implementierung** [`_async_export_hourly_details`](../../custom_components/battery_manager/__init__.py#L896), [`_async_export_learned_profiles`](../../custom_components/battery_manager/__init__.py#L918), [`_async_write_export`](../../custom_components/battery_manager/__init__.py#L849), [`_validate_file_path`](../../custom_components/battery_manager/__init__.py#L95)
 
 <a id="adr-077"></a>
 #### ADR-077 · Download an Konto und Frist binden
@@ -13839,11 +14191,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Status** Aktiv · belegter Fachvertrag
 
-**Kontext** **Lesende Geräteabfrage über HA.** Die Karte braucht aktuelle Detaildaten ohne Lernvorgang.
+**Kontext** **Lesende Geräteabfrage über HA.** Die Geräteansicht braucht leseberechtigte Detaildaten ohne Lernvorgang.
 
 **Alternativen** Gerätebestand ohne authentifizierte HA-Verbindung liefern oder beim Lesen Lernarbeit auslösen.
 
-**Beschluss** Die Karte braucht aktuelle Detaildaten ohne Lernvorgang. Der authentifizierte WebSocket beschränkt Antworten auf Eintrag und Geräteauswahl.
+**Beschluss** Die Geräteansicht braucht leseberechtigte Detaildaten ohne Lernvorgang. Der WebSocket prüft das aktive Konto und beschränkt Antworten auf zugängliche Einträge und ausgewählte Geräte.
 
 **Folgen** Fremde Geräte und entladene Einträge werden zurückgewiesen.
 
@@ -13853,7 +14205,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-029](#bm-bet-029), [BM-BET-030](#bm-bet-030), [BM-BET-031](#bm-bet-031), [BM-BET-032](#bm-bet-032)
 
-**Implementierung** [`appliance_snapshot`](../../custom_components/battery_manager/appliance_api.py#L27), [`async_register_appliance_api`](../../custom_components/battery_manager/appliance_api.py#L15), [`ApplianceRuntime.payload`](../../custom_components/battery_manager/appliance_runtime.py#L528)
+**Implementierung** [`appliance_snapshot`](../../custom_components/battery_manager/appliance_api.py#L71), [`async_register_appliance_api`](../../custom_components/battery_manager/appliance_api.py#L59), [`ApplianceRuntime.payload`](../../custom_components/battery_manager/appliance_runtime.py#L528)
 
 <a id="adr-079"></a>
 #### ADR-079 · Diagnosen und Journal lokal halten
@@ -14106,7 +14458,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-007](#bm-bet-007), [BM-BET-064](#bm-bet-064), [BM-BET-071](#bm-bet-071), [BM-BET-072](#bm-bet-072), [BM-BET-075](#bm-bet-075), [BM-BET-076](#bm-bet-076), [BM-BET-077](#bm-bet-077), [BM-BET-101](#bm-bet-101), [BM-BET-102](#bm-bet-102), [BM-BET-107](#bm-bet-107), [BM-BET-109](#bm-bet-109), [BM-BET-110](#bm-bet-110), [BM-BET-111](#bm-bet-111)
 
-**Implementierung** [`BatteryManagerCoordinator._handle_entity_change`](../../custom_components/battery_manager/coordinator.py#L8561), [`BatteryManagerCoordinator.feedin_delivered_today_kwh`](../../custom_components/battery_manager/coordinator.py#L5053), [`publish`](../../custom_components/battery_manager/plan_publication.py#L431), [`project`](../../custom_components/battery_manager/realized_surplus.py#L241), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L753), [`RealizedSurplusSensor.native_value`](../../custom_components/battery_manager/sensor.py#L520), [`async_setup_entry`](../../custom_components/battery_manager/sensor.py#L185), [`BatteryManagerForecastCard._statsLine`](../../frontend/forecast-card.js#L331)
+**Implementierung** [`BatteryManagerCoordinator._handle_entity_change`](../../custom_components/battery_manager/coordinator.py#L8561), [`BatteryManagerCoordinator.feedin_delivered_today_kwh`](../../custom_components/battery_manager/coordinator.py#L5053), [`publish`](../../custom_components/battery_manager/plan_publication.py#L451), [`project`](../../custom_components/battery_manager/realized_surplus.py#L241), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L754), [`RealizedSurplusSensor.native_value`](../../custom_components/battery_manager/sensor.py#L520), [`async_setup_entry`](../../custom_components/battery_manager/sensor.py#L185), [`BatteryManagerForecastCard._statsLine`](../../frontend/forecast-card.js#L333)
 
 <a id="adr-090"></a>
 #### ADR-090 · Anwesenheit aus gestufter Evidenz bestimmen
@@ -14207,11 +14559,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Status** Aktiv · belegter Fachvertrag
 
-**Kontext** **Kartenqualität an den Eintrag binden.** Qualität und Planung können unabhängig erscheinen.
+**Kontext** **Kartenqualität an den Eintrag binden.** Qualität und Planung können in der Vollansicht unabhängig erscheinen.
 
 **Alternativen** Pro Karte ungebundene globale Diagnose und eigene Kennzahlen führen.
 
-**Beschluss** Qualität und Planung können unabhängig erscheinen. Die Karten gleichen gemeldete Eintragskennung, Entitätsregister und Gerätezuordnung ab. Die Gerätekarte prüft geänderte Planmeldungen auch bei unverändertem Register erneut.
+**Beschluss** Qualität und Planung können in der Vollansicht unabhängig erscheinen. Die Karten gleichen gemeldete Eintragskennung, Entitätsregister und Gerätezuordnung ab. Die Gerätekarte prüft geänderte Planmeldungen auch bei unverändertem Register erneut.
 
 **Folgen** Widersprüchliche Bindungen sperren alte Empfehlungen. Sprache, Fokus und Auswahl bleiben auch auf schmalen Karten nutzbar.
 
@@ -14221,7 +14573,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-131](#bm-bet-131), [BM-BET-132](#bm-bet-132), [BM-BET-142](#bm-bet-142), [BM-BET-143](#bm-bet-143), [BM-BET-144](#bm-bet-144)
 
-**Implementierung** [`BatteryManagerAppliancesCard._acceptsResponse`](../../frontend/appliances-card.js#L268), [`BatteryManagerAppliancesCard._readQuality`](../../frontend/appliances-card.js#L183), [`BatteryManagerAppliancesCard.hass`](../../frontend/appliances-card.js#L83), [`preserveControls`](../../frontend/dom.js#L3), [`replaceCardHTML`](../../frontend/dom.js#L39), [`qualityLocale`](../../frontend/quality-translations.js#L393), [`QualityDisplay.applianceSource`](../../frontend/quality.js#L114), [`QualityDisplay.bind`](../../frontend/quality.js#L274), [`QualityDisplay.read`](../../frontend/quality.js#L135), [`claimsPlan`](../../frontend/quality.js#L79), [`qualityEntityEntry`](../../frontend/quality.js#L44), [`registryClaims`](../../frontend/quality.js#L28), [`renderQuality`](../../frontend/quality.js#L284)
+**Implementierung** [`BatteryManagerAppliancesCard._acceptsResponse`](../../frontend/appliances-card.js#L312), [`BatteryManagerAppliancesCard._readQuality`](../../frontend/appliances-card.js#L201), [`BatteryManagerAppliancesCard.hass`](../../frontend/appliances-card.js#L101), [`preserveControls`](../../frontend/dom.js#L3), [`replaceCardHTML`](../../frontend/dom.js#L39), [`qualityLocale`](../../frontend/quality-translations.js#L393), [`QualityDisplay.applianceSource`](../../frontend/quality.js#L114), [`QualityDisplay.bind`](../../frontend/quality.js#L274), [`QualityDisplay.read`](../../frontend/quality.js#L135), [`claimsPlan`](../../frontend/quality.js#L79), [`qualityEntityEntry`](../../frontend/quality.js#L44), [`registryClaims`](../../frontend/quality.js#L28), [`renderQuality`](../../frontend/quality.js#L284)
 
 <a id="adr-104"></a>
 #### ADR-104 · Wirtschaftliche 24-V-Laufzeit an die Quelle binden
@@ -14290,7 +14642,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ENER-332](#bm-ener-332), [BM-ENER-333](#bm-ener-333), [BM-ENER-334](#bm-ener-334)
 
-**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L608), [`_Transition._describe_targets`](../../custom_components/battery_manager/coordinated_supply.py#L920), [`_Transition._refresh_protection`](../../custom_components/battery_manager/coordinated_supply.py#L577), [`_Transition._select_rail_target`](../../custom_components/battery_manager/coordinated_supply.py#L784), [`Dc24Stability.block`](../../custom_components/battery_manager/dc24_stability.py#L1289), [`Dc24Stability.enabled`](../../custom_components/battery_manager/dc24_stability.py#L356)
+**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L615), [`_Transition._describe_targets`](../../custom_components/battery_manager/coordinated_supply.py#L920), [`_Transition._refresh_protection`](../../custom_components/battery_manager/coordinated_supply.py#L577), [`_Transition._select_rail_target`](../../custom_components/battery_manager/coordinated_supply.py#L784), [`Dc24Stability.block`](../../custom_components/battery_manager/dc24_stability.py#L1289), [`Dc24Stability.enabled`](../../custom_components/battery_manager/dc24_stability.py#L356)
 
 <a id="adr-107"></a>
 #### ADR-107 · Live-Freigabe in der Überlappung
@@ -14405,7 +14757,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-141](#bm-bet-141)
 
-**Implementierung** [`publish`](../../custom_components/battery_manager/plan_publication.py#L431), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L753), [`BatteryManagerSocForecastSensor.native_value`](../../custom_components/battery_manager/sensor.py#L738), [`SocOutlook._withdraw`](../../custom_components/battery_manager/soc_outlook.py#L778), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L446), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1136)
+**Implementierung** [`publish`](../../custom_components/battery_manager/plan_publication.py#L451), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L754), [`BatteryManagerSocForecastSensor.native_value`](../../custom_components/battery_manager/sensor.py#L739), [`SocOutlook._withdraw`](../../custom_components/battery_manager/soc_outlook.py#L778), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L448), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1138)
 
 <a id="adr-112"></a>
 #### ADR-112 · Laufzeit- und Lernprofildaten beim Entfernen löschen
@@ -14428,7 +14780,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-029](#bm-anl-029)
 
-**Implementierung** [`async_remove_entry`](../../custom_components/battery_manager/__init__.py#L580), [`ProfileLearner.async_remove`](../../custom_components/battery_manager/history_profile.py#L919)
+**Implementierung** [`async_remove_entry`](../../custom_components/battery_manager/__init__.py#L587), [`ProfileLearner.async_remove`](../../custom_components/battery_manager/history_profile.py#L919)
 
 <a id="adr-113"></a>
 #### ADR-113 · Getrennte Freigaben vor dem Speichern prüfen
@@ -14635,7 +14987,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-145](#bm-bet-145), [BM-BET-146](#bm-bet-146), [BM-BET-148](#bm-bet-148), [BM-BET-149](#bm-bet-149), [BM-BET-153](#bm-bet-153), [BM-BET-154](#bm-bet-154), [BM-SIG-033](#bm-sig-033)
 
-**Implementierung** [`GridCharge._measure`](../../custom_components/battery_manager/grid_charge.py#L765), [`GridCharge._row`](../../custom_components/battery_manager/grid_charge.py#L577), [`GridCharge.action`](../../custom_components/battery_manager/grid_charge.py#L485), [`register`](../../custom_components/battery_manager/grid_charge.py#L99), [`describe`](../../custom_components/battery_manager/grid_inputs.py#L312), [`series`](../../custom_components/battery_manager/grid_inputs.py#L351), [`GridChargeSensor`](../../custom_components/battery_manager/sensor.py#L289), [`estimatedPlan`](../../frontend/grid-charge-view.js#L84), [`GridChargeDisplay.update`](../../frontend/grid-charge.js#L220)
+**Implementierung** [`GridCharge._measure`](../../custom_components/battery_manager/grid_charge.py#L765), [`GridCharge._row`](../../custom_components/battery_manager/grid_charge.py#L577), [`GridCharge.action`](../../custom_components/battery_manager/grid_charge.py#L485), [`register`](../../custom_components/battery_manager/grid_charge.py#L99), [`describe`](../../custom_components/battery_manager/grid_inputs.py#L312), [`series`](../../custom_components/battery_manager/grid_inputs.py#L351), [`GridChargeSensor`](../../custom_components/battery_manager/sensor.py#L289), [`estimatedPlan`](../../frontend/grid-charge-view.js#L84), [`GridChargeDisplay.update`](../../frontend/grid-charge.js#L228)
 
 <a id="adr-122"></a>
 #### ADR-122 · Gemeinsame Karteneingabe mit HA-Ortszeit
@@ -14644,11 +14996,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Status** Aktiv · belegter Fachvertrag
 
-**Kontext** **Gemeinsame Karteneingabe mit HA-Ortszeit.** Die drei Karten zeigen ihren Ausschnitt derselben Live-Sensoren und teilen eine Eingabe für lokale Zeitgrenzen mit serverseitiger Vorschau. Der Hauptspeicherplan nutzt zusätzlich die Zeitachse der SOC-Prognose.
+**Kontext** **Gemeinsame Karteneingabe mit HA-Ortszeit.** Die drei ausführlichen Karten zeigen Administratoren ihren Ausschnitt derselben Live-Sensoren und teilen eine Eingabe für lokale Zeitgrenzen mit serverseitiger Vorschau. Der Hauptspeicherplan nutzt zusätzlich die Zeitachse der SOC-Prognose.
 
 **Alternativen** Eine unabhängige Zeitumrechnung je Karte und Browser-Ortszeit als Eingabevertrag verwenden.
 
-**Beschluss** Die drei Karten zeigen ihren Ausschnitt derselben Live-Sensoren und teilen eine Eingabe für lokale Zeitgrenzen mit serverseitiger Vorschau. Der Hauptspeicherplan nutzt zusätzlich die Zeitachse der SOC-Prognose.
+**Beschluss** Die drei ausführlichen Karten zeigen Administratoren ihren Ausschnitt derselben Live-Sensoren und teilen eine Eingabe für lokale Zeitgrenzen mit serverseitiger Vorschau. Der Hauptspeicherplan nutzt zusätzlich die Zeitachse der SOC-Prognose.
 
 **Folgen** Doppelte Ortszeiten werden aufgelöst und Dienstfehler lassen den Entwurf stehen. Live-Messwerte und Ladeabschnitte bleiben eindeutig beschriftet.
 
@@ -14658,7 +15010,191 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-150](#bm-bet-150), [BM-BET-151](#bm-bet-151), [BM-BET-152](#bm-bet-152), [BM-BET-155](#bm-bet-155)
 
-**Implementierung** [`BatteryManagerForecastCard._gridChargeLane`](../../frontend/forecast-card.js#L419), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L446), [`BatteryManagerForecastCard.hass`](../../frontend/forecast-card.js#L134), [`gridChargeTimeOptions`](../../frontend/grid-charge-time.js#L29), [`gridChargePlan`](../../frontend/grid-charge-view.js#L103), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L431), [`GridChargeDisplay.mainSchedule`](../../frontend/grid-charge.js#L332), [`gridChargePayload`](../../frontend/grid-charge.js#L78), [`gridChargeStorages`](../../frontend/grid-charge.js#L19)
+**Implementierung** [`BatteryManagerForecastCard._gridChargeLane`](../../frontend/forecast-card.js#L421), [`BatteryManagerForecastCard._renderChart`](../../frontend/forecast-card.js#L448), [`BatteryManagerForecastCard.hass`](../../frontend/forecast-card.js#L135), [`gridChargeTimeOptions`](../../frontend/grid-charge-time.js#L29), [`gridChargePlan`](../../frontend/grid-charge-view.js#L103), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L447), [`GridChargeDisplay.mainSchedule`](../../frontend/grid-charge.js#L346), [`gridChargePayload`](../../frontend/grid-charge.js#L85), [`gridChargeStorages`](../../frontend/grid-charge.js#L20)
+
+<a id="adr-123"></a>
+#### ADR-123 · Seitenleiste an den aktiven Eintrag binden
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Seitenleiste an den aktiven Eintrag binden.** Ein fremder Pfad darf auch bei einem späteren Austausch nicht verloren gehen.
+
+**Alternativen** Den Menüpfad ungeprüft überschreiben und die Planung an die Registrierung koppeln.
+
+**Beschluss** Das Custom Panel teilt die versionierte Kartenressource und entfernt beim Entladen nur seine eigene Registrierung.
+
+**Folgen** Ein Frontendfehler lässt den Betriebsablauf und das unabhängige Downloadpanel bestehen.
+
+**Grundlage** [BM-BET-156](06-betrieb.md#bm-bet-156)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-123)
+
+**Betroffene Regeln** [BM-BET-156](#bm-bet-156)
+
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/panel.py#L92), [`async_setup_entry.remove_panel`](../../custom_components/battery_manager/panel.py#L202), [`BatteryManagerPanel.connectedCallback`](../../frontend/panel.js#L124), [`route`](../../frontend/panel.js#L43)
+
+<a id="adr-124"></a>
+#### ADR-124 · Bestand und Rechte je Entitätsrolle ermitteln
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Bestand und Rechte je Entitätsrolle ermitteln.** Konfiguration, Lesbarkeit und Bedienung können sich unabhängig vom Plan ändern.
+
+**Alternativen** Den gesamten Konfigurationseintrag zum Browser übertragen oder Berechtigungen aus dem Namen des Geräts ableiten.
+
+**Beschluss** Das Backend verbindet geordnete Gerätemitglieder und registrierte Rollen mit den aktuellen HA-Rechten. Der WebSocket für Haushaltsgeräte prüft auch die Quellen der Detailansicht.
+
+**Folgen** Die Anlagenstruktur bleibt ohne gültigen Plan verfügbar. Lesbare Messquellen begründen keine Steuerrechte.
+
+**Grundlage** [BM-BET-157](06-betrieb.md#bm-bet-157) · [BM-BET-158](06-betrieb.md#bm-bet-158)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-124)
+
+**Betroffene Regeln** [BM-BET-157](#bm-bet-157), [BM-BET-158](#bm-bet-158)
+
+**Implementierung** [`appliance_snapshot`](../../custom_components/battery_manager/appliance_api.py#L71), [`readable_appliances`](../../custom_components/battery_manager/appliance_api.py#L21), [`inventory`](../../custom_components/battery_manager/panel.py#L42), [`inventory_changed`](../../custom_components/battery_manager/panel.py#L66), [`devices`](../../custom_components/battery_manager/panel_inventory.py#L71), [`view`](../../custom_components/battery_manager/panel_inventory.py#L207)
+
+<a id="adr-125"></a>
+#### ADR-125 · Kartenansicht pro Konfiguration wählen
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Kartenansicht pro Konfiguration wählen.** Das Dashboard braucht eine kurze Ablesung und einen direkten Weg zum ausführlichen Bericht.
+
+**Alternativen** Zusätzliche Kartentypen und eine separate Bedienlogik pro Kurzkarte einführen.
+
+**Beschluss** Die Registrierungen kennen eine kompakte Linkansicht und die bisherige Vollansicht. Der gemeinsame Editorwert steuert die aktive Ansicht. Die Kurzansicht wertet nur die passenden Rollen und gültigen Veröffentlichungen aus.
+
+**Folgen** Ein Kartentyp bleibt unter seiner bisherigen Kennung erreichbar. Eine Änderung der Anzeige löst keine Schaltaktion aus.
+
+**Grundlage** [BM-BET-159](06-betrieb.md#bm-bet-159) · [BM-BET-160](06-betrieb.md#bm-bet-160)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-125)
+
+**Betroffene Regeln** [BM-BET-159](#bm-bet-159), [BM-BET-160](#bm-bet-160)
+
+**Implementierung** [`remainingConsumption`](../../frontend/compact-series.js#L51), [`summaryFor`](../../frontend/compact-summary.js#L306), [`targets`](../../frontend/compact-summary.js#L55), [`CompactView.refreshAdvice`](../../frontend/compact.js#L223), [`CompactView.render`](../../frontend/compact.js#L277), [`viewSchema`](../../frontend/compact.js#L29), [`withCardView`](../../frontend/compact.js#L72)
+
+<a id="adr-126"></a>
+#### ADR-126 · Gemeinsame Zeitachse aus den Planintervallen bilden
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Gemeinsame Zeitachse aus den Planintervallen bilden.** Ortszeiten können sich wiederholen. Messwerte und Energien haben unterschiedliche zeitliche Bezüge.
+
+**Alternativen** Alle Reihen auf Stundenmittel runden und fehlende Preis- oder Leistungswerte aus Nachbarpunkten übernehmen.
+
+**Beschluss** Die Planpublikation erhält die erfassten Ertrags-, Netz- und Preisintervalle. Die Ansicht ordnet ihnen eine absolute Zeitmarke zu und bezieht Schaltkanten in die Auswahl ein.
+
+**Folgen** Versorgungsende, Preisgrenzen und Schaltzeit können zwischen zwei regulären SOC-Punkten liegen. Schutzmeldungen bleiben beim Filtern erreichbar.
+
+**Grundlage** [BM-BET-161](06-betrieb.md#bm-bet-161) · [BM-BET-162](06-betrieb.md#bm-bet-162) · [BM-BET-163](06-betrieb.md#bm-bet-163)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-126)
+
+**Betroffene Regeln** [BM-BET-161](#bm-bet-161), [BM-BET-162](#bm-bet-162), [BM-BET-163](#bm-bet-163)
+
+**Implementierung** [`_forecast_fields`](../../custom_components/battery_manager/plan_publication.py#L255), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L754), [`chargingPlans`](../../frontend/panel-plan-model.js#L165), [`planSeries`](../../frontend/panel-plan-model.js#L23), [`planWindows`](../../frontend/panel-plan-model.js#L109), [`selectionStops`](../../frontend/panel-plan-model.js#L147), [`PanelPlan.select`](../../frontend/panel-plan.js#L513), [`PanelPlan.tracks`](../../frontend/panel-plan.js#L237)
+
+<a id="adr-127"></a>
+#### ADR-127 · Messwerte und Geräte über stabile Kennungen verbinden
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Messwerte und Geräte über stabile Kennungen verbinden.** Ein Betreiber soll die vollständige Anlage ebenso wie ein einzelnes Gerät auf dem Telefon prüfen können.
+
+**Alternativen** Geräte nach dem Anzeigenamen zusammenfassen und die aktuelle Ladung aus dem nächsten Prognosewert ableiten.
+
+**Beschluss** Die Übersicht wertet Live-Rollen mit Einheiten und Quellenstatus aus. Geräteziele und Suchergebnisse verwenden dieselbe Kennung wie die zugehörigen Plan- und Auftragsdaten.
+
+**Folgen** Umbenennungen und gleiche Anzeigenamen verändern die Zuordnung nicht. Fehlende Messungen und Ziele bleiben erkennbar.
+
+**Grundlage** [BM-BET-164](06-betrieb.md#bm-bet-164) · [BM-BET-165](06-betrieb.md#bm-bet-165)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-127)
+
+**Betroffene Regeln** [BM-BET-164](#bm-bet-164), [BM-BET-165](#bm-bet-165)
+
+**Implementierung** [`deviceDetail`](../../frontend/panel-devices.js#L141), [`deviceList`](../../frontend/panel-devices.js#L66), [`deviceRows`](../../frontend/panel-model.js#L118), [`meterHealth`](../../frontend/panel-model.js#L42), [`powerFlow`](../../frontend/panel-model.js#L64), [`upcoming`](../../frontend/panel-model.js#L279), [`overviewBottom`](../../frontend/panel-overview.js#L179), [`overviewTop`](../../frontend/panel-overview.js#L175), [`BatteryManagerPanel.render`](../../frontend/panel.js#L249)
+
+<a id="adr-128"></a>
+#### ADR-128 · Auftrag und Ladeweg an das Ziel binden
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Auftrag und Ladeweg an das Ziel binden.** Ladeweg und Ziel können unterschiedliche Batterien betreffen.
+
+**Alternativen** Den übergeordneten Speicher als Ziel verwenden oder Formulare bei jeder Messung neu anlegen.
+
+**Beschluss** Die Netzladeseite ergänzt den gemeinsamen Ladeeditor um den bekannten Kaskadenpfad und den verbleibenden Bezugsspielraum. Der Auftragszustand stammt vom gewählten Speichersensor.
+
+**Folgen** Ein vorgeschalteter Speicher erhält keinen zweiten Auftrag. Bei Planverlust bleibt die Eingabe am Ziel erhalten.
+
+**Grundlage** [BM-BET-166](06-betrieb.md#bm-bet-166)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-128)
+
+**Betroffene Regeln** [BM-BET-166](#bm-bet-166)
+
+**Implementierung** [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L447), [`GridChargeDisplay.update`](../../frontend/grid-charge.js#L228), [`path`](../../frontend/panel-devices.js#L104), [`chargingTargets`](../../frontend/panel-model.js#L346), [`BatteryManagerPanel.render`](../../frontend/panel.js#L249), [`budget`](../../frontend/panel.js#L74)
+
+<a id="adr-129"></a>
+#### ADR-129 · Betriebsbefehle und Rückmeldung trennen
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Betriebsbefehle und Rückmeldung trennen.** Die Rückkehr eines HA-Dienstes beweist keine tatsächliche Schaltung.
+
+**Alternativen** Nach dem Dienstaufruf einen bestätigten Gerätezustand anzeigen oder die Bedienung ohne neue Eingabe wiederholen.
+
+**Beschluss** Für jede freigegebene Aktion sind Ziel, Bestätigung und die erwartete Rückmeldung getrennt festgelegt. Eine Wartefrist begrenzt die Sperre gegen doppelte Bedienung.
+
+**Folgen** Fehler, ausdrückliche Ablehnung und ausstehende Rückmeldung bleiben unterscheidbar.
+
+**Grundlage** [BM-BET-167](06-betrieb.md#bm-bet-167)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-129)
+
+**Betroffene Regeln** [BM-BET-167](#bm-bet-167)
+
+**Implementierung** [`acknowledge`](../../frontend/panel-operations.js#L169), [`actions`](../../frontend/panel-operations.js#L116), [`execute`](../../frontend/panel-operations.js#L199)
+
+<a id="adr-130"></a>
+#### ADR-130 · Geschützte Daten an die Sitzung binden
+
+[Quelle](entscheidungen.md)
+
+**Status** Aktiv · belegter Fachvertrag
+
+**Kontext** **Geschützte Daten an die Sitzung binden.** Ein Rechtewechsel kann alle bisherigen Sensorzustände und Revisionsnummern unverändert lassen.
+
+**Alternativen** Private Daten bis zur nächsten Sensoränderung oder einer neuen erfolgreichen Detailabfrage behalten.
+
+**Beschluss** Panel und Karten teilen ein Inventar je aktiver Verbindung, Benutzerkennung und Administratorstatus. Änderungen verwerfen frühere Abfragen. Geräteansicht und Editor entfernen bei Rechteverlust ihre bisherigen Details.
+
+**Folgen** Ein vorhandener HA-Zustand und eine verspätete Antwort reichen nach dem Entzug der Freigabe nicht für eine erneute Anzeige.
+
+**Grundlage** [BM-BET-168](06-betrieb.md#bm-bet-168)
+
+**Details** [Entscheidungsgrundlage](adr-kontext.md#adr-130)
+
+**Betroffene Regeln** [BM-BET-168](#bm-bet-168)
+
+**Implementierung** [`BatteryManagerAppliancesCard._clearSession`](../../frontend/appliances-card.js#L75), [`BatteryManagerAppliancesCard._fetch`](../../frontend/appliances-card.js#L269), [`BatteryManagerAppliancesEditor._invalidateAccess`](../../frontend/appliances-card.js#L497), [`sessionChanged`](../../frontend/compact.js#L50), [`withCardView`](../../frontend/compact.js#L72), [`authorizedHass`](../../frontend/panel-data.js#L7), [`inventorySession`](../../frontend/panel-data.js#L52), [`subscribeInventory`](../../frontend/panel-data.js#L27), [`BatteryManagerPanel.reset`](../../frontend/panel.js#L134)
 
 <a id="adr-095"></a>
 #### ADR-095 · Modulabdeckung einzeln prüfen
@@ -15182,7 +15718,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-142](#bm-bet-142), [BM-BET-143](#bm-bet-143), [BM-BET-144](#bm-bet-144)
 
-**Prüffälle** TEST-00048 · [100 unrelated HA updates leave an open history intact with 5000 other entities](../../tests/browser/publications.spec.mjs#L4), TEST-00050 · [an appliance discovers a late-placeholder plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L834), TEST-00052 · [an appliance discovers a late-unregistered plan with mixed registry entries in ${language}](../../tests/browser/quality.spec.mjs#L828), TEST-00053 · [an appliance discovers a late-unregistered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L822), TEST-01067 · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L573), TEST-01071 · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L378)
+**Prüffälle** TEST-00048 · [100 unrelated HA updates leave an open history intact with 5000 other entities](../../tests/browser/publications.spec.mjs#L4), TEST-00050 · [an appliance discovers a late-placeholder plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L834), TEST-00052 · [an appliance discovers a late-unregistered plan with mixed registry entries in ${language}](../../tests/browser/quality.spec.mjs#L828), TEST-00053 · [an appliance discovers a late-unregistered plan with the same registry in ${language}](../../tests/browser/quality.spec.mjs#L822), TEST-01067 · [a device-backed registry avoids full scans on unrelated updates](../../tests/frontend/appliances-card.test.mjs#L581), TEST-01071 · [an assigned registry ignores immutable unrelated updates and picks up a newly registered plan](../../tests/frontend/appliances-card.test.mjs#L386)
 
 <a id="gap-0015"></a>
 #### GAP-0015 · Unabhängige Messrollen und später Ersatzplan

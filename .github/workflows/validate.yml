@@ -45,6 +45,8 @@ jobs:
       - run: npm ci
       - run: npm run lint && npm run format:check && npm run check:bundle
       - run: python3 -m scripts.requirements.execution_frontend node frontend.xml frontend-execution.jsonl
+      - uses: astral-sh/setup-uv@v9.0.0
+      - run: uv sync --locked --group dev
       - run: npx playwright install --with-deps chromium
       - run: python3 -m scripts.requirements.execution_frontend browser browser.xml browser-execution.json
       - run: >-

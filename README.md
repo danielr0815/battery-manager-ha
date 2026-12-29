@@ -17,6 +17,11 @@ request a target state of charge for an individual battery, immediately or
 within a price-aware window. Both grid orders and control of the Victron
 charge interlock are disabled by default.
 
+After setup, open **Battery Manager** in the Home Assistant sidebar.
+The [sidebar page](#battery-manager-in-the-sidebar) and [dashboard cards](#dashboard-cards-bundled)
+ship with the integration. **Upgrading to 0.87.0?** Existing cards now open
+in compact view. Choose **Card view → Full** to keep the detailed dashboard.
+
 New to the code base? Start with **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
 — the code map, the update cycle, and the glossary of the shorthand used in the
 comments and design docs.
@@ -101,7 +106,7 @@ plan uses its final point. Time to maximum is expressed in elapsed hours.
 
 Open **Battery Manager → Configure** and select a door contact and at least
 one high or normal presence sensor. Start in **Observe** to check the
-decisions on the consumption card. Switch to **Automatic** to let a new
+decisions on the full consumption card. Switch to **Automatic** to let a new
 departure operate the vacation switch. Detection defaults to off.
 
 - High sensitivity reacts immediately. Normal filters isolated signals up
@@ -179,10 +184,59 @@ Two things worth knowing:
   and efficiencies) plus all tuning sections *after* setup — sub-entries and
   learned state are kept, no delete-and-recreate needed.
 
+## Battery Manager in the sidebar
+
+The page appears when the integration entry loads. There is no separate
+frontend package or dashboard YAML to install. Open one of these paths
+on your Home Assistant server or use a compact dashboard card.
+
+| Page | Home Assistant path | What to check |
+|---|---|---|
+| Overview | `/battery-manager` | Current power flow, battery levels, upcoming actions, forecast minimum and today’s balance |
+| Planning | `/battery-manager/plan` | Move the cursor across the SOC, consumption, solar, price and switching tracks |
+| Devices | `/battery-manager/devices` | Find a device by name or ID, inspect the cascade path and open HA entity details |
+| Grid charging | `/battery-manager/charge` | Check an existing request or preview a new charge for an eligible battery |
+| Operation | `/battery-manager/operations` | Check automation, vacation mode, history, diagnostics and maintenance |
+
+On narrow screens, open **More** for the remaining sections.
+Available views and controls depend on your setup and HA permissions.
+Read access to the forecast sensor includes the plan in its attributes.
+Detailed appliance history also requires access to the appliance sensors and
+their sources. Switches and buttons require control permission. Only admins
+can preview, start, change or cancel grid charging.
+
+In **Planning**, select a time by tapping a track or use the arrow keys
+when the chart has focus. Links between planning views carry the instant
+in `?at=` as Unix milliseconds. A dash marks a missing value. The price
+track uses spot prices in €/MWh. Check the tariff and estimated cost in the
+charging preview. A planned switch or accepted request still needs device
+feedback to confirm operation.
+
+The page and cards update together with the integration. After updating,
+restart HA and refresh any open browser or companion app page. If the
+sidebar entry is missing, check that the integration loaded, the sidebar
+item is visible and another dashboard does not already use
+`/battery-manager`. An existing page at that path is left intact.
+
 ## Dashboard cards (bundled)
 
-The integration ships its own Lovelace cards — no extra HACS frontend
-download. All five register automatically from one bundled module:
+All five Lovelace cards register automatically. Since **0.87.0**, a new or
+existing card with no `view` setting uses `view: compact`. It shows key
+values and alerts. Tap it to open the corresponding section below.
+
+| Compact card | Destination |
+|---|---|
+| Forecast | `/battery-manager/plan` |
+| Consumption | `/battery-manager/plan/consumption` |
+| Loads | `/battery-manager/devices/loads` |
+| Cascades | `/battery-manager/devices/cascades` |
+| Appliances | `/battery-manager/devices/appliances` or the individual device when exactly one is selected |
+
+To restore the previous detailed layout on a particular card, edit it and
+choose **Card view → Full**, or add `view: full` alongside `type` in its
+YAML. Keep the existing entity, filters and title. Choose **Compact** or
+remove `view` to switch back. The following descriptions and examples
+use the full view.
 
 - **Battery Manager Forecast** renders the planned SOC trajectory, the
   inverter threshold T* outside active reserve mode, the technical inverter
@@ -220,6 +274,7 @@ To add a card:
   ```yaml
   type: custom:battery-manager-forecast-card
   entity: sensor.battery_manager_soc_forecast
+  view: full
   # optional:
   # title: SOC-Prognose
   # hours: 48        # horizon shown (6–96)
@@ -229,12 +284,14 @@ To add a card:
   ```yaml
   type: custom:battery-manager-consumption-card
   entity: sensor.battery_manager_soc_forecast
+  view: full
   # optional: title / hours as above
   ```
 
   ```yaml
   type: custom:battery-manager-cascade-card
   entity: sensor.battery_manager_soc_forecast
+  view: full
   # optional: title / hours as above
   ```
 
@@ -245,6 +302,7 @@ and execution reasons:
 ```yaml
 type: custom:battery-manager-loads-card
 entity: sensor.battery_manager_soc_forecast
+view: full
 # optional: title / hours as above
 ```
 
@@ -289,7 +347,7 @@ series:
 
 From 0.47.0, every configured appliance has sensors for operating state, program,
 remaining time, finish time, cycle consumption, planning assumptions and learning
-status — even with start advice disabled. The new
+status — even with start advice disabled. In full view,
 `custom:battery-manager-appliances-card` also shows program profiles, the latest
 accepted/rejected observations and their data sources. Select the Battery Manager
 entry and optionally individual appliances in the card editor.
@@ -301,7 +359,7 @@ Setup, value sources, limitations and migration:
 
 [Deutschsprachige Anforderungsspezifikation · Systemgrenze, Fachkapitel und Abnahme](docs/anforderungen/README.md)
 
-[**Deutscher Leitfaden: Architektur und Betrieb**](docs/BATTERY_MANAGER_GUIDE.md) (Stand v0.80.0) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
+[**Deutscher Leitfaden für die Seitenleiste und den Betrieb**](docs/BATTERY_MANAGER_GUIDE.md#battery-manager-in-der-seitenleiste) · [Untersuchungen und Aufbewahrung](docs/investigations/README.md).
 
 | Document | What it covers |
 |---|---|

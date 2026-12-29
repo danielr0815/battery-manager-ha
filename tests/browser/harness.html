@@ -35,7 +35,7 @@
     await import("/custom_components/battery_manager/frontend/battery-manager-forecast-card.js");
     window.mount = (kind, attributes) => {
       const card = document.createElement(`battery-manager-${kind}-card`);
-      card.setConfig({ entity: "sensor.plan", hours: 48 });
+      card.setConfig({ view: "full", entity: "sensor.plan", hours: 48 });
       card.hass = {
         language: "en",
         config: { time_zone: "Europe/Berlin" },

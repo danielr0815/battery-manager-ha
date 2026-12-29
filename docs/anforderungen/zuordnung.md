@@ -14,6 +14,17 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.11 für 0.87.0
+
+[Battery Manager in der Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
+
+| Bereich | Fachregeln |
+|---|---|
+| Menü und zugängliche Geräte | [BM-BET-156](06-betrieb.md#bm-bet-156) · [BM-BET-157](06-betrieb.md#bm-bet-157) · [BM-BET-158](06-betrieb.md#bm-bet-158) · [BM-BET-168](06-betrieb.md#bm-bet-168) |
+| Dashboard und Vollansicht | [BM-BET-159](06-betrieb.md#bm-bet-159) · [BM-BET-160](06-betrieb.md#bm-bet-160) |
+| Prognose und Bedienung der Zeitachse | [BM-BET-161](06-betrieb.md#bm-bet-161) · [BM-BET-162](06-betrieb.md#bm-bet-162) · [BM-BET-163](06-betrieb.md#bm-bet-163) |
+| Übersicht, Geräte, Netzladung und Betrieb | [BM-BET-164](06-betrieb.md#bm-bet-164) · [BM-BET-165](06-betrieb.md#bm-bet-165) · [BM-BET-166](06-betrieb.md#bm-bet-166) · [BM-BET-167](06-betrieb.md#bm-bet-167) |
+
 ## Fassung 1.8 für 0.83.0
 
 [Gezielte Netzladung](../F-GRID-CHARGE.md#spezifikation-und-abnahme)

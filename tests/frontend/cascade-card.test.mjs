@@ -49,7 +49,7 @@ vm.runInContext(
 const Card = definitions.get("battery-manager-cascade-card");
 const card = () => {
   const c = new Card();
-  c._config = { hours: 48 };
+  c._config = { view: "full", hours: 48 };
   c._hass = {
     language: "de",
     config: { time_zone: "Europe/Berlin" },
@@ -341,7 +341,7 @@ test("all cards react to a UI language change without a sensor update", () => {
     ],
   ]) {
     const c = new (definitions.get(type))();
-    c.setConfig({ entity: "sensor.test" });
+    c.setConfig({ view: "full", entity: "sensor.test" });
     const states = {
       "sensor.test": {
         attributes: {
@@ -482,7 +482,7 @@ test("consumption horizon clips boundary and partial slots without adding an hou
   const C = definitions.get("battery-manager-consumption-card");
   for (const hours of [0.25, 6]) {
     const c = new C();
-    c._config = { hours };
+    c._config = { view: "full", hours };
     c._width = 800;
     c._hass = { language: "en", config: { time_zone: "UTC" } };
     const base = Date.parse("2026-09-05T08:30:00Z");
@@ -503,7 +503,7 @@ test("consumption horizon clips boundary and partial slots without adding an hou
 test("consumption day totals follow HA timezone across the repeated autumn hour", () => {
   const C = definitions.get("battery-manager-consumption-card");
   const c = new C();
-  c._config = { hours: 48 };
+  c._config = { view: "full", hours: 48 };
   c._width = 800;
   c._hass = { language: "en", config: { time_zone: "Europe/Berlin" } };
   const base = Date.parse("2026-10-24T22:00:00Z");
@@ -522,7 +522,7 @@ test("consumption day totals follow HA timezone across the repeated autumn hour"
 test("consumption day totals mark missing intervals and skip dates beyond tomorrow", () => {
   const C = definitions.get("battery-manager-consumption-card");
   const c = new C();
-  c._config = { hours: 96 };
+  c._config = { view: "full", hours: 96 };
   c._hass = { language: "en", config: { time_zone: "UTC" } };
   const start = Date.parse("2026-09-26T22:00:00Z");
   const slot = (offset, duration) => ({
@@ -736,7 +736,7 @@ test("narrow grid charts keep twelve physical pixels for axis text", () => {
 
 test("forecast explains a rejected start and pending confirmation without injecting HTML", () => {
   const c = new (definitions.get("battery-manager-forecast-card"))();
-  c.setConfig({ entity: "sensor.test" });
+  c.setConfig({ view: "full", entity: "sensor.test" });
   c.hass = {
     language: "de",
     config: { time_zone: "Europe/Berlin" },
@@ -976,7 +976,7 @@ test("fine chart schedules retain more than 100 events and show zero power in le
 
 test("cascade decisions show precise release time and translated minimum pause", () => {
   const c = card();
-  c._config = { entity: "sensor.test" };
+  c._config = { view: "full", entity: "sensor.test" };
   c._hass.states["sensor.test"] = {
     attributes: {
       load_decisions: {
@@ -1005,7 +1005,7 @@ test("daily report keeps missing data, boundaries and runtime coverage visible i
     "battery-manager-cascade-card",
   ]) {
     const c = new (definitions.get(type))();
-    c.setConfig({ entity: "sensor.test" });
+    c.setConfig({ view: "full", entity: "sensor.test" });
     const report = {
       days: [
         null,
@@ -1080,7 +1080,7 @@ test("daily report keeps missing data, boundaries and runtime coverage visible i
 
 test("execution constraints distinguish deadlines, proposals and unconfirmed restart in both languages", () => {
   const c = card();
-  c._config = { entity: "sensor.test" };
+  c._config = { view: "full", entity: "sensor.test" };
   const execution = {
     minimum_run_until: "2026-09-08T07:45:12Z",
     predrain_not_before: "2026-09-08T08:00:00Z",
@@ -1118,7 +1118,7 @@ test("both cards explain actual feed-in decisions, grouping adjacent reasons and
     "battery-manager-cascade-card",
   ]) {
     const c = new (definitions.get(type))();
-    c.setConfig({ entity: "sensor.test" });
+    c.setConfig({ view: "full", entity: "sensor.test" });
     const decisions = [
       { start: "2026-09-08T07:00:00Z", reason: "feature_disabled" },
       { start: "2026-09-08T07:30:00Z", reason: "feature_disabled" },
@@ -1329,7 +1329,7 @@ test("slotted scroll host is restored before anchoring after a browser scroll cl
 const LoadsCard = definitions.get("battery-manager-loads-card");
 const loadsCard = (loads, cascades = []) => {
   const c = new LoadsCard();
-  c.setConfig({ entity: "sensor.forecast", hours: 48 });
+  c.setConfig({ view: "full", entity: "sensor.forecast", hours: 48 });
   c.hass = {
     language: "de",
     config: { time_zone: "Europe/Berlin" },
@@ -1480,7 +1480,7 @@ test("reserve report explains the physical headroom policy without inventing a h
 
 function reserveForecastCard(mode, language = "en") {
   const c = new (definitions.get("battery-manager-forecast-card"))();
-  c.setConfig({ entity: "sensor.reserve" });
+  c.setConfig({ view: "full", entity: "sensor.reserve" });
   c.hass = {
     language,
     config: { time_zone: "Europe/Berlin" },

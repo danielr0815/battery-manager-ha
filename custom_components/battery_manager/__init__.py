@@ -25,7 +25,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import grid_charge, grid_settings
+from . import grid_charge, grid_settings, panel
 from .const import (
     CONF_AC_BALANCE_IN,
     CONF_AC_BALANCE_OUT,
@@ -142,6 +142,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     from .appliance_api import async_register_appliance_api
 
     async_register_appliance_api(hass)
+    panel.async_register_api(hass)
     _register_services(hass)
     try:
         await _async_setup_card(hass)
@@ -532,6 +533,12 @@ async def _async_setup_coordinator(
     # Platforms use entry.runtime_data. Only publish the ready service
     # target once every recovery step has succeeded.
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    try:
+        await panel.async_setup_entry(
+            coordinator, f"{CARD_URL}?v={coordinator.integration_version}"
+        )
+    except Exception:
+        _LOGGER.warning("Could not register the Battery Manager sidebar", exc_info=True)
     return True
 
 

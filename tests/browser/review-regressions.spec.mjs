@@ -132,7 +132,7 @@ test("the published partial-hour SOC stays consistent across inputs until supply
 
   await mount(page, "forecast", {});
   await page.evaluate(
-    (entity) => window.card.setConfig({ entity, hours: 96 }),
+    (entity) => window.card.setConfig({ view: "full", entity, hours: 96 }),
     entity_id,
   );
   const publish = (states) =>
@@ -440,7 +440,7 @@ for (const kind of ["forecast", "consumption"]) {
           "sensor.other": { state: "unavailable", attributes: {} },
         },
       };
-      window.card.setConfig({ entity: "sensor.other" });
+      window.card.setConfig({ view: "full", entity: "sensor.other" });
     });
     await expect(page.locator("#chart")).toHaveCount(0);
     await expect(page.getByRole("status")).toContainText("No last known plan");

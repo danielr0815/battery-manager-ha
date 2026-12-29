@@ -150,7 +150,10 @@ async def test_soc_forecast_sensor_keeps_cascade_timeline(hass):
                 "schedule": [block],
             }
         },
-        "cascade_plans": {"chain": {"name": "Bad", "schedule": [block]}},
+        "cascade_plans": {
+            "chain": {"name": "Bad", "schedule": [block]},
+            "other": {"name": "Bad", "schedule": []},
+        },
         "feedin_decisions": [{"start": block["start"], "reason": "runtime_paused"}],
     }
 
@@ -169,7 +172,10 @@ async def test_soc_forecast_sensor_keeps_cascade_timeline(hass):
     assert attrs["feedin_decisions"] == coordinator.data["feedin_decisions"]
     assert "feedin_decisions" in sensor._unrecorded_attributes
     assert "load_decisions" in sensor._unrecorded_attributes
-    assert attrs["cascades"] == [{"name": "Bad", "schedule": [block]}]
+    assert attrs["cascades"] == [
+        {"cascade_id": "chain", "name": "Bad", "schedule": [block]},
+        {"cascade_id": "other", "name": "Bad", "schedule": []},
+    ]
 
 
 async def test_card_resource_created_updated_never_duplicated(hass):

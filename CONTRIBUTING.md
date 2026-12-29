@@ -91,9 +91,13 @@ uv run python scripts/check_module_coverage.py
 
 The full HA suite also requires Node.js 22+ to verify real backend payloads
 against the bundled cards. CI and the devcontainer provide it. Run the standalone
-frontend checks with:
+frontend checks on Linux or WSL with the locked development environment.
+The sidebar scenario starts a disposable Home Assistant on loopback with
+synthetic states and temporary credentials. It uses the HA frontend pinned
+for this HA release and does not connect to your installation.
 
 ```bash
+uv sync --locked --group dev
 npm ci
 npm run lint
 npm run format:check

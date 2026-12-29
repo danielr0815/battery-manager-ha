@@ -124,8 +124,8 @@ async function addCard(page, kind, language = "en", protocol = "modern") {
       const card = document.createElement(`battery-manager-${kind}-card`);
       card.setConfig(
         kind === "appliances"
-          ? { entry_id: "target-entry" }
-          : { entity: "sensor.plan" },
+          ? { view: "full", entry_id: "target-entry" }
+          : { view: "full", entity: "sensor.plan" },
       );
       card.dataset.kind = kind;
       document.querySelector("#host").append(card);
@@ -979,7 +979,7 @@ test("conflicting plan device blocks advice on the first appliance publication",
     await page.evaluate(
       ({ attributes, quality, idleAppliance, reported, device, direct }) => {
         const card = document.createElement("battery-manager-appliances-card");
-        card.setConfig({ entry_id: "target-entry" });
+        card.setConfig({ view: "full", entry_id: "target-entry" });
         card.hass = {
           language: "en",
           states: {

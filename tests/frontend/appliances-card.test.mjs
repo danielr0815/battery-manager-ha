@@ -50,7 +50,7 @@ const state = (revision, extra = {}, status = "running") => ({
 });
 function card(callWS, config = {}, language = "en", status = "running") {
   const value = new Card();
-  value.setConfig({ entry_id: "plant", ...config });
+  value.setConfig({ view: "full", entry_id: "plant", ...config });
   value.hass = {
     language,
     config: { time_zone: "Europe/Berlin" },
@@ -121,7 +121,11 @@ test("configuration and disconnect invalidate pending responses, reconnect refet
     return new Promise((resolve) => resolvers.push(resolve));
   });
   await flush();
-  c.setConfig({ entry_id: "other", appliance_ids: ["other_device"] });
+  c.setConfig({
+    view: "full",
+    entry_id: "other",
+    appliance_ids: ["other_device"],
+  });
   resolvers[0](clone(applianceFixture));
   await flush();
   assert.deepEqual(requests[1], {
@@ -249,9 +253,13 @@ test("device filtering, German labels and escaping apply to every diagnostics se
   assert.ok(c.shadowRoot.innerHTML.includes("&lt;img"));
   assert.ok(c.shadowRoot.innerHTML.includes("&lt;script&gt;"));
   assert.ok(!c.shadowRoot.innerHTML.includes("<script>"));
-  assert.throws(() => c.setConfig({ entry_id: 4 }), /configuration/);
   assert.throws(
-    () => c.setConfig({ entry_id: "plant", appliance_ids: "washer" }),
+    () => c.setConfig({ view: "full", entry_id: 4 }),
+    /configuration/,
+  );
+  assert.throws(
+    () =>
+      c.setConfig({ view: "full", entry_id: "plant", appliance_ids: "washer" }),
     /configuration/,
   );
 });

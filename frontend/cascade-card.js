@@ -1,3 +1,4 @@
+import { withCardView, viewSchema, cardFieldLabel } from "./compact.js";
 import { GridChargeDisplay } from "./grid-charge.js";
 import {
   collection,
@@ -126,8 +127,9 @@ export class BatteryManagerCascadeCard extends HTMLElement {
 
   static getConfigForm() {
     return {
-      computeLabel: (schema) => localize(null, `field_${schema.name}`),
+      computeLabel: cardFieldLabel,
       schema: [
+        viewSchema(),
         {
           name: "entity",
           required: true,
@@ -1444,7 +1446,10 @@ export class BatteryManagerCascadeCard extends HTMLElement {
 }
 
 if (!customElements.get(CASCADE_CARD_TYPE)) {
-  customElements.define(CASCADE_CARD_TYPE, BatteryManagerCascadeCard);
+  customElements.define(
+    CASCADE_CARD_TYPE,
+    withCardView(BatteryManagerCascadeCard, "cascade"),
+  );
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: CASCADE_CARD_TYPE,

@@ -360,6 +360,7 @@ test("power supplies can be enabled in card config and remain readable on a narr
       window.mount("forecast", attrs);
       document.querySelector("#host").style.width = "340px";
       window.card.setConfig({
+        view: "full",
         entity: "sensor.plan",
         show_power_supplies: true,
       });

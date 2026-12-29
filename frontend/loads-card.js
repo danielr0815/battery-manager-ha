@@ -1,3 +1,4 @@
+import { withCardView } from "./compact.js";
 import { collection } from "./collection.js";
 import { timeRange, quantity } from "./presentation.js";
 import { BatteryManagerCascadeCard } from "./cascade-card.js";
@@ -225,7 +226,10 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
 }
 
 if (!customElements.get(LOADS_CARD_TYPE)) {
-  customElements.define(LOADS_CARD_TYPE, BatteryManagerLoadsCard);
+  customElements.define(
+    LOADS_CARD_TYPE,
+    withCardView(BatteryManagerLoadsCard, "loads"),
+  );
   window.customCards = window.customCards || [];
   window.customCards.push({
     type: LOADS_CARD_TYPE,

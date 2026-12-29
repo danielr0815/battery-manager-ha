@@ -3560,3 +3560,37 @@ TEST-03558	tests/test_dev_run.py	test_t0_order_survives_grouping_by_module
 TEST-03559	tests/test_dev_run.py	test_worker_collection_skip_cannot_pass_even_with_matching_nodeids
 TEST-03560	tests/test_dev_run.py	test_broad_frontend_includes_nested_test_files
 TEST-03561	tests/test_dev_run.py	test_silent_parameter_filter_fails_but_sorting_is_allowed
+TEST-03562	tests/browser/compact.spec.mjs	all five compact defaults link to their section without full reports or HA writes
+TEST-03563	tests/browser/compact.spec.mjs	compact and full card views switch in place and the editors preserve user choices
+TEST-03564	tests/browser/compact.spec.mjs	compact cards follow a renamed SOC role and navigate with touch without scanning other states
+TEST-03565	tests/browser/compact.spec.mjs	compact fallback retains live readings and drops recommendations on invalidation and user change
+TEST-03566	tests/browser/panel-plan.spec.mjs	German planning and overview fit narrow layouts and keep their absolute minimum and selection
+TEST-03567	tests/browser/panel-plan.spec.mjs	plan cursor synchronizes partial slots, charging edges, DST and deep links without fabricating samples
+TEST-03568	tests/browser/panel-plan.spec.mjs	plan filter preserves protection and matching devices while touch, rights and unavailable plans change
+TEST-03569	tests/frontend/compact.test.mjs	compact daily energy clips actual HA days and preserves gaps and unknown layers
+TEST-03570	tests/frontend/compact.test.mjs	compact device selection preserves identities across duplicate names and hidden cascades
+TEST-03571	tests/frontend/compact.test.mjs	compact forecast separates measured SOC from the conditional minimum and stale plans
+TEST-03572	tests/frontend/panel-plan.test.mjs	plan charge tracks use only active administrator-visible storage of the current entry
+TEST-03573	tests/frontend/panel-plan.test.mjs	plan slots keep end-tagged feed-in independent of supply samples and price gaps
+TEST-03574	tests/frontend/panel-plan.test.mjs	plan windows follow Berlin midnights across 23 and 25 hour days and cap elapsed horizons
+TEST-03575	tests/ha/test_panel.py	test_appliance_details_require_own_sensors_and_all_snapshot_sources
+TEST-03576	tests/ha/test_panel.py	test_inventory_invalidations_follow_registry_and_account
+TEST-03577	tests/ha/test_panel.py	test_inventory_live_roles_and_ordered_members_survive_missing_plan
+TEST-03578	tests/ha/test_panel.py	test_inventory_read_and_control_are_independent
+TEST-03579	tests/ha/test_panel.py	test_panel_failure_keeps_inventory_and_planning_online
+TEST-03580	tests/ha/test_panel.py	test_panel_forecast_uses_captured_pv_band_grid_and_spot_intervals
+TEST-03581	tests/ha/test_panel.py	test_panel_never_overwrites_or_removes_foreign_path
+TEST-03582	tests/ha/test_panel.py	test_panel_reload_owns_only_its_registered_path
+TEST-03583	tests/browser/panel-ha.spec.mjs	real HA sidebar opens the versioned panel and retains navigation across reload
+TEST-03584	tests/frontend/panel.test.mjs	inventory sharing discards obsolete responses, disconnected data and earlier permissions
+TEST-03585	tests/frontend/panel.test.mjs	power flow uses measured signed watts once and withholds stale or assumed data
+TEST-03586	tests/frontend/panel.test.mjs	sleeping battery observations stay distinct from live SOC, forecasts and another order
+TEST-03587	tests/browser/compact.spec.mjs	full cards and editor discard old sessions, delayed history and revoked sources without a sensor change
+TEST-03588	tests/browser/panel.spec.mjs	adaptive panel stays navigable with keyboard and touch across themes, widths and zoom
+TEST-03589	tests/browser/panel.spec.mjs	charging B2 through B1 keeps its draft and focus through live updates and a lost plan
+TEST-03590	tests/browser/panel.spec.mjs	device search preserves equal names and identity while the registry changes
+TEST-03591	tests/browser/panel.spec.mjs	duplicate storage names show a bounded path before submitting and export cannot inflate the import margin
+TEST-03592	tests/browser/panel.spec.mjs	overview uses measured SOC, hides absent functions and retains a renamed or removed device
+TEST-03593	tests/browser/panel.spec.mjs	rejected and unconfirmed cascade activations unlock safely without retrying
+TEST-03594	tests/browser/panel.spec.mjs	switch requests wait for actual feedback and require confirmation before dispatch
+TEST-03595	tests/browser/panel.spec.mjs	late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices

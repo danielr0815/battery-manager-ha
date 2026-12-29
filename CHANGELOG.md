@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.87.0] - 2026-12-29
+
+### Added
+
+- Die neue HA-Seite **Battery Manager** bündelt Übersicht, Planung,
+  Geräte, Netzladung und Betrieb. Sie wird mit der Integration aktualisiert.
+
+### Changed
+
+- Alle fünf Dashboard-Karten wechseln beim Update automatisch zur
+  Kompaktansicht. Ein Tipp öffnet den passenden Bereich der neuen Seite.
+  Für die bisherige Darstellung im Karteneditor „Ausführlich“ wählen
+  oder in YAML `view: full` setzen.
+- Geräteeinträge und Details von Haushaltsgeräten berücksichtigen die
+  Leserechte des angemeldeten Kontos.
+
 ## [0.86.0] - 2026-12-29
 
 ### Added

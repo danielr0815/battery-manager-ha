@@ -8,7 +8,7 @@ test("100 unrelated HA updates leave an open history intact with 5000 other enti
   await page.waitForFunction(() => window.ready);
   await page.evaluate((payload) => {
     const card = document.createElement("battery-manager-appliances-card");
-    card.setConfig({ entry_id: "plant" });
+    card.setConfig({ view: "full", entry_id: "plant" });
     const states = Object.fromEntries(
       Array.from({ length: 5000 }, (_, i) => [
         "sensor.other_" + i,

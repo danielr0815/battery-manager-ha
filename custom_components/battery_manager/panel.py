@@ -1,0 +1,207 @@
+"""Entry-scoped sidebar ownership and read-only inventory WebSockets."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.auth import EVENT_USER_UPDATED
+from homeassistant.components import frontend, panel_custom, websocket_api
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
+from homeassistant.util.hass_dict import HassKey
+
+from . import panel_inventory
+from .const import DOMAIN, INTEGRATION_NAME
+from .schema_compat import vol
+
+if TYPE_CHECKING:
+    from .coordinator import BatteryManagerCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+PATH = "battery-manager"
+_CHANGED = "battery_manager/inventory_changed"
+_BINDINGS: HassKey[tuple[BatteryManagerCoordinator, list[panel_inventory.Device]]] = (
+    HassKey("battery_manager.panel_bindings")
+)
+
+
+@callback
+def async_register_api(hass: HomeAssistant) -> None:
+    websocket_api.async_register_command(hass, inventory)
+    websocket_api.async_register_command(hass, inventory_changed)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "battery_manager/inventory"})
+@callback
+def inventory(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Only serve the same fully initialized coordinator as the HA actions."""
+    current = hass.data.get(_BINDINGS)
+    if (
+        current is None
+        or hass.data.get(DOMAIN, {}).get(current[0].entry.entry_id) is not current[0]
+        or current[0].actuation_stopped()
+    ):
+        connection.send_error(msg["id"], "not_loaded", "Battery Manager is not loaded")
+        return
+    user = connection.user
+    result = panel_inventory.view(*current, user) if user.is_active else None
+    if result is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_UNAUTHORIZED, "Not authorized"
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): _CHANGED})
+@callback
+def inventory_changed(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Signal invalidation only. Each subsequent read rechecks the caller's grants."""
+
+    @callback
+    def invalidate() -> None:
+        connection.send_event(msg["id"], {})
+
+    @callback
+    def user_updated(event: Event) -> None:
+        if event.data["user_id"] == connection.user.id:
+            invalidate()
+
+    unsubscribe = async_dispatcher_connect(hass, _CHANGED, invalidate)
+    unwatch = hass.bus.async_listen(EVENT_USER_UPDATED, user_updated)
+
+    @callback
+    def remove() -> None:
+        unsubscribe()
+        unwatch()
+
+    connection.subscriptions[msg["id"]] = remove
+    connection.send_result(msg["id"])
+
+
+async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> None:
+    """Capture loaded topology once. Look up current entity IDs on demand."""
+    hass, entry = c.hass, c.entry
+    bindings = panel_inventory.devices(c)
+    registry = er.async_get(hass)
+    tracked = {
+        row.entity_id
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    sources = {
+        entity_id
+        for device in bindings
+        for entity_id in device.sources.values()
+        if entity_id
+    }
+
+    @callback
+    def changed(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        data = event.data
+        entity_id = data["entity_id"]
+        old_id = data.get("old_entity_id", entity_id)
+        if (
+            data["action"] == "update"
+            and old_id == entity_id
+            and not (
+                {
+                    "disabled_by",
+                    "config_entry_id",
+                    "config_subentry_id",
+                    "area_id",
+                    "device_id",
+                }
+                & data["changes"].keys()
+            )
+        ):
+            return
+        row = registry.async_get(entity_id)
+        ours = row is not None and row.config_entry_id == entry.entry_id
+        if (
+            not ours
+            and old_id not in tracked
+            and old_id not in sources
+            and entity_id not in sources
+        ):
+            return
+        tracked.discard(old_id)
+        if ours:
+            tracked.add(entity_id)
+        if row and (old_id in sources or entity_id in sources):
+            # Sources can first register after our config entry has loaded.
+            # Follow their immutable identity only for the read-only UI.
+            for binding in bindings:
+                for role, configured in binding.sources.items():
+                    if configured in (old_id, entity_id):
+                        binding.registry_ids.setdefault(role, row.id)
+            sources.add(entity_id)
+        async_dispatcher_send(hass, _CHANGED)
+
+    @callback
+    def area_changed(event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
+        # HA can grant access by area. Moving a device (even the parent of
+        # a source meter) need not change its entity registry row or state.
+        data = event.data
+        if data["action"] != "update" or "area_id" not in data["changes"]:
+            return
+        devices = dr.async_get(hass)
+        for entity_id in tracked | sources:
+            row = registry.async_get(entity_id)
+            if not row or not row.device_id:
+                continue
+            # Child devices inherit their parent's area on newer HA versions.
+            # HA 2026.8 only has ordinary devices.
+            owner = devices.async_get(row.device_id)
+            if data["device_id"] in (
+                row.device_id,
+                getattr(owner, "parent_device_id", None),
+            ):
+                async_dispatcher_send(hass, _CHANGED)
+                return
+
+    @callback
+    def clear() -> None:
+        hass.data.pop(_BINDINGS, None)
+        async_dispatcher_send(hass, _CHANGED)
+
+    entry.async_on_unload(
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, changed)
+    )
+    entry.async_on_unload(
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, area_changed)
+    )
+    entry.async_on_unload(clear)
+    hass.data[_BINDINGS] = (c, bindings)
+    async_dispatcher_send(hass, _CHANGED)
+
+    if frontend.async_panel_exists(hass, PATH):
+        _LOGGER.warning("Sidebar path /%s already in use", PATH)
+        return
+    await panel_custom.async_register_panel(
+        hass,
+        PATH,
+        "battery-manager-panel",
+        sidebar_title=INTEGRATION_NAME,
+        sidebar_icon="mdi:battery-charging",
+        module_url=module_url,
+        trust_external=True,
+    )
+    owned = hass.data[frontend.DATA_PANELS][PATH]
+
+    @callback
+    def remove_panel() -> None:
+        # Another integration can replace or reclaim the path during our lifetime.
+        if hass.data.get(frontend.DATA_PANELS, {}).get(PATH) is owned:
+            frontend.async_remove_panel(hass, PATH)
+
+    entry.async_on_unload(remove_panel)

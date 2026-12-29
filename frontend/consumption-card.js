@@ -1,3 +1,5 @@
+import { localDaySegments } from "./compact-series.js";
+import { withCardView, viewSchema, cardFieldLabel } from "./compact.js";
 import {
   quantity as learningQuantity,
   dailyEnergy,
@@ -52,31 +54,6 @@ function stepPath(points, values, x, y) {
       return `${start}H${x(point.end).toFixed(1)}`;
     })
     .join("");
-}
-
-function firstInstantOfDay(start, end, dayKey, day) {
-  // Find the local date boundary without assuming a 24-hour day.
-  while (start < end) {
-    const midpoint = Math.floor((start + end) / 2);
-    if (dayKey(midpoint) < day) start = midpoint + 1;
-    else end = midpoint;
-  }
-  return start;
-}
-
-function daySegments(points, start, end) {
-  if (start >= end) return [];
-  const segments = [];
-  let cursor = start;
-  for (const [index, point] of points.entries()) {
-    const from = Math.max(cursor, point.time);
-    const to = Math.min(end, point.end);
-    if (to <= from) continue;
-    if (from > cursor) return [];
-    segments.push([index, (to - from) / 3600000]);
-    cursor = to;
-  }
-  return cursor === end ? segments : [];
 }
 
 export function isConsumptionEntity(stateObj) {
@@ -219,8 +196,9 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
 
   static getConfigForm() {
     return {
-      computeLabel: (schema) => localize(null, `field_${schema.name}`),
+      computeLabel: cardFieldLabel,
       schema: [
+        viewSchema(),
         {
           name: "entity",
           required: true,
@@ -543,26 +521,7 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
     };
 
     // Per-day kWh sums (today / tomorrow) per layer, from W x slot hours.
-    const dateFmt = new Intl.DateTimeFormat("sv-SE", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone: timeZone || "UTC",
-    });
-    const dayKey = (time) => dateFmt.format(time);
-    const calendarDay = Date.parse(dayKey(t0));
-    const boundary = (days) =>
-      firstInstantOfDay(
-        t0,
-        Math.floor(t1),
-        dayKey,
-        new Date(calendarDay + days * 86400000).toISOString().slice(0, 10),
-      );
-    const tomorrow = boundary(1);
-    const dailySegments = [
-      daySegments(points, t0, tomorrow),
-      daySegments(points, tomorrow, boundary(2)),
-    ];
+    const dailySegments = localDaySegments(points, t0, t1, timeZone);
     const perDay = (powerAt) =>
       dailyEnergy(
         this._hass,
@@ -1090,7 +1049,10 @@ export class BatteryManagerConsumptionCard extends HTMLElement {
 }
 
 if (!customElements.get(CONSUMPTION_CARD_TYPE)) {
-  customElements.define(CONSUMPTION_CARD_TYPE, BatteryManagerConsumptionCard);
+  customElements.define(
+    CONSUMPTION_CARD_TYPE,
+    withCardView(BatteryManagerConsumptionCard, "consumption"),
+  );
 
   window.customCards = window.customCards || [];
   window.customCards.push({

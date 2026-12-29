@@ -1,0 +1,669 @@
+import {
+  bindCollections,
+  collection,
+  protectionNotices,
+} from "./collection.js";
+import { updateDisclosure } from "./dom.js";
+import { quantity } from "./presentation.js";
+import {
+  feedinDecisions,
+  loadGridGuardReport,
+  outlookExplanation,
+  socExpectationExplanation,
+} from "./reports.js";
+import { esc } from "./shared.js";
+import { switchingLanes } from "./switching.js";
+import { dateTimeFormat, selectionTime } from "./time.js";
+import { localize } from "./translations.js";
+import { planCharts } from "./panel-plan-charts.js";
+import { chargePath, devicePath } from "./panel-model.js";
+import {
+  chargingPlans,
+  inSlot,
+  intervals,
+  planSeries,
+  planWindows,
+  rows,
+  selectionStops,
+} from "./panel-plan-model.js";
+import css from "./styles/panel-plan.css";
+
+const words = {
+  overview: ["SoC-Prognose", "SOC forecast"],
+  soc: ["Ladezustand", "State of charge"],
+  consumption: ["Verbrauch & Solar", "Consumption & solar"],
+  prices: ["Preise", "Prices"],
+  balance: ["Bilanz", "Balance"],
+  plan: ["Planung", "Planning"],
+  open: ["Planung öffnen", "Open plan"],
+  today: ["Heute", "Today"],
+  tomorrow: ["Morgen", "Tomorrow"],
+  24: ["24 h", "24 h"],
+  48: ["48 h", "48 h"],
+  168: ["7 Tage", "7 days"],
+  entire: ["Gesamter Plan", "Entire plan"],
+  range: ["Zeitraum", "Time range"],
+  time: ["Zeitpunkt", "Selected time"],
+  previous: ["Vorheriger Zeitpunkt", "Previous time"],
+  next: ["Nächster Zeitpunkt", "Next time"],
+  minimum: ["Minimum", "Minimum"],
+  floor: ["Untergrenze", "Lower limit"],
+  threshold: ["Schaltschwelle", "Switching threshold"],
+  pv: ["Solarerzeugung", "Solar generation"],
+  demand: ["Endverbrauch", "End use"],
+  price: ["Börsenpreis", "Spot price"],
+  priceHint: [
+    "Börsenpreise enthalten keine individuellen Tarifbestandteile. Lücken zeigen Zeiträume ohne Preisangabe.",
+    "Spot prices exclude your individual tariff charges. Gaps indicate missing prices.",
+  ],
+  noPrices: [
+    "Für diesen Zeitraum liegen keine Börsenpreise vor.",
+    "No spot prices are available for this period.",
+  ],
+  band: ["PV-Band P10 bis P90", "PV range P10 to P90"],
+  imported: ["Netzbezug", "Grid import"],
+  exported: ["Einspeisung", "Grid export"],
+  gridCharge: ["Netzladung", "Grid charging"],
+  measured: ["Rückmeldung jetzt", "Reported now"],
+  switching: ["Schaltplan", "Switching schedule"],
+  auxiliary: ["Endlast aus Speicher", "Load supplied by storage"],
+  transition: ["Umschaltung", "Switching"],
+  switchHint: [
+    "Die Balken zeigen geplante Betriebszeiten. Eine Rückmeldung bezieht sich auf den aktuellen Gerätezustand.",
+    "Bars show planned operation. A device report refers to its current state.",
+  ],
+  planOnly: [
+    "Prognose für den verbleibenden Tag und die Folgetage",
+    "Forecast for the rest of the day and subsequent days",
+  ],
+  daily: ["Tagesbilanz", "Daily balance"],
+  loads: ["Überschusslasten", "Surplus loads"],
+  prevented: ["Vermiedene Einspeisung", "Avoided export"],
+  selectedEnergy: [
+    "Energie im gesamten Zeitabschnitt",
+    "Energy for the whole interval",
+  ],
+  power: ["Mittlere Leistung", "Average power"],
+  baseline: ["AC inkl. Haushaltsgeräte", "AC including appliances"],
+  estimate: ["DC-Verteilung geschätzt", "Estimated DC split"],
+  acTotal: [
+    "AC inkl. Netzteile und Lasten",
+    "AC including power supplies and loads",
+  ],
+  nextDay: [
+    "Außerhalb des aktuellen Plans. Der erste verfügbare Zeitpunkt ist ausgewählt.",
+    "Outside the current plan. The first available time is selected.",
+  ],
+  accepted: ["Direkter PV-Überschuss", "Direct PV surplus"],
+  preemptive: ["Zielbasierte Zuteilung", "Target-based allocation"],
+  limited: [
+    "Die Liste zeigt die ersten 512 Zeitfenster.",
+    "The list shows the first 512 intervals.",
+  ],
+  noSlot: [
+    "Für diesen Zeitpunkt fehlt ein Verbrauchsintervall.",
+    "There is no consumption interval at this time.",
+  ],
+  schedule: ["Zeitfenster", "Time windows"],
+  noPlan: [
+    "Derzeit liegt kein gültiger Plan vor.",
+    "No valid plan is available.",
+  ],
+};
+const route = (section) =>
+  "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
+const pageLink = (path, text, active = false) =>
+  `<a href="${esc(path)}" data-plan-path="${esc(path)}" data-focus-key="${esc(path)}" ${active ? 'aria-current="page"' : ""}>${esc(text)}</a>`;
+const facts = (values) =>
+  `<dl>${values.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
+const visibleIn = (range) => (s) => s.start < range.end && s.end > range.start;
+const tone = "var(--bp-green)";
+
+export class PanelPlan {
+  constructor(hostElement, navigate) {
+    this.host = hostElement;
+    this.navigate = navigate;
+    this.filters = new Map();
+    this.onClick = (event) => {
+      const a = event.target.closest("a[data-plan-path]");
+      if (
+        a &&
+        !event.defaultPrevented &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.button === 0
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.navigate(a.getAttribute("href"));
+      }
+    };
+    this.host.addEventListener("click", this.onClick);
+  }
+
+  destroy() {
+    this.host.removeEventListener("click", this.onClick);
+    this.host.replaceChildren();
+  }
+
+  update(hass, inventory, section, at, plan) {
+    const overview = section === "overview";
+    const main = inventory.devices.find((d) => d.kind === "main");
+    const support = ["support24", "support48"].map(
+      (key) => hass.states?.[main?.entities?.[key]]?.state,
+    );
+    const charges = overview ? [] : chargingPlans(hass, inventory);
+    const context = JSON.stringify([
+      hass.language,
+      hass.config?.time_zone,
+      section,
+      at,
+      support,
+      charges,
+    ]);
+    if (
+      this.plan === plan &&
+      this.inventory === inventory &&
+      this.context === context
+    )
+      return;
+    if (inventory.entry_id !== this.inventory?.entry_id) {
+      this.filters.clear();
+      this.at = null;
+      this.interval = null;
+      this.followStart = true;
+    }
+    const routeChanged = at !== this.routeAt || this.section !== section;
+    this.context = context;
+    this.routeAt = at;
+    this.section = section;
+    this.plan = plan;
+    this.inventory = inventory;
+    this.hass = hass;
+    this.overview = overview;
+    this.charges = charges;
+    this.support = support;
+    this.t = (key) =>
+      words[key]?.[hass.language?.startsWith("de") ? 0 : 1] ??
+      localize(hass, key);
+    if (routeChanged && Number.isFinite(at)) {
+      this.at = at;
+      this.followStart = false;
+    }
+    this.model = planSeries(plan);
+    if (!this.model) {
+      updateDisclosure(
+        this.host,
+        `<style>${css}</style><section class="bm-plan">${this.navigation()}<p role="status">${this.t("noPlan")}</p></section>`,
+      );
+      return;
+    }
+    const a = plan.attributes;
+    this.model.floor = a.battery_min_soc_percent;
+    if (a.reserve?.mode !== "active")
+      this.model.threshold = a.soc_threshold_percent;
+    this.windows = planWindows(hass, this.model, overview);
+    // Let an untouched view follow the rolling horizon. Only an explicit
+    // selection should warn when its absolute instant expires.
+    const covers = (r) =>
+      this.followStart || (this.at >= r.start && this.at <= r.end);
+    this.range =
+      this.windows.find((r) => r.id === this.interval && covers(r)) ??
+      this.windows.find(
+        (r) => ["24", "48", "168", "entire"].includes(r.id) && covers(r),
+      ) ??
+      this.windows.find((r) => r.id === "24");
+    this.removed = this.at != null && !covers(this.range);
+    if (this.removed) this.followStart = true;
+    if (this.followStart) this.at = this.range.start;
+    this.interval = this.range.id;
+    this.render();
+  }
+
+  navigation() {
+    const pages = [
+      "soc",
+      "consumption",
+      ...(this.inventory.features.market ? ["prices"] : []),
+      "balance",
+    ];
+    return this.overview
+      ? ""
+      : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id)).join("")}</nav>`;
+  }
+
+  tracks() {
+    const { hass, inventory, t, model, range } = this;
+    const a = this.plan.attributes;
+    const pinned = switchingLanes(a, range.start, range.end, true, t)
+      .filter(
+        (lane, i) =>
+          !i || inventory.features[i === 1 ? "support24" : "support48"],
+      )
+      .map((lane) => ({
+        ...lane,
+        report:
+          lane.key === "inverter_on"
+            ? undefined
+            : this.support[lane.key === "dc24_on" ? 0 : 1],
+      }));
+    if (model.feedin.some(visibleIn(range)))
+      pinned.push({
+        name: t("feedin_lane"),
+        color: "var(--bp-gold)",
+        schedule: model.feedin,
+      });
+    for (const charge of this.charges) {
+      if (charge.schedule.some(visibleIn(range)))
+        pinned.push({
+          ...charge,
+          path: chargePath(charge.id),
+          name: `${t("gridCharge")} · ${charge.name}`,
+          color: tone,
+        });
+    }
+    const devices = new Map(inventory.devices.map((d) => [d.id, d]));
+    const all = ["loads", "cascades", "appliances"].flatMap((key) =>
+      rows(a[key]).map((item) => {
+        const id = item.load_id ?? item.cascade_id ?? item.appliance_id;
+        const schedule = intervals(item.chart_schedule ?? item.schedule).filter(
+          (s) =>
+            key !== "cascades" ||
+            s.root_input_wh > 0 ||
+            s.terminal_energy_wh > 0 ||
+            s.activities?.length,
+        );
+        return {
+          ...item,
+          id,
+          schedule,
+          load_id: id,
+          name: devices.get(id)?.name ?? item.name ?? "—",
+          path: devices.has(id) ? devicePath(id) : undefined,
+          color: "var(--bp-blue)",
+        };
+      }),
+    );
+    const candidates = all.filter((item) =>
+      item.schedule.some(visibleIn(range)),
+    );
+    const duplicates = new Set();
+    const seen = new Set();
+    for (const item of candidates) {
+      if (seen.has(item.name)) duplicates.add(item.name);
+      seen.add(item.name);
+    }
+    for (const item of candidates) {
+      if (duplicates.has(item.name) && item.id) item.name += " · " + item.id;
+    }
+    const adapter = {
+      shadowRoot: this.host,
+      _hass: hass,
+      _filters: this.filters,
+      _render: () => this.render(),
+    };
+    const { shown, controls } = collection(
+      adapter,
+      "plan-devices",
+      candidates,
+      6,
+      pinned.length,
+    );
+    return {
+      pinned,
+      shown,
+      controls,
+      adapter,
+      notices:
+        protectionNotices(hass, all, a.load_decisions) +
+        loadGridGuardReport(hass, this.plan),
+    };
+  }
+
+  render() {
+    const { hass, t, model, range, overview, section } = this;
+    const a = this.plan.attributes;
+    const nav = this.navigation();
+    const filters = this.windows
+      .map(
+        ({ id }) =>
+          `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${t(id)}</button>`,
+      )
+      .join("");
+    const graph = planCharts(hass, t, model, range);
+    const min = model.curve
+      .filter((p) => p.time >= range.start && p.time <= range.end)
+      .reduce((m, p) => (!m || p.soc < m.soc ? p : m), null);
+    const summary = [
+      min &&
+        `${t("minimum")} ${quantity(hass, min.soc, "%")} · ${selectionTime(hass, min.time)}`,
+      !overview &&
+        Number.isFinite(model.floor) &&
+        `${t("floor")} ${quantity(hass, model.floor, "%")}`,
+      !overview &&
+        Number.isFinite(model.threshold) &&
+        `${t("threshold")} ${quantity(hass, model.threshold, "%")}`,
+    ]
+      .filter(Boolean)
+      .map((s) => `<span>${esc(s)}</span>`)
+      .join("");
+    const group = !overview && this.tracks();
+    this.lanes = group ? [...group.pinned, ...group.shown] : [];
+    const showPrices = this.inventory.features.market;
+    const primary = overview
+      ? ["soc"]
+      : {
+          soc: ["soc", "demand", "pv", "price"],
+          consumption: ["demand", "pv", "soc", "price"],
+          prices: ["price", "soc", "demand", "pv"],
+          balance: ["imported", "exported", "soc", "demand", "pv", "price"],
+        }[section];
+    const charts = primary
+      .filter((id) => id !== "price" || showPrices)
+      .map((id) => graph[id]())
+      .join("");
+    const missingPrices = showPrices && !model.prices.some(visibleIn(range));
+    const explanation = model.estimated
+      ? outlookExplanation(hass, a.soc_outlook)
+      : socExpectationExplanation(hass, a.soc_expectation);
+    const lanes = group
+      ? `<section class="bp-lanes"><h3>${t("switching")}</h3>
+      <p>${t("switchHint")}</p>
+      ${group.notices}${group.pinned.map(graph.lanes).join("")}
+      ${group.controls}${group.shown.map((lane, i) => graph.lanes(lane, group.pinned.length + i)).join("")}
+      ${graph.axis()}${this.schedule()}</section>`
+      : "";
+    this.stops = selectionStops(
+      {
+        ...model,
+        slots: overview ? [] : model.slots,
+        prices: overview || !showPrices ? [] : model.prices,
+      },
+      range,
+      this.lanes,
+    );
+    const arrow = (direction, name, icon) =>
+      `<button type="button" data-direction="${direction}" aria-label="${t(name)}" data-focus-key="step-${direction}">${icon}</button>`;
+    updateDisclosure(
+      this.host,
+      `<style>${css}</style>
+      <section class="bm-plan">
+        ${nav}
+        <div class="bp-heading">
+          ${overview ? `<h3>${t("overview")}</h3>` : ""}
+          <div class="bp-windows" role="group" aria-label="${t("range")}">${filters}</div>
+        </div>
+        <div class="bp-summary">${summary}</div>
+        ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
+        <div class="bp-time">
+          ${arrow(-1, "previous", "‹")}<time aria-live="polite"></time>${arrow(1, "next", "›")}
+        </div>
+        <div role="slider" tabindex="0" data-focus-key="chart" aria-label="${t("time")}" aria-valuemin="${range.start}" aria-valuemax="${range.end}">
+          ${charts}${graph.axis()}
+        </div>
+        ${
+          overview
+            ? pageLink(route("soc"), t("open") + " →")
+            : `
+          ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
+          ${explanation ? `<p>${esc(explanation)}</p>` : ""}
+          <div data-slot></div>
+          ${section === "balance" ? this.daily() : ""}
+          ${lanes}
+          ${feedinDecisions(hass, a.feedin_decisions)}
+        `
+        }
+      </section>`,
+    );
+    if (group) bindCollections(group.adapter);
+    this.bind();
+    this.select(this.at, false);
+  }
+
+  schedule() {
+    const { t, range, hass } = this;
+    const fmt = dateTimeFormat(hass, {
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "shortOffset",
+    });
+    const details = this.lanes
+      .flatMap((lane) =>
+        lane.schedule
+          .filter(visibleIn(range))
+          .map((block) => ({ lane, block })),
+      )
+      .sort((a, b) => a.block.start - b.block.start);
+    if (!details.length) return "";
+    return `<details data-view-key="plan-switch"><summary>${t("schedule")}</summary>${details.length > 512 ? `<p>${t("limited")}</p>` : ""}<ul>${details
+      .slice(0, 512)
+      .map(({ lane, block }) => {
+        const time = Math.max(range.start, block.start);
+        const when = `${fmt.format(block.start)} – ${fmt.format(block.end)}`;
+        return `<li><button type="button" data-instant="${time}" data-focus-key="edge-${esc(lane.path || lane.key || lane.name)}-${time}">${esc(when)}</button> ${esc(lane.name)} · ${esc(this.blockText(block))}</li>`;
+      })
+      .join("")}</ul></details>`;
+  }
+
+  daily() {
+    const { hass, t } = this;
+    const fmt = new Intl.DateTimeFormat(hass.language || "en", {
+      timeZone: "UTC",
+      weekday: "long",
+      day: "numeric",
+      month: "short",
+    });
+    return `<section class="bp-days"><h3>${t("daily")}</h3><p>${t("planOnly")}</p>
+      ${rows(this.plan.attributes.daily)
+        .map((day) => {
+          const dt = Date.parse(day.date + "T00:00:00Z");
+          if (!Number.isFinite(dt)) return "";
+          return `<h4>${esc(fmt.format(dt))}</h4>${facts(
+            [
+              ["imported", "grid_import_kwh"],
+              ["exported", "lost_surplus_kwh"],
+              ["loads", "loads_kwh"],
+              ["prevented", "prevented_export_kwh"],
+            ].map(([label, key]) => [
+              t(label),
+              quantity(hass, day[key], "kWh", 3),
+            ]),
+          )}`;
+        })
+        .join("")}</section>`;
+  }
+
+  blockText(block) {
+    const { t, hass } = this;
+    if (!block) return "—";
+    if (typeof block.on === "boolean")
+      return t(block.on ? "card_on" : "card_off");
+    // Auxiliary energy is measured behind the root. Never add it to import.
+    if (block.root_input_wh === 0 && block.terminal_energy_wh > 0)
+      return (
+        t("auxiliary") +
+        " · " +
+        quantity(hass, block.terminal_energy_wh, "Wh", 1)
+      );
+    if (block.root_input_wh === 0 && block.transition_minutes > 0)
+      return (
+        t("transition") +
+        " · " +
+        quantity(hass, block.transition_minutes, "min", 1)
+      );
+    const unit = Number.isFinite(block.power_w) ? "W" : "Wh";
+    const value = quantity(
+      hass,
+      block.power_w ?? block.root_input_wh ?? block.wh,
+      unit,
+      1,
+    );
+    const reason =
+      block.pass === 1
+        ? t("accepted")
+        : block.pass === 2
+          ? t("preemptive")
+          : "";
+    return reason ? `${value} · ${reason}` : value;
+  }
+
+  select(at, explicit = true) {
+    const { hass, t, model, range, host } = this;
+    if (explicit) {
+      this.followStart = false;
+      this.removed = false;
+      host.querySelector(".bp-summary + [role=status]")?.remove();
+    }
+    this.at = at;
+    const point = model.curve.find((p) => p.time === at);
+    const slot = at < range.end ? inSlot(model.slots, at) : undefined;
+    const stamp = selectionTime(hass, at);
+    const time = host.querySelector("time");
+    time.textContent = stamp;
+    time.dateTime = new Date(at).toISOString();
+    const root = host.querySelector(".bm-plan");
+    root.style.setProperty(
+      "--bp-position",
+      `${(100 * (at - range.start)) / (range.end - range.start)}%`,
+    );
+    const labels = [];
+    for (const row of root.querySelectorAll("[data-track]")) {
+      const name = row.dataset.track;
+      let text;
+      if (name === "soc") text = quantity(hass, point?.soc, "%");
+      else if (name === "price")
+        text = quantity(
+          hass,
+          at < range.end ? inSlot(model.prices, at)?.eur_per_mwh : undefined,
+          "€/MWh",
+          2,
+        );
+      else if (name.startsWith("lane-")) {
+        const lane = this.lanes[Number(name.slice(5))];
+        text = this.blockText(
+          at < range.end ? inSlot(lane.schedule, at) : undefined,
+        );
+        if (["on", "off"].includes(lane.report))
+          text += ` · ${t("measured")} ${t("card_" + lane.report)}`;
+      } else {
+        text = quantity(hass, slot?.[name], "W", 1);
+        if (name === "pv" && slot?.low !== undefined)
+          text += ` · ${t("band")} ${quantity(hass, slot.low)}–${quantity(hass, slot.high, "W")}`;
+      }
+      row.querySelector("[data-readout]").textContent = text;
+      if (!name.startsWith("lane-"))
+        labels.push(
+          `${row.querySelector(".bp-legend span").textContent} ${text}`,
+        );
+    }
+    const slider = root.querySelector('[role="slider"]');
+    slider.setAttribute("aria-valuenow", String(at));
+    slider.setAttribute("aria-valuetext", [stamp, ...labels].join(" · "));
+    for (const button of root.querySelectorAll("[data-direction]")) {
+      button.setAttribute(
+        "aria-disabled",
+        String(
+          Number(button.dataset.direction) < 0
+            ? at === range.start
+            : at === range.end,
+        ),
+      );
+    }
+    for (const link of root.querySelectorAll("[data-plan-path]"))
+      link.setAttribute("href", link.dataset.planPath + "?at=" + at);
+    const info = root.querySelector("[data-slot]");
+    if (info) info.innerHTML = this.slotDetails(slot);
+  }
+
+  slotDetails(slot) {
+    const { hass, t, section } = this;
+    if (!slot) return `<p>${t("noSlot")}</p>`;
+    const period = [slot.start, slot.end]
+      .map((time) => selectionTime(hass, time))
+      .join(" – ");
+    const balance = section === "balance";
+    const fields = balance
+      ? [
+          ["pv", "pv_wh"],
+          ["imported", "grid_import_wh"],
+          ["exported", "grid_export_wh"],
+        ]
+      : [
+          ["baseline", "ac_w"],
+          ["48 V", "dc48_w"],
+          ["24 V", "dc24_w"],
+          ["loads", "loads_w"],
+          ["acTotal", "ac_total_w"],
+        ];
+    return `<h3>${t(balance ? "selectedEnergy" : "power")}</h3><p>${esc(period)}${balance ? "" : " · " + t("estimate")}</p>
+      ${facts(fields.map(([name, key]) => [t(name), quantity(hass, slot[key], balance ? "Wh" : "W", 1)]))}`;
+  }
+
+  bind() {
+    const { host, stops } = this;
+    const step = (direction) => {
+      const at =
+        direction > 0
+          ? stops.find((time) => time > this.at)
+          : stops.findLast((time) => time < this.at);
+      if (at != null) this.select(at);
+    };
+    for (const button of host.querySelectorAll("[data-direction]"))
+      button.onclick = () => step(Number(button.dataset.direction));
+    for (const button of host.querySelectorAll("[data-window]"))
+      button.onclick = () => {
+        this.interval = button.dataset.window;
+        this.range = this.windows.find((r) => r.id === this.interval);
+        this.removed = false;
+        if (
+          this.followStart ||
+          this.at < this.range.start ||
+          this.at > this.range.end
+        ) {
+          this.at = this.range.start;
+          this.followStart = true;
+        }
+        this.render();
+      };
+    for (const button of host.querySelectorAll("[data-instant]"))
+      button.onclick = () => this.select(Number(button.dataset.instant));
+    const slider = host.querySelector('[role="slider"]');
+    slider.onkeydown = (e) => {
+      const actions = {
+        Home: () => this.select(stops[0]),
+        End: () => this.select(stops.at(-1)),
+        ArrowRight: () => step(1),
+        ArrowUp: () => step(1),
+        ArrowLeft: () => step(-1),
+        ArrowDown: () => step(-1),
+      };
+      if (!Object.hasOwn(actions, e.key)) return;
+      e.preventDefault();
+      actions[e.key]();
+    };
+    for (const plot of host.querySelectorAll(".bp-plot")) {
+      const pick = (event) => {
+        const box = plot.getBoundingClientRect();
+        const time =
+          this.range.start +
+          ((event.clientX - box.left) / box.width) *
+            (this.range.end - this.range.start);
+        const nearest = stops.reduce((best, n) =>
+          Math.abs(time - n) < Math.abs(time - best) ? n : best,
+        );
+        if (nearest !== this.at) this.select(nearest);
+      };
+      plot.onpointerdown = (event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        plot.setPointerCapture(event.pointerId);
+        pick(event);
+      };
+      plot.onpointermove = (event) => {
+        if (plot.hasPointerCapture(event.pointerId)) pick(event);
+      };
+    }
+  }
+}

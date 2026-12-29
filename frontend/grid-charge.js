@@ -1,4 +1,5 @@
 import { updateDisclosure } from "./dom.js";
+import { chargingTargets, deviceRows } from "./panel-model.js";
 import {
   existingGridChargeTime,
   gridChargeTimeOptions,
@@ -17,6 +18,12 @@ const keyOf = ({ entry_id, storage_id }) =>
 const zone = (hass) => hass?.config?.time_zone || "UTC";
 
 export function gridChargeStorages(hass, kind) {
+  if (hass?.batteryManagerInventory) {
+    const rows = deviceRows(hass, hass.batteryManagerInventory);
+    return chargingTargets({ hass, rows }).filter(
+      (storage) => !kind || kind === storage.kind,
+    );
+  }
   return Object.values(hass?.states ?? {})
     .filter((state) => state?.state !== "unavailable")
     .map((state) => state?.attributes?.grid_charge)
@@ -169,6 +176,7 @@ function editor(hass, storage, key, view) {
           : ""
       }
     </fieldset>
+    <small data-grid-context>${esc(storage.panelContext ?? "")}</small>
     <div class="grid-charge-actions">
       ${actionButton(key, "preview", t("preview"), { pending })}
       ${actionButton(key, "submit", t(draft.active ? "save" : "submit"), { pending, primary: true })}
@@ -217,14 +225,16 @@ export class GridChargeDisplay {
     });
   }
 
-  update(hass) {
+  update(hass, storages = gridChargeStorages(hass, this.kind)) {
+    const user = JSON.stringify([hass.user?.id, hass.user?.is_admin]);
+    const changedUser =
+      this.user !== user || this.hass?.connection !== hass.connection;
+    this.user = user;
+    if (changedUser) this.views.clear();
     const previous = this.storages;
     this.hass = hass;
     this.storages = new Map(
-      gridChargeStorages(hass, this.kind).map((storage) => [
-        keyOf(storage),
-        storage,
-      ]),
+      storages.map((storage) => [keyOf(storage), storage]),
     );
     const changedPreviews = new Set();
     for (const [key, view] of this.views) {
@@ -255,6 +265,7 @@ export class GridChargeDisplay {
     const root = this.card.shadowRoot.querySelector("[data-grid-charge]");
     if (!root) return;
     if (
+      changedUser ||
       [...previous.keys()].join("\n") !== [...this.storages.keys()].join("\n")
     ) {
       root.hidden = !this.storages.size;
@@ -269,6 +280,9 @@ export class GridChargeDisplay {
       if (storage.name !== old.name)
         item.querySelector(".grid-charge-name").textContent =
           storage.name || storage.storage_id;
+      if (storage.panelContext !== old.panelContext)
+        for (const node of item.querySelectorAll("[data-grid-context]"))
+          node.textContent = storage.panelContext ?? "";
       if (
         [
           "soc",
@@ -357,6 +371,7 @@ export class GridChargeDisplay {
         <h3 class="grid-charge-name">${esc(storage.name || storage.storage_id)}</h3>
         <span class="grid-charge-tariff">${gridChargeText(hass, storage.tariff, "unknown")}</span>
       </header>
+      <small data-grid-context>${esc(storage.panelContext ?? "")}</small>
       <p class="grid-charge-condition" aria-live="polite">${gridChargeStatus(hass, storage)}</p>
       <div class="grid-charge-reading" data-grid-readings>${gridChargeLive(hass, storage)}</div>
       <div data-grid-plan>${storage.active ? gridChargePlan(hass, storage, key) : ""}</div>
@@ -372,6 +387,7 @@ export class GridChargeDisplay {
   }
 
   controls(key) {
+    if (this.hass.user && !this.hass.user.is_admin) return "";
     const storage = this.storages.get(key);
     if (!storage) return "";
     const view = this.views.get(key);
@@ -429,6 +445,7 @@ export class GridChargeDisplay {
   }
 
   async act(key, action) {
+    if (this.hass.user && !this.hass.user.is_admin) return;
     const storage = this.storages.get(key);
     if (!storage) return;
     const view = this.views.get(key) ?? {};

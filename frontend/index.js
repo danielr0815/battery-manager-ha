@@ -6,3 +6,4 @@ import "./cascade-card.js";
 import "./loads-card.js";
 import "./appliances-card.js";
 import "./download-panel.js";
+import "./panel.js";

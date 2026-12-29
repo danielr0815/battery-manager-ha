@@ -19,6 +19,7 @@ from .core.model import LoadPlan, Trajectory
 from .core.optimize import elapsed_to_max
 from .core.series import fixed_local_time
 from .core.simulation_steps import switching_schedule
+from .core.uncertainty import quantile_band_slots
 from .load_actuation import input_diagnostics
 from .load_safety import (
     grid_guard_diagnostic,
@@ -346,7 +347,9 @@ def _forecast_fields(
     # measurement. src carries the L(earned)/S(tatic) origin per path so
     # the card can tint fallback slots.
     consumption_forecast = []
-    for slot, flow in zip(inputs.slots, trajectory.flows, strict=True):
+    for slot, flow, band in zip(
+        inputs.slots, trajectory.flows, quantile_band_slots(inputs.slots), strict=True
+    ):
         dc_w = slot.dc_wh / slot.duration
         native48_base_w = min(dc_w, config.support.native48_base_w)
         rail_w = (dc_w - native48_base_w) * config.support.dc24_share
@@ -354,6 +357,11 @@ def _forecast_fields(
             {
                 "t": slot.start.isoformat(),
                 "duration_h": slot.duration,
+                # Preserve actual partial-slot energy. Collapsed or missing
+                # bands must not appear as evidence of a certain prediction.
+                "pv_wh": slot.pv_wh,
+                "pv_p10_wh": slot.pv_p10_wh if band else None,
+                "pv_p90_wh": slot.pv_p90_wh if band else None,
                 "ac_w": round(slot.ac_wh / slot.duration, 1),
                 "loads_w": round(flow.extra_ac_wh / slot.duration, 1),
                 **project_consumption(slot, flow, config.support, profile_diag),
@@ -363,7 +371,11 @@ def _forecast_fields(
             }
         )
     grid_forecast = projected_grid(trajectory, consumption_forecast)
-    for details, flow in zip(hourly_details, grid_forecast.flows, strict=True):
+    for details, interval, flow in zip(
+        hourly_details, consumption_forecast, grid_forecast.flows, strict=True
+    ):
+        interval["grid_import_wh"] = flow.grid_import_wh
+        interval["grid_export_wh"] = flow.grid_export_wh
         details["grid_import_wh"] = flow.grid_import_wh
         details["grid_export_wh"] = flow.grid_export_wh
         details["psu_grid_import_wh"] = flow.psu_grid_import_wh
@@ -394,6 +406,14 @@ def _forecast_fields(
         "soc_expectation": expectation,
         "hourly_details": hourly_details,
         "consumption_forecast": consumption_forecast,
+        "market_prices": [
+            {
+                "start": price.start.isoformat(),
+                "end": price.end.isoformat(),
+                "eur_per_mwh": price.eur_per_mwh,
+            }
+            for price in inputs.market_prices
+        ],
         "min_soc_forecast_percent": trajectory.min_soc_percent,
         "max_soc_forecast_percent": trajectory.max_soc_percent,
         "hours_to_max_soc": elapsed_to_max(inputs, trajectory)
@@ -620,6 +640,7 @@ def _payload(
         # energy like a load slot's `wh`.
         "appliance_plans": [
             {
+                "appliance_id": run.appliance_id,
                 "name": coordinator.entry.subentries[run.appliance_id].title,
                 "active": True,
                 "schedule": [

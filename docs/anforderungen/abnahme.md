@@ -6,6 +6,12 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.11 für 0.87.0
+
+Die [Seitenleiste und die fünf Karten](06-betrieb.md#battery-manager-in-der-seitenleiste) werden mit lokalen Browserfällen, Zeitreihen und HA-Tests geprüft. Eine isolierte HA-Instanz prüft Anmeldung, Menü, Modulversion, Energiefluss, Navigation und erneutes Laden. Weitere Fälle prüfen Rechteverlust bei unveränderten Sensorwerten, verspätete Antworten, gleich benannte Speicher, B2 über B1, fehlende Pläne, Zeitumstellungen, Bedienung per Tastatur und Touch sowie schmale und vergrößerte Ansichten.
+
+Die Nachweise für die [Vollansicht](06-betrieb.md#geräte-und-bedienoberfläche) und die [Netzladeaktionen](06-betrieb.md#gezielte-netzladung) gelten weiter. Ein lokaler Bedienfall bestätigt den angeforderten Dienst und die ausgewertete Rückmeldung. Für die tatsächliche Wirkung an der Anlage gelten weiterhin die jeweiligen Standortnachweise.
+
 ## Fassung 1.8 für 0.83.0
 
 Der [Netzladevertrag](../F-GRID-CHARGE.md#spezifikation-und-abnahme) führt die prüfbaren Anforderungen des Betreiberauftrags. [Zeitplanung](03-planung.md#gezielte-netzladung) und [Schalthoheit](04-energie.md#gezielte-netzladung) werden mit virtueller Zeit, negativen Schutzfällen und simulierten Rückmeldungen geprüft. Die [Bediennachweise](06-betrieb.md#gezielte-netzladung) umfassen HA-Aktionen, Gerätezuordnung und Browserbedienung mit HA-Ortszeit. Das [Prüfregister](pruefregister.md#weitere-nachweise) führt die Testdefinitionen. Ein durchgeführter Lauf ist zusammen mit dem geprüften Quellstand zu dokumentieren.

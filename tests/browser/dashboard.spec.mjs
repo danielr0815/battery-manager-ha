@@ -123,7 +123,7 @@ test("appliance card rejects the first entry response after switching A to B to 
 }) => {
   await page.evaluate(() => {
     const card = document.createElement("battery-manager-appliances-card");
-    card.setConfig({ entry_id: "plant" });
+    card.setConfig({ view: "full", entry_id: "plant" });
     window.requests = [];
     card.hass = {
       language: "en",
@@ -136,8 +136,8 @@ test("appliance card rejects the first entry response after switching A to B to 
   });
   await page.waitForFunction(() => window.requests.length === 1);
   await page.evaluate((payload) => {
-    window.card.setConfig({ entry_id: "other" });
-    window.card.setConfig({ entry_id: "plant" });
+    window.card.setConfig({ view: "full", entry_id: "other" });
+    window.card.setConfig({ view: "full", entry_id: "plant" });
     window.requests[0].resolve({
       ...payload,
       appliances: [{ id: "washer", name: "Obsolete washer" }],
@@ -271,7 +271,7 @@ test.describe("dashboard layout", () => {
           const card = document.createElement(
             "battery-manager-appliances-card",
           );
-          card.setConfig({ entry_id: "plant" });
+          card.setConfig({ view: "full", entry_id: "plant" });
           card.hass = {
             language: "de",
             states: {},

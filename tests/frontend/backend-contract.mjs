@@ -41,7 +41,7 @@ vm.runInContext(
 if (input.consumption) {
   const Card = definitions.get("battery-manager-consumption-card");
   const card = new Card();
-  card._config = { hours: 6 };
+  card._config = { view: "full", hours: 6 };
   card._width = 800;
   card._hass = { language: "de", config: { time_zone: input.time_zone } };
   card._renderChart(
@@ -63,7 +63,7 @@ if (input.consumption) {
 if (input.cascade) {
   const Card = definitions.get("battery-manager-cascade-card");
   const card = new Card();
-  card._config = { hours: 48 };
+  card._config = { view: "full", hours: 48 };
   card._hass = { language: "de", config: { time_zone: "Europe/Berlin" } };
   assert.equal(input.cascade.member_details[0].soc_percent, null);
   assert.equal(
@@ -74,7 +74,7 @@ if (input.cascade) {
 if (input.timed_cascade) {
   const Card = definitions.get("battery-manager-cascade-card"),
     card = new Card();
-  card._config = { hours: 48 };
+  card._config = { view: "full", hours: 48 };
   card._hass = { language: "de", config: { time_zone: "Europe/Berlin" } };
   const cascade = input.timed_cascade,
     start = Date.parse(cascade.schedule[0].start);
@@ -133,7 +133,7 @@ if (input.timed_cascade) {
 if (input.loads_attributes) {
   const Card = definitions.get("battery-manager-loads-card"),
     card = new Card();
-  card.setConfig({ entity: "sensor.forecast", hours: 96 });
+  card.setConfig({ view: "full", entity: "sensor.forecast", hours: 96 });
   card.hass = {
     language: "de",
     config: { time_zone: input.time_zone },

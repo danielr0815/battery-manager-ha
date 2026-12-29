@@ -9,7 +9,7 @@
 
 [project]
 name = "battery-manager-ha"
-version = "0.86.0"
+version = "0.87.0"
 description = "Solar-battery optimizer for Home Assistant: SOC forecast, discharge-threshold planning, surplus-load and grid-support control."
 readme = "README.md"
 # Floor matches homeassistant's own requirement (HA >= 2026.3 needs 3.14.2+).
@@ -42,6 +42,8 @@ Changelog = "https://github.com/danielr0815/battery-manager-ha/blob/main/CHANGEL
 core-test = ["pytest>=9.0.3", "pytest-cov>=7.1.0", "tzdata>=2026.3"]
 dev = [
     "homeassistant>=2026.8.0",
+    # Browser fixture matches the frontend manifest in the pinned HA core.
+    "home-assistant-frontend==20260930.5",
     "pytest>=9.0.3",
     "pytest-cov>=7.1.0",
     "pytest-xdist>=3.8.0",

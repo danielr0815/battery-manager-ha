@@ -11,6 +11,9 @@
 .grid-charge[hidden] {
   display: none;
 }
+[data-grid-context]:empty {
+  display: none;
+}
 .grid-charge h3,
 .grid-charge p,
 .grid-charge dl,

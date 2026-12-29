@@ -27,7 +27,7 @@ async function mount(page, payload = applianceFixture, language = "en") {
         },
       };
       const card = document.createElement("battery-manager-appliances-card");
-      card.setConfig({ entry_id: "plant" });
+      card.setConfig({ view: "full", entry_id: "plant" });
       card.hass = window.applianceHass;
       document.querySelector("#host").append(card);
       window.applianceCard = card;

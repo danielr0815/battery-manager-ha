@@ -1,3 +1,11 @@
+import {
+  sessionChanged,
+  usesInventory,
+  withCardView,
+  viewEditor,
+  validateView,
+} from "./compact.js";
+import { subscribeInventory } from "./panel-data.js";
 import { quantity } from "./presentation.js";
 import { esc, num, DOCS_URL } from "./shared.js";
 import { dateTimeFormat } from "./time.js";
@@ -9,6 +17,11 @@ import { localize } from "./translations.js";
 export const APPLIANCES_CARD_TYPE = "battery-manager-appliances-card";
 const EDITOR_TYPE = `${APPLIANCES_CARD_TYPE}-editor`;
 const WS_TYPE = "battery_manager/appliances";
+const denied = (error) =>
+  ["unauthorized", "not_loaded", "not_found", "forbidden"].includes(
+    error?.code,
+  );
+
 // Bound rendering of diagnostic collections without creating any inferred data.
 const MAX_ITEMS = 100;
 const list = (value) =>
@@ -20,6 +33,7 @@ const list = (value) =>
 import { applianceStyle as STYLE } from "./styles.js";
 
 function configValue(config) {
+  validateView(config);
   if (
     !config ||
     typeof config !== "object" ||
@@ -53,17 +67,21 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
   }
   connectedCallback() {
     this._connected = true;
-    if (this._payload) {
-      this._recommendationsCurrent = false;
-      this._render();
-    }
     this._refresh();
   }
   disconnectedCallback() {
-    this._watched = undefined;
     this._connected = false;
+  }
+  _clearSession() {
+    this._watched = undefined;
+    this._qualityCandidates = undefined;
+    this._signal = undefined;
     this._generation++;
+    this._payload = null;
+    this._recommendationsCurrent = false;
+    this._inFlight = false;
     this._pending = false;
+    this._error = false;
   }
   setConfig(config) {
     this._config = configValue(config);
@@ -216,6 +234,24 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
   _refresh() {
     if (!this._connected || !this._hass?.callWS || !this._config?.entry_id)
       return;
+    if ("batteryManagerInventory" in this._hass) {
+      const inventory = this._hass.batteryManagerInventory;
+      const allowed = inventory?.devices.filter(
+        (device) => device.kind === "appliance" && device.details,
+      );
+      if (
+        inventory?.entry_id !== this._config.entry_id ||
+        this._config.appliance_ids?.some(
+          (id) => !allowed.some((device) => device.id === id),
+        ) ||
+        (!allowed.length && !this._hass.user?.is_admin)
+      ) {
+        this._payload = null;
+        this._error = true;
+        this._render();
+        return;
+      }
+    }
     if (this._inFlight) {
       this._pending = true;
       return;
@@ -226,17 +262,18 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
     // captures that publication; an in-flight request gets at most one successor.
     Promise.resolve().then(() => {
       this._scheduled = false;
-      if (this._connected && this._config?.entry_id) return this._fetch();
+      if (this._connected && this._config?.entry_id && this._hass?.callWS)
+        return this._fetch();
     });
   }
   async _fetch() {
-    this._inFlight = true;
     this._pending = false;
     const { validityChanged, planChanged } = this._readQuality();
     if (validityChanged || planChanged) this._render();
     const generation = this._generation;
     const signal = this._signal;
     const request = { type: WS_TYPE, entry_id: this._config.entry_id };
+    this._inFlight = request;
     if (this._config.appliance_ids)
       request.appliance_ids = this._config.appliance_ids;
     try {
@@ -255,14 +292,21 @@ export class BatteryManagerAppliancesCard extends HTMLElement {
       this._recommendationsCurrent = !this._quality.invalid;
       this._error = false;
       this._render();
-    } catch (_err) {
-      if (this._acceptsResponse(generation, signal)) {
+    } catch (error) {
+      if (this._inFlight === request && denied(error)) {
+        this._payload = null;
+        this._recommendationsCurrent = false;
+        this._error = true;
+        this._render();
+      } else if (this._acceptsResponse(generation, signal)) {
         this._error = true;
         this._render();
       }
     } finally {
-      this._inFlight = false;
-      if (this._pending) this._refresh();
+      if (this._inFlight === request) {
+        this._inFlight = false;
+        if (this._pending) this._refresh();
+      }
     }
   }
   _acceptsResponse(generation, signal) {
@@ -439,13 +483,46 @@ export class BatteryManagerAppliancesEditor extends HTMLElement {
   }
   connectedCallback() {
     this._connected = true;
-    this._load();
+    this._watch();
   }
   disconnectedCallback() {
     this._connected = false;
+    this._close();
+  }
+  _close() {
+    this._unwatch?.();
+    this._unwatch = undefined;
+    this._invalidateAccess();
+  }
+  _invalidateAccess() {
     this._generation++;
     this._loadingKey = undefined;
     this._loadedKey = undefined;
+    this._devices = [];
+    this._entries = [];
+    this._error = false;
+    this._granted = false;
+    this._render();
+  }
+  _watch() {
+    if (!this._connected || !this._hass) return;
+    if (usesInventory(this._hass)) {
+      this._unwatch ??= subscribeInventory(
+        this._hass,
+        (inventory) => {
+          if (inventory) {
+            this._granted = true;
+            this._load();
+          } else {
+            this._invalidateAccess();
+            this._error = true;
+            this._render();
+          }
+        },
+        () => this._invalidateAccess(),
+      );
+    }
+    this._load();
   }
   setConfig(config) {
     this._config = configValue(config);
@@ -458,11 +535,13 @@ export class BatteryManagerAppliancesEditor extends HTMLElement {
   set hass(hass) {
     const changed = this._hass?.language !== hass.language;
     this._hass = hass;
+    if (sessionChanged(this, hass)) this._close();
     if (changed) this._render();
-    this._load();
+    this._watch();
   }
   async _load() {
     if (!this._connected || !this._config || !this._hass?.callWS) return;
+    if (usesInventory(this._hass) && !this._granted) return;
     const key = this._config.entry_id;
     if (key === this._loadedKey || key === this._loadingKey) return;
     const generation = ++this._generation;
@@ -479,8 +558,12 @@ export class BatteryManagerAppliancesEditor extends HTMLElement {
       this._devices = list(devices?.appliances);
       this._loadedKey = key;
       this._error = false;
-    } catch (_err) {
+    } catch (error) {
       if (!this._connected || generation !== this._generation) return;
+      if (denied(error)) {
+        this._entries = [];
+        this._devices = [];
+      }
       this._error = true;
     } finally {
       if (this._connected && generation === this._generation) {
@@ -518,8 +601,14 @@ export class BatteryManagerAppliancesEditor extends HTMLElement {
         devices.push({ id, name: id });
     replaceCardHTML(
       this,
-      `${STYLE}<div class="editor"><label>${esc(t("entry"))}<select id="entry" data-focus-key="entry"><option value="">—</option>${entries.map((entry) => `<option value="${esc(entry.entry_id)}"${entry.entry_id === this._config.entry_id ? " selected" : ""}>${esc(entry.title)}</option>`).join("")}</select></label><label>${esc(t("devices"))}<select id="devices" data-focus-key="devices" multiple>${devices.map((device) => `<option value="${esc(device.id)}"${this._config.appliance_ids?.includes(device.id) ? " selected" : ""}>${esc(device.name)}</option>`).join("")}</select><small>${esc(t("all"))}</small></label><label>${esc(t("card_title"))}<input id="title" data-focus-key="title" value="${esc(this._config.title || "")}"></label>${this._error ? `<p class="warning">${esc(t("error"))}</p><button id="retry" data-focus-key="retry">${esc(t("retry"))}</button>` : ""}</div>`,
+      `${STYLE}<div class="editor">${viewEditor(this._hass, this._config.view)}<label>${esc(t("entry"))}<select id="entry" data-focus-key="entry"><option value="">—</option>${entries.map((entry) => `<option value="${esc(entry.entry_id)}"${entry.entry_id === this._config.entry_id ? " selected" : ""}>${esc(entry.title)}</option>`).join("")}</select></label><label>${esc(t("devices"))}<select id="devices" data-focus-key="devices" multiple>${devices.map((device) => `<option value="${esc(device.id)}"${this._config.appliance_ids?.includes(device.id) ? " selected" : ""}>${esc(device.name)}</option>`).join("")}</select><small>${esc(t("all"))}</small></label><label>${esc(t("card_title"))}<input id="title" data-focus-key="title" value="${esc(this._config.title || "")}"></label>${this._error ? `<p class="warning">${esc(t("error"))}</p><button id="retry" data-focus-key="retry">${esc(t("retry"))}</button>` : ""}</div>`,
     );
+    this.shadowRoot
+      .getElementById("view")
+      ?.addEventListener("change", (event) => {
+        this._config.view = event.target.value;
+        this._emit();
+      });
     this.shadowRoot
       .getElementById("entry")
       ?.addEventListener("change", (event) => {
@@ -557,7 +646,10 @@ export class BatteryManagerAppliancesEditor extends HTMLElement {
 }
 
 if (!customElements.get(APPLIANCES_CARD_TYPE)) {
-  customElements.define(APPLIANCES_CARD_TYPE, BatteryManagerAppliancesCard);
+  customElements.define(
+    APPLIANCES_CARD_TYPE,
+    withCardView(BatteryManagerAppliancesCard, "appliances"),
+  );
   customElements.define(EDITOR_TYPE, BatteryManagerAppliancesEditor);
   window.customCards = window.customCards || [];
   window.customCards.push({

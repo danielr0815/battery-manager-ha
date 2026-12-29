@@ -1,22 +1,132 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.85.0 vom 28.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.87.0 vom 29.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
 
+## Battery Manager in der Seitenleiste
+
+Nach der [Einrichtung](../README.md#installation) erscheint **Battery Manager**
+in der Seitenleiste von Home Assistant. Sie können die Seite auch unter
+`/battery-manager` auf Ihrem HA-Server öffnen. Die Integration bringt die
+Oberfläche mit. Ein eigenes Dashboard oder eine zusätzliche HACS-Installation
+ist dafür nicht nötig.
+
+| Bereich | Was Sie dort prüfen können |
+|---|---|
+| **Übersicht** | Aktuelle Leistungsflüsse, Speicherstände, nächste Aktionen, erwarteter Tiefststand mit Uhrzeit und Tagesbilanz |
+| **Planung** | Ladezustand, Verbrauch, PV-Prognose, Börsenpreise, Schaltzeiten und Bilanz für denselben Zeitpunkt |
+| **Geräte** | Speicher, Kaskaden, Verbraucher und Haushaltsgeräte nach Name, Kennung oder Entität suchen und aktuelle HA-Meldungen öffnen |
+| **Netzladung** | Laufende Aufträge prüfen und für einen freigegebenen Speicher ein [Ladeziel festlegen](#netzladung-für-einen-bestimmten-zielstand) |
+| **Betrieb** | Automatik und Urlaub prüfen, Entscheidungen nachvollziehen und [Diagnose und Wartung](#betriebsdiagnose-und-performance) öffnen |
+
+Auf schmalen Bildschirmen finden Sie weitere Bereiche unter **Mehr**.
+Die Einrichtung ändern Administratoren über das Zahnrad im Seitenkopf
+oder unter **Einstellungen → Geräte & Dienste → Battery Manager**.
+
+Nach einem Integrationsupdate starten Sie Home Assistant neu und laden eine
+bereits geöffnete Seite im Browser oder in der Companion-App neu. Fehlt der
+Menüpunkt, prüfen Sie den Integrationseintrag und die Sichtbarkeit in Ihrer
+Seitenleiste. Belegt bereits ein Dashboard den Pfad `/battery-manager`,
+bleibt dieses erhalten. Im HA-Protokoll steht dann ein Hinweis auf den
+belegten Pfad.
+
+Wenn Sie eine externe Messquelle in HA umbenennen, folgt die Anzeige dem
+Registrierungseintrag im laufenden Betrieb. Ändern Sie die zugehörige
+Entitäts-ID auch in der Einrichtung des Battery Managers, bevor Sie die
+Integration neu laden. Die Steuerung verwendet die gespeicherte Zuordnung.
+
+### Dashboard-Karten nach dem Update
+
+Ab 0.87.0 zeigen auch vorhandene Karten ohne Angabe von `view` automatisch
+die **Kompaktansicht** mit Kennwerten und Hinweisen. Ein Tipp auf die
+Prognosekarte öffnet die Planung. Die Verbrauchskarte führt zu
+**Verbrauch & Solar**, die übrigen Karten zu den passenden Gerätelisten.
+Ist auf der Haushaltsgerätekarte genau ein Gerät ausgewählt, öffnet sich
+direkt dessen Detailseite.
+
+Für die bisherige Darstellung wählen Sie im Karteneditor
+**Kartenansicht → Ausführlich**. In YAML ergänzen Sie `view: full` auf
+derselben Ebene wie `type`. Behalten Sie Ihre bisherige Entität, den Titel
+und die Geräteauswahl bei.
+
+```yaml
+type: custom:battery-manager-forecast-card
+entity: sensor.battery_manager_soc_forecast
+view: full
+```
+
+Zurück zur kompakten Darstellung wechseln Sie mit **Kompakt** oder
+`view: compact`. Die Einstellung gilt für jede Karte einzeln.
+Die [Kartenbeispiele](../README.md#dashboard-cards-bundled) zeigen die
+weiteren Kartentypen.
+
+### Einen Zeitpunkt im Plan prüfen
+
+Öffnen Sie **Planung** unter `/battery-manager/plan`. Wählen Sie heute,
+morgen oder einen Zeitraum ab Planbeginn. Die Auswahl endet spätestens
+am letzten verfügbaren Prognosepunkt. Sieben Tage sind nur bei einem
+entsprechend langen Plan auswählbar.
+
+Tippen oder ziehen Sie auf einer Spur. Mit der Tastatur wählen Sie das
+Diagramm per Tabulatortaste und wechseln mit den Pfeiltasten zwischen
+den Zeitpunkten. Pos1 und Ende springen an die Ränder. Die senkrechten
+Markierungen zeigen überall denselben Zeitpunkt. Beim Wechsel etwa zu
+**Bilanz** bleibt er im Link als `?at=` in Millisekunden seit der
+Unix-Epoche erhalten. Die Anzeige verwendet die HA-Zeitzone. In der
+doppelten Herbststunde unterscheidet der Zeitversatz die beiden Uhrzeiten.
+
+Ein kurzer Schaltvorgang kann zwischen zwei SoC-Werten liegen. Dann
+steht an diesem Zeitpunkt ein Strich beim Ladezustand. Ein Strich beim
+Börsenpreis bedeutet eine Preislücke. Der Preis in €/MWh enthält keine
+individuellen Tarifbestandteile. Das PV-Band von P10 bis P90 erscheint
+nur für Abschnitte mit verwertbarer Bandbreite. Unter **Bilanz** beziehen
+sich Watt auf die mittlere Leistung und Wattstunden auf den gesamten
+angezeigten Zeitabschnitt.
+
+Die Schaltspuren zeigen geplante Zeiten. **Rückmeldung jetzt** zeigt
+den aktuell gemeldeten Zustand, auch wenn Sie im Plan eine spätere Stunde
+auswählen. Beim Filtern der Gerätespuren bleiben Schutzhinweise sichtbar.
+Bei fehlendem Plan können Sie weiterhin unter `/battery-manager/devices`
+den Gerätezustand und unter `/battery-manager/charge` einen laufenden Auftrag
+prüfen.
+
+### Zugriffsrechte und gespeicherte Links
+
+Welche Bereiche und Geräte erscheinen, hängt von den eingerichteten
+Funktionen und den Leserechten Ihres HA-Kontos ab. Leserechte am
+Prognosesensor umfassen seine gemeinsamen Planattribute. Für die
+Detailhistorie eines Haushaltsgeräts benötigt das Konto zusätzlich Zugriff
+auf dessen Sensoren und Datenquellen. Zur Bedienung braucht es Steuerrechte
+für die jeweilige Entität. Vorschau, Start, Änderung und Abbruch einer
+Netzladung sind Administratoren vorbehalten.
+
+Gerätelinks verwenden eine stabile Kennung. Bei gleichem Namen hilft
+diese Kennung, das richtige Gerät auszuwählen. Ist ein Ziel entfernt oder
+nicht mehr zugänglich, prüfen Sie die Geräteliste und speichern Sie den
+passenden Link neu. Das Öffnen eines Links löst keinen Schaltauftrag aus.
+
 ## Netzladung für einen bestimmten Zielstand
 
-Klappen Sie **Netzladung** in der gewünschten Karte auf.
+Öffnen Sie **Battery Manager → Netzladung** oder klappen Sie **Netzladung**
+in der ausführlichen Prognose-, Verbraucher- oder Kaskadenkarte auf.
 Wenn Sie ein neues Ladeziel öffnen, sind die nächsten 24 Stunden
 voreingestellt. Der Zeitraum bleibt während der Eingabe gleich.
 Für eine Sofortladung wählen Sie im Startmodus „So bald wie möglich“.
 
-Für eine einmalige Vollladung wählen Sie in der Prognosekarte den
+Für eine einmalige Vollladung wählen Sie den
 Hauptspeicher und ändern den vorgeschlagenen Ziel-Ladestand zum Beispiel
 von 95 auf 100 %. Prüfen Sie die Vorschau und starten Sie den Auftrag.
 Die reguläre Einstellung bleibt bei 95 %. Bei Zusatzspeichern begrenzt
 weiterhin das konfigurierte Ladeziel die Eingabe.
+
+Wenn B2 über B1 versorgt wird, prüfen Sie unter **Geräte** zuerst den
+Kaskadenpfad. Wählen Sie für den Auftrag nur B2 als Ladeziel. B1 dient
+der Durchleitung. Kontrollieren Sie vor dem Bestätigen den letzten
+gemeldeten Ladezustand, dessen Alter, den Zielwert, die geplanten Zeiten
+und die geschätzten Kosten. Ein angenommener Auftrag allein belegt noch
+keinen Ladestrom. Prüfen Sie dazu die gemessene Leistung und Ladeenergie.
 
 Die [Einrichtungs- und Rückgabeanleitung](F-GRID-CHARGE.md#einrichtung-und-übergabe)
 beschreibt die zwei getrennten Freigaben, die gemeinsame Hausgrenze und die
@@ -94,7 +204,7 @@ Urlaub. Die Auswertung verändert keine Geräteeinstellungen.
   sperrt ein erneutes automatisches Einschalten auf derselben Reise. Beim
   Verlassen der Automatik bleibt ein laufender Urlaub manuell aktiv.
 
-Die Verbrauchskarte zeigt wirksames Profil, Entscheidungsgrund, Sperre und
+Die ausführliche Verbrauchskarte zeigt wirksames Profil, Entscheidungsgrund, Sperre und
 nächste Prüfung. Die Melderdetails erklären ignorierte Impulse und Restzeiten.
 Die [Fachspezifikation](F-PRESENCE.md) erläutert Neustart und Ausfälle.
 
@@ -220,7 +330,8 @@ Quellen: [Lernvertrag](CURRENT_CONTRACTS.md),
 
 ## Betriebsdiagnose und Performance
 
-Den Bereich **Qualität** einer der fünf Karten öffnen. Die Zeitfenster
+Öffnen Sie **Betrieb** unter `/battery-manager/operations` oder den
+Bereich **Qualität** in einer der fünf ausführlichen Karten. Die Zeitfenster
 umfassen 24, 72 und 168 reale Stunden mit Minutengenauigkeit. Das Alter
 einer Vergleichsreihe und die belegte Zeit mitlesen. Eine Lücke bei der
 Erfassung ist keine beobachtete Betriebsunterbrechung. Unbekannte Werte
