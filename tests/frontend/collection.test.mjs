@@ -15,17 +15,23 @@ test("visible capacity accounts for pinned forecast lanes and collection limits 
       const items = Array.from({ length: count - pinned }, (_, i) => ({
         name: "Device " + i,
       }));
-      const { shown, controls } = collection(
-        {},
-        "items",
-        items,
-        limit - pinned,
-        pinned,
-      );
-      assert.equal(shown.length + pinned, Math.min(limit, count));
-      assert.equal(Boolean(controls), count > limit);
-      if (count > limit)
-        assert.ok(controls.includes(count + " total · 1 hidden"));
+      // A test runner may use either locale as its navigator fallback.
+      for (const [language, summary] of [
+        ["en", " total · 1 hidden"],
+        ["de", " insgesamt · 1 ausgeblendet"],
+      ]) {
+        const { shown, controls } = collection(
+          { _hass: { language } },
+          "items",
+          items,
+          limit - pinned,
+          pinned,
+        );
+        assert.equal(shown.length + pinned, Math.min(limit, count));
+        assert.equal(Boolean(controls), count > limit);
+        if (count > limit)
+          assert.ok(controls.includes(count + summary), controls);
+      }
     }
   }
 });

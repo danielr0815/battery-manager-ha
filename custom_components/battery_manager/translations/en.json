@@ -214,7 +214,7 @@
             }
           },
           "support_paths": {
-            "name": "Support paths (switches)",
+            "name": "Support paths (switches and measurements)",
             "description": "Emergency DC-rail support via grid-fed PSUs.",
             "data": {
               "support_dc48_switch_entity": "48 V support PSU switch",
@@ -235,6 +235,9 @@
               "support_dc24_energy_entity": "24 V PSU AC energy meter (optional)",
               "support_dc48_energy_entity": "48 V PSU AC energy meter (optional)",
               "support_dc48_power_entity": "48 V PSU AC intake power sensor (optional)",
+              "dc_exchange_power_entity": "DC exchange at the battery connection (optional)",
+              "dcdc_input_power_entity": "DC/DC input power (48 V, optional)",
+              "dcdc_output_power_entity": "DC/DC output power (24 V, optional)",
               "support_dc48_output_power_entity": "48 V PSU delivered DC power sensor (optional)"
             },
             "data_description": {
@@ -256,6 +259,9 @@
               "support_dc24_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_power_entity": "Measures actual AC intake. Makes AC hours during 48 V support learnable without assuming delivery from switch state or bus voltage.",
+              "dc_exchange_power_entity": "Display only. Use W or kW, positive from the battery connection to the 48 V rail and negative in the opposite direction. If left blank, only a verified Victron DC system power sensor configured for DC load learning is used.",
+              "dcdc_input_power_entity": "Display only. Measured power drawn by the converter from the 48 V rail in W or kW. Use a separate sensor for the output to the 24 V rail.",
+              "dcdc_output_power_entity": "Display only. Measured power delivered by the converter to the 24 V rail in W or kW. The switch state alone gives no power reading.",
               "support_dc48_output_power_entity": "Measures actual delivery into the DC bus. Makes DC consumption learnable during regulation and battery charging. This must be PSU output, not net battery power."
             }
           },
@@ -310,6 +316,8 @@
       "pv_windows_out_of_order": "The PV windows must be strictly ordered: morning start < morning end < afternoon end.",
       "invalid_rail_feedback": "Use a different binary sensor or a valid KNX group address and sender for each source.",
       "support_entities_not_distinct": "The 24 V PSU, 48 V PSU and DC/DC converter must use different switch entities.",
+      "invalid_display_meter": "Select a sensor that measures instantaneous power in W or kW.",
+      "display_meter_conflict": "Use a separate power sensor for each measurement point in the power flow.",
       "invalid_support_meter": "Select a power sensor in W or kW, or an energy meter in Wh or kWh for a counter field. Check the device class.",
       "support_meter_conflict": "Each PSU channel needs a distinct sensor separate from the household meters.",
       "balance_out_without_in": "Outflow counters without inflow counters: the balance needs at least one inflow entity.",
@@ -630,6 +638,8 @@
       "pv_windows_out_of_order": "The PV windows must be strictly ordered: morning start < morning end < afternoon end.",
       "invalid_rail_feedback": "Use a different binary sensor or a valid KNX group address and sender for each source.",
       "support_entities_not_distinct": "The 24 V PSU, 48 V PSU and DC/DC converter must use different switch entities.",
+      "invalid_display_meter": "Select a sensor that measures instantaneous power in W or kW.",
+      "display_meter_conflict": "Use a separate power sensor for each measurement point in the power flow.",
       "invalid_support_meter": "Select a power sensor in W or kW, or an energy meter in Wh or kWh for a counter field. Check the device class.",
       "support_meter_conflict": "Each PSU channel needs a distinct sensor separate from the household meters.",
       "balance_out_without_in": "Outflow counters without inflow counters: the balance needs at least one inflow entity.",
@@ -855,7 +865,7 @@
             }
           },
           "support_paths": {
-            "name": "Support paths (switches)",
+            "name": "Support paths (switches and measurements)",
             "description": "Emergency DC-rail support via grid-fed PSUs.",
             "data": {
               "support_dc48_switch_entity": "48 V support PSU switch",
@@ -876,6 +886,9 @@
               "support_dc24_energy_entity": "24 V PSU AC energy meter (optional)",
               "support_dc48_energy_entity": "48 V PSU AC energy meter (optional)",
               "support_dc48_power_entity": "48 V PSU AC intake power sensor (optional)",
+              "dc_exchange_power_entity": "DC exchange at the battery connection (optional)",
+              "dcdc_input_power_entity": "DC/DC input power (48 V, optional)",
+              "dcdc_output_power_entity": "DC/DC output power (24 V, optional)",
               "support_dc48_output_power_entity": "48 V PSU delivered DC power sensor (optional)"
             },
             "data_description": {
@@ -897,6 +910,9 @@
               "support_dc24_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_energy_entity": "Cumulative AC energy in Wh or kWh for consumption learning. Power statistics fill gaps.",
               "support_dc48_power_entity": "Measures actual AC intake. Makes AC hours during 48 V support learnable without assuming delivery from switch state or bus voltage.",
+              "dc_exchange_power_entity": "Display only. Use W or kW, positive from the battery connection to the 48 V rail and negative in the opposite direction. If left blank, only a verified Victron DC system power sensor configured for DC load learning is used.",
+              "dcdc_input_power_entity": "Display only. Measured power drawn by the converter from the 48 V rail in W or kW. Use a separate sensor for the output to the 24 V rail.",
+              "dcdc_output_power_entity": "Display only. Measured power delivered by the converter to the 24 V rail in W or kW. The switch state alone gives no power reading.",
               "support_dc48_output_power_entity": "Measures actual delivery into the DC bus. Makes DC consumption learnable during regulation and battery charging. This must be PSU output, not net battery power."
             }
           },

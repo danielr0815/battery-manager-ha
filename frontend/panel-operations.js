@@ -152,7 +152,15 @@ export function refreshSoc(context, row, detail = false) {
         )
       : "";
   if (!note && !cmd && !status) return "";
-  return `<div class="soc-refresh">${note ? `<small>${note}</small>` : ""}${status ? `<small role="status">${esc(status)}</small>` : ""}${cmd ? `<button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" aria-label="${esc(row.displayName)} · ${cmd.name}" ${waiting ? "disabled" : ""}>${icon("refresh")}${cmd.name}</button>` : ""}</div>`;
+  const spinner =
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6.4"/></svg>';
+  const content = detail
+    ? icon("refresh") + cmd?.name
+    : `${spinner}<span class="wake-tip" aria-hidden="true">${cmd?.name}</span>`;
+  const control = cmd
+    ? `<button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" aria-label="${esc(row.displayName)} · ${cmd.name}" ${waiting ? "disabled" : ""}>${content}</button>`
+    : "";
+  return `<div class="soc-refresh" data-pending="${Boolean(waiting)}">${note ? `<small>${note}</small>` : ""}${control}${status ? `<small role="status">${waiting && !cmd ? spinner : ""}${esc(status)}</small>` : ""}</div>`;
 }
 function command(context, row, role) {
   const { hass, inventory } = context;

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.89.0] - 2026-12-30
+
+### Added
+
+- **Energiefluss jetzt** zeigt die Netzteile, den DC/DC-Wandler und den
+  Austausch zwischen Batterieanschluss und 48-V-Kreis. In der Einrichtung
+  können der bidirektionale Messpunkt und beide Seiten des Wandlers separat
+  zugeordnet werden. Die Netzteilaufnahme ist in der AC-Last enthalten.
+- Feste Pfeile zeigen die Flussrichtung. Bei höherer Leistung bewegen sich
+  die Punkte schneller. Die Einstellung für reduzierte Bewegung wird beachtet.
+
+### Changed
+
+- In der Speicherübersicht ist **Kurz wecken und SoC lesen** über das
+  Aktualisieren-Symbol am letzten Messwert erreichbar. Der Bestätigungsdialog
+  und die Berechtigungen bleiben erhalten.
+
 ## [0.88.0] - 2026-12-30
 
 ### Added

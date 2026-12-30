@@ -16,9 +16,10 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
-from . import grid_settings
+from . import grid_settings, panel
 from .actor_ownership import (
     LOAD_ACTOR_KEYS,
     SUPPLY_ACTOR_KEYS,
@@ -159,6 +160,7 @@ from .const import (
     DEFAULT_APPLIANCE_CONFIG,
     DEFAULT_CONFIG,
     DEFAULT_LOAD_CONFIG,
+    DISPLAY_POWER_SOURCES,
     DOMAIN,
     INPUT_OFF_POLICIES,
     INPUT_OFF_POLICY_AUTO,
@@ -276,6 +278,25 @@ def _support_sensor(key: str):
     )
 
 
+def _display_meter_valid(hass: HomeAssistant, entity: str) -> bool:
+    """The picker filters the UI only. Reject counters even if currently offline."""
+    if not entity.startswith("sensor."):
+        return False
+    state = hass.states.get(entity)
+    if state is not None:
+        return (
+            state.attributes.get("unit_of_measurement") in ("W", "kW")
+            and compatible_meter(state.attributes)
+            and state.attributes.get("state_class") in (None, "measurement")
+        )
+    row = er.async_get(hass).async_get(entity)
+    return row is None or (
+        row.unit_of_measurement in (None, "W", "kW")
+        and (row.device_class or row.original_device_class) in (None, "power")
+        and (row.capabilities or {}).get("state_class") in (None, "measurement")
+    )
+
+
 def _support_meter_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
     errors: dict[str, str] = {}
     for key in SUPPORT_POWER_ENTITY_KEYS:
@@ -287,6 +308,14 @@ def _support_meter_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str
             state.attributes, energy=key.endswith("_energy_entity")
         ):
             errors[key] = "invalid_support_meter"
+    conflicts = panel.display_conflicts(hass, data)
+    for key, role in DISPLAY_POWER_SOURCES.items():
+        if not (entity := data.get(key)):
+            continue
+        if not _display_meter_valid(hass, entity):
+            errors[key] = "invalid_display_meter"
+        elif role in conflicts:
+            errors[key] = "display_meter_conflict"
     return errors
 
 
@@ -1292,7 +1321,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             data = _flatten_sections(user_input)
             error = (
                 _validate_support_entities({**self._data, **data}, self.hass)
-                or _validate_support_meters(self.hass, data)
+                or _validate_support_meters(self.hass, {**self._data, **data})
                 or _validate_controller_voltages(data)
                 or _validate_support_hysteresis(data)
             )
@@ -1357,8 +1386,10 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         support.update(_rail_feedback_fields(d))
         support.update(
             {
-                vol.Optional(key): _support_sensor(key)
-                for key in SUPPORT_POWER_ENTITY_KEYS
+                vol.Optional(
+                    key, description={"suggested_value": d.get(key)}
+                ): _support_sensor(key)
+                for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_POWER_SOURCES)
             }
         )
         return self.async_show_form(
@@ -1492,6 +1523,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 *_SUPPORT_SWITCH_KEYS,
                 *RAIL_FEEDBACK_KEYS.values(),
                 *SUPPORT_POWER_ENTITY_KEYS,
+                *DISPLAY_POWER_SOURCES,
                 CONF_BATTERY_VOLTAGE_ENTITY,
                 # F-FEEDIN: cleared = feature unwired (the executor writes
                 # the setpoint 0 once before going idle).
@@ -1592,7 +1624,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             support[
                 vol.Optional(key, description={"suggested_value": current.get(key)})
             ] = _entity("number" if key == CONF_INVERTER_LIMIT_ENTITY else "switch")
-        for key in SUPPORT_POWER_ENTITY_KEYS:
+        for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_POWER_SOURCES):
             support[
                 vol.Optional(key, description={"suggested_value": current.get(key)})
             ] = _support_sensor(key)

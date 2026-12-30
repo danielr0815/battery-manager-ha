@@ -2,6 +2,9 @@ import shared from "./styles/shared.css";
 import gridStyles from "./styles/grid-charge.css";
 import qualityStyles from "./styles/quality.css";
 import styles from "./styles/panel.css";
+import flowStyles from "./styles/energy-flow.css";
+import { EnergyFlow } from "./energy-flow.js";
+import { supplyFlow } from "./supply-flow.js";
 import {
   CARD_VERSION,
   esc,
@@ -21,7 +24,12 @@ import {
 } from "./panel-plan-model.js";
 import { updateDisclosure } from "./dom.js";
 import { quantity } from "./presentation.js";
-import { authorizedHass, navigate, subscribeInventory } from "./panel-data.js";
+import {
+  authorizedHass,
+  navigate,
+  subscribeInventory,
+  PowerReports,
+} from "./panel-data.js";
 import {
   base,
   deviceRows,
@@ -118,14 +126,30 @@ class BatteryManagerPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.shadowRoot.innerHTML = `<style>${shared}${gridStyles}${qualityStyles}${styles}</style>
+    this.shadowRoot.innerHTML = `<style>${shared}${gridStyles}${qualityStyles}${styles}${flowStyles}</style>
       <header class="toolbar"><div class="brand"><ha-menu-button></ha-menu-button><h1>Battery Manager</h1><div id="config"></div></div>
       <nav id="nav"></nav></header>
       <main tabindex="-1"><div id="version"></div><div id="alerts"></div><div id="content"></div></main>`;
     this.grid = new GridChargeDisplay(this);
+    this.reports = new PowerReports();
     this.shadowRoot.addEventListener("click", (event) =>
       this.handleClick(event),
     );
+    this.shadowRoot.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const tip = this.shadowRoot.querySelector(
+          ".soc-refresh button:is(:hover, :focus-visible) .wake-tip",
+        );
+        if (tip) tip.hidden = true;
+      }
+    });
+    for (const type of ["focusin", "pointerover"])
+      this.shadowRoot.addEventListener(type, (event) => {
+        const tip = event.target
+          .closest?.(".soc-refresh button")
+          ?.querySelector(".wake-tip");
+        if (tip) tip.hidden = false;
+      });
     this.go = () => this.render();
   }
   element(id) {
@@ -145,6 +169,7 @@ class BatteryManagerPanel extends HTMLElement {
     this.reset();
   }
   reset() {
+    this.reports.stop();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.inventory = null;
@@ -165,6 +190,8 @@ class BatteryManagerPanel extends HTMLElement {
     this.grid.views.clear();
   }
   clearPage() {
+    this.flow?.destroy();
+    this.flow = null;
     this.plan?.destroy();
     this.plan = null;
     this.current = null;
@@ -265,6 +292,7 @@ class BatteryManagerPanel extends HTMLElement {
     const t = translate(hass);
     const inventory = this.inventory;
     if (!inventory) {
+      this.reports.stop();
       this.put("nav", "");
       this.put("config", "");
       this.put("version", "");
@@ -317,15 +345,24 @@ class BatteryManagerPanel extends HTMLElement {
       }
       expires = this.midnight;
     }
+    const expire = (when) => {
+      expires = Math.min(expires, when);
+    };
     const powers = powerFlow(
       hass,
       main,
-      { source_health: [...this.health.values()] },
-      now,
-      (when) => {
-        expires = Math.min(expires, when);
+      {
+        source_health: [...this.health.values()],
+        power_reports: this.reports.watch(
+          hass,
+          !page && main ? inventory : undefined,
+          this.go,
+        ),
       },
+      now,
+      expire,
     );
+    const supply = supplyFlow(hass, main, powers, now, expire);
     clearTimeout(this.expiry);
     if (Number.isFinite(expires))
       this.expiry = setTimeout(this.go, expires - now);
@@ -338,6 +375,7 @@ class BatteryManagerPanel extends HTMLElement {
       plan,
       attributes,
       powers,
+      supply,
       quality: this.quality,
       pending: this.pending,
     };
@@ -470,7 +508,14 @@ class BatteryManagerPanel extends HTMLElement {
           void this.grid.act(key, "edit");
       }
     } else {
-      this.put("top", overviewTop(context));
+      const top = this.element("top");
+      if (!this.flow) {
+        top.innerHTML =
+          '<section class="surface energy"></section><div class="store-area"></div>';
+        this.flow = new EnergyFlow(top.firstElementChild);
+      }
+      this.flow.update(context);
+      resetRegion(top.lastElementChild, overviewTop(context));
       if (main?.entities.forecast) chart("overview");
       else {
         this.plan?.destroy();

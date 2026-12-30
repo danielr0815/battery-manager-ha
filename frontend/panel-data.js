@@ -110,3 +110,43 @@ function inventorySession(hass, connection, user) {
   void start();
   return session;
 }
+
+// HA's state stream omits repeated reports of the same value. Refresh only
+// the timestamps of authorized meters while the overview is open. The
+// underlying readings and all quality gates stay in the regular state path.
+export class PowerReports {
+  watch(hass, inventory, render) {
+    if (this.inventory !== inventory) {
+      this.stop();
+      if (inventory) {
+        this.inventory = inventory;
+        const request = async () => {
+          let result;
+          try {
+            result = await hass.callWS({
+              type: "battery_manager/inventory",
+              power_reports: true,
+            });
+          } catch {
+            // Keep the original expiry if the optional timestamp read fails.
+          }
+          if (this.request !== request) return;
+          this.timer = setTimeout(request, 15000);
+          if (result?.entry_id === inventory.entry_id && result.power_reports) {
+            this.reports = result.power_reports;
+            render();
+          }
+        };
+        this.request = request;
+        void request();
+      }
+    }
+    return this.reports;
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.inventory = undefined;
+    this.reports = undefined;
+    this.request = undefined;
+  }
+}

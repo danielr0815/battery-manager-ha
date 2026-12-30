@@ -6,6 +6,19 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.14 für 0.89.0
+
+| Prüfszenario | Beobachtbares Ergebnis |
+|---|---|
+| Netzbezug ohne direkte Hausmessung | Der Pfeil am Netz bleibt sichtbar. Aus drei gültigen AC-Werten berechnet die Übersicht die AC-Restlast. Bei 218 W und zwei AC-Netzteilaufnahmen von 47 W und 51 W bleiben 120 W übrige AC-Last. Ein fehlender Eingang verhindert die Aufteilung. |
+| Gleichzeitige DC-Meldungen | −15 W Austausch zum Batterieanschluss bei 0 W Batteriesaldo ergeben genau dort einen Rückfluss. Netzteile liefern nur in ihren Kreis, der Wandler nur von 48 V zu 24 V. Bei fehlender Messung belegt EIN keine Leistung. Widersprüche lassen den betroffenen Weg ruhen. |
+| Optionen und Leserechte | Eine explizite Sensorwahl hat Vorrang vor der Victron-Erkennung. Gleich benannte fremde Sensoren reichen dafür nicht. Nach Entfernen einer Auswahl oder Entzug von Rechten bleibt kein Zugriff über alte Werte oder Gerätebestätigungen erhalten. |
+| Anzeige und Ablauf | Auf schmalen und breiten Ansichten bleiben Pfeile bei reduzierter Bewegung sichtbar. Bei normaler Bewegung folgen Punkte der Richtung und verändern mit der Leistung ihre Geschwindigkeit. Nach Ablauf einer Messung endet die Bewegung auch ohne neue Meldung. |
+| Gleichbleibende Messungen | Die Übersicht berücksichtigt eine neue Meldezeit nur für dieselbe berechtigte Quelle und dieselbe Änderungszeit. Nur die erneut gemeldete Leistung bleibt aktuell. Bei ausbleibender Antwort läuft der Wert regulär ab. Mit Verlassen der Übersicht enden die Abfragen. |
+| Einzelspeicher | Das Symbol erklärt die Aktion auf Deutsch und Englisch bei Mauszeiger und Fokus. Der Gerätelink öffnet die Details. Nur eine zulässige bestätigte Abfrage sendet genau einen Auftrag an den gewählten Speicher. Zustandsmeldungen unterscheiden Messung und Rückstellung. |
+
+Die [Prüfszenarien](../F-PANEL.md#energiefluss-und-speicherbedienung-ab-0890) werden mit lokalen HA-, Node- und Browserfällen geprüft. Vollständige lokale Profile und unabhängiges Review sind gesondert nachzuweisen. Die tatsächliche Verdrahtung und Vorzeichenkonvention einer installierten Anlage bleiben vor Ort zu beurteilen. [Vertragszuordnung](zuordnung.md#fassung-114-für-0890) · [Prüfregister](pruefregister.md)
+
 ## Fassung 1.13 für 0.88.0
 
 | Prüfszenario | Beobachtbares Ergebnis |

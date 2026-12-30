@@ -1904,6 +1904,41 @@ function inventorySession(hass, connection, user) {
   void start();
   return session;
 }
+var PowerReports = class {
+  watch(hass, inventory, render) {
+    if (this.inventory !== inventory) {
+      this.stop();
+      if (inventory) {
+        this.inventory = inventory;
+        const request = async () => {
+          let result;
+          try {
+            result = await hass.callWS({
+              type: "battery_manager/inventory",
+              power_reports: true
+            });
+          } catch {
+          }
+          if (this.request !== request) return;
+          this.timer = setTimeout(request, 15e3);
+          if (result?.entry_id === inventory.entry_id && result.power_reports) {
+            this.reports = result.power_reports;
+            render();
+          }
+        };
+        this.request = request;
+        void request();
+      }
+    }
+    return this.reports;
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.inventory = void 0;
+    this.reports = void 0;
+    this.request = void 0;
+  }
+};
 
 // frontend/plan-state.js
 var PlanDisplay = class {
@@ -2701,8 +2736,8 @@ var QualityDisplay = class {
   }
 };
 function renderQuality(hass, info, invalid, period) {
-  const { text: text2, code } = qualityLocale(hass);
-  const t = (key) => esc(text2(key));
+  const { text: text3, code } = qualityLocale(hass);
+  const t = (key) => esc(text3(key));
   const clock = dateTimeFormat(hass, {
     year: "numeric",
     month: "2-digit",
@@ -2716,10 +2751,10 @@ function renderQuality(hass, info, invalid, period) {
     const date = typeof value2 === "number" ? value2 * 1e3 : Date.parse(value2);
     return Number.isFinite(date) ? clock.format(date) : "\u2014";
   };
-  const number = (value2, unit, signed = false) => {
+  const number = (value2, unit, signed2 = false) => {
     if (!Number.isFinite(value2) || unit === "%" && !percent(value2))
       return "\u2014";
-    return `${signed && value2 > 0 ? "+" : ""}${quantity(hass, value2, unit, 2)}`;
+    return `${signed2 && value2 > 0 ? "+" : ""}${quantity(hass, value2, unit, 2)}`;
   };
   const rows2 = (items) => `<dl>${items.map(([label, value2]) => `<dt>${t(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>`;
   const section = (title, body) => `<section class="quality-section"><h3>${t(title)}</h3>${body}</section>`;
@@ -2728,7 +2763,7 @@ function renderQuality(hass, info, invalid, period) {
   const s = info.supply;
   const a = info.archive;
   const handover = info.presence?.handover === "waiting";
-  const status = info.status ? code(info.status) : text2("unknown");
+  const status = info.status ? code(info.status) : text3("unknown");
   const reason = p?.reason === "pv_forecast" ? "pv_evidence" : p?.reason;
   const current = p || info.status ? section(
     "planning",
@@ -2868,10 +2903,10 @@ function renderHistory(info, selected, t, number) {
   const periods = PERIODS.includes(selected) ? [selected] : PERIODS;
   const row = (key, label, values) => `<tr data-quality-metric="${esc(key)}"><th scope="row">${label}</th>${values.map((value2, i) => `<td data-period="${periods[i]} h">${esc(value2)}</td>`).join("")}</tr>`;
   const group = (title, content) => `<tbody><tr class="quality-group"><th scope="rowgroup" colspan="${periods.length + 1}">${title}</th></tr>${content}</tbody>`;
-  const totals = (period, key, unit, signed) => {
+  const totals = (period, key, unit, signed2) => {
     const window2 = info.windows?.[period];
     const value2 = window2?.[key];
-    if (unit !== "h") return number(value2, unit, signed);
+    if (unit !== "h") return number(value2, unit, signed2);
     if (key === "gap_s" && Number.isFinite(window2?.observed_s)) {
       return number(
         Math.max(0, Number(period) - window2.observed_s / 3600),
@@ -2884,10 +2919,10 @@ function renderHistory(info, selected, t, number) {
     ([title, metrics]) => group(
       t(title),
       metrics.map(
-        ([key, unit, signed]) => row(
+        ([key, unit, signed2]) => row(
           key,
           t(key),
-          periods.map((period) => totals(period, key, unit, signed))
+          periods.map((period) => totals(period, key, unit, signed2))
         )
       ).join("")
     )
@@ -2901,11 +2936,11 @@ function renderHistory(info, selected, t, number) {
         ["mae_w", "W"],
         ["bias_w", "W", true]
       ].map(
-        ([key, unit, signed]) => row(
+        ([key, unit, signed2]) => row(
           `learning_${path2}_${key}`,
           t(key),
           periods.map(
-            (period) => number(info.learning?.[period]?.[path2]?.[key], unit, signed)
+            (period) => number(info.learning?.[period]?.[path2]?.[key], unit, signed2)
           )
         )
       ).join("")
@@ -3279,11 +3314,11 @@ function remainingConsumption(hass, values) {
     points.at(-1).end,
     hass.config?.time_zone
   );
-  const energy4 = day.length && day.every(([i]) => points[i].power != null) ? day.reduce(
+  const energy3 = day.length && day.every(([i]) => points[i].power != null) ? day.reduce(
     (sum, [i, duration]) => sum + points[i].power * duration,
     0
   ) / 1e3 : void 0;
-  return { energy: energy4, power: points[0].power };
+  return { energy: energy3, power: points[0].power };
 }
 
 // frontend/panel-plan-model.js
@@ -3638,6 +3673,96 @@ function gridChargeText(hass, key, fallback) {
   return Object.hasOwn(table, key) ? table[key] : table[fallback];
 }
 
+// frontend/supply-flow.js
+var paths = [
+  ["psu24", "psu24", "dc24", "support24"],
+  ["psu48", "psu48", "dc48", "support48"],
+  ["dcdc", "dcdc_input", "dcdc_output"]
+];
+function balanceWatts(...terms) {
+  if (!terms.every(Number.isFinite)) return;
+  const total = terms.reduce((sum, term) => sum + term, 0);
+  if (!Number.isFinite(total)) return;
+  const roundoff = 4 * Number.EPSILON * Math.max(...terms.map(Math.abs));
+  return Math.abs(total) <= roundoff ? 0 : total;
+}
+function supplyPaths(main) {
+  const ids = main?.entities ?? {};
+  return paths.filter(
+    ([name, input, output, status]) => main && Object.hasOwn(main, "supply") ? Array.isArray(main.supply) && main.supply.includes(name) : ids[input] || ids[output] || status && ids[status]
+  );
+}
+function feedback(hass, main, now) {
+  const id = main?.entities?.quality;
+  const quality = id && hass.states[id];
+  const attrs2 = quality?.attributes;
+  const publication2 = quality?.last_reported ?? quality?.last_updated;
+  if (!quality?.state || quality.entity_id != null && quality.entity_id !== id || publication2 != null && !(Date.parse(publication2) <= now) || attrs2?.as_of != null && !(Date.parse(attrs2.as_of) <= now) || ["unknown", "unavailable"].includes(quality.state) || attrs2?.restored || attrs2?.assumed_state || attrs2?.stale || qualityEntityEntry(
+    hass,
+    id,
+    hass.batteryManagerInventory?.entry_id,
+    attrs2?.quality_entry_id
+  ).blocked)
+    return;
+  return attrs2?.supply?.feedback;
+}
+function readStatus(path2, name, row, now, expire) {
+  if (!row) return;
+  const maxAge = (name === "psu48" ? 15 : 65) * 6e4;
+  if (!Number.isFinite(row.reported_at)) return;
+  const reported = Math.floor(row.reported_at * 1e3);
+  if (reported > now || now - reported > maxAge) return;
+  expire(reported + maxAge + 1);
+  if (row.status === "contradictory") path2.conflict = true;
+  if (row.status === "confirmed" && !row.reason && typeof row.state === "boolean" && !row.assumed_state && !row.restored && (row.age_seconds == null || Number.isFinite(row.age_seconds) && row.age_seconds >= 0 && row.age_seconds * 1e3 <= maxAge))
+    path2.on = row.state;
+}
+function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
+}) {
+  const result = {};
+  const ids = main?.entities ?? {};
+  const allowed = Array.isArray(main?.supply_feedback) ? main.supply_feedback : [];
+  const reports = allowed.length ? feedback(hass, main, now) : void 0;
+  for (const [name, input, output] of supplyPaths(main)) {
+    const path2 = {};
+    for (const [side, role] of [
+      ["input", input],
+      ["output", output]
+    ]) {
+      if (!ids[role] || !Number.isFinite(powers[role])) continue;
+      if (powers[role] < 0) path2.conflict = true;
+      else path2[side] = powers[role];
+    }
+    if (allowed.includes(name))
+      readStatus(path2, name, reports?.[name], now, expire);
+    if (powers.supplyConflicts?.includes(name) || path2.on === false && (path2.input > 0 || path2.output > 0) || balanceWatts(path2.output, -path2.input) > 0)
+      path2.conflict = true;
+    if (path2.conflict) result.conflict = true;
+    result[name] = path2;
+  }
+  const { psu24, psu48, dcdc } = result;
+  const ac = ids.house ? powers.house : ids.ac_grid && ids.grid === ids.ac_grid && ids.ac_input && ids.ac_output ? powers.residual : void 0;
+  const supplies = [psu24, psu48].filter(Boolean);
+  if (supplies.length && (main.psu_inputs_complete ?? supplies.length === 2) === true && Number.isFinite(ac) && supplies.every((path2) => !path2.conflict && Number.isFinite(path2.input))) {
+    const other = balanceWatts(ac, ...supplies.map((path2) => -path2.input));
+    if (other >= 0) result.otherAc = other;
+    else result.acConflict = result.conflict = true;
+  }
+  if (main?.supply_complete === false || dcdc?.conflict) return result;
+  if (!psu48?.conflict && ids.dc_exchange) {
+    const load = balanceWatts(powers.dc_exchange, psu48?.output, -dcdc?.input);
+    if (Number.isFinite(load)) {
+      if (load >= 0) result.load48 = load;
+      else result.dcConflict = result.conflict = true;
+    }
+  }
+  if (!psu24?.conflict) {
+    const load = balanceWatts(psu24?.output, dcdc?.output);
+    if (Number.isFinite(load)) result.load24 = load;
+  }
+  return result;
+}
+
 // frontend/panel-model.js
 var base = "/battery-manager";
 var devicePath = (id) => `${base}/devices/item/${encodeURIComponent(id)}`;
@@ -3657,10 +3782,13 @@ function measured(entity) {
   return num(entity.state);
 }
 function watts(entity) {
-  const number = measured(entity);
   const unit = entity?.attributes?.unit_of_measurement;
-  if (number !== void 0 && ["kW", "W"].includes(unit))
-    return number * (unit === "kW" ? 1e3 : 1);
+  if (!["kW", "W"].includes(unit)) return;
+  const raw = entity.state;
+  if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim()))
+    return;
+  const value2 = measured(entity) * (unit === "kW" ? 1e3 : 1);
+  if (Number.isFinite(value2)) return value2;
 }
 function meterHealth(hass, main, source, previous) {
   const ids = new Set(Object.values(main?.entities ?? {}));
@@ -3682,9 +3810,38 @@ function meterHealth(hass, main, source, previous) {
   }
   return health;
 }
+var signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
+function sharedMeters(ids) {
+  const aliases = { ac_grid: "grid", pv_generation: "pv" };
+  const seen = /* @__PURE__ */ new Map();
+  const shared = /* @__PURE__ */ new Set();
+  for (const [role, id] of Object.entries(ids)) {
+    const boundary = aliases[role] ?? role;
+    if (seen.has(id) && seen.get(id) !== boundary) shared.add(id);
+    seen.set(id, boundary);
+  }
+  return shared;
+}
+function publishedAt(source, id, report, now) {
+  const published = Date.parse(source.last_reported ?? source.last_updated);
+  if (report?.entity_id !== id) return published;
+  const updated = Date.parse(source.last_updated);
+  const reported = Date.parse(report.last_reported);
+  if (updated === Date.parse(report.last_updated) && updated <= reported && reported <= now)
+    return Math.max(published, reported);
+  return published;
+}
 function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
 }) {
   const result = {};
+  const ids = main?.entities ?? {};
+  const shared = sharedMeters(ids);
+  const branches = /* @__PURE__ */ new Map();
+  for (const [name, input, output] of supplyPaths(main)) {
+    branches.set(input, name);
+    branches.set(output, name);
+  }
+  const conflicts = /* @__PURE__ */ new Set();
   for (const role of [
     "grid",
     "grid_import",
@@ -3692,21 +3849,32 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
     "pv",
     "house",
     "power",
-    "dc24",
-    "dc48",
+    "dc_exchange",
     "pv_generation",
     "ac_input",
     "ac_output",
-    "psu24",
-    "psu48"
+    ...branches.keys()
   ]) {
+    const id = ids[role];
+    if (!id) continue;
+    const branch = branches.get(role);
+    if (role !== "power" && shared.has(id)) {
+      if (branch) conflicts.add(branch);
+      continue;
+    }
     const source = state(hass, main, role);
     const value2 = watts(source);
-    if (value2 == null || value2 < 0 && !["power", "grid", "ac_input", "ac_output"].includes(role))
+    const attrs2 = source?.attributes;
+    if (value2 == null || source.entity_id != null && source.entity_id !== id || attrs2.stale || attrs2.device_class != null && attrs2.device_class !== "power" || attrs2.state_class != null && attrs2.state_class !== "measurement")
       continue;
-    const publication2 = Date.parse(source.last_reported ?? source.last_updated);
+    const publication2 = publishedAt(
+      source,
+      id,
+      attributes?.power_reports?.[role],
+      now
+    );
     const health = list(attributes?.source_health).filter(
-      (row) => row.entity_id === main.entities[role]
+      (row) => row.entity_id === id
     );
     if (health.some(
       (row) => row.status !== "available" && !(publication2 > Date.parse(row.reported_at))
@@ -3716,27 +3884,27 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
       publication2 || 0,
       ...health.map((row) => Date.parse(row.reported_at) || 0)
     );
-    const maxAge = [
-      "grid",
-      "power",
-      "ac_input",
-      "ac_output",
-      "psu24",
-      "psu48"
-    ].includes(role) ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
+    const maxAge = branch || signed.includes(role) ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
     if (!reported || reported > now || now - reported > maxAge) continue;
     expire(reported + maxAge + 1);
+    if (value2 < 0 && !signed.includes(role)) {
+      if (branch) conflicts.add(branch);
+      continue;
+    }
     result[role] = value2;
   }
-  const ids = main?.entities ?? {};
+  if (conflicts.size) result.supplyConflicts = [...conflicts];
   if (!ids.pv && result.pv_generation != null) result.pv = result.pv_generation;
-  if (!ids.house && ids.ac_grid && ids.ac_grid === ids.grid && (/* @__PURE__ */ new Set([ids.grid, ids.ac_input, ids.ac_output])).size === 3 && [result.grid, result.ac_output, result.ac_input].every(Number.isFinite))
-    result.residual = Math.max(
-      0,
-      result.grid + result.ac_output - result.ac_input
+  if (!ids.house && ids.ac_grid && ids.ac_grid === ids.grid && (/* @__PURE__ */ new Set([ids.grid, ids.ac_input, ids.ac_output])).size === 3 && [result.grid, result.ac_output, result.ac_input].every(Number.isFinite)) {
+    const residual = balanceWatts(
+      result.grid,
+      result.ac_output,
+      -result.ac_input
     );
-  if (result.grid == null && result.grid_import != null && result.grid_export != null)
-    result.grid = result.grid_import - result.grid_export;
+    if (Number.isFinite(residual)) result.residual = Math.max(0, residual);
+  }
+  if (result.grid == null && ids.grid_import !== ids.grid_export && result.grid_import != null && result.grid_export != null)
+    result.grid = balanceWatts(result.grid_import, -result.grid_export);
   return result;
 }
 function deviceRows(hass, inventory, attributes, powers) {
@@ -4046,7 +4214,7 @@ function forecast({ hass, roles, plan, config, inventory, t }) {
 }
 function consumption({ hass, plan, quality, t }) {
   const attrs2 = plan?.attributes;
-  const { energy: energy4, power } = remainingConsumption(
+  const { energy: energy3, power } = remainingConsumption(
     hass,
     attrs2?.consumption_forecast
   );
@@ -4062,7 +4230,7 @@ function consumption({ hass, plan, quality, t }) {
   if (["regular", "automatic", "manual"].includes(mode))
     lines.push(localize(hass, `presence_profile_${mode}`));
   return {
-    value: quantity(hass, energy4, "kWh", 2),
+    value: quantity(hass, energy3, "kWh", 2),
     lines: [t("remaining"), ...lines],
     warning: Object.values(profile?.measurement_freshness ?? {}).some(
       (row) => row?.configured && (row.stale || row.yesterday_empty)
@@ -4081,14 +4249,14 @@ function loads({ hass, plan, devices, t }) {
     };
   const active = items.filter((load) => load.active === true);
   const known = items.length === devices.length && items.every((load) => typeof load.active === "boolean");
-  const feedback2 = devices.map(
+  const feedback3 = devices.map(
     (device) => reading(
       hass,
       device.entities?.[device.kind === "storage" ? "charging" : "input"]
     )?.state
   );
-  const observed = feedback2.every((value3) => ["on", "off"].includes(value3));
-  const value2 = observed ? `${feedback2.filter((value3) => value3 === "on").length} / ${devices.length} ${t("on")}` : known ? `${active.length} / ${devices.length} ${t("active")}` : `${devices.length} ${t("loads")}`;
+  const observed = feedback3.every((value3) => ["on", "off"].includes(value3));
+  const value2 = observed ? `${feedback3.filter((value3) => value3 === "on").length} / ${devices.length} ${t("on")}` : known ? `${active.length} / ${devices.length} ${t("active")}` : `${devices.length} ${t("loads")}`;
   const lines = [];
   const powers = devices.map((d) => watts(reading(hass, d.entities?.power)));
   if (powers.every(Number.isFinite))
@@ -4567,8 +4735,8 @@ function existingGridChargeTime(hass, value2) {
 
 // frontend/grid-charge-view.js
 var percent3 = (value2) => Math.min(100, Math.max(0, value2));
-function gridChargeTargetLimit(storage2) {
-  return Math.min(100, storage2.max_target_soc ?? storage2.max_soc ?? 100);
+function gridChargeTargetLimit(storage) {
+  return Math.min(100, storage.max_target_soc ?? storage.max_soc ?? 100);
 }
 function gridChargeRange(hass, start, end) {
   const beginning = Date.parse(start);
@@ -4619,7 +4787,7 @@ function value(hass, input, unit, digits) {
   return Number.isFinite(input) ? quantity(hass, input, unit, digits) : gridChargeText(hass, "unknown");
 }
 var energy = (hass, wh) => value(hass, Number.isFinite(wh) ? wh / 1e3 : null, "kWh", 3);
-var fact = (label, text2) => `<div><dt>${label}</dt><dd>${esc(text2)}</dd></div>`;
+var fact = (label, text3) => `<div><dt>${label}</dt><dd>${esc(text3)}</dd></div>`;
 function lastReportedSoc(hass, job, t, estimate = false) {
   if (Number.isFinite(job.soc) || !Number.isFinite(job.cached_soc)) return "";
   const measured2 = Date.parse(job.cached_soc_at);
@@ -4665,31 +4833,31 @@ function gridChargePlan(hass, job, key) {
     ${schedule ? `<details data-view-key="${esc(key)}-times"><summary>${t("charging_span")}</summary><ul>${schedule}</ul></details>` : `<p class="grid-charge-muted">${t("no_intervals")}</p>`}
   </div>`;
 }
-function gridChargeStatus(hass, storage2) {
-  return `<span class="grid-charge-status" data-status="${esc(storage2.status)}">${gridChargeText(hass, storage2.status, "unknown_status")}</span>
-    ${storage2.reason ? `<span class="grid-charge-reason">${gridChargeText(hass, storage2.reason, "unknown_reason")}</span>` : ""}`;
+function gridChargeStatus(hass, storage) {
+  return `<span class="grid-charge-status" data-status="${esc(storage.status)}">${gridChargeText(hass, storage.status, "unknown_status")}</span>
+    ${storage.reason ? `<span class="grid-charge-reason">${gridChargeText(hass, storage.reason, "unknown_reason")}</span>` : ""}`;
 }
-function gridChargeLive(hass, storage2) {
+function gridChargeLive(hass, storage) {
   const t = (id) => gridChargeText(hass, id);
-  const knownSoc = Number.isFinite(storage2.soc);
-  const target = storage2.active ? storage2.target_soc : null;
-  const soc2 = value(hass, storage2.soc, "%", 1);
+  const knownSoc = Number.isFinite(storage.soc);
+  const target = storage.active ? storage.target_soc : null;
+  const soc2 = value(hass, storage.soc, "%", 1);
   const goal = value(hass, target, "%", 1);
-  const max = value(hass, gridChargeTargetLimit(storage2), "%", 1);
+  const max = value(hass, gridChargeTargetLimit(storage), "%", 1);
   return `<div class="grid-charge-soc-label">
     <span>${t("soc")} <strong>${esc(soc2)}</strong></span>
     ${Number.isFinite(target) ? `<span>${t("goal")} <strong>${esc(goal)}</strong></span>` : ""}
     <span>${t("maximum")} ${esc(max)}</span>
   </div>
   <div class="grid-charge-soc" aria-hidden="true">
-    ${knownSoc ? `<span class="grid-charge-fill" style="width:${percent3(storage2.soc)}%"></span>` : ""}
+    ${knownSoc ? `<span class="grid-charge-fill" style="width:${percent3(storage.soc)}%"></span>` : ""}
     ${Number.isFinite(target) ? `<span class="grid-charge-target" style="left:${percent3(target)}%"></span>` : ""}
   </div>
-  ${storage2.active ? "" : lastReportedSoc(hass, storage2, t)}
+  ${storage.active ? "" : lastReportedSoc(hass, storage, t)}
   <dl class="grid-charge-facts">
-    ${fact(t("measured_power"), value(hass, storage2.power_w, "W", 0))}
-    ${fact(t("measured_charge"), energy(hass, storage2.charged_wh))}
-    ${fact(t("limit_w"), value(hass, storage2.limit_w, "W", 0))}
+    ${fact(t("measured_power"), value(hass, storage.power_w, "W", 0))}
+    ${fact(t("measured_charge"), energy(hass, storage.charged_wh))}
+    ${fact(t("limit_w"), value(hass, storage.limit_w, "W", 0))}
   </dl>`;
 }
 
@@ -4700,31 +4868,31 @@ function gridChargeStorages(hass, kind) {
   if (hass?.batteryManagerInventory) {
     const rows2 = deviceRows(hass, hass.batteryManagerInventory);
     return chargingTargets({ hass, rows: rows2 }).filter(
-      (storage2) => !kind || kind === storage2.kind
+      (storage) => !kind || kind === storage.kind
     );
   }
   return Object.values(hass?.states ?? {}).filter((state2) => state2?.state !== "unavailable").map((state2) => state2?.attributes?.grid_charge).filter(
-    (storage2) => storage2?.entry_id && storage2.storage_id && ["main", "load", "cascade"].includes(storage2.kind) && (!kind || storage2.kind === kind)
+    (storage) => storage?.entry_id && storage.storage_id && ["main", "load", "cascade"].includes(storage.kind) && (!kind || storage.kind === kind)
   ).sort((a, b) => Number(b.kind === "main") - Number(a.kind === "main"));
 }
-function newGridChargeDraft(hass, storage2, now = Date.now()) {
-  const boundaries = storage2.active ? { start: storage2.start, end: storage2.end } : {
+function newGridChargeDraft(hass, storage, now = Date.now()) {
+  const boundaries = storage.active ? { start: storage.start, end: storage.end } : {
     start: new Date(now).toISOString(),
     end: new Date(now + 24 * 60 * 60 * 1e3).toISOString()
   };
   const start = existingGridChargeTime(hass, boundaries.start);
   const end = existingGridChargeTime(hass, boundaries.end);
   return {
-    active: storage2.active,
+    active: storage.active,
     timezone: zone(hass),
-    target: (storage2.active ? storage2.target_soc : null) ?? storage2.max_soc ?? "",
+    target: (storage.active ? storage.target_soc : null) ?? storage.max_soc ?? "",
     timing: start.local && end.local ? "window" : "now",
     boundaries,
     start: start.local,
     end: end.local,
     startOccurrence: start.occurrence,
     endOccurrence: end.occurrence,
-    optimize: storage2.active === true && storage2.optimize === true
+    optimize: storage.active === true && storage.optimize === true
   };
 }
 function resolveTime(hass, draft, field) {
@@ -4739,11 +4907,11 @@ function resolveTime(hass, draft, field) {
     value: old.local === draft[field] && old.occurrence === selected.index ? original : selected.value
   };
 }
-function gridChargePayload(hass, draft, storage2) {
-  if (draft.active !== storage2.active || draft.timezone !== zone(hass))
+function gridChargePayload(hass, draft, storage) {
+  if (draft.active !== storage.active || draft.timezone !== zone(hass))
     return { error: "error_changed" };
   const target = Number(draft.target);
-  if (!draft.target || !Number.isFinite(target) || target <= 0 || target > gridChargeTargetLimit(storage2))
+  if (!draft.target || !Number.isFinite(target) || target <= 0 || target > gridChargeTargetLimit(storage))
     return { error: "error_soc" };
   const data = {
     target_soc: target,
@@ -4778,7 +4946,7 @@ function occurrenceSelect(hass, draft, key, field, options) {
   ).join("")}
         </select></label>` : "";
 }
-function editor(hass, storage2, key, view) {
+function editor(hass, storage, key, view) {
   const t = (id) => gridChargeText(hass, id);
   const { draft, pending, preview } = view;
   const isWindow = draft.timing === "window";
@@ -4786,7 +4954,7 @@ function editor(hass, storage2, key, view) {
     <fieldset ${pending ? "disabled" : ""}>
       <div class="grid-charge-fields">
         <label class="grid-charge-field"><span>${t("target")}</span>
-          <input type="number" name="target" min="0" max="${esc(gridChargeTargetLimit(storage2))}" step="any"
+          <input type="number" name="target" min="0" max="${esc(gridChargeTargetLimit(storage))}" step="any"
             value="${esc(draft.target)}" data-focus-key="${esc(focusKey(key, "target"))}">
         </label>
         <label class="grid-charge-field"><span>${t("timing")}</span>
@@ -4809,7 +4977,7 @@ function editor(hass, storage2, key, view) {
       ${isWindow ? `<label class="grid-charge-check"><input type="checkbox" name="optimize"
         data-focus-key="${esc(focusKey(key, "optimize"))}" ${draft.optimize ? "checked" : ""}>${t("optimize")}</label>` : ""}
     </fieldset>
-    <small data-grid-context>${esc(storage2.panelContext ?? "")}</small>
+    <small data-grid-context>${esc(storage.panelContext ?? "")}</small>
     <div class="grid-charge-actions">
       ${actionButton(key, "preview", t("preview"), { pending })}
       ${actionButton(key, "submit", t(draft.active ? "save" : "submit"), { pending, primary: true })}
@@ -4818,7 +4986,7 @@ function editor(hass, storage2, key, view) {
     <div data-grid-preview>${preview ? `<div class="grid-charge-preview"><p class="grid-charge-subtitle">${t("preview")}</p><p>${gridChargeStatus(hass, preview)}</p>${gridChargePlan(hass, preview, `${key}-preview`)}</div>` : ""}</div>
   </form>`;
 }
-function feedback(hass, view) {
+function feedback2(hass, view) {
   const t = (id) => gridChargeText(hass, id);
   if (view?.message?.error) {
     return `<p class="grid-charge-warning" role="alert">${t(view.message.error)}${view.message.detail ? ` ${esc(view.message.detail)}` : ""}</p>`;
@@ -4861,18 +5029,18 @@ var GridChargeDisplay = class {
     const previous = this.storages;
     this.hass = hass;
     this.storages = new Map(
-      storages.map((storage2) => [keyOf(storage2), storage2])
+      storages.map((storage) => [keyOf(storage), storage])
     );
     const changedPreviews = /* @__PURE__ */ new Set();
     for (const [key, view] of this.views) {
-      const storage2 = this.storages.get(key);
+      const storage = this.storages.get(key);
       const old = previous.get(key);
-      if (!storage2) {
+      if (!storage) {
         this.views.delete(key);
         continue;
       }
-      const limitChanged = gridChargeTargetLimit(storage2) !== gridChargeTargetLimit(old);
-      const estimateChanged = Number.isFinite(storage2.soc) !== Number.isFinite(old.soc) || storage2.cached_soc !== old.cached_soc || storage2.cached_soc_at !== old.cached_soc_at;
+      const limitChanged = gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old);
+      const estimateChanged = Number.isFinite(storage.soc) !== Number.isFinite(old.soc) || storage.cached_soc !== old.cached_soc || storage.cached_soc_at !== old.cached_soc_at;
       if (limitChanged && view.message?.error === "error_soc")
         view.message = null;
       if (!limitChanged && (!estimateChanged || !(view.preview || view.previewPending)))
@@ -4889,16 +5057,16 @@ var GridChargeDisplay = class {
       updateDisclosure(root, this.contents());
       return;
     }
-    for (const [key, storage2] of this.storages) {
+    for (const [key, storage] of this.storages) {
       const old = previous.get(key);
-      if (storage2 === old) continue;
+      if (storage === old) continue;
       const item = this.item(key);
       if (!item) continue;
-      if (storage2.name !== old.name)
-        item.querySelector(".grid-charge-name").textContent = storage2.name || storage2.storage_id;
-      if (storage2.panelContext !== old.panelContext)
+      if (storage.name !== old.name)
+        item.querySelector(".grid-charge-name").textContent = storage.name || storage.storage_id;
+      if (storage.panelContext !== old.panelContext)
         for (const node of item.querySelectorAll("[data-grid-context]"))
-          node.textContent = storage2.panelContext ?? "";
+          node.textContent = storage.panelContext ?? "";
       if ([
         "soc",
         "cached_soc",
@@ -4910,12 +5078,12 @@ var GridChargeDisplay = class {
         "charged_wh",
         "limit_w",
         "active"
-      ].some((field) => storage2[field] !== old[field]))
+      ].some((field) => storage[field] !== old[field]))
         updateDisclosure(
           item.querySelector("[data-grid-readings]"),
-          gridChargeLive(hass, storage2)
+          gridChargeLive(hass, storage)
         );
-      if (storage2.active !== old.active || storage2.active && (Number.isFinite(storage2.soc) !== Number.isFinite(old.soc) || [
+      if (storage.active !== old.active || storage.active && (Number.isFinite(storage.soc) !== Number.isFinite(old.soc) || [
         "start",
         "end",
         "planned_start",
@@ -4928,30 +5096,30 @@ var GridChargeDisplay = class {
         "prices",
         "intervals"
       ].some(
-        (field) => JSON.stringify(storage2[field]) !== JSON.stringify(old[field])
+        (field) => JSON.stringify(storage[field]) !== JSON.stringify(old[field])
       )))
         updateDisclosure(
           item.querySelector("[data-grid-plan]"),
-          storage2.active ? gridChargePlan(hass, storage2, key) : ""
+          storage.active ? gridChargePlan(hass, storage, key) : ""
         );
-      if (storage2.status !== old.status || storage2.reason !== old.reason)
+      if (storage.status !== old.status || storage.reason !== old.reason)
         updateDisclosure(
           item.querySelector(".grid-charge-condition"),
-          gridChargeStatus(hass, storage2)
+          gridChargeStatus(hass, storage)
         );
-      if (storage2.tariff !== old.tariff)
+      if (storage.tariff !== old.tariff)
         item.querySelector(".grid-charge-tariff").textContent = gridChargeText(
           hass,
-          storage2.tariff,
+          storage.tariff,
           "unknown"
         );
-      if (storage2.active !== old.active || gridChargeTargetLimit(storage2) !== gridChargeTargetLimit(old) || changedPreviews.has(key))
+      if (storage.active !== old.active || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) || changedPreviews.has(key))
         this.updateControls(key);
     }
   }
   mainSchedule() {
     const main = [...this.storages.values()].find(
-      (storage2) => storage2.kind === "main" && storage2.active
+      (storage) => storage.kind === "main" && storage.active
     );
     return Array.isArray(main?.intervals) ? main.intervals : [];
   }
@@ -4968,16 +5136,16 @@ var GridChargeDisplay = class {
       <div class="grid-charge-storages">${[...this.storages].map(
       ([
         key,
-        storage2
+        storage
       ]) => `<article class="grid-charge-storage" data-grid-storage="${esc(key)}">
       <header class="grid-charge-header">
-        <h3 class="grid-charge-name">${esc(storage2.name || storage2.storage_id)}</h3>
-        <span class="grid-charge-tariff">${gridChargeText(hass, storage2.tariff, "unknown")}</span>
+        <h3 class="grid-charge-name">${esc(storage.name || storage.storage_id)}</h3>
+        <span class="grid-charge-tariff">${gridChargeText(hass, storage.tariff, "unknown")}</span>
       </header>
-      <small data-grid-context>${esc(storage2.panelContext ?? "")}</small>
-      <p class="grid-charge-condition" aria-live="polite">${gridChargeStatus(hass, storage2)}</p>
-      <div class="grid-charge-reading" data-grid-readings>${gridChargeLive(hass, storage2)}</div>
-      <div data-grid-plan>${storage2.active ? gridChargePlan(hass, storage2, key) : ""}</div>
+      <small data-grid-context>${esc(storage.panelContext ?? "")}</small>
+      <p class="grid-charge-condition" aria-live="polite">${gridChargeStatus(hass, storage)}</p>
+      <div class="grid-charge-reading" data-grid-readings>${gridChargeLive(hass, storage)}</div>
+      <div data-grid-plan>${storage.active ? gridChargePlan(hass, storage, key) : ""}</div>
       <div class="grid-charge-controls">${this.controls(key)}</div>
     </article>`
     ).join("")}</div>
@@ -4988,17 +5156,17 @@ var GridChargeDisplay = class {
   }
   controls(key) {
     if (this.hass.user && !this.hass.user.is_admin) return "";
-    const storage2 = this.storages.get(key);
-    if (!storage2) return "";
+    const storage = this.storages.get(key);
+    if (!storage) return "";
     const view = this.views.get(key);
     const t = (id) => gridChargeText(this.hass, id);
     const options = { pending: view?.pending };
     return `<div class="grid-charge-actions">
-        ${view?.draft ? "" : actionButton(key, "edit", t(storage2.active ? "edit" : "new"), { ...options, primary: true })}
-        ${storage2.active ? actionButton(key, "cancel", t("cancel"), options) : ""}
+        ${view?.draft ? "" : actionButton(key, "edit", t(storage.active ? "edit" : "new"), { ...options, primary: true })}
+        ${storage.active ? actionButton(key, "cancel", t("cancel"), options) : ""}
       </div>
-      ${view?.draft ? editor(this.hass, storage2, key, view) : ""}
-      <div data-grid-feedback aria-live="polite">${feedback(this.hass, view)}</div>`;
+      ${view?.draft ? editor(this.hass, storage, key, view) : ""}
+      <div data-grid-feedback aria-live="polite">${feedback2(this.hass, view)}</div>`;
   }
   updateControls(key, focus) {
     const node = this.item(key)?.querySelector(".grid-charge-controls");
@@ -5041,23 +5209,23 @@ var GridChargeDisplay = class {
   }
   async act(key, action) {
     if (this.hass.user && !this.hass.user.is_admin) return;
-    const storage2 = this.storages.get(key);
-    if (!storage2) return;
+    const storage = this.storages.get(key);
+    if (!storage) return;
     const view = this.views.get(key) ?? {};
     if (view.pending) return;
     this.views.set(key, view);
     if (action === "edit" || action === "close") {
-      view.draft = action === "edit" ? newGridChargeDraft(this.hass, storage2) : null;
+      view.draft = action === "edit" ? newGridChargeDraft(this.hass, storage) : null;
       view.preview = null;
       view.message = null;
       this.updateControls(key, action === "edit" ? "target" : "edit");
       return;
     }
     const cancelling = action === "cancel";
-    if (cancelling ? !storage2.active : !view.draft) return;
-    const actionName = cancelling ? "cancel" : storage2.active ? "update" : "start";
+    if (cancelling ? !storage.active : !view.draft) return;
+    const actionName = cancelling ? "cancel" : storage.active ? "update" : "start";
     const preview = action === "preview";
-    const { data, error } = cancelling ? { data: {} } : gridChargePayload(this.hass, view.draft, storage2);
+    const { data, error } = cancelling ? { data: {} } : gridChargePayload(this.hass, view.draft, storage);
     view.message = null;
     if (error) {
       view.message = { error };
@@ -5073,8 +5241,8 @@ var GridChargeDisplay = class {
         domain: "battery_manager",
         service: `${actionName}_grid_charge`,
         service_data: {
-          entry_id: storage2.entry_id,
-          storage_id: storage2.storage_id,
+          entry_id: storage.entry_id,
+          storage_id: storage.storage_id,
           ...data,
           ...preview ? { preview: true } : {}
         },
@@ -5121,11 +5289,11 @@ function powerGuidance(hass, item) {
     facts2.push(
       (de ? "Differenz " : "Difference ") + (measured2 > expected ? "+" : "") + watts2(measured2 - expected)
     );
-  const meter = item.input_control?.meter_w;
-  if (Number.isFinite(meter) && measured2 !== meter)
-    facts2.push((de ? "zuletzt " : "latest ") + watts2(meter));
+  const meter2 = item.input_control?.meter_w;
+  if (Number.isFinite(meter2) && measured2 !== meter2)
+    facts2.push((de ? "zuletzt " : "latest ") + watts2(meter2));
   facts2.push(
-    meter === null || !Number.isFinite(measured2) ? de ? "Steckdose und Leistungssensor bei Betrieb pr\xFCfen." : "Check the plug and meter when running." : de ? "Ger\xE4t und eingestellte Nennleistung pr\xFCfen." : "Check the device and configured rated power."
+    meter2 === null || !Number.isFinite(measured2) ? de ? "Steckdose und Leistungssensor bei Betrieb pr\xFCfen." : "Check the plug and meter when running." : de ? "Ger\xE4t und eingestellte Nennleistung pr\xFCfen." : "Check the device and configured rated power."
   );
   return facts2.join(" \xB7 ");
 }
@@ -5447,33 +5615,33 @@ function inputControlReport(hass, input) {
   }
   return `<details data-view-key="input-control"><summary>${esc(t("input_control_title"))}</summary><dl data-input-control>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl></details>`;
 }
-function storageReport(hass, storage2) {
-  if (!storage2 || typeof storage2 !== "object") return "";
+function storageReport(hass, storage) {
+  if (!storage || typeof storage !== "object") return "";
   const t = (key) => localize(hass, key);
   const rows2 = [
     [
       t("storage_minimum_target"),
-      `${reportNumber(hass, storage2.target_soc_percent)} %`
+      `${reportNumber(hass, storage.target_soc_percent)} %`
     ],
     [
       t("storage_deficit"),
-      `${reportNumber(hass, storage2.initial_deficit_wh)} Wh`
+      `${reportNumber(hass, storage.initial_deficit_wh)} Wh`
     ],
     [
       t("storage_recovery_energy"),
-      `${reportNumber(hass, storage2.recovery_planned_wh)} Wh`
+      `${reportNumber(hass, storage.recovery_planned_wh)} Wh`
     ],
     [
       t("storage_topup_energy"),
-      `${reportNumber(hass, storage2.topup_planned_wh)} Wh`
+      `${reportNumber(hass, storage.topup_planned_wh)} Wh`
     ]
   ];
-  const days = Array.isArray(storage2.day_end_energy_wh) ? storage2.day_end_energy_wh.map(([day, energy4]) => [
+  const days = Array.isArray(storage.day_end_energy_wh) ? storage.day_end_energy_wh.map(([day, energy3]) => [
     day,
-    typeof energy4 === "number" && storage2.capacity_wh > 0 ? energy4 / storage2.capacity_wh * 100 : void 0
+    typeof energy3 === "number" && storage.capacity_wh > 0 ? energy3 / storage.capacity_wh * 100 : void 0
   ]) : [];
-  const reasons = Array.isArray(storage2.reasons) ? [...new Set(storage2.reasons)] : [];
-  return `<details data-view-key="storage-target"><summary>${esc(t("storage_title"))}</summary><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${reasons.length ? `<ul>${reasons.map((reason) => `<li>${esc(t(reason) === reason ? t("storage_unproved") : t(reason))}</li>`).join("")}</ul>` : ""}${days.length ? `<table data-storage-days><thead><tr><th>${esc(t("storage_day"))}</th><th>${esc(t("storage_end_soc"))}</th><th>${esc(t("storage_deficit"))}</th></tr></thead><tbody>${days.map((day) => `<tr><th>${esc(day[0])}</th><td>${esc(reportNumber(hass, day[1]))} %</td><td>${esc(reportNumber(hass, storage2.target_soc_percent != null && day[1] != null && storage2.capacity_wh != null ? Math.max(0, storage2.target_soc_percent - day[1]) / 100 * storage2.capacity_wh : void 0))} Wh</td></tr>`).join("")}</tbody></table>` : ""}</details>`;
+  const reasons = Array.isArray(storage.reasons) ? [...new Set(storage.reasons)] : [];
+  return `<details data-view-key="storage-target"><summary>${esc(t("storage_title"))}</summary><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${reasons.length ? `<ul>${reasons.map((reason) => `<li>${esc(t(reason) === reason ? t("storage_unproved") : t(reason))}</li>`).join("")}</ul>` : ""}${days.length ? `<table data-storage-days><thead><tr><th>${esc(t("storage_day"))}</th><th>${esc(t("storage_end_soc"))}</th><th>${esc(t("storage_deficit"))}</th></tr></thead><tbody>${days.map((day) => `<tr><th>${esc(day[0])}</th><td>${esc(reportNumber(hass, day[1]))} %</td><td>${esc(reportNumber(hass, storage.target_soc_percent != null && day[1] != null && storage.capacity_wh != null ? Math.max(0, storage.target_soc_percent - day[1]) / 100 * storage.capacity_wh : void 0))} Wh</td></tr>`).join("")}</tbody></table>` : ""}</details>`;
 }
 function rechargeReport(hass, recharge) {
   if (!recharge || typeof recharge !== "object") return "";
@@ -5762,8 +5930,8 @@ function socCoordinateReport(hass, learned) {
   const t = (key) => localize(hass, key);
   const translated = (prefix, value2) => {
     const key = `${prefix}_${value2}`;
-    const text2 = t(key);
-    return text2 === key ? t("soc_observation_unknown") : text2;
+    const text3 = t(key);
+    return text3 === key ? t("soc_observation_unknown") : text3;
   };
   const coordinate = learned.coordinate;
   const qualification = learned.qualification;
@@ -5864,10 +6032,10 @@ function psuObservationReport(hass, observations) {
       const reason = item.channel_reasons?.[channel];
       if (!reason) continue;
       const reasonKey = `psu_channel_${reason}`;
-      const text2 = t(reasonKey);
+      const text3 = t(reasonKey);
       rows2.push([
         channel === "ac_input" ? t("report_psu_ac_input_status") : t("report_psu_dc_output_status"),
-        text2 === reasonKey ? t("soc_observation_unknown") : text2
+        text3 === reasonKey ? t("soc_observation_unknown") : text3
       ]);
     }
     return `<section data-psu-observation="${esc(item.source_id)}"><h4>${esc(item.source_id === "dc24" ? t("report_psu_24") : t("report_psu_48"))}</h4>
@@ -6016,15 +6184,15 @@ function reserveReport(hass, reserve, support, calibration) {
 }
 function operationReport(hass, report) {
   if (!report || !Array.isArray(report.days) && !report.last_error) return "";
-  const text2 = (key) => localize(hass, key);
+  const text3 = (key) => localize(hass, key);
   const fmt = (value2, digits = 2) => typeof value2 === "number" && Number.isFinite(value2) ? new Intl.NumberFormat(hass.language || "en", {
     maximumFractionDigits: digits
   }).format(value2) : "\u2014";
   const labels2 = {
     pv: "PV",
-    ac: text2("report_house_consumption"),
-    grid_import: text2("report_grid_import"),
-    grid_export: text2("report_grid_export")
+    ac: text3("report_house_consumption"),
+    grid_import: text3("report_grid_import"),
+    grid_export: text3("report_grid_export")
   };
   const days = (Array.isArray(report.days) ? report.days : []).filter((day) => day && typeof day === "object").slice(-30).sort((a, b) => String(b.day).localeCompare(String(a.day)));
   const content = days.map((day) => {
@@ -6034,24 +6202,24 @@ function operationReport(hass, report) {
     ];
     const rows2 = keys.map((key) => {
       const m = metrics[key];
-      const name = labels2[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text2("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
+      const name = labels2[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text3("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
       const missing = m?.coverage_hours === 0;
       return `<tr><th scope="row">${esc(name)}</th><td>${fmt(missing || m?.planned_wh == null ? null : m.planned_wh / 1e3)}</td><td>${fmt(missing || m?.actual_wh == null ? null : m.actual_wh / 1e3)}</td><td>${fmt(missing || m?.error_wh == null ? null : m.error_wh / 1e3)}</td><td>${fmt(m?.coverage_hours)} h</td></tr>`;
     }).join("");
     const loads2 = Object.entries(day.loads || {}).map(
-      ([id, l]) => `<li>${esc(report.load_names?.[id] || id)}: ${text2("report_actor_time_actual_planned")} ${fmt(l.actual_run_hours)} / ${fmt(l.planned_run_hours)} h \xB7 ${text2("report_runtime_power_component")} ${fmt(l.execution_error_wh)} / ${fmt(l.power_error_wh)} Wh \xB7 ${text2("report_coverage_actor_time_energy")} ${fmt(l.runtime_coverage_hours)} / ${fmt(l.coverage_hours)} h</li>`
+      ([id, l]) => `<li>${esc(report.load_names?.[id] || id)}: ${text3("report_actor_time_actual_planned")} ${fmt(l.actual_run_hours)} / ${fmt(l.planned_run_hours)} h \xB7 ${text3("report_runtime_power_component")} ${fmt(l.execution_error_wh)} / ${fmt(l.power_error_wh)} Wh \xB7 ${text3("report_coverage_actor_time_energy")} ${fmt(l.runtime_coverage_hours)} / ${fmt(l.coverage_hours)} h</li>`
     ).join("");
     const storageSoc = Object.entries(day.storage_soc || {}).map(
       ([id, v]) => `<li>${esc(report.load_names?.[id] || id)} \xB7 SOC Min/Max: ${fmt(v.soc_min_percent)} / ${fmt(v.soc_max_percent)} %</li>`
     ).join("");
-    return `<details data-view-key="operation-day-${esc(day.segment_id || "legacy")}-${esc(day.day)}"><summary>${esc(day.day)}${day.timezone ? ` (${esc(day.timezone)})` : ""} \xB7 ${text2("report_switch_requests")}: ${fmt(day.switch_requests, 0)} \xB7 ${text2("report_state_changes")}: ${fmt(day.state_changes, 0)}</summary>
-      <div data-scroll-key="operation-table-${esc(day.segment_id || "legacy")}-${esc(day.day)}" style="overflow-x:auto"><table><thead><tr><th>${text2("report_metric")}</th><th>${text2("report_planned")} kWh</th><th>${text2("report_actual")} kWh</th><th>\u0394 kWh</th><th>${text2("report_coverage")}</th></tr></thead><tbody>${rows2}</tbody></table></div>
-      <p>SOC ${text2("report_observed_min_max")}: ${fmt(day.soc_min_percent)} / ${fmt(day.soc_max_percent)} % \xB7 ${text2("report_observation_gap")}: ${fmt(day.gap_hours)} h \xB7 ${text2("report_service_failures")}: ${fmt(day.service_failures, 0)}</p>${loads2 || storageSoc ? `<ul>${loads2}${storageSoc}</ul>` : ""}</details>`;
+    return `<details data-view-key="operation-day-${esc(day.segment_id || "legacy")}-${esc(day.day)}"><summary>${esc(day.day)}${day.timezone ? ` (${esc(day.timezone)})` : ""} \xB7 ${text3("report_switch_requests")}: ${fmt(day.switch_requests, 0)} \xB7 ${text3("report_state_changes")}: ${fmt(day.state_changes, 0)}</summary>
+      <div data-scroll-key="operation-table-${esc(day.segment_id || "legacy")}-${esc(day.day)}" style="overflow-x:auto"><table><thead><tr><th>${text3("report_metric")}</th><th>${text3("report_planned")} kWh</th><th>${text3("report_actual")} kWh</th><th>\u0394 kWh</th><th>${text3("report_coverage")}</th></tr></thead><tbody>${rows2}</tbody></table></div>
+      <p>SOC ${text3("report_observed_min_max")}: ${fmt(day.soc_min_percent)} / ${fmt(day.soc_max_percent)} % \xB7 ${text3("report_observation_gap")}: ${fmt(day.gap_hours)} h \xB7 ${text3("report_service_failures")}: ${fmt(day.service_failures, 0)}</p>${loads2 || storageSoc ? `<ul>${loads2}${storageSoc}</ul>` : ""}</details>`;
   }).join("");
-  return `<details data-view-key="operation-report" style="padding:12px"><summary>${text2("report_daily_comparison_plan_and_operation")}</summary>
-    <p>${text2("report_planned_and_actual_values_cover_the_same_measured_intervals_only_means_m")}</p>
-    ${report.dropped_events ? `<p>${text2("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
-    ${report.last_error ? `<p role="status" data-history-error>${text2("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text2("report_history_empty"))}</p>`}</details>`;
+  return `<details data-view-key="operation-report" style="padding:12px"><summary>${text3("report_daily_comparison_plan_and_operation")}</summary>
+    <p>${text3("report_planned_and_actual_values_cover_the_same_measured_intervals_only_means_m")}</p>
+    ${report.dropped_events ? `<p>${text3("report_older_detailed_events_were_removed_by_the_retention_limit_daily_reports_")}</p>` : ""}
+    ${report.last_error ? `<p role="status" data-history-error>${text3("report_a_recording_error_occurred")}</p>` : ""}${days.length ? content : `<p>${esc(text3("report_history_empty"))}</p>`}</details>`;
 }
 function outlookExplanation(hass, outlook) {
   const t = (key) => localize(hass, key);
@@ -6238,8 +6406,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
   // ------------------------------------------------------------------
   // Rendering
   // ------------------------------------------------------------------
-  _message(text2) {
-    return `<div class="msg">${text2}</div>`;
+  _message(text3) {
+    return `<div class="msg">${text3}</div>`;
   }
   _render() {
     try {
@@ -6555,7 +6723,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * (width - margin.left - margin.right);
     const y = (soc2) => margin.top + (1 - soc2 / 100) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
-    const text2 = "var(--secondary-text-color, #727272)";
+    const text3 = "var(--secondary-text-color, #727272)";
     const accent = "var(--primary-color, #03a9f4)";
     const expectationColor = "var(--bmpc-soc-expected-color, #388e3c)";
     const warn = "var(--warning-color, #ff9800)";
@@ -6579,7 +6747,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     if (socMax < 100 && socMax >= 0) {
       svg.push(
         `<rect x="${margin.left}" y="${y(100)}" width="${plotW}"
-          height="${y(socMax) - y(100)}" fill="${text2}" opacity="0.07"/>`
+          height="${y(socMax) - y(100)}" fill="${text3}" opacity="0.07"/>`
       );
     }
     for (const pct of [0, 20, 40, 60, 80, 100]) {
@@ -6587,7 +6755,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(pct)}" x2="${width - margin.right}"
           y2="${y(pct)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(pct) + 3}" text-anchor="end"
-          font-size="13" fill="${text2}">${pct}</text>`
+          font-size="13" fill="${text3}">${pct}</text>`
       );
     }
     svg.push(timeAxis(this._hass, t0, t1, x, height));
@@ -6629,7 +6797,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         `<circle cx="${x(t0)}" cy="${y(points[0].soc)}" r="3.5"
         fill="${accent}"/>`,
         `<text x="${x(t0) + 5}" y="${nowLabelY}" font-size="13"
-        fill="${text2}">${t("now")} ${Math.round(points[0].soc)} %</text>`
+        fill="${text3}">${t("now")} ${Math.round(points[0].soc)} %</text>`
       );
     const interactionPoints = new Map(forecast2.map((p) => [p.time, p]));
     lanes.forEach((load, i) => {
@@ -6658,7 +6826,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         const off = load.kind === "switching" && !block.on;
         svg.push(
           `<rect x="${bx.toFixed(1)}" y="${laneY}" width="${bw.toFixed(1)}"
-            height="${laneH}" rx="2" fill="${off ? text2 : load.color}" opacity="${off ? "0.18" : "0.85"}"
+            height="${laneH}" rx="2" fill="${off ? text3 : load.color}" opacity="${off ? "0.18" : "0.85"}"
             ${load.kind === "grid_charge" ? "data-grid-charge-lane" : ""}
             ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block.on ? "on" : "off"}"` : ""}/>`
         );
@@ -6730,7 +6898,7 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         this._hass,
         load.execution,
         load
-      ).map((text3) => ` \xB7 ${text3}`).join("")}</span>`;
+      ).map((text4) => ` \xB7 ${text4}`).join("")}</span>`;
     }).join("");
     const dailyArr = Array.isArray(a.daily) ? a.daily : null;
     const laneDetail = (key) => {
@@ -6948,10 +7116,10 @@ var BatteryManagerForecastCard = class extends HTMLElement {
         return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(lane.name)}: ${esc(quantity(this._hass, block.power, "W", 0))}</span>`;
       if (lane.kind === "cascade") {
         const wh2 = num(block?.root_input_wh) ?? num(block?.wh);
-        const energy5 = wh2 != null ? ` <span class="amount">${Math.round(wh2)} Wh</span>` : "";
+        const energy4 = wh2 != null ? ` <span class="amount">${Math.round(wh2)} Wh</span>` : "";
         return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
           lane.name ?? "?"
-        )}: ${t("root")}${energy5}</span>`;
+        )}: ${t("root")}${energy4}</span>`;
       }
       let wh = null;
       if (lane.kind === "feedin") {
@@ -6965,10 +7133,10 @@ var BatteryManagerForecastCard = class extends HTMLElement {
           wh = booked;
         }
       }
-      const energy4 = wh != null ? ` <span class="amount">${Math.round(wh)} Wh</span>` : "";
+      const energy3 = wh != null ? ` <span class="amount">${Math.round(wh)} Wh</span>` : "";
       return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
         lane.name ?? "?"
-      )}${energy4}</span>`;
+      )}${energy3}</span>`;
     }).join(" ");
     const retained = this._quality.invalid ? esc(t("forecast_retained_chart")) : "";
     readout.innerHTML = [retained, when, chips].filter(Boolean).join(" \xB7 ");
@@ -7156,8 +7324,8 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       ]
     };
   }
-  _message(text2) {
-    return `<div class="msg">${text2}</div>`;
+  _message(text3) {
+    return `<div class="msg">${text3}</div>`;
   }
   _render() {
     try {
@@ -7336,7 +7504,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const x = (time) => margin.left + (time - t0) / (t1 - t0) * plotW;
     const y = (w) => margin.top + (1 - w / yMax) * plotH;
     const line = "var(--divider-color, #e0e0e0)";
-    const text2 = "var(--secondary-text-color, #727272)";
+    const text3 = "var(--secondary-text-color, #727272)";
     const svg = [];
     for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
       const w = Math.round(yMax * frac);
@@ -7344,12 +7512,12 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
         `<line x1="${margin.left}" y1="${y(w)}" x2="${width - margin.right}"
           y2="${y(w)}" stroke="${line}" stroke-width="1"/>`,
         `<text x="${margin.left - 5}" y="${y(w) + 3}" text-anchor="end"
-          font-size="13" fill="${text2}">${w}</text>`
+          font-size="13" fill="${text3}">${w}</text>`
       );
     }
     svg.push(
       `<text x="${margin.left - 5}" y="${margin.top - 16}" text-anchor="end"
-        font-size="13" fill="${text2}">W</text>`
+        font-size="13" fill="${text3}">W</text>`
     );
     const timeZone = this._hass?.config?.time_zone;
     svg.push(timeAxis(this._hass, t0, t1, x, height));
@@ -7395,10 +7563,10 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     if (!this._quality.invalid)
       svg.push(
         `<line x1="${x(t0)}" y1="${margin.top}" x2="${x(t0)}"
-        y2="${margin.top + plotH}" stroke="${text2}" stroke-width="1"
+        y2="${margin.top + plotH}" stroke="${text3}" stroke-width="1"
         stroke-dasharray="3 3"/>`,
         `<text x="${x(t0) + 3}" y="${margin.top + 8}" font-size="13"
-        fill="${text2}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
+        fill="${text3}">${t("now")} ${totals[0] == null ? "\u2014" : `${Math.round(totals[0])} W`}</text>`
       );
     svg.push(
       `<rect id="hover-target" x="${margin.left}" y="${margin.top}"
@@ -7423,13 +7591,13 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       this._hass,
       ...dailySegments.map((segments) => {
         if (!segments.length) return void 0;
-        let energy4 = 0;
+        let energy3 = 0;
         for (const [index, duration] of segments) {
           const power = powerAt(index);
           if (power == null) return void 0;
-          energy4 += power * duration / 1e3;
+          energy3 += power * duration / 1e3;
         }
-        return energy4;
+        return energy3;
       })
     );
     const totalPerDay = perDay((i) => totals[i]);
@@ -7609,8 +7777,8 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       }
     }
     const exclusions = [];
-    for (const [day, paths] of Object.entries(profile.excluded_hours || {}).sort().reverse()) {
-      for (const [path2, hours] of Object.entries(paths)) {
+    for (const [day, paths2] of Object.entries(profile.excluded_hours || {}).sort().reverse()) {
+      for (const [path2, hours] of Object.entries(paths2)) {
         for (const [hour, reasons] of Object.entries(hours)) {
           exclusions.push(
             `<tr><td>${esc(day)} ${esc(hour)}:00</td><td>${esc(path2.toUpperCase())}</td><td>${esc(reasons.map((reason) => t(`profile_reason_${reason}`)).join(", "))}</td></tr>`
@@ -9697,7 +9865,368 @@ if (!customElements.get("battery-manager-download")) {
 }
 
 // frontend/styles/panel.css
-var panel_default = ':host {\n  --bm-accent: color-mix(\n    in srgb,\n    var(--primary-color, #008784) 73%,\n    var(--bm-text)\n  );\n  --bm-divider: var(\n    --ha-card-border-color,\n    color-mix(in srgb, var(--bm-text) 14%, var(--bm-surface))\n  );\n  --gap: clamp(12px, 2vw, 22px);\n  --pad: clamp(15px, 2.1vw, 26px);\n  --battery: color-mix(in srgb, #19a287 80%, var(--bm-text));\n  background: var(\n    --primary-background-color,\n    color-mix(in srgb, var(--bm-text) 4%, var(--bm-surface))\n  );\n  block-size: 100%;\n  overflow: auto;\n  container-type: inline-size;\n  font: 1rem/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n* {\n  box-sizing: border-box;\n  min-width: 0;\n}\na,\nbutton,\ninput,\nselect,\nsummary {\n  font: inherit;\n  color: inherit;\n}\na {\n  text-decoration: none;\n}\nbutton,\nsummary {\n  cursor: pointer;\n}\nbutton,\ninput,\nselect {\n  background: var(--bm-control);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  padding: 8px 14px;\n  min-height: 44px;\n  max-width: 100%;\n}\nbutton:disabled {\n  opacity: 0.68;\n  cursor: default;\n}\na:hover,\nbutton:enabled:hover,\nsummary:hover {\n  color: var(--bm-accent);\n}\n:focus-visible {\n  outline: 2px solid currentColor;\n  outline-offset: 2px;\n}\nha-icon {\n  --mdc-icon-size: 22px;\n  display: inline-flex;\n  flex: none;\n  vertical-align: middle;\n}\n.toolbar {\n  background: var(--bm-surface);\n  position: sticky;\n  top: 0;\n  z-index: 5;\n  border-bottom: 1px solid var(--bm-divider);\n}\n.brand,\n#nav,\nmain {\n  max-width: 1210px;\n  margin: auto;\n  padding-inline: var(--gap);\n}\n.brand,\n#nav,\n#config a,\n.jump,\n.filters,\n.chain,\n.spread,\n.dc,\n.store div,\n.action,\n.budget,\n.reading,\n#alerts a,\n.more summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.brand {\n  height: 58px;\n}\nha-menu-button {\n  margin-inline-start: -8px;\n}\nh1,\nh2,\nh3 {\n  line-height: 1.28;\n  margin: 0;\n  font-weight: 600;\n}\nh1 {\n  font-size: 1.28rem;\n  flex: 1;\n}\nh2 {\n  font-size: 1.13rem;\n  letter-spacing: -0.01em;\n}\n#config a {\n  justify-content: center;\n  min-width: 44px;\n  min-height: 44px;\n}\n#nav {\n  gap: clamp(16px, 3vw, 40px);\n  position: relative;\n}\n#nav a,\n.more summary,\n.filters a {\n  padding: 10px 0;\n  min-height: 44px;\n  font-weight: 500;\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n#nav [aria-current],\n.filters [aria-current],\n.more:has([aria-current]) summary {\n  color: var(--bm-accent);\n  border-color: currentColor;\n}\n.more {\n  display: none;\n}\n.more summary {\n  list-style: none;\n  padding-inline: 0;\n  justify-content: center;\n  gap: 0;\n}\n.more summary::-webkit-details-marker {\n  display: none;\n}\n.more div {\n  position: absolute;\n  inset-inline-end: var(--gap);\n  top: 100%;\n  padding: 6px 16px;\n  box-shadow: 0 6px 16px #0002;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  display: grid;\n}\nmain {\n  padding-block: var(--gap) calc(2 * var(--gap) + env(safe-area-inset-bottom));\n  outline: none;\n}\nmain:focus {\n  outline: none;\n}\n#content {\n  display: grid;\n  gap: var(--gap);\n}\n#content > div:empty,\n#toolbar:empty,\n#nav:empty {\n  display: none;\n}\n#top,\n#bottom {\n  display: grid;\n  gap: var(--gap);\n}\n:is(#top, #bottom):has(.energy, .store, .event) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n:is(#top, #bottom) > :only-child {\n  grid-column: 1/-1;\n}\n.surface,\n#editor {\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  padding: var(--pad);\n}\n.surface > h2 {\n  margin-bottom: 14px;\n}\n.surface > p:last-child {\n  margin-bottom: 0;\n}\n.surface > details {\n  border-top: 1px solid var(--bm-divider);\n}\n.surface > summary,\n.surface details > summary {\n  font-weight: 600;\n  padding-block: 12px;\n  min-height: 44px;\n}\ndetails.surface {\n  padding-block: 6px;\n}\ndetails.surface[open] {\n  padding-bottom: var(--pad);\n}\ndetails.surface > summary {\n  font-size: 1.05rem;\n}\n.muted,\nsmall {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\nsmall {\n  display: block;\n}\n.spread,\n.store div,\n.action,\n.reading {\n  justify-content: space-between;\n}\n.spread strong,\n.store strong,\n.budget strong {\n  font-size: 1.25rem;\n  font-weight: 600;\n}\n.store strong,\n.device strong,\n.action button {\n  flex: none;\n}\n.store,\n.event,\n.device,\n.action,\n.reading {\n  padding-block: 13px;\n  border-bottom: 1px solid var(--bm-divider);\n}\n:is(.store, .event, .device, .action, .reading):last-child {\n  border-bottom: 0;\n}\n.store {\n  display: grid;\n  gap: 6px;\n}\n.store b,\n.device b {\n  font-weight: 500;\n}\n.store meter {\n  display: block;\n  width: 100%;\n  height: 8px;\n  border: none;\n  border-radius: 4px;\n  background: var(--bm-control);\n  appearance: none;\n}\n.store meter::-webkit-meter-bar {\n  height: 8px;\n  border: 0;\n  background: var(--bm-control);\n}\n.store meter::-webkit-meter-optimum-value {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.store meter::-moz-meter-bar {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.energy {\n  display: flex;\n  flex-direction: column;\n}\n.flow {\n  position: relative;\n  width: 100%;\n  max-width: 470px;\n  margin: auto;\n  aspect-ratio: 400/308;\n  container-type: inline-size;\n}\n.bus {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n}\n.link,\n.wire {\n  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));\n  stroke-width: 3;\n  fill: none;\n  stroke-linecap: round;\n}\n.wire {\n  stroke: var(--wire);\n  stroke-dasharray: 4 9;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .wire {\n    animation: transfer 2s linear infinite;\n  }\n  .wire.reverse {\n    animation-direction: reverse;\n  }\n  .action [role="switch"] span::before {\n    transition: translate 150ms ease-out;\n  }\n}\n@keyframes transfer {\n  to {\n    stroke-dashoffset: -26;\n  }\n}\n.pv {\n  --wire: color-mix(in srgb, #e99918 82%, var(--bm-text));\n}\n.house {\n  --wire: color-mix(in srgb, #8563c9 80%, var(--bm-text));\n}\n.power {\n  --wire: var(--battery);\n}\n.grid {\n  --wire: color-mix(in srgb, #4089cf 85%, var(--bm-text));\n}\n.flow .meter {\n  display: grid;\n  justify-items: center;\n  line-height: 1.25;\n  position: absolute;\n  width: 30%;\n  translate: -50% -50%;\n}\n.flow .meter svg {\n  color: var(--wire);\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.75;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n  width: clamp(24px, 10cqi, 46px);\n  padding: clamp(4px, 2cqi, 9px);\n  margin-bottom: 0.7cqi;\n  background: color-mix(in srgb, var(--wire) 13%, var(--bm-surface));\n  border-radius: 50%;\n}\n.flow .meter[data-missing] svg {\n  color: var(--bm-muted);\n  background: var(--bm-control);\n}\n.flow .meter span {\n  font-size: clamp(0.65rem, 3.8cqi, 0.92rem);\n  color: var(--bm-muted);\n}\n.flow .meter strong {\n  font-size: clamp(0.86rem, 5cqi, 1.35rem);\n  font-weight: 600;\n}\n.flow .meter.pv {\n  left: 50%;\n  top: 13%;\n}\n.flow .meter.grid {\n  left: 13%;\n  top: 50%;\n}\n.flow .meter.house,\n.flow.without-house .meter.power {\n  left: 87%;\n  top: 50%;\n}\n.flow .meter.power {\n  left: 50%;\n  top: 87%;\n}\n.flow.without-house,\n.flow.without-solar {\n  aspect-ratio: 400/222;\n}\n.flow.without-house .bus,\n.flow.without-solar .bus {\n  height: auto;\n}\n.flow.without-house .meter.pv {\n  top: 18%;\n}\n.flow.without-house .meter.grid,\n.flow.without-house .meter.power {\n  top: 69.37%;\n}\n.flow.without-solar .bus {\n  top: auto;\n  bottom: 0;\n}\n.flow.without-solar .meter.grid,\n.flow.without-solar .meter.house {\n  top: 30.63%;\n}\n.flow.without-solar .meter.power {\n  top: 82%;\n}\n.flow.compact-flow {\n  aspect-ratio: 400/142;\n}\n.flow.compact-flow .bus {\n  height: auto;\n  top: 50%;\n  translate: 0 -50%;\n}\n.flow.compact-flow .meter.grid,\n.flow.compact-flow .meter.power {\n  top: 50%;\n}\n.dc {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));\n  border-top: 1px solid var(--bm-divider);\n  padding-block: 14px 4px;\n  gap: 10px;\n  margin-top: 16px;\n  font-size: 0.88rem;\n}\n.dc span:first-child:nth-last-child(odd) {\n  grid-column: 1/-1;\n}\n.jump,\n.action button,\n.event time {\n  color: var(--bm-accent);\n  font-weight: 500;\n}\n.jump {\n  min-height: 44px;\n  width: fit-content;\n}\n.device,\n.event {\n  display: grid;\n  align-items: center;\n  gap: 12px;\n  grid-template-columns: auto 1fr auto auto;\n}\n.event {\n  grid-template-columns: auto 1fr auto;\n}\n.event time {\n  max-width: 9em;\n}\n.device ha-icon:first-child,\n.chain ha-icon {\n  color: var(--bm-muted);\n}\n.child {\n  margin-inline-start: 24px;\n  padding-inline-start: 14px;\n  border-inline-start: 2px solid var(--bm-divider);\n}\n.filters,\n.chain,\n.budget,\n.action {\n  flex-wrap: wrap;\n}\n.filters {\n  gap: 4px 20px;\n}\n#search input {\n  width: 100%;\n  background: var(--bm-surface);\n}\n.chain a {\n  padding-block: 10px;\n}\n.chain {\n  gap: 12px;\n  margin-top: 12px;\n}\n.action > span {\n  flex: 1 1 55%;\n}\n.action [role="switch"] {\n  width: 54px;\n  min-height: 48px;\n  border: 0;\n  background: transparent;\n  padding: 3px;\n}\n.action [role="switch"] span {\n  display: block;\n  border-radius: 20px;\n  border: 2px solid var(--bm-muted);\n  padding: 3px;\n}\n.action [role="switch"] span::before {\n  content: "";\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: var(--bm-muted);\n  border-radius: 50%;\n}\n.action [aria-checked="true"] span {\n  background: var(--bm-accent);\n  border-color: var(--bm-accent);\n}\n.action [aria-checked="true"] span::before {\n  translate: 20px;\n  background: var(--bm-surface);\n}\n.soc-refresh {\n  display: grid;\n  justify-items: start;\n  gap: 8px;\n  padding-block: 10px;\n}\n.soc-refresh button {\n  color: var(--bm-accent);\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.budget {\n  justify-content: space-around;\n  gap: 20px;\n}\n.budget strong {\n  display: block;\n}\n.reading {\n  text-align: start;\n  background: none;\n  border: 0;\n  border-bottom: 1px solid var(--bm-divider);\n  border-radius: 0;\n  width: 100%;\n  padding-inline: 0;\n}\n.reading span:last-child {\n  text-align: end;\n}\n.surface dl {\n  display: grid;\n  grid-template-columns: minmax(0, auto) minmax(0, 1fr);\n  gap: 10px;\n}\n.surface dd {\n  margin: 0;\n  text-align: end;\n  font-weight: 500;\n}\n.surface table {\n  width: 100%;\n  font-size: 0.86rem;\n}\n.surface :is(th, td) {\n  text-align: start;\n  vertical-align: top;\n}\n.surface :is(.error, .fault, .warning),\n.fault {\n  color: var(--bm-error);\n}\n#alerts a,\n#alerts .fault,\n#version button {\n  padding: 10px 16px;\n  margin: 0 0 var(--gap);\n  min-height: 44px;\n  color: var(--bm-error);\n  background: color-mix(in srgb, var(--bm-error) 8%, var(--bm-surface));\n  border-radius: 9px;\n}\n#alerts a ha-icon:last-child {\n  margin-inline-start: auto;\n}\n#editor {\n  scroll-margin-block-start: 118px;\n}\n#editor .grid-charge {\n  margin: 0;\n  color: var(--bm-text);\n  --grid-charge-surface: var(--bm-control);\n  --grid-charge-border: var(--bm-divider);\n  --grid-charge-muted: var(--bm-muted);\n}\n.grid-charge-storage {\n  scroll-margin-block-start: 122px;\n}\n@container (max-width:700px) {\n  :is(#top, #bottom):has(.energy, .store, .event) {\n    grid-template-columns: 1fr;\n  }\n  #nav > a:nth-child(n + 4) {\n    display: none;\n  }\n  .more {\n    display: block;\n  }\n  #nav {\n    justify-content: space-between;\n    gap: 6px;\n    font-size: 0.88rem;\n  }\n  .device {\n    gap: 8px;\n  }\n  .child {\n    margin-inline-start: 10px;\n  }\n  .surface table {\n    table-layout: fixed;\n  }\n  .brand {\n    height: 52px;\n  }\n}\n@container (max-width:420px) {\n  #nav {\n    font-size: 0.8rem;\n    gap: 4px;\n  }\n  .more summary ha-icon {\n    --mdc-icon-size: 16px;\n  }\n  .store .muted {\n    font-size: 0.8rem;\n  }\n  .device strong {\n    max-width: 65px;\n  }\n  .filters {\n    gap: 0 14px;\n    font-size: 0.9rem;\n  }\n  .surface dl {\n    grid-template-columns: 1.35fr 1fr;\n  }\n}\n@container (max-width:300px) {\n  #nav {\n    flex-wrap: wrap;\n  }\n  .flow {\n    max-width: none;\n    min-height: 188px;\n  }\n  .flow .meter {\n    width: 36%;\n  }\n  .meter strong {\n    overflow-wrap: anywhere;\n  }\n  .device {\n    grid-template-columns: 1fr auto;\n  }\n  .device ha-icon {\n    display: none;\n  }\n}\n';
+var panel_default = ':host {\n  --bm-accent: color-mix(\n    in srgb,\n    var(--primary-color, #008784) 73%,\n    var(--bm-text)\n  );\n  --bm-divider: var(\n    --ha-card-border-color,\n    color-mix(in srgb, var(--bm-text) 14%, var(--bm-surface))\n  );\n  --gap: clamp(12px, 2vw, 22px);\n  --pad: clamp(15px, 2.1vw, 26px);\n  --battery: color-mix(in srgb, #19a287 80%, var(--bm-text));\n  background: var(\n    --primary-background-color,\n    color-mix(in srgb, var(--bm-text) 4%, var(--bm-surface))\n  );\n  block-size: 100%;\n  overflow: auto;\n  container-type: inline-size;\n  font: 1rem/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n* {\n  box-sizing: border-box;\n  min-width: 0;\n}\na,\nbutton,\ninput,\nselect,\nsummary {\n  font: inherit;\n  color: inherit;\n}\na {\n  text-decoration: none;\n}\nbutton,\nsummary {\n  cursor: pointer;\n}\nbutton,\ninput,\nselect {\n  background: var(--bm-control);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  padding: 8px 14px;\n  min-height: 44px;\n  max-width: 100%;\n}\nbutton:disabled {\n  opacity: 0.68;\n  cursor: default;\n}\na:hover,\nbutton:enabled:hover,\nsummary:hover {\n  color: var(--bm-accent);\n}\n:focus-visible {\n  outline: 2px solid currentColor;\n  outline-offset: 2px;\n}\nha-icon {\n  --mdc-icon-size: 22px;\n  display: inline-flex;\n  flex: none;\n  vertical-align: middle;\n}\n.toolbar {\n  background: var(--bm-surface);\n  position: sticky;\n  top: 0;\n  z-index: 5;\n  border-bottom: 1px solid var(--bm-divider);\n}\n.brand,\n#nav,\nmain {\n  max-width: 1210px;\n  margin: auto;\n  padding-inline: var(--gap);\n}\n.brand,\n#nav,\n#config a,\n.jump,\n.filters,\n.chain,\n.spread,\n.store div,\n.action,\n.budget,\n.reading,\n#alerts a,\n.more summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.brand {\n  height: 58px;\n}\nha-menu-button {\n  margin-inline-start: -8px;\n}\nh1,\nh2,\nh3 {\n  line-height: 1.28;\n  margin: 0;\n  font-weight: 600;\n}\nh1 {\n  font-size: 1.28rem;\n  flex: 1;\n}\nh2 {\n  font-size: 1.13rem;\n  letter-spacing: -0.01em;\n}\n#config a {\n  justify-content: center;\n  min-width: 44px;\n  min-height: 44px;\n}\n#nav {\n  gap: clamp(16px, 3vw, 40px);\n  position: relative;\n}\n#nav a,\n.more summary,\n.filters a {\n  padding: 10px 0;\n  min-height: 44px;\n  font-weight: 500;\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n#nav [aria-current],\n.filters [aria-current],\n.more:has([aria-current]) summary {\n  color: var(--bm-accent);\n  border-color: currentColor;\n}\n.more {\n  display: none;\n}\n.more summary {\n  list-style: none;\n  padding-inline: 0;\n  justify-content: center;\n  gap: 0;\n}\n.more summary::-webkit-details-marker {\n  display: none;\n}\n.more div {\n  position: absolute;\n  inset-inline-end: var(--gap);\n  top: 100%;\n  padding: 6px 16px;\n  box-shadow: 0 6px 16px #0002;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  display: grid;\n}\nmain {\n  padding-block: var(--gap) calc(2 * var(--gap) + env(safe-area-inset-bottom));\n  outline: none;\n}\nmain:focus {\n  outline: none;\n}\n#content {\n  display: grid;\n  gap: var(--gap);\n}\n#content > div:empty,\n#toolbar:empty,\n#nav:empty {\n  display: none;\n}\n#top,\n#bottom {\n  display: grid;\n  gap: var(--gap);\n}\n:is(#top, #bottom):has(.energy, .store, .event) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n:is(#top, #bottom) > :only-child {\n  grid-column: 1/-1;\n}\n.surface,\n#editor {\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  padding: var(--pad);\n}\n.surface > h2 {\n  margin-bottom: 14px;\n}\n.surface > p:last-child {\n  margin-bottom: 0;\n}\n.surface > details {\n  border-top: 1px solid var(--bm-divider);\n}\n.surface > summary,\n.surface details > summary {\n  font-weight: 600;\n  padding-block: 12px;\n  min-height: 44px;\n}\ndetails.surface {\n  padding-block: 6px;\n}\ndetails.surface[open] {\n  padding-bottom: var(--pad);\n}\ndetails.surface > summary {\n  font-size: 1.05rem;\n}\n.muted,\nsmall {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\nsmall {\n  display: block;\n}\n.spread,\n.store div,\n.action,\n.reading {\n  justify-content: space-between;\n}\n.spread strong,\n.store strong,\n.budget strong {\n  font-size: 1.25rem;\n  font-weight: 600;\n}\n.store strong,\n.device strong,\n.action button {\n  flex: none;\n}\n.store,\n.event,\n.device,\n.action,\n.reading {\n  padding-block: 13px;\n  border-bottom: 1px solid var(--bm-divider);\n}\n:is(.store, .event, .device, .action, .reading):last-child {\n  border-bottom: 0;\n}\n.store {\n  display: grid;\n  gap: 6px;\n}\n.store b,\n.device b {\n  font-weight: 500;\n}\n.store meter {\n  display: block;\n  width: 100%;\n  height: 8px;\n  border: none;\n  border-radius: 4px;\n  background: var(--bm-control);\n  appearance: none;\n}\n.store meter::-webkit-meter-bar {\n  height: 8px;\n  border: 0;\n  background: var(--bm-control);\n}\n.store meter::-webkit-meter-optimum-value {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.store meter::-moz-meter-bar {\n  background: var(--battery);\n  border-radius: 4px;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .action [role="switch"] span::before {\n    transition: translate 150ms ease-out;\n  }\n}\n.jump,\n.action button,\n.event time {\n  color: var(--bm-accent);\n  font-weight: 500;\n}\n.jump {\n  min-height: 44px;\n  width: fit-content;\n}\n.device,\n.event {\n  display: grid;\n  align-items: center;\n  gap: 12px;\n  grid-template-columns: auto 1fr auto auto;\n}\n.event {\n  grid-template-columns: auto 1fr auto;\n}\n.event time {\n  max-width: 9em;\n}\n.device ha-icon:first-child,\n.chain ha-icon {\n  color: var(--bm-muted);\n}\n.child {\n  margin-inline-start: 24px;\n  padding-inline-start: 14px;\n  border-inline-start: 2px solid var(--bm-divider);\n}\n.filters,\n.chain,\n.budget,\n.action {\n  flex-wrap: wrap;\n}\n.filters {\n  gap: 4px 20px;\n}\n#search input {\n  width: 100%;\n  background: var(--bm-surface);\n}\n.chain a {\n  padding-block: 10px;\n}\n.chain {\n  gap: 12px;\n  margin-top: 12px;\n}\n.action > span {\n  flex: 1 1 55%;\n}\n.action [role="switch"] {\n  width: 54px;\n  min-height: 48px;\n  border: 0;\n  background: transparent;\n  padding: 3px;\n}\n.action [role="switch"] span {\n  display: block;\n  border-radius: 20px;\n  border: 2px solid var(--bm-muted);\n  padding: 3px;\n}\n.action [role="switch"] span::before {\n  content: "";\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: var(--bm-muted);\n  border-radius: 50%;\n}\n.action [aria-checked="true"] span {\n  background: var(--bm-accent);\n  border-color: var(--bm-accent);\n}\n.action [aria-checked="true"] span::before {\n  translate: 20px;\n  background: var(--bm-surface);\n}\n.soc-refresh {\n  display: grid;\n  justify-items: start;\n  gap: 8px;\n  padding-block: 10px;\n}\n.soc-refresh button {\n  color: var(--bm-accent);\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.budget {\n  justify-content: space-around;\n  gap: 20px;\n}\n.budget strong {\n  display: block;\n}\n.reading {\n  text-align: start;\n  background: none;\n  border: 0;\n  border-bottom: 1px solid var(--bm-divider);\n  border-radius: 0;\n  width: 100%;\n  padding-inline: 0;\n}\n.reading span:last-child {\n  text-align: end;\n}\n.surface dl {\n  display: grid;\n  grid-template-columns: minmax(0, auto) minmax(0, 1fr);\n  gap: 10px;\n}\n.surface dd {\n  margin: 0;\n  text-align: end;\n  font-weight: 500;\n}\n.surface table {\n  width: 100%;\n  font-size: 0.86rem;\n}\n.surface :is(th, td) {\n  text-align: start;\n  vertical-align: top;\n}\n.surface :is(.error, .fault, .warning),\n.fault {\n  color: var(--bm-error);\n}\n#alerts a,\n#alerts .fault,\n#version button {\n  padding: 10px 16px;\n  margin: 0 0 var(--gap);\n  min-height: 44px;\n  color: var(--bm-error);\n  background: color-mix(in srgb, var(--bm-error) 8%, var(--bm-surface));\n  border-radius: 9px;\n}\n#alerts a ha-icon:last-child {\n  margin-inline-start: auto;\n}\n#editor {\n  scroll-margin-block-start: 118px;\n}\n#editor .grid-charge {\n  margin: 0;\n  color: var(--bm-text);\n  --grid-charge-surface: var(--bm-control);\n  --grid-charge-border: var(--bm-divider);\n  --grid-charge-muted: var(--bm-muted);\n}\n.grid-charge-storage {\n  scroll-margin-block-start: 122px;\n}\n@container (max-width:700px) {\n  :is(#top, #bottom):has(.energy, .store, .event) {\n    grid-template-columns: 1fr;\n  }\n  #nav > a:nth-child(n + 4) {\n    display: none;\n  }\n  .more {\n    display: block;\n  }\n  #nav {\n    justify-content: space-between;\n    gap: 6px;\n    font-size: 0.88rem;\n  }\n  .device {\n    gap: 8px;\n  }\n  .child {\n    margin-inline-start: 10px;\n  }\n  .surface table {\n    table-layout: fixed;\n  }\n  .brand {\n    height: 52px;\n  }\n}\n@container (max-width:420px) {\n  #nav {\n    font-size: 0.8rem;\n    gap: 4px;\n  }\n  .more summary ha-icon {\n    --mdc-icon-size: 16px;\n  }\n  .store .muted {\n    font-size: 0.8rem;\n  }\n  .device strong {\n    max-width: 65px;\n  }\n  .filters {\n    gap: 0 14px;\n    font-size: 0.9rem;\n  }\n  .surface dl {\n    grid-template-columns: 1.35fr 1fr;\n  }\n}\n@container (max-width:300px) {\n  #nav {\n    flex-wrap: wrap;\n  }\n  .device {\n    grid-template-columns: 1fr auto;\n  }\n  .device ha-icon {\n    display: none;\n  }\n}\n.store-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 44px;\n}\n.store-row:not(:last-child) {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.store-row .store {\n  grid-row: 1;\n  grid-column: 1/-1;\n  border: none;\n}\n.store-row:has(button) .muted {\n  padding-inline-end: 40px;\n}\n.store-row .soc-refresh {\n  display: contents;\n}\n.store-row .soc-refresh button {\n  position: relative;\n  grid-area: 1/2;\n  align-self: end;\n  justify-self: end;\n  margin-right: -9px;\n  margin-bottom: 1px;\n  width: 44px;\n  padding: 0;\n  justify-content: center;\n  border: 0;\n  background: transparent;\n  border-radius: 50%;\n}\n.store-row .soc-refresh button:enabled:is(:hover, :focus-visible) {\n  background: var(--bm-control);\n}\n.soc-refresh svg {\n  width: 20px;\n  height: 20px;\n  vertical-align: middle;\n}\n.soc-refresh small svg {\n  margin-inline-end: 6px;\n}\n.store-row .soc-refresh small {\n  grid-column: 1/-1;\n  margin-block-end: 12px;\n}\n.wake-tip {\n  display: none;\n  position: absolute;\n  right: 64px;\n  bottom: 100%;\n  background: var(--bm-text);\n  color: var(--bm-surface);\n  border-radius: 6px;\n  padding: 6px 10px;\n  font-size: 0.82rem;\n  width: max-content;\n  max-width: min(220px, 55vw);\n  z-index: 1;\n  pointer-events: none;\n}\n.soc-refresh button:is(:hover, :focus-visible) .wake-tip:not([hidden]) {\n  display: block;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .soc-refresh[data-pending="true"] svg {\n    animation: wake-pending 1.4s linear infinite;\n  }\n}\n@keyframes wake-pending {\n  to {\n    transform: rotate(1turn);\n  }\n}\n';
+
+// frontend/styles/energy-flow.css
+var energy_flow_default = "#top:has(.energy) {\n  align-items: start;\n}\n#top:has(.energy[hidden]) .store-area,\n#top:has(.store-area:empty) .energy {\n  grid-column: 1/-1;\n}\n.store-area:empty {\n  display: none;\n}\n.energy {\n  container: energy / inline-size;\n}\n.flow {\n  --side: 0px;\n  --diameter: clamp(88px, 21cqi, 106px);\n  --step: clamp(8px, 2.4cqi, 14px);\n  position: relative;\n  max-width: 540px;\n  margin: auto;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  justify-items: center;\n  align-items: center;\n  padding-right: var(--side);\n  line-height: 1.2;\n  font-size: clamp(0.75rem, 3cqi, 0.89rem);\n  text-align: center;\n}\n.flow.with-ac {\n  --side: clamp(22px, 6cqi, 34px);\n}\n.flow .bus {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.flow :is(.pv, .psu24, .psu48, .dc24, .dc48) {\n  --wire: color-mix(in srgb, #e99918 88%, var(--bm-text));\n}\n.flow .grid {\n  --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));\n}\n.flow :is(.house, .ac, .psu24, .psu48, .otherAc) {\n  --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));\n}\n.flow :is(.power, .dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {\n  --wire: var(--battery);\n}\n.flow :is(.dc24, .rail24, .dcdc_output, .load24) {\n  --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));\n}\n.flow :is(.junction, .hub, .dcdc) {\n  --wire: var(--bm-muted);\n}\n.bus .link {\n  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));\n  stroke-width: 2;\n  fill: none;\n}\n.bus .wire {\n  stroke: color-mix(in srgb, var(--wire) 70%, var(--bm-surface));\n  stroke-width: 2.5;\n}\n.bus marker path {\n  fill: var(--wire);\n}\n.bus .particle {\n  display: none;\n  fill: none;\n  stroke: var(--wire);\n  stroke-linecap: round;\n  stroke-width: 8;\n  stroke-dasharray: 0.01 99.99;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .wire + .particle {\n    display: inline;\n    animation: transfer 1s linear infinite;\n  }\n  .reverse .particle {\n    animation-direction: reverse;\n  }\n}\n@keyframes transfer {\n  to {\n    stroke-dashoffset: -100;\n  }\n}\n.flow .meter {\n  position: relative;\n  padding-block: var(--step);\n  width: 100%;\n  display: grid;\n  justify-items: center;\n}\n.flow .port {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-direction: column;\n  gap: 2px;\n  border-radius: 12px;\n  background: var(--bm-surface);\n  color: var(--bm-muted);\n}\n.flow .port > :empty:not(svg) {\n  display: none;\n}\n.flow .port svg {\n  color: var(--wire);\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.8;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n  width: clamp(19px, 5.8cqi, 28px);\n}\n.flow .port strong {\n  font-size: clamp(0.86rem, 3.8cqi, 1.1rem);\n  font-weight: 600;\n  color: var(--bm-text);\n  white-space: pre-line;\n}\n.flow .meter:is(.grid, .pv, .power, .house) .port {\n  width: var(--diameter);\n  min-height: var(--diameter);\n  border-radius: 50%;\n  border: 2px solid var(--wire);\n  background: color-mix(in srgb, var(--wire) 6%, var(--bm-surface));\n  padding-block: 6px;\n}\n.flow .meter[data-missing] {\n  --wire: var(--bm-muted);\n}\n.flow .meter:is(.hub, .dc, .rail24, .rail48, .ac, .dcdc) .port {\n  background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));\n  border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n  font-weight: 600;\n  padding: 6px 10px;\n  color: var(--bm-text);\n}\n.flow .meter.hub .port {\n  border-radius: 50%;\n  padding: clamp(8px, 2.4cqi, 13px);\n}\n.flow .hub svg {\n  fill: currentColor;\n  stroke-width: 1;\n}\n.flow .meter:is(.psu48, .psu24) .port {\n  padding: 4px;\n}\n.flow .meter:is(.psu48, .psu24) strong {\n  font-size: 1em;\n}\n.flow .port small {\n  font-size: 0.87em;\n}\n.flow .power small {\n  color: var(--bm-text);\n}\n.flow:has(.meter.exchange) .meter:is(.psu48, .rail48, .load48) {\n  margin-top: 24px;\n}\n.flow .meter.exchange {\n  position: absolute;\n  top: var(--shunt-y);\n  left: calc(50% - var(--side) / 2 + 10px);\n  transform: translateY(-50%);\n  padding: 0;\n  width: max-content;\n}\n.flow .exchange small {\n  position: absolute;\n  clip-path: inset(50%);\n}\n.flow .meter.dcdc .port {\n  padding: 6px;\n  width: clamp(68px, 21cqi, 106px);\n}\n.flow .meter.dcdc {\n  padding-block: 0;\n}\n.flow .meter:is(.rail48, .rail24) {\n  padding-block: 34px;\n}\n.flow .meter:is(.dcdc_input, .dcdc_output) {\n  font-size: 0.94em;\n  padding-block: 0;\n}\n.flow-notes:not(:empty) {\n  margin-top: 12px;\n  padding-top: 12px;\n  border-top: 1px solid var(--bm-divider);\n  color: var(--bm-muted);\n  font-size: 0.97rem;\n}\n@container energy (max-width:365px) {\n  .flow {\n    font-size: 0.7rem;\n    --diameter: clamp(72px, 26.5cqi, 88px);\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) .port {\n    gap: 0;\n    padding-block: 4px;\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) span {\n    font-size: clamp(0.65rem, 3.8cqi, 0.75rem);\n  }\n  .flow .port strong {\n    font-size: 0.8rem;\n  }\n  .flow .meter:is(.psu48, .psu24) .port {\n    padding-inline: 0;\n  }\n  .flow .meter:is(.rail24, .rail48, .dc) .port {\n    padding-inline: 6px;\n  }\n  .bus .particle {\n    stroke-width: 6;\n  }\n  .flow .power small {\n    font-size: 0.7rem;\n  }\n}\n\n/* Put the near-term decisions and day totals beside the extended circuit\n   when a second column fits. Keep the forecast at its full width. */\n@container (min-width:701px) {\n  #content:has(.extended):has(.store) {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    grid-template-rows: min-content auto;\n    align-items: start;\n  }\n  #content:has(.extended):has(.store) #top {\n    display: contents;\n  }\n  #content:has(.extended):has(.store) .energy {\n    grid-area: 1/1/3/2;\n  }\n  #content:has(.extended):has(.store) .store-area {\n    grid-area: 1/2;\n  }\n  #content:has(.extended):has(.store) #bottom {\n    grid-area: 2/2;\n    grid-template-columns: 1fr;\n  }\n  #content:has(.extended):has(.store) #chart {\n    grid-column: 1/-1;\n  }\n}\n";
+
+// frontend/energy-flow.js
+var symbols = {
+  pv: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+  grid: '<path d="M5 22 11 2h2l6 20M4 7h16M2 12h20M6 20l10-8m2 8L8 12M4 7v2m16-2v2M2 12v2m20-2v2"/>',
+  house: '<path d="m2 11 10-9 10 9M5 9v12h5v-7h4v7h5V9"/>',
+  power: '<rect x="5" y="4" width="14" height="18" rx="3"/><path d="M10 1h4m-5 17h6m-6-4h6m-6-4h6"/>',
+  hub: '<path d="m14 2-10 12h7l-1 8 10-12h-7z"/>',
+  load: '<path d="M8 3v5m8-5v5M5 8h14v4a7 7 0 0 1-14 0zM12 19v3"/>',
+  supply: '<rect x="2" y="2" width="20" height="20" rx="4"/><path d="m4 20 16-16M5 9c2-7 4 3 6-4m2 12h6"/>'
+};
+function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
+  const t = translate(hass);
+  const ids = main?.entities ?? {};
+  const watt = (n) => {
+    if (n == null) return "\u2014";
+    const value2 = Math.abs(n);
+    if (value2 > 0 && value2 < 0.01) return "< " + quantity(hass, 0.01, "W", 2);
+    return quantity(hass, value2, "W", value2 < 1 ? 2 : 0);
+  };
+  const nodes = [];
+  const paths2 = [];
+  const notes = [];
+  const residual = !ids.house && ids.ac_grid && ids.ac_input && ids.ac_output;
+  const hasAc = ids.house || residual;
+  const hasPSU = s.psu48 || s.psu24;
+  const rail48 = s.psu48 || s.dcdc || ids.dc_exchange;
+  const rail24 = s.psu24 || s.dcdc;
+  const split = rail48 || rail24;
+  let missing = false;
+  function reading2(value2) {
+    if (value2 == null) missing = true;
+    return watt(value2);
+  }
+  function node(id, col, row, label, value2 = "", icon2 = "", note = "") {
+    nodes.push({ id, col, row, label, value: value2, icon: icon2, note });
+  }
+  function path2(id, from, to, watts2, blocked = false) {
+    paths2.push({ id, from, to, watts: blocked ? void 0 : watts2 });
+  }
+  if (ids.pv || ids.pv_generation) {
+    node("pv", 2, 1, "Solar", reading2(p.pv), "pv");
+    path2("pv", "pv", "hub", p.pv);
+  }
+  if (ids.grid || ids.grid_import && ids.grid_export) {
+    node(
+      "grid",
+      1,
+      2,
+      p.grid < 0 ? t("Einspeisung", "Export") : p.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
+      reading2(p.grid),
+      "grid"
+    );
+    path2("grid", "grid", "hub", p.grid);
+  }
+  if (hasAc) {
+    node(
+      "house",
+      3,
+      2,
+      residual ? t("AC-Restlast*", "AC demand*") : t("Haus", "House"),
+      reading2(p.house ?? p.residual),
+      "house"
+    );
+    path2("house", "house", "hub", -(p.house ?? p.residual), s.acConflict);
+    if (residual)
+      notes.push(
+        t(
+          "* Aus Netz und Wechselrichter berechnet",
+          "* Calculated from grid and inverter readings"
+        )
+      );
+  }
+  if (ids.power) {
+    const soc2 = rows2.find((row) => row.kind === "main")?.level;
+    node(
+      "power",
+      split ? 1 : 2,
+      3,
+      p.power > 0 ? t("Laden", "Charging") : p.power < 0 ? t("Entladen", "Discharging") : t("Batterie", "Battery"),
+      reading2(p.power),
+      "power",
+      soc2 == null ? "" : quantity(hass, soc2, "%")
+    );
+    path2("power", "power", split ? "dc" : "hub", -p.power);
+  }
+  if (!nodes.length && !split) return;
+  node("hub", 2, 2, "", "", "hub");
+  if (split) {
+    node("dc", 2, 3, "DC");
+    path2("junction", "hub", "dc");
+  }
+  if (hasPSU) {
+    if (!hasAc) node("ac", 3, 2, "AC");
+    if (hasAc) {
+      node(
+        "otherAc",
+        3,
+        3,
+        t("\xDCbrige AC-Last", "Other AC loads"),
+        watt(s.otherAc)
+      );
+      path2("otherAc", "house", "otherAc", s.otherAc);
+      notes.push(
+        t(
+          "Netzteile in der AC-Last enthalten",
+          "AC demand includes power supplies"
+        )
+      );
+    }
+  }
+  function status(branch) {
+    if (branch.conflict) return t("Widerspruch", "Conflict");
+    return branch.on == null ? t("Unbest\xE4tigt", "Unconfirmed") : branch.on ? t("Ein", "On") : t("Aus", "Off");
+  }
+  function rail(volts, row, psu, load) {
+    const bus = "rail" + volts;
+    const name = "psu" + volts;
+    node(bus, 2, row, volts + " V");
+    node("load" + volts, 1, row, t("Verbraucher", "Loads"), watt(load), "load");
+    path2("load" + volts, bus, "load" + volts, load);
+    if (!psu) return;
+    const values = [];
+    if (ids[name]) values.push("AC " + reading2(psu.input));
+    if (ids["dc" + volts]) values.push("DC " + reading2(psu.output));
+    node(
+      name,
+      3,
+      row,
+      t(volts + "-V-Netzteil", volts + " V PSU"),
+      values.join("\n"),
+      "supply",
+      status(psu)
+    );
+    path2(
+      name,
+      hasAc ? "house" : "ac",
+      name,
+      psu.input,
+      psu.conflict || s.acConflict
+    );
+    path2(
+      "dc" + volts,
+      name,
+      bus,
+      psu.output,
+      psu.conflict || volts === 48 && s.dcConflict
+    );
+  }
+  if (rail48) {
+    rail(48, 4, s.psu48, s.load48);
+    path2("exchange", "dc", "rail48", p.dc_exchange, s.dcConflict);
+    if (ids.dc_exchange) {
+      const direction = p.dc_exchange < 0 ? t("Zum Batterieanschluss", "To battery junction") : p.dc_exchange > 0 ? t("Zum 48-V-Kreis", "To 48 V circuit") : "";
+      if (direction && !s.dcConflict)
+        notes.push(
+          p.dc_exchange < 0 ? t(
+            `${watt(p.dc_exchange)} vom 48-V-Kreis zum Batterieanschluss`,
+            `${watt(p.dc_exchange)} from the 48 V circuit to the battery junction`
+          ) : t(
+            `${watt(p.dc_exchange)} vom Batterieanschluss zum 48-V-Kreis`,
+            `${watt(p.dc_exchange)} from the battery junction to the 48 V circuit`
+          )
+        );
+      node(
+        "exchange",
+        2,
+        4,
+        t("Austausch", "Exchange"),
+        reading2(p.dc_exchange),
+        "",
+        s.dcConflict ? "" : direction
+      );
+    }
+  }
+  if (rail24) rail(24, 6, s.psu24, s.load24);
+  if (s.dcdc) {
+    const { input, output, conflict } = s.dcdc;
+    node(
+      "dcdc",
+      2,
+      5,
+      "DC/DC",
+      status(s.dcdc),
+      "",
+      t("48 auf 24 V", "48 to 24 V")
+    );
+    path2("dcdc_input", "rail48", "dcdc", input, conflict || s.dcConflict);
+    path2("dcdc_output", "dcdc", "rail24", output, conflict);
+    if (ids.dcdc_input)
+      node("dcdc_input", 1, 5, t("Eingang", "Input"), reading2(input));
+    if (ids.dcdc_output)
+      node("dcdc_output", 3, 5, t("Ausgang", "Output"), reading2(output));
+  }
+  if (s.conflict)
+    notes.push(
+      t(
+        "Widerspr\xFCchliche Messwerte. Betroffene Pfeile sind ausgeblendet.",
+        "Conflicting readings. Affected arrows are hidden."
+      )
+    );
+  if (missing)
+    notes.push(
+      t("\u2014 Messwert fehlt oder ist veraltet", "\u2014 Reading missing or stale")
+    );
+  return { nodes, paths: paths2, notes, hasPSU, split };
+}
+function meter({ id, col, row, icon: icon2 }) {
+  const symbol = icon2 ? `<svg viewBox="0 0 24 24" aria-hidden="true">${symbols[icon2]}</svg>` : "";
+  return `<div class="meter ${id}" ${id === "exchange" ? "" : `style="grid-area:${row}/${col}"`}><div class="port">${symbol}<span></span><strong></strong><small></small></div></div>`;
+}
+function wire({ id }) {
+  return `<g class="${id}" data-path="${id}">
+    <marker id="tip-${id}" viewBox="0 0 10 10" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10 2.5 5Z"/></marker>
+    <path class="link ${id}"/><path class="particle" pathLength="100"/>
+  </g>`;
+}
+function text2(element, value2) {
+  if (element.textContent !== value2) element.textContent = value2;
+}
+function route(a, b, backbone) {
+  if (backbone) {
+    const r = Math.min(12, (backbone - a.right) / 2, (backbone - b.right) / 2);
+    return `M${a.right} ${a.y} H${backbone - r} q${r} 0 ${r} ${r} V${b.y - r} q0 ${r} -${r} ${r} H${b.right}`;
+  }
+  if (Math.abs(a.x - b.x) < 1) {
+    return a.y < b.y ? `M${a.x} ${a.bottom} V${b.top}` : `M${a.x} ${a.top} V${b.bottom}`;
+  }
+  return a.x < b.x ? `M${a.right} ${a.y} H${b.left}` : `M${a.left} ${a.y} H${b.right}`;
+}
+function updatePath(group, { id, watts: watts2 }) {
+  const line = group.querySelector(".link");
+  const sign = Math.sign(watts2 || 0);
+  if (group.direction !== sign) {
+    if (group.direction && sign) {
+      const current = group.querySelector(".particle").getAnimations()[0];
+      if (current?.currentTime != null) {
+        const period = current.effect.getTiming().duration;
+        current.currentTime = period - current.currentTime % period;
+      }
+    }
+    group.direction = sign;
+    line.classList.toggle("wire", !!sign);
+    line.removeAttribute("marker-end");
+    line.removeAttribute("marker-start");
+    if (sign)
+      line.setAttribute(
+        sign > 0 ? "marker-end" : "marker-start",
+        `url(#tip-${id})`
+      );
+    group.classList.toggle("reverse", sign < 0);
+  }
+  const speed = sign ? 15 + Math.min(65, 20 * Math.log1p(Math.abs(watts2) / 100)) : 0;
+  if (speed !== group.speed) {
+    group.speed = speed;
+    setSpeed(group);
+  }
+}
+function setSpeed(group) {
+  if (!group.speed || !group.lengthPx) return;
+  const active = group.querySelector(".particle").getAnimations()[0];
+  if (active) active.updatePlaybackRate(group.speed / group.lengthPx);
+}
+var EnergyFlow = class {
+  constructor(root) {
+    this.root = root;
+    this.resize = new ResizeObserver(() => this.layout());
+  }
+  destroy() {
+    this.resize.disconnect();
+  }
+  update(context) {
+    const data = graph(context);
+    const root = this.root;
+    root.hidden = !data;
+    if (!data) {
+      this.destroy();
+      this.key = null;
+      root.replaceChildren();
+      return;
+    }
+    const { nodes, paths: paths2, notes, hasPSU, split } = data;
+    const key = JSON.stringify([context.hass.language, nodes.map((n) => n.id)]);
+    if (this.key !== key) {
+      this.destroy();
+      this.key = key;
+      this.info = "";
+      const t = translate(context.hass);
+      root.innerHTML = `<h2>${t("Energiefluss jetzt", "Power now")}</h2>
+      <div class="flow${hasPSU ? " with-ac" : ""}${split ? " extended" : ""}">
+      <svg class="bus" aria-hidden="true">${paths2.map(wire).join("")}</svg>
+      ${nodes.map(meter).join("")}</div><div class="flow-notes"></div>`;
+      this.diagram = root.querySelector(".flow");
+      this.diagram.addEventListener("animationstart", (event) => {
+        if (event.target.matches(".particle"))
+          setSpeed(event.target.parentElement);
+      });
+      this.ports = new Map(
+        nodes.map(({ id }) => [id, root.querySelector(`.meter.${id} .port`)])
+      );
+      this.paths = paths2.map((path2) => ({
+        ...path2,
+        group: root.querySelector(`[data-path="${path2.id}"]`)
+      }));
+      this.resize.observe(this.diagram);
+      for (const port of this.ports.values()) this.resize.observe(port);
+    }
+    for (const { id, label, value: value2, note } of nodes) {
+      const port = this.ports.get(id);
+      text2(port.querySelector("span"), label);
+      text2(port.querySelector("strong"), value2);
+      text2(port.querySelector("small"), note);
+      port.parentElement.toggleAttribute("data-missing", value2 === "\u2014");
+    }
+    const info = notes.map((note) => `<small>${esc(note)}</small>`).join("");
+    if (this.info !== info) {
+      this.info = info;
+      root.lastElementChild.innerHTML = info;
+    }
+    paths2.forEach((path2, index) => updatePath(this.paths[index].group, path2));
+  }
+  layout() {
+    const frame = this.diagram.getBoundingClientRect();
+    const points = /* @__PURE__ */ new Map();
+    for (const [id, port] of this.ports) {
+      const r = port.getBoundingClientRect();
+      points.set(id, {
+        x: r.left - frame.left + r.width / 2,
+        y: r.top - frame.top + r.height / 2,
+        top: r.top - frame.top - 3,
+        bottom: r.bottom - frame.top + 3,
+        left: r.left - frame.left - 3,
+        right: r.right - frame.left + 3
+      });
+    }
+    for (const { id, from, to, group } of this.paths) {
+      const a = points.get(from), b = points.get(to);
+      const d = route(a, b, id.startsWith("psu") ? frame.width - 3 : 0);
+      for (const line of group.querySelectorAll(".link,.particle"))
+        line.setAttribute("d", d);
+      if (id === "exchange" && points.has(id)) {
+        this.diagram.style.setProperty(
+          "--shunt-y",
+          `${(a.bottom + b.top) / 2}px`
+        );
+      }
+    }
+    const lengths = this.paths.map(
+      ({ group }) => group.querySelector(".link").getTotalLength()
+    );
+    this.paths.forEach(({ group }, i) => {
+      group.lengthPx = lengths[i];
+      const count = Math.max(1, Math.round(lengths[i] / 105));
+      group.querySelector(".particle").style.strokeDasharray = "0.01 " + (100 / count - 0.01);
+      setSpeed(group);
+    });
+  }
+};
 
 // frontend/panel-plan-charts.js
 function planCharts(hass, t, model, range) {
@@ -10125,8 +10654,8 @@ var words = {
     "No valid plan is available."
   ]
 };
-var route = (section) => "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
-var pageLink = (path2, text2, active = false, query = "") => `<a href="${esc(path2 + query)}" data-plan-path="${esc(path2)}" data-focus-key="${esc(path2)}" ${active ? 'aria-current="page"' : ""}>${esc(text2)}</a>`;
+var route2 = (section) => "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
+var pageLink = (path2, text3, active = false, query = "") => `<a href="${esc(path2 + query)}" data-plan-path="${esc(path2)}" data-focus-key="${esc(path2)}" ${active ? 'aria-current="page"' : ""}>${esc(text3)}</a>`;
 var facts = (values) => `<dl>${values.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 var visibleIn = (range) => (s) => s.start < range.end && s.end > range.start;
 var tone = "var(--bp-green)";
@@ -10226,7 +10755,7 @@ var PanelPlan = class {
       ...this.inventory.features.market ? ["prices"] : [],
       "balance"
     ];
-    return this.overview ? "" : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
+    return this.overview ? "" : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route2(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
   }
   tracks() {
     const { hass, inventory, t, model, range } = this;
@@ -10311,7 +10840,7 @@ var PanelPlan = class {
     const filters = this.windows.map(
       ({ id }) => `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`
     ).join("");
-    const graph = planCharts(hass, t, model, range);
+    const graph2 = planCharts(hass, t, model, range);
     const min = model.curve.filter((p) => p.time >= range.start && p.time <= range.end).reduce((m, p) => !m || p.soc < m.soc ? p : m, null);
     const summary = [
       min && `${t("minimum")} ${quantity(hass, min.soc, "%")} \xB7 ${selectionTime(hass, min.time)}`,
@@ -10340,7 +10869,7 @@ var PanelPlan = class {
         "price"
       ]
     }[section];
-    const charts = primary.filter((id) => id !== "price" || showPrices).map((id) => graph[id]()).join("");
+    const charts = primary.filter((id) => id !== "price" || showPrices).map((id) => graph2[id]()).join("");
     const missingPrices = showPrices && !model.prices.some(visibleIn(range));
     const explanation = model.estimated ? outlookExplanation(hass, a.soc_outlook) : [
       socExpectationExplanation(hass, a.soc_expectation),
@@ -10348,9 +10877,9 @@ var PanelPlan = class {
     ].filter(Boolean).join(" \xB7 ");
     const lanes = group ? `<section class="bp-lanes"><h3>${t("switching")}</h3>
       <p>${t("switchHint")}</p>
-      ${group.notices}${group.pinned.map(graph.lanes).join("")}
-      ${group.controls}${group.shown.map((lane, i) => graph.lanes(lane, group.pinned.length + i)).join("")}
-      ${graph.axis()}${this.schedule()}</section>` : "";
+      ${group.notices}${group.pinned.map(graph2.lanes).join("")}
+      ${group.controls}${group.shown.map((lane, i) => graph2.lanes(lane, group.pinned.length + i)).join("")}
+      ${graph2.axis()}${this.schedule()}</section>` : "";
     this.stops = selectionStops(
       {
         ...model,
@@ -10381,9 +10910,9 @@ var PanelPlan = class {
           ${arrow(-1, "previous", "\u2039")}<time aria-live="polite"></time>${arrow(1, "next", "\u203A")}
         </div>
         <div role="slider" tabindex="0" data-focus-key="chart" aria-label="${t("time")}" aria-valuemin="${range.start}" aria-valuemax="${range.end}">
-          ${charts}${graph.axis()}
+          ${charts}${graph2.axis()}
         </div>
-        ${overview ? pageLink(route("soc"), t("open") + " \u2192") : `
+        ${overview ? pageLink(route2("soc"), t("open") + " \u2192") : `
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
           ${!showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
@@ -10489,17 +11018,17 @@ var PanelPlan = class {
     const labels2 = [];
     for (const row of root.querySelectorAll("[data-track]")) {
       const name = row.dataset.track;
-      let text2;
-      if (name === "soc") text2 = quantity(hass, point?.soc, "%");
+      let text3;
+      if (name === "soc") text3 = quantity(hass, point?.soc, "%");
       else if (name === "charge_w" || name === "discharge_w")
-        text2 = quantity(
+        text3 = quantity(
           hass,
           at < range.end ? inSlot(model.batteryPower, at)?.[name] : void 0,
           "W",
           2
         );
       else if (name === "price")
-        text2 = quantity(
+        text3 = quantity(
           hass,
           at < range.end ? inSlot(model.prices, at)?.eur_per_mwh : void 0,
           "\u20AC/MWh",
@@ -10507,20 +11036,20 @@ var PanelPlan = class {
         );
       else if (name.startsWith("lane-")) {
         const lane = this.lanes[Number(name.slice(5))];
-        text2 = this.blockText(
+        text3 = this.blockText(
           at < range.end ? inSlot(lane.schedule, at) : void 0
         );
         if (["on", "off"].includes(lane.report))
-          text2 += ` \xB7 ${t("measured")} ${t("card_" + lane.report)}`;
+          text3 += ` \xB7 ${t("measured")} ${t("card_" + lane.report)}`;
       } else {
-        text2 = quantity(hass, slot?.[name], "W", 1);
+        text3 = quantity(hass, slot?.[name], "W", 1);
         if (name === "pv" && slot?.low !== void 0)
-          text2 += ` \xB7 ${t("band")} ${quantity(hass, slot.low)}\u2013${quantity(hass, slot.high, "W")}`;
+          text3 += ` \xB7 ${t("band")} ${quantity(hass, slot.low)}\u2013${quantity(hass, slot.high, "W")}`;
       }
-      row.querySelector("[data-readout]").textContent = text2;
+      row.querySelector("[data-readout]").textContent = text3;
       if (!name.startsWith("lane-"))
         labels2.push(
-          `${row.querySelector(".bp-legend span").textContent} ${text2}`
+          `${row.querySelector(".bp-legend span").textContent} ${text3}`
         );
     }
     const slider = root.querySelector('[role="slider"]');
@@ -10538,7 +11067,7 @@ var PanelPlan = class {
       const path2 = link.dataset.planPath;
       link.setAttribute(
         "href",
-        path2 + planQuery(at, path2.startsWith(route("soc")) ? range.id : null)
+        path2 + planQuery(at, path2.startsWith(route2("soc")) ? range.id : null)
       );
     }
     const info = root.querySelector("[data-slot]");
@@ -10555,9 +11084,9 @@ var PanelPlan = class {
       const advance = slot.feedin_wh;
       return `<h3>${t("selectedEnergy")}</h3><p>${esc(period)}</p>
         ${facts(
-        Object.entries(fields2).map(([key, energy4]) => [
+        Object.entries(fields2).map(([key, energy3]) => [
           t(key),
-          Number.isFinite(slot[key]) ? `${quantity(hass, slot[key], "W", 1)} \xB7 ${quantity(hass, slot[key] === 0 ? 0 : slot[energy4], "Wh", 1)}` : "\u2014"
+          Number.isFinite(slot[key]) ? `${quantity(hass, slot[key], "W", 1)} \xB7 ${quantity(hass, slot[key] === 0 ? 0 : slot[energy3], "Wh", 1)}` : "\u2014"
         ])
       )}
         ${corrected ? `<p>${t("exportAdjustment")} ${quantity(hass, -adjustment, "Wh", 1)}.${advance === 0 ? " " + t("noExportOrder") : ""}</p>` : ""}
@@ -10594,7 +11123,7 @@ var PanelPlan = class {
         this.render();
         if (!this.overview)
           this.navigate(
-            route(this.section) + planQuery(this.followStart ? null : this.at, this.interval)
+            route2(this.section) + planQuery(this.followStart ? null : this.at, this.interval)
           );
       };
     for (const button of host.querySelectorAll("[data-instant]"))
@@ -10751,7 +11280,10 @@ function refreshSoc(context, row, detail = false) {
     "No periodic confirmation is needed while idle. HA checks switching commands automatically. The last reading is for planning only."
   ) : "";
   if (!note && !cmd && !status) return "";
-  return `<div class="soc-refresh">${note ? `<small>${note}</small>` : ""}${status ? `<small role="status">${esc(status)}</small>` : ""}${cmd ? `<button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" aria-label="${esc(row.displayName)} \xB7 ${cmd.name}" ${waiting ? "disabled" : ""}>${icon("refresh")}${cmd.name}</button>` : ""}</div>`;
+  const spinner = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6.4"/></svg>';
+  const content = detail ? icon("refresh") + cmd?.name : `${spinner}<span class="wake-tip" aria-hidden="true">${cmd?.name}</span>`;
+  const control = cmd ? `<button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" aria-label="${esc(row.displayName)} \xB7 ${cmd.name}" ${waiting ? "disabled" : ""}>${content}</button>` : "";
+  return `<div class="soc-refresh" data-pending="${Boolean(waiting)}">${note ? `<small>${note}</small>` : ""}${control}${status ? `<small role="status">${waiting && !cmd ? spinner : ""}${esc(status)}</small>` : ""}</div>`;
 }
 function command(context, row, role) {
   const { hass, inventory } = context;
@@ -10824,7 +11356,7 @@ function actions(context, rows2, maintenance = null) {
         return "";
       const key = keyOf2(row, role);
       const event = pending.get(key);
-      const text2 = event?.blocked ? t(
+      const text3 = event?.blocked ? t(
         "Aktivierung abgelehnt. Kaskade pr\xFCfen.",
         "Activation rejected. Check cascade."
       ) : event?.expired ? t(
@@ -10837,7 +11369,7 @@ function actions(context, rows2, maintenance = null) {
         "Anfrage angenommen. HA-Benachrichtigungen pr\xFCfen.",
         "Request accepted. Check HA notifications."
       ) : event ? t("Wird angefordert \u2026", "Requesting\u2026") : "";
-      return `<div class="action"><span>${row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text2 ? `<small role="status">${text2}</small>` : ""}</span>
+      return `<div class="action"><span>${row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text3 ? `<small role="status">${text3}</small>` : ""}</span>
         <button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" ${event?.busy ? "disabled" : ""} ${upkeep ? "" : `role="switch" aria-checked="${cmd.source === "on"}" aria-label="${esc(row.displayName)} \xB7 ${esc(cmd.name)}"`}>${upkeep ? cmd.value ?? t("Anfordern", "Request") : '<span aria-hidden="true"></span>'}</button></div>`;
     }).join("");
   }).join("");
@@ -10959,92 +11491,17 @@ function allProtection({ hass, attributes, rows: rows2 }) {
     }
   );
 }
-function energy3({ hass, main, powers }) {
-  const t = translate(hass);
-  const nodes = [
-    ["pv", t("Solar", "Solar"), 1],
-    [
-      "grid",
-      powers.grid < 0 ? t("Einspeisung", "Export") : powers.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
-      1
-    ],
-    ["house", t("Haus", "House"), -1],
-    [
-      "power",
-      powers.power > 0 ? t("Laden", "Charging") : powers.power < 0 ? t("Entladen", "Discharging") : t("Batterie", "Battery"),
-      -1
-    ]
-  ].filter(
-    ([role]) => main?.entities[role] || role === "pv" && main?.entities.pv_generation || role === "grid" && main?.entities.grid_import && main?.entities.grid_export
-  );
-  const pathsMeasured = [
-    ["residual", t("AC-Restlast (berechnet)", "Net AC demand (calculated)")],
-    ["psu24", t("24 V \xB7 AC-Aufnahme", "24 V \xB7 AC input")],
-    ["dc24", t("24 V \xB7 DC-Abgabe", "24 V \xB7 DC output")],
-    ["psu48", t("48 V \xB7 AC-Aufnahme", "48 V \xB7 AC input")],
-    ["dc48", t("48 V \xB7 DC-Abgabe", "48 V \xB7 DC output")]
-  ].filter(
-    ([role]) => role === "residual" ? !main?.entities.house && main?.entities.ac_grid && main?.entities.ac_input && main?.entities.ac_output : main?.entities[role]
-  );
-  if (!nodes.length && !pathsMeasured.length) return "";
-  const possible = nodes.filter(([role]) => powers[role] != null);
-  const direction = ([role, , sign]) => Math.sign(powers[role]) * sign;
-  const flow = possible.some((node) => direction(node) > 0) && possible.some((node) => direction(node) < 0);
-  if (powers.residual != null)
-    nodes.push(["residual", t("AC-Restlast*", "Net AC demand*"), -1]);
-  const house = nodes.some(([role]) => role === "house" || role === "residual");
-  const solar = nodes.some(([role]) => role === "pv");
-  const paths = {
-    pv: "M200 86V124",
-    grid: "M112 154H170",
-    house: "M288 154H230",
-    residual: "M288 154H230",
-    power: house ? "M200 222V184" : "M288 154H230"
-  };
-  const symbols2 = {
-    pv: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
-    grid: '<path d="M5 22 11 2h2l6 20M4 7h16M2 12h20M6 20l10-8m2 8L8 12M4 7v2m16-2v2M2 12v2m20-2v2"/>',
-    house: '<path d="m2 11 10-9 10 9M5 9v12h5v-7h4v7h5V9"/>',
-    power: '<rect x="5" y="4" width="14" height="18" rx="3"/><path d="M10 1h4m-5 17h6m-6-4h6m-6-4h6"/>'
-  };
-  const show = ([
-    role,
-    label
-  ]) => `<div class="meter ${role === "residual" ? "house" : role}" ${powers[role] == null ? "data-missing" : ""}>
-    <svg viewBox="0 0 24 24" aria-hidden="true">${symbols2[role === "residual" ? "house" : role]}</svg>
-    <span>${label}</span>
-    <strong>${quantity(hass, powers[role] == null ? void 0 : Math.abs(powers[role]), "W", 0)}</strong>
-  </div>`;
-  const wires = nodes.map((node) => {
-    const role = node[0];
-    const dir = role !== "residual" && flow && powers[role] != null ? direction(node) : 0;
-    const line = `<path class="link ${role === "residual" ? "house" : role}" d="${paths[role]}"/>`;
-    return !dir ? line : line + `<path class="wire ${role} ${dir < 0 ? "reverse" : ""}" d="${paths[role]}" marker-${dir > 0 ? "end" : "start"}="url(#arrow)"/>`;
-  }).join("");
-  const diagram = `<svg class="bus" viewBox="0 0 400 308" aria-hidden="true">
-    <defs><marker id="arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto-start-reverse"><path d="M0 0 L5 2.5 L0 5Z" fill="context-stroke"/></marker></defs>
-    ${wires}
-    <circle cx="200" cy="154" r="27" fill="var(--bm-control)" stroke="var(--bm-divider)"/>
-    <path d="M202 138l-13 18h10l-2 14 14-20h-10z" fill="var(--bm-accent)"/>
-  </svg>`;
-  const layout = !house ? solar ? " without-house" : " without-house compact-flow" : solar ? "" : " without-solar";
-  const dc = pathsMeasured.map(
-    ([role, label]) => role === "residual" && powers.residual != null ? `<span>${t("* Aus Netz und Wechselrichter berechnet", "* Calculated from grid and inverter readings")}</span>` : `<span>${label} \xB7 ${quantity(hass, powers[role], "W", 0)}</span>`
-  ).join("");
-  const missing = nodes.some(([role]) => powers[role] == null);
-  return `<section class="surface energy"><h2>${t("Energiefluss jetzt", "Power now")}</h2><div class="flow${layout}">${diagram}${nodes.map(show).join("")}</div>${dc ? `<div class="dc">${dc}</div>` : ""}${missing ? `<small>${t("\u2014 Messwert fehlt oder ist veraltet", "\u2014 Reading missing or stale")}</small>` : ""}</section>`;
-}
-function storage(context) {
+function overviewTop(context) {
   const { hass, rows: rows2, plan, main } = context;
   const t = translate(hass);
   const stores = rows2.filter((row) => ["main", "storage"].includes(row.kind));
   if (!stores.length) return "";
-  const line = (row) => `<a class="store" href="${devicePath(row.id)}" data-focus-key="store-${esc(row.id)}">
+  const line = (row) => `<div class="store-row"><a class="store" href="${devicePath(row.id)}" data-focus-key="store-${esc(row.id)}">
     <div><b>${deviceLabel(row)}</b><strong>${deviceValue(hass, row)}</strong></div>
     ${row.level == null ? "" : `<meter min="0" max="100" aria-label="${deviceLabel(row)}" value="${row.level}"></meter>`}
     <div class="muted"><span>${esc(row.storedText || row.label)}</span>
     <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? quantity(hass, Math.abs(row.power), "W", 0) : ""}</span></div>
-  </a>${refreshSoc(context, row)}`;
+  </a>${refreshSoc(context, row)}</div>`;
   const singles = stores.filter((row) => !row.parent);
   const groups = rows2.filter((row) => row.kind === "cascade").map((parent) => {
     const members2 = (parent.members ?? []).map((id) => stores.find((row) => row.id === id)).filter(Boolean);
@@ -11069,9 +11526,6 @@ function storage(context) {
   const detail = extra.length && stores.length === 1 && main ? `<dl>${extra.map(([label, value2]) => `<dt>${label}</dt><dd>${value2}</dd>`).join("")}</dl><a class="jump" href="${devicePath(main.id)}">${t("Zum Hauptspeicher", "Main battery details")}${icon("chevron-right")}</a>` : "";
   return `<section class="surface"><h2>${t("Speicher", "Storage")}</h2>${singles.slice(0, 4).map(line).join("")}${singles.length > 4 ? `<details data-view-key="stores"><summary>${t("Weitere Speicher", "More batteries")} (${singles.length - 4})</summary>${singles.slice(4).map(line).join("")}</details>` : ""}${groups.join("")}${detail}</section>`;
 }
-function overviewTop(context) {
-  return energy3(context) + storage(context);
-}
 function overviewBottom({ hass, rows: rows2, attributes }) {
   const t = translate(hass);
   const events = upcoming(hass, rows2, attributes, Date.now());
@@ -11092,7 +11546,7 @@ var kinds = {
   cascade: ["Kaskade", "Cascade"],
   appliance: ["Haushaltsger\xE4t", "Appliance"]
 };
-var symbols = {
+var symbols2 = {
   main: "home-battery-outline",
   storage: "battery-medium",
   load: "power-socket-eu",
@@ -11114,12 +11568,12 @@ function deviceFilters({ hass, rows: rows2 }, filter) {
   if (rows2.some((r) => r.kind === "appliance"))
     items.push(["appliances", t("Haushaltsger\xE4te", "Appliances")]);
   return items.map(
-    ([id, text2]) => `<a href="${base}/devices${id ? "/" + id : ""}" ${id === filter ? 'aria-current="page"' : ""}>${text2}</a>`
+    ([id, text3]) => `<a href="${base}/devices${id ? "/" + id : ""}" ${id === filter ? 'aria-current="page"' : ""}>${text3}</a>`
   ).join("");
 }
 function entry({ hass }, row, child = false) {
   return `<a class="device ${child ? "child" : ""}" href="${devicePath(row.id)}" data-focus-key="list-${esc(row.id)}">
-    ${icon(symbols[row.kind])}<span><b>${deviceLabel(row)}</b><small class="${row.problem ? "fault" : ""}">${esc(row.label)}${row.storedText ? " \xB7 " + esc(row.storedText) : ""}</small></span><strong>${deviceValue(hass, row)}</strong>${icon("chevron-right")}</a>`;
+    ${icon(symbols2[row.kind])}<span><b>${deviceLabel(row)}</b><small class="${row.problem ? "fault" : ""}">${esc(row.label)}${row.storedText ? " \xB7 " + esc(row.storedText) : ""}</small></span><strong>${deviceValue(hass, row)}</strong>${icon("chevron-right")}</a>`;
 }
 function members(rows2, row) {
   return [...row.members ?? [], row.terminal].map((id) => rows2.find((r) => r.id === id)).filter(Boolean);
@@ -11207,7 +11661,7 @@ function deviceDetail(context, row) {
 }
 
 // frontend/panel.js
-function route2() {
+function route3() {
   const url = new URL(location.href);
   const [page = "", section = "", item = ""] = url.pathname.slice(base.length + 1).split("/");
   let id;
@@ -11268,15 +11722,29 @@ var BatteryManagerPanel = class extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.shadowRoot.innerHTML = `<style>${shared_default}${grid_charge_default}${quality_default}${panel_default}</style>
+    this.shadowRoot.innerHTML = `<style>${shared_default}${grid_charge_default}${quality_default}${panel_default}${energy_flow_default}</style>
       <header class="toolbar"><div class="brand"><ha-menu-button></ha-menu-button><h1>Battery Manager</h1><div id="config"></div></div>
       <nav id="nav"></nav></header>
       <main tabindex="-1"><div id="version"></div><div id="alerts"></div><div id="content"></div></main>`;
     this.grid = new GridChargeDisplay(this);
+    this.reports = new PowerReports();
     this.shadowRoot.addEventListener(
       "click",
       (event) => this.handleClick(event)
     );
+    this.shadowRoot.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const tip = this.shadowRoot.querySelector(
+          ".soc-refresh button:is(:hover, :focus-visible) .wake-tip"
+        );
+        if (tip) tip.hidden = true;
+      }
+    });
+    for (const type of ["focusin", "pointerover"])
+      this.shadowRoot.addEventListener(type, (event) => {
+        const tip = event.target.closest?.(".soc-refresh button")?.querySelector(".wake-tip");
+        if (tip) tip.hidden = false;
+      });
     this.go = () => this.render();
   }
   element(id) {
@@ -11296,6 +11764,7 @@ var BatteryManagerPanel = class extends HTMLElement {
     this.reset();
   }
   reset() {
+    this.reports.stop();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.inventory = null;
@@ -11316,6 +11785,8 @@ var BatteryManagerPanel = class extends HTMLElement {
     this.grid.views.clear();
   }
   clearPage() {
+    this.flow?.destroy();
+    this.flow = null;
     this.plan?.destroy();
     this.plan = null;
     this.current = null;
@@ -11404,6 +11875,7 @@ var BatteryManagerPanel = class extends HTMLElement {
     const t = translate(hass);
     const inventory = this.inventory;
     if (!inventory) {
+      this.reports.stop();
       this.put("nav", "");
       this.put("config", "");
       this.put("version", "");
@@ -11413,7 +11885,7 @@ var BatteryManagerPanel = class extends HTMLElement {
       );
       return;
     }
-    const address = route2();
+    const address = route3();
     if (address.page === "charge" && !inventory.features.grid_charge) {
       address.page = "devices";
       address.section = "removed";
@@ -11449,15 +11921,24 @@ var BatteryManagerPanel = class extends HTMLElement {
       }
       expires = this.midnight;
     }
+    const expire = (when) => {
+      expires = Math.min(expires, when);
+    };
     const powers = powerFlow(
       hass,
       main,
-      { source_health: [...this.health.values()] },
+      {
+        source_health: [...this.health.values()],
+        power_reports: this.reports.watch(
+          hass,
+          !page && main ? inventory : void 0,
+          this.go
+        )
+      },
       now,
-      (when) => {
-        expires = Math.min(expires, when);
-      }
+      expire
     );
+    const supply = supplyFlow(hass, main, powers, now, expire);
     clearTimeout(this.expiry);
     if (Number.isFinite(expires))
       this.expiry = setTimeout(this.go, expires - now);
@@ -11470,6 +11951,7 @@ var BatteryManagerPanel = class extends HTMLElement {
       plan,
       attributes,
       powers,
+      supply,
       quality: this.quality,
       pending: this.pending
     };
@@ -11579,7 +12061,13 @@ var BatteryManagerPanel = class extends HTMLElement {
           void this.grid.act(key, "edit");
       }
     } else {
-      this.put("top", overviewTop(context));
+      const top = this.element("top");
+      if (!this.flow) {
+        top.innerHTML = '<section class="surface energy"></section><div class="store-area"></div>';
+        this.flow = new EnergyFlow(top.firstElementChild);
+      }
+      this.flow.update(context);
+      resetRegion(top.lastElementChild, overviewTop(context));
       if (main?.entities.forecast) chart("overview");
       else {
         this.plan?.destroy();

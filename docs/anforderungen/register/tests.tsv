@@ -3647,3 +3647,25 @@ TEST-03645	tests/ha/test_grid_charge.py	test_manual_soc_refresh_removal_only_ret
 TEST-03646	tests/ha/test_grid_charge.py	test_manual_soc_refresh_removal_preserves_foreign_input_taken_during_unload
 TEST-03647	tests/ha/test_grid_charge.py	test_manual_soc_refresh_removal_retries_failed_completion_write
 TEST-03648	tests/ha/test_grid_charge.py	test_manual_soc_refresh_removal_returns_late_contextless_export
+TEST-03649	tests/browser/panel.spec.mjs	circuit arrows distinguish AC branches, the shunt, and individually metered converter sides
+TEST-03650	tests/browser/panel.spec.mjs	circuit labels and arrowheads fit narrow and wide layouts in either language
+TEST-03651	tests/browser/panel.spec.mjs	overview refreshes only matching HA report times and stops on navigation
+TEST-03652	tests/browser/panel.spec.mjs	power particles speed up without restarting and expire independently of reduced motion
+TEST-03653	tests/frontend/supply-flow.test.mjs	AC readings and balances reject reused meters except for grid and PV aliases
+TEST-03654	tests/frontend/supply-flow.test.mjs	conflicting directions, duplicate meters and impossible sums isolate only the affected paths
+TEST-03655	tests/frontend/supply-flow.test.mjs	decimal balance roundoff cannot create a fictitious flow or conceal a real deficit
+TEST-03656	tests/frontend/supply-flow.test.mjs	filtered inventories hide removed branches and preserve independent authorized measurements
+TEST-03657	tests/frontend/supply-flow.test.mjs	only current independent power publications can restore a rejected DC measurement
+TEST-03658	tests/frontend/supply-flow.test.mjs	partial paths never use a switch or an hourly estimate as a missing meter
+TEST-03659	tests/frontend/supply-flow.test.mjs	power and feedback expire on their own clocks and reject invalid evidence
+TEST-03660	tests/frontend/supply-flow.test.mjs	supply balances separate the signed shunt from battery power and split both PSU inputs once
+TEST-03661	tests/frontend/supply-flow.test.mjs	unchanged HA readings require a recent report for the same role, entity and state version
+TEST-03662	tests/ha/test_config_flow.py	test_display_power_sensor_validation
+TEST-03663	tests/ha/test_config_flow.py	test_display_power_sensors_setup_and_clear
+TEST-03664	tests/ha/test_panel.py	test_inventory_counter_never_proves_psu_power
+TEST-03665	tests/ha/test_panel.py	test_inventory_dc_exchange_requires_victron_system_power
+TEST-03666	tests/ha/test_panel.py	test_inventory_power_reports_follow_identical_samples_and_grants
+TEST-03667	tests/ha/test_panel.py	test_inventory_preserves_dc_boundaries_on_conflicting_bindings
+TEST-03668	tests/ha/test_panel.py	test_inventory_reserved_meter_rename_survives_display_edit
+TEST-03669	tests/ha/test_panel.py	test_inventory_supply_read_permissions
+TEST-03670	tests/ha/test_panel.py	test_panel_display_changes_keep_running_controller

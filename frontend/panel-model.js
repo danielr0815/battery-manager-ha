@@ -8,6 +8,7 @@ import { esc, num } from "./shared.js";
 import { quantity } from "./presentation.js";
 import { selectionTime } from "./time.js";
 import { gridChargeText } from "./grid-charge-translations.js";
+import { balanceWatts, supplyPaths } from "./supply-flow.js";
 
 export const base = "/battery-manager";
 export const devicePath = (id) =>
@@ -38,10 +39,13 @@ function measured(entity) {
   return num(entity.state);
 }
 export function watts(entity) {
-  const number = measured(entity);
   const unit = entity?.attributes?.unit_of_measurement;
-  if (number !== undefined && ["kW", "W"].includes(unit))
-    return number * (unit === "kW" ? 1000 : 1);
+  if (!["kW", "W"].includes(unit)) return;
+  const raw = entity.state;
+  if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim()))
+    return;
+  const value = measured(entity) * (unit === "kW" ? 1000 : 1);
+  if (Number.isFinite(value)) return value;
 }
 // A missing plan must never rehabilitate a meter rejected by its last report.
 // Retain only provenance of still-authorized sources, not their old readings.
@@ -67,6 +71,36 @@ export function meterHealth(hass, main, source, previous) {
   return health;
 }
 
+const signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
+
+function sharedMeters(ids) {
+  const aliases = { ac_grid: "grid", pv_generation: "pv" };
+  const seen = new Map();
+  const shared = new Set();
+  for (const [role, id] of Object.entries(ids)) {
+    const boundary = aliases[role] ?? role;
+    if (seen.has(id) && seen.get(id) !== boundary) shared.add(id);
+    seen.set(id, boundary);
+  }
+  return shared;
+}
+
+function publishedAt(source, id, report, now) {
+  const published = Date.parse(source.last_reported ?? source.last_updated);
+  if (report?.entity_id !== id) return published;
+  // HA need not broadcast a state change when a meter reports the same
+  // value. A later report only applies to this exact version of the state.
+  const updated = Date.parse(source.last_updated);
+  const reported = Date.parse(report.last_reported);
+  if (
+    updated === Date.parse(report.last_updated) &&
+    updated <= reported &&
+    reported <= now
+  )
+    return Math.max(published, reported);
+  return published;
+}
+
 export function powerFlow(
   hass,
   main,
@@ -75,6 +109,14 @@ export function powerFlow(
   expire = () => {},
 ) {
   const result = {};
+  const ids = main?.entities ?? {};
+  const shared = sharedMeters(ids);
+  const branches = new Map();
+  for (const [name, input, output] of supplyPaths(main)) {
+    branches.set(input, name);
+    branches.set(output, name);
+  }
+  const conflicts = new Set();
   for (const role of [
     "grid",
     "grid_import",
@@ -82,24 +124,40 @@ export function powerFlow(
     "pv",
     "house",
     "power",
-    "dc24",
-    "dc48",
+    "dc_exchange",
     "pv_generation",
     "ac_input",
     "ac_output",
-    "psu24",
-    "psu48",
+    ...branches.keys(),
   ]) {
+    const id = ids[role];
+    if (!id) continue;
+    const branch = branches.get(role);
+    // Keep the primary battery reading at its terminal. A second assignment
+    // cannot turn that meter into an AC port or the separate DC shunt.
+    if (role !== "power" && shared.has(id)) {
+      if (branch) conflicts.add(branch);
+      continue;
+    }
     const source = state(hass, main, role);
     const value = watts(source);
+    const attrs = source?.attributes;
     if (
       value == null ||
-      (value < 0 && !["power", "grid", "ac_input", "ac_output"].includes(role))
+      (source.entity_id != null && source.entity_id !== id) ||
+      attrs.stale ||
+      (attrs.device_class != null && attrs.device_class !== "power") ||
+      (attrs.state_class != null && attrs.state_class !== "measurement")
     )
       continue;
-    const publication = Date.parse(source.last_reported ?? source.last_updated);
+    const publication = publishedAt(
+      source,
+      id,
+      attributes?.power_reports?.[role],
+      now,
+    );
     const health = list(attributes?.source_health).filter(
-      (row) => row.entity_id === main.entities[role],
+      (row) => row.entity_id === id,
     );
     if (
       health.some(
@@ -115,23 +173,21 @@ export function powerFlow(
       publication || 0,
       ...health.map((row) => Date.parse(row.reported_at) || 0),
     );
-    const maxAge = [
-      "grid",
-      "power",
-      "ac_input",
-      "ac_output",
-      "psu24",
-      "psu48",
-    ].includes(role)
-      ? 30000
-      : role === "pv_generation"
-        ? 60000
-        : 300000;
+    const maxAge =
+      branch || signed.includes(role)
+        ? 30000
+        : role === "pv_generation"
+          ? 60000
+          : 300000;
     if (!reported || reported > now || now - reported > maxAge) continue;
     expire(reported + maxAge + 1);
+    if (value < 0 && !signed.includes(role)) {
+      if (branch) conflicts.add(branch);
+      continue;
+    }
     result[role] = value;
   }
-  const ids = main?.entities ?? {};
+  if (conflicts.size) result.supplyConflicts = [...conflicts];
   if (!ids.pv && result.pv_generation != null) result.pv = result.pv_generation;
   // Same signed AC boundary as LiveAC.measured_demand. PV generation is
   // not proof of AC coupling. Do not invent gross house demand by adding it.
@@ -141,17 +197,21 @@ export function powerFlow(
     ids.ac_grid === ids.grid &&
     new Set([ids.grid, ids.ac_input, ids.ac_output]).size === 3 &&
     [result.grid, result.ac_output, result.ac_input].every(Number.isFinite)
-  )
-    result.residual = Math.max(
-      0,
-      result.grid + result.ac_output - result.ac_input,
+  ) {
+    const residual = balanceWatts(
+      result.grid,
+      result.ac_output,
+      -result.ac_input,
     );
+    if (Number.isFinite(residual)) result.residual = Math.max(0, residual);
+  }
   if (
     result.grid == null &&
+    ids.grid_import !== ids.grid_export &&
     result.grid_import != null &&
     result.grid_export != null
   )
-    result.grid = result.grid_import - result.grid_export;
+    result.grid = balanceWatts(result.grid_import, -result.grid_export);
   return result;
 }
 

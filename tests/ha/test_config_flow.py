@@ -2419,6 +2419,126 @@ async def test_operation_measurement_sources_roundtrip_and_can_be_cleared(hass):
     assert all(result["data"][key] is None for key in values)
 
 
+async def test_display_power_sensors_setup_and_clear(hass):
+    """Keep marked measurement boundaries optional and outside profile learning."""
+    settings = {
+        "dc_exchange_power_entity": "sensor.shunt",
+        "dcdc_input_power_entity": "sensor.converter_in",
+        "dcdc_output_power_entity": "sensor.converter_out",
+    }
+    for entity, unit in zip(settings.values(), ("W", "kW", "W"), strict=True):
+        hass.states.async_set(
+            entity,
+            "-15" if entity == "sensor.shunt" else "0",
+            {"device_class": "power", "unit_of_measurement": unit},
+        )
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    *steps, control = _setup_steps()
+    steps[3]["consumption_learning"]["dc_load_entity"] = "sensor.shunt"
+    for payload in steps:
+        result = await flow.async_configure(result["flow_id"], payload)
+    control["support_paths"].update(settings)
+    control["support_paths"]["dcdc_output_power_entity"] = "sensor.converter_in"
+    error = await flow.async_configure(result["flow_id"], control)
+    assert error["step_id"] == "control"
+    assert error["errors"] == {
+        "base": "display_meter_conflict",
+        "dcdc_input_power_entity": "display_meter_conflict",
+        "dcdc_output_power_entity": "display_meter_conflict",
+    }
+    control["support_paths"]["dcdc_output_power_entity"] = "sensor.shunt"
+    error = await flow.async_configure(result["flow_id"], control)
+    assert error["errors"] == {
+        "base": "display_meter_conflict",
+        "dcdc_output_power_entity": "display_meter_conflict",
+    }
+    control["support_paths"].update(settings)
+    result = await flow.async_configure(result["flow_id"], control)
+    assert result["type"] == "create_entry"
+    assert settings.items() <= result["data"].items()
+    await hass.async_block_till_done()
+    entry = result["result"]
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    fields = _section_fields(form["data_schema"].schema, "support_paths")
+    for key, entity in settings.items():
+        marker = next(marker for marker in fields if str(marker) == key)
+        assert _marker_default(marker) is vol.UNDEFINED
+        assert marker.description["suggested_value"] == entity
+        assert fields[marker].config["filter"][0]["unit_of_measurement"] == ["W", "kW"]
+    payload = _no_change_options_payload(form["data_schema"].schema)
+    payload["consumption_learning"]["dc_load_entity"] = "sensor.shunt"
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert all(entry.runtime_data.raw_config[key] is None for key in settings)
+    assert entry.runtime_data.raw_config["dc_load_entity"] == "sensor.shunt"
+
+
+async def test_display_power_sensor_validation(hass):
+    """A picker filter alone cannot validate API input or an offline counter."""
+    from homeassistant.helpers import entity_registry as er
+
+    entry = await _setup_entry(hass)
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    payload = _no_change_options_payload(form["data_schema"].schema)
+    support = payload["support_paths"]
+    for unit, device, classification in (
+        ("kWh", "energy", "total_increasing"),
+        ("W", "voltage", "measurement"),
+        ("W", "power", "total"),
+    ):
+        hass.states.async_set(
+            "sensor.invalid",
+            "10",
+            {
+                "unit_of_measurement": unit,
+                "device_class": device,
+                "state_class": classification,
+            },
+        )
+        support["dc_exchange_power_entity"] = "sensor.invalid"
+        result = await options.async_configure(form["flow_id"], payload)
+        assert result["errors"]["dc_exchange_power_entity"] == "invalid_display_meter"
+    counter = er.async_get(hass).async_get_or_create(
+        "sensor", "example", "counter", unit_of_measurement="Wh"
+    )
+    support.update(
+        dc_exchange_power_entity="switch.actor",
+        dcdc_input_power_entity=counter.entity_id,
+        dcdc_output_power_entity="sensor.shared",
+        support_dc24_output_power_entity="sensor.shared",
+    )
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["errors"] == {
+        "base": "invalid_display_meter",
+        "dc_exchange_power_entity": "invalid_display_meter",
+        "dcdc_input_power_entity": "invalid_display_meter",
+        "dcdc_output_power_entity": "display_meter_conflict",
+    }
+    assert not result["data_schema"].schema["support_paths"].options["collapsed"]
+    payload["consumption_learning"].update(
+        dc_load_entity="sensor.shunt",
+        soc_expectation_grid_power_entity="sensor.grid",
+    )
+    payload["planner_tuning"]["dc24_live_pv_entity"] = "sensor.pv"
+    support.update(
+        dc_exchange_power_entity="sensor.grid",
+        dcdc_input_power_entity="sensor.shunt",
+        dcdc_output_power_entity="sensor.pv",
+    )
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["errors"] == {
+        "base": "display_meter_conflict",
+        "dc_exchange_power_entity": "display_meter_conflict",
+        "dcdc_input_power_entity": "display_meter_conflict",
+        "dcdc_output_power_entity": "display_meter_conflict",
+    }
+    options.async_abort(form["flow_id"])
+
+
 async def test_appliance_optional_sensors_can_be_saved_and_removed(hass):
     """Independent meter/time inputs survive reconfigure and remain clearable."""
     entry, subentry_id = await _setup_entry_with_appliance(hass)

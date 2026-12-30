@@ -67,9 +67,9 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Voraussetzungen** Geladener Haupteintrag mit vorhandenen PV-, SOC- oder Leistungseingängen
 
-**Auslöser** Neukonfiguration oder Speicherdialog öffnen
+**Auslöser** Neukonfiguration, Optionen oder Speicherdialog öffnen
 
-**Normalablauf** Vorbelegte Quellen und optionale Messrollen prüfen, neue Bindungen speichern oder einzelne Bindungen ausdrücklich leeren. Tagesherkunft genügt dem Dialog auch ohne Stundenwerte.
+**Normalablauf** Vorbelegte Quellen und optionale Messrollen prüfen, neue Bindungen speichern oder einzelne Bindungen ausdrücklich leeren. Für die Flussanzeige lassen sich der Austausch am Batterieanschluss sowie Eingang und Ausgang des DC/DC-Wandlers unabhängig wählen. Tagesherkunft genügt dem Dialog auch ohne Stundenwerte.
 
 **Fehlerpfade** Eine nicht geänderte Rolle behält ihren Wert. Ein leeres optionales Leistungsfeld entfernt die frühere Bindung tatsächlich und ein gelöschtes Limit verschwindet aus dem Eintrag. Ein übersprungener gesamter Speicherschritt behält die bisherigen Felder.
 
@@ -1159,7 +1159,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Voraussetzungen** Sicher gebundener schlafender Einzelspeicher mit freigegebenem Eingang, bestätigt ausgeschaltetem Lade-Gate und verfügbarer Netzladeunterstützung
 
-**Auslöser** SOC-Abfrage am Speicher oder im zugehörigen Hinweis ausdrücklich bestätigen. Der Dialog nennt Messfrist und mögliche spätere Rückstellung.
+**Auslöser** In der Übersicht das Aktualisieren-Symbol neben dem Speicher oder die Aktion im zugehörigen Hinweis wählen und die SOC-Abfrage ausdrücklich bestätigen. Der Dialog nennt Messfrist und mögliche spätere Rückstellung.
 
 **Normalablauf** Freigaben serverseitig prüfen, eigenen Eingang zur Messung einschalten und neuen gültigen Live-SOC samt Messzeit übernehmen. Bei `auto` kann der konfigurierte Ausgang unter den Schutzbedingungen Schlaf melden. Den Eingang zurückstellen, sobald Mindestlaufzeit, Ausgangszustand und Besitz dies zulassen.
 
@@ -1581,9 +1581,9 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Auslöser** Menüeintrag wählen oder Seite neu laden
 
-**Normalablauf** Anlage abrufen, lesbare Rollen auflösen und Flüsse, Speicher, Prognose und Tageswerte vergleichen. Alternative Leistungsquellen anhand ihrer Messgrenze zuordnen. Für den örtlichen Tag die bisherige Messung, die Restprognose und die Tageserwartung ablesen.
+**Normalablauf** Anlage abrufen, lesbare Rollen auflösen und Flüsse, Speicher, Prognose und Tageswerte vergleichen. Pfeil und Leistung je Messstelle ablesen. AC-Aufnahme und DC-Abgabe je Netzteil, beide Seiten des Wandlers und den Austausch mit dem 48-V-Kreis vom Batteriesaldo unterscheiden. Für den örtlichen Tag die bisherige Messung, die Restprognose und die Tageserwartung ablesen.
 
-**Fehlerpfade** Bei fehlendem Plan bleiben Messungen und Geräte zugänglich. Ein fremder Menüpfad bleibt erhalten. Ein Kontowechsel verwirft den bisherigen Bestand. Ohne drei unterschiedliche aktuelle AC-Messquellen bleibt die berechnete AC-Restlast offen. Bei reduzierter Bewegung bleibt die Richtung der gemessenen Pfade erkennbar. Eine lückenhafte Messspanne erhält einen Grund und keine zusammengeführte Tagessumme.
+**Fehlerpfade** Bei fehlendem Plan bleiben Messungen und Geräte zugänglich. Ein fremder Menüpfad bleibt erhalten. Ein Kontowechsel verwirft den bisherigen Bestand. Ohne drei unterschiedliche aktuelle AC-Messquellen bleibt die berechnete AC-Restlast offen. Fehlt eine neuere HA-Meldezeit, läuft auch eine bisher gleichbleibende Leistung ab. Eine fehlende Gegenmessung sperrt keine eigenständig belegte Richtung. Widersprüche stoppen die Bewegung am betroffenen Pfad. Bei reduzierter Bewegung bleibt die Richtung der gemessenen Pfade erkennbar. Eine lückenhafte Messspanne erhält einen Grund und keine zusammengeführte Tagessumme.
 
 **Ergebnis** Die Seite zeigt die belegten Werte der zugänglichen Anlage.
 
@@ -1957,13 +1957,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Der Battery Manager muss das ausdrückliche Entfernen eines optional zugeordneten Leistungsmessers speichern.
 
-**Abnahmekriterium** Eine zunächst gespeicherte Messquelle für die Betriebsaufzeichnung ist nach Leeren des Feldes nicht mehr zugeordnet.
+**Abnahmekriterium** Eine zunächst gespeicherte Messquelle für die Betriebsaufzeichnung ist nach Leeren des Feldes nicht mehr zugeordnet. DC-Austausch, DC/DC-Eingang und DC/DC-Ausgang lassen sich für die Anzeige einzeln zuordnen und wieder leeren. Der Dialog weist Energiezähler und doppelte Zuordnungen für unterschiedliche Messgrenzen zurück. Eine reine Anzeigeänderung lässt den laufenden Controller und das Verbrauchslernen unverändert.
 
-**Quelle** K, [Betriebsaufzeichnung](../F-OPERATION-HISTORY.md)
+**Quelle** K, [Betriebsaufzeichnung](../F-OPERATION-HISTORY.md), [Energiefluss](../F-PANEL.md#energiefluss-und-speicherbedienung-ab-0890)
 
 **Stand** B/R
 
-**Prüfhinweis** [test_operation_measurement_sources_roundtrip_and_can_be_cleared](../../tests/ha/test_config_flow.py#L2391)
+**Prüfhinweis** [test_operation_measurement_sources_roundtrip_and_can_be_cleared](../../tests/ha/test_config_flow.py#L2391) · [test_display_power_sensors_setup_and_clear](../../tests/ha/test_config_flow.py#L2422) · [test_display_power_sensor_validation](../../tests/ha/test_config_flow.py#L2479) · [test_panel_display_changes_keep_running_controller](../../tests/ha/test_panel.py#L448) · [test_inventory_reserved_meter_rename_survives_display_edit](../../tests/ha/test_panel.py#L558)
 
 **Anwendungsfälle** [UC-0003](#uc-0003)
 
@@ -2077,7 +2077,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** I/R
 
-**Prüfhinweis** [test_migrate_preserves_explicit_escalation_values](../../tests/ha/test_config_flow.py#L534) · [test_migration_retains_all_explicit_support_thresholds](../../tests/ha/test_config_flow.py#L3110)
+**Prüfhinweis** [test_migrate_preserves_explicit_escalation_values](../../tests/ha/test_config_flow.py#L534) · [test_migration_retains_all_explicit_support_thresholds](../../tests/ha/test_config_flow.py#L3230)
 
 **Anwendungsfälle** [UC-0005](#uc-0005)
 
@@ -2134,7 +2134,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_storage_finish_keeps_missing_legacy_recovery_disabled](../../tests/ha/test_config_flow.py#L2643) · [test_load_subentry_flow_shows_storage_for_energy_limited](../../tests/ha/test_config_flow.py#L817)
+**Prüfhinweis** [test_storage_finish_keeps_missing_legacy_recovery_disabled](../../tests/ha/test_config_flow.py#L2763) · [test_load_subentry_flow_shows_storage_for_energy_limited](../../tests/ha/test_config_flow.py#L817)
 
 **Anwendungsfälle** [UC-0005](#uc-0005)
 
@@ -2153,7 +2153,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_auto_output_requires_independent_charge_gate](../../tests/ha/test_config_flow.py#L2690) · [test_auto_output_requires_separate_gate_in_storage_dialog](../../tests/ha/test_config_flow.py#L3133)
+**Prüfhinweis** [test_auto_output_requires_independent_charge_gate](../../tests/ha/test_config_flow.py#L2810) · [test_auto_output_requires_separate_gate_in_storage_dialog](../../tests/ha/test_config_flow.py#L3253)
 
 **Anwendungsfälle** [UC-0004](#uc-0004)
 
@@ -2191,7 +2191,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_load_reconfigure_checks_cascade_before_writing_and_clears_optional_fields](../../tests/ha/test_config_flow.py#L2269) · [test_cascade_reconfigure_errors_are_localized_in_both_languages](../../tests/ha/test_config_flow.py#L3060)
+**Prüfhinweis** [test_load_reconfigure_checks_cascade_before_writing_and_clears_optional_fields](../../tests/ha/test_config_flow.py#L2269) · [test_cascade_reconfigure_errors_are_localized_in_both_languages](../../tests/ha/test_config_flow.py#L3180)
 
 **Anwendungsfälle** [UC-0002](#uc-0002)
 
@@ -2497,13 +2497,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Der Battery Manager muss bei direkter Zuordnung die Restlast als das Maximum aus 0 W und Netzleistung plus AC-Out minus AC-In bilden.
 
-**Abnahmekriterium** Netzbezug, Fluss vom Netz zum AC-In und Fluss vom AC-Out zum Verbraucher zählen jeweils positiv. Export und Rückflüsse zählen in ihrer Rolle negativ. Eine DC-Batteriemessung ist für die Portrollen unzulässig.
+**Abnahmekriterium** Netzbezug, Fluss vom Netz zum AC-In und Fluss vom AC-Out zum Verbraucher zählen jeweils positiv. Export und Rückflüsse zählen in ihrer Rolle negativ. Eine DC-Batteriemessung ist für die Portrollen unzulässig. Die am AC-Verbrauchsknoten angeschlossenen Netzteile sind mit ihrer Aufnahme bereits enthalten. Separat gemessene PV und die DC-Abgabe der Netzteile werden der Restlast nicht hinzugerechnet.
 
 **Quelle** AC, AM
 
 **Stand** B/R
 
-**Prüfhinweis** TL · [test_direct_ac_balance_excludes_dc_and_counts_solar_once](../../tests/ha/test_live_ac_runtime.py#L430)
+**Prüfhinweis** TL · [test_direct_ac_balance_excludes_dc_and_counts_solar_once](../../tests/ha/test_live_ac_runtime.py#L430) · [supply balances separate the signed shunt from battery power and split both PSU inputs once](../../tests/frontend/supply-flow.test.mjs#L75) · [AC readings and balances reject reused meters except for grid and PV aliases](../../tests/frontend/supply-flow.test.mjs#L287)
 
 **Anwendungsfälle** [UC-0009](#uc-0009)
 
@@ -2579,7 +2579,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TK · [test_live_ac_power_sources_are_saved_and_explicitly_clearable](../../tests/ha/test_config_flow.py#L2471)
+**Prüfhinweis** TK · [test_live_ac_power_sources_are_saved_and_explicitly_clearable](../../tests/ha/test_config_flow.py#L2591)
 
 **Anwendungsfälle** [UC-0009](#uc-0009)
 
@@ -7440,7 +7440,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** TK · [test_load_requires_mapped_power_sensor_when_outage_blocks_load](../../tests/ha/test_config_flow.py#L2712)
+**Prüfhinweis** TK · [test_load_requires_mapped_power_sensor_when_outage_blocks_load](../../tests/ha/test_config_flow.py#L2832)
 
 **Anwendungsfälle** [UC-0036](#uc-0036)
 
@@ -7649,7 +7649,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** TK · [test_load_requires_mapped_power_sensor_when_outage_blocks_load](../../tests/ha/test_config_flow.py#L2712)
+**Prüfhinweis** TK · [test_load_requires_mapped_power_sensor_when_outage_blocks_load](../../tests/ha/test_config_flow.py#L2832)
 
 **Anwendungsfälle** [UC-0036](#uc-0036)
 
@@ -7955,7 +7955,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TK · [test_auto_output_requires_independent_charge_gate](../../tests/ha/test_config_flow.py#L2690)
+**Prüfhinweis** TK · [test_auto_output_requires_independent_charge_gate](../../tests/ha/test_config_flow.py#L2810)
 
 **Anwendungsfälle** [UC-0040](#uc-0040)
 
@@ -8375,7 +8375,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TK · [test_appliance_optional_sensors_can_be_saved_and_removed](../../tests/ha/test_config_flow.py#L2422)
+**Prüfhinweis** TK · [test_appliance_optional_sensors_can_be_saved_and_removed](../../tests/ha/test_config_flow.py#L2542)
 
 **Anwendungsfälle** [UC-0044](#uc-0044)
 
@@ -8489,7 +8489,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TK · [test_appliance_optional_sensors_can_be_saved_and_removed](../../tests/ha/test_config_flow.py#L2422), TG · [test_program_names_require_an_explicit_valid_state](../../tests/ha/test_appliance_learning.py#L486)
+**Prüfhinweis** TK · [test_appliance_optional_sensors_can_be_saved_and_removed](../../tests/ha/test_config_flow.py#L2542), TG · [test_program_names_require_an_explicit_valid_state](../../tests/ha/test_appliance_learning.py#L486)
 
 **Anwendungsfälle** [UC-0044](#uc-0044)
 
@@ -9148,13 +9148,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Administratoren müssen bei einem schlafenden, als energielimitierte Einzellast eingerichteten Speicher mit aktiver Netzladeunterstützung eine einmalige SOC-Abfrage anfordern können. Die Aktion erfordert bestätigtes AUS am eindeutig gebundenen Eingang und am separaten Lade-Gate, einen betriebsbereiten Controller, normale Schutzfreigabe und Netzleistungsreserve, stillstehende Einspeisung sowie bestätigte AC-Entladesperre.
 
-**Abnahmekriterium** Der Dienst erhält HA-Eintrag und Speicher als Ziel. Die Aktionsmetadaten verlangen genau die beiden Pflichtfelder `entry_id` und `storage_id`. Der HA-Konfigurationseintrag erscheint als erweiterte Auswahl. Die Aktion und ihre Felder sind auf Deutsch und Englisch beschrieben. Laufende Aufträge, konkurrierende Schaltvorgänge, bekannte Schutz- oder Verfügbarkeitskonflikte und Kaskaden sperren den Start. Bei Eingangspolitik `auto` darf ein konfigurierter Ausgang Schlaf melden, wenn das Lade-Gate bestätigt AUS ist und sämtliche übrigen Freigaben gelten. Der Abfragevorgang darf nur den eigenen Eingang einschalten. Die Messfreigabe gilt höchstens für die konfigurierte Geräteweckzeit und maximal 120 Sekunden. Eine neue gültige Live-Meldung beendet die Weckfreigabe vorzeitig und aktualisiert Messwert und Messzeit. Alte Werte genügen nicht. Das Lade-Gate bleibt aus und es entsteht kein Ladeauftrag. Fristablauf oder Störung widerrufen die Messfreigabe. Die physische Rückstellung erfolgt, sobald Mindestlaufzeit, bestätigter Ausgangszustand und Besitz sie zulassen. Ein aktiver oder unbestätigter Ausgang kann den Abschaltzeitpunkt über die Messfrist hinaus verschieben. Die offene Rückstellpflicht bleibt journalisiert und überdauert den Neustart. Bei Entfernen des Eintrags bleibt eine noch laufende Rückstellung an die unveränderte gespeicherte Bindung gekoppelt und ohne reguläre Aktorsteuerung aktiv. Eine Buchung vor dem Ein-Befehl reicht für den Besitznachweis nicht. Ein Abschaltbefehl erfordert aktuell qualifiziertes EIN und einen eigenen Befehlskontext oder eine noch gültige gespeicherte Bestätigung. Bei unbekannter Stellung wartet die Rückstellung. Bestätigtes AUS erledigt die Buchung ohne Abschaltbefehl, sobald keine ältere Ein-Anforderung offensteht. Auf ein zwischenzeitliches AUS folgendes fremdes EIN entzieht den alten Besitznachweis. Ausstehende eindeutig eigene Exportvorgaben werden über den bestehenden Stoppweg zurückgenommen. Ein inzwischen fremder Sollwert bleibt gewahrt. Bestätigter fremder Einschaltbesitz bleibt gewahrt. Bei eindeutig passiver Rückstellung mit bestätigt ausgeschaltetem Lade-Gate, ohne offenen Gate-Start und ohne aktive oder ungeklärte Lade-Rückmeldung bleibt der betroffene Speicher gesperrt. Unabhängige Netzladeaufträge dürfen anhand ihrer eigenen Schutzbedingungen fortfahren. Geht der Nachweis verloren, nimmt die anlagenweite Sperre automatische Einspeisung und AC-Entladung erneut physisch zurück. Eine ausstehende Eingangsrückstellung darf diese Schutzschritte nicht verzögern. Der konfigurierte ESS-Helfer muss beim Start und während der Messung den gültigen einspeisefreien Sollwert bestätigen. Ein zulässiger positiver Grundsollwert bleibt erhalten.
+**Abnahmekriterium** Die bestätigte Abfrage aus der Speicherübersicht und die HA-Aktion verwenden denselben Dienst mit denselben Schutzprüfungen. Der Dienst erhält HA-Eintrag und Speicher als Ziel. Die Aktionsmetadaten verlangen genau die beiden Pflichtfelder `entry_id` und `storage_id`. Der HA-Konfigurationseintrag erscheint als erweiterte Auswahl. Die Aktion und ihre Felder sind auf Deutsch und Englisch beschrieben. Laufende Aufträge, konkurrierende Schaltvorgänge, bekannte Schutz- oder Verfügbarkeitskonflikte und Kaskaden sperren den Start. Bei Eingangspolitik `auto` darf ein konfigurierter Ausgang Schlaf melden, wenn das Lade-Gate bestätigt AUS ist und sämtliche übrigen Freigaben gelten. Der Abfragevorgang darf nur den eigenen Eingang einschalten. Die Messfreigabe gilt höchstens für die konfigurierte Geräteweckzeit und maximal 120 Sekunden. Eine neue gültige Live-Meldung beendet die Weckfreigabe vorzeitig und aktualisiert Messwert und Messzeit. Alte Werte genügen nicht. Das Lade-Gate bleibt aus und es entsteht kein Ladeauftrag. Fristablauf oder Störung widerrufen die Messfreigabe. Die physische Rückstellung erfolgt, sobald Mindestlaufzeit, bestätigter Ausgangszustand und Besitz sie zulassen. Ein aktiver oder unbestätigter Ausgang kann den Abschaltzeitpunkt über die Messfrist hinaus verschieben. Die offene Rückstellpflicht bleibt journalisiert und überdauert den Neustart. Bei Entfernen des Eintrags bleibt eine noch laufende Rückstellung an die unveränderte gespeicherte Bindung gekoppelt und ohne reguläre Aktorsteuerung aktiv. Eine Buchung vor dem Ein-Befehl reicht für den Besitznachweis nicht. Ein Abschaltbefehl erfordert aktuell qualifiziertes EIN und einen eigenen Befehlskontext oder eine noch gültige gespeicherte Bestätigung. Bei unbekannter Stellung wartet die Rückstellung. Bestätigtes AUS erledigt die Buchung ohne Abschaltbefehl, sobald keine ältere Ein-Anforderung offensteht. Auf ein zwischenzeitliches AUS folgendes fremdes EIN entzieht den alten Besitznachweis. Ausstehende eindeutig eigene Exportvorgaben werden über den bestehenden Stoppweg zurückgenommen. Ein inzwischen fremder Sollwert bleibt gewahrt. Bestätigter fremder Einschaltbesitz bleibt gewahrt. Bei eindeutig passiver Rückstellung mit bestätigt ausgeschaltetem Lade-Gate, ohne offenen Gate-Start und ohne aktive oder ungeklärte Lade-Rückmeldung bleibt der betroffene Speicher gesperrt. Unabhängige Netzladeaufträge dürfen anhand ihrer eigenen Schutzbedingungen fortfahren. Geht der Nachweis verloren, nimmt die anlagenweite Sperre automatische Einspeisung und AC-Entladung erneut physisch zurück. Eine ausstehende Eingangsrückstellung darf diese Schutzschritte nicht verzögern. Der konfigurierte ESS-Helfer muss beim Start und während der Messung den gültigen einspeisefreien Sollwert bestätigen. Ein zulässiger positiver Grundsollwert bleibt erhalten.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [test_manual_soc_refresh_auto_obeys_the_five_minute_input_runtime](../../tests/ha/test_grid_charge.py#L1134) · [test_manual_soc_refresh_auto_waits_for_confirmed_output_without_blocking_ess](../../tests/ha/test_grid_charge.py#L1184) · [test_manual_soc_refresh_blocks_unsafe_input_commands](../../tests/ha/test_grid_charge.py#L1684) · [test_manual_soc_refresh_does_not_close_a_foreign_gate_during_feedback](../../tests/ha/test_grid_charge.py#L1076) · [test_manual_soc_refresh_keeps_pending_rollback_when_entry_is_removed](../../tests/ha/test_grid_charge.py#L1267) · [test_manual_soc_refresh_lost_gate_protection_withdraws_inflight_export](../../tests/ha/test_grid_charge.py#L1534) · [test_manual_soc_refresh_preserves_the_confirmed_positive_baseline](../../tests/ha/test_grid_charge.py#L1633) · [test_manual_soc_refresh_reads_live_sensor_and_stops_without_an_order](../../tests/ha/test_grid_charge.py#L946) · [test_manual_soc_refresh_rejects_an_unconfirmed_or_exporting_setpoint](../../tests/ha/test_grid_charge.py#L1605) · [test_manual_soc_refresh_requires_safe_cleanup_of_sleeping_output](../../tests/ha/test_grid_charge.py#L1106) · [test_manual_soc_refresh_restart_only_restores_the_input_stop](../../tests/ha/test_grid_charge.py#L1017) · [test_manual_soc_refresh_restart_waits_without_confirmed_input_ownership](../../tests/ha/test_grid_charge.py#L1043) · [test_manual_soc_refresh_timeout_is_bounded_and_does_not_repeat](../../tests/ha/test_grid_charge.py#L991) · [test_manual_soc_refresh_withdraws_on_confirmed_charging_feedback](../../tests/ha/test_grid_charge.py#L1653) · [test_manual_soc_refresh_removal_only_returns_the_owned_export](../../tests/ha/test_grid_charge.py#L1423) · [test_manual_soc_refresh_removal_preserves_foreign_input_taken_during_unload](../../tests/ha/test_grid_charge.py#L1335) · [test_manual_soc_refresh_removal_returns_late_contextless_export](../../tests/ha/test_grid_charge.py#L1482) · [test_services_translations_symmetric](../../tests/ha/test_services_metadata.py#L101) · [test_services_yaml_documents_every_service](../../tests/ha/test_services_metadata.py#L53) · [test_services_yaml_entry_id_uses_config_entry_selector](../../tests/ha/test_services_metadata.py#L68)
+**Prüfhinweis** [test_manual_soc_refresh_auto_obeys_the_five_minute_input_runtime](../../tests/ha/test_grid_charge.py#L1134) · [test_manual_soc_refresh_auto_waits_for_confirmed_output_without_blocking_ess](../../tests/ha/test_grid_charge.py#L1184) · [test_manual_soc_refresh_blocks_unsafe_input_commands](../../tests/ha/test_grid_charge.py#L1684) · [test_manual_soc_refresh_does_not_close_a_foreign_gate_during_feedback](../../tests/ha/test_grid_charge.py#L1076) · [test_manual_soc_refresh_keeps_pending_rollback_when_entry_is_removed](../../tests/ha/test_grid_charge.py#L1267) · [test_manual_soc_refresh_lost_gate_protection_withdraws_inflight_export](../../tests/ha/test_grid_charge.py#L1534) · [test_manual_soc_refresh_preserves_the_confirmed_positive_baseline](../../tests/ha/test_grid_charge.py#L1633) · [test_manual_soc_refresh_reads_live_sensor_and_stops_without_an_order](../../tests/ha/test_grid_charge.py#L946) · [test_manual_soc_refresh_rejects_an_unconfirmed_or_exporting_setpoint](../../tests/ha/test_grid_charge.py#L1605) · [test_manual_soc_refresh_requires_safe_cleanup_of_sleeping_output](../../tests/ha/test_grid_charge.py#L1106) · [test_manual_soc_refresh_restart_only_restores_the_input_stop](../../tests/ha/test_grid_charge.py#L1017) · [test_manual_soc_refresh_restart_waits_without_confirmed_input_ownership](../../tests/ha/test_grid_charge.py#L1043) · [test_manual_soc_refresh_timeout_is_bounded_and_does_not_repeat](../../tests/ha/test_grid_charge.py#L991) · [test_manual_soc_refresh_withdraws_on_confirmed_charging_feedback](../../tests/ha/test_grid_charge.py#L1653) · [test_manual_soc_refresh_removal_only_returns_the_owned_export](../../tests/ha/test_grid_charge.py#L1423) · [test_manual_soc_refresh_removal_preserves_foreign_input_taken_during_unload](../../tests/ha/test_grid_charge.py#L1335) · [test_manual_soc_refresh_removal_returns_late_contextless_export](../../tests/ha/test_grid_charge.py#L1482) · [test_services_translations_symmetric](../../tests/ha/test_services_metadata.py#L101) · [test_services_yaml_documents_every_service](../../tests/ha/test_services_metadata.py#L53) · [test_services_yaml_entry_id_uses_config_entry_selector](../../tests/ha/test_services_metadata.py#L68) · [storage wake requires an eligible individual path, permission and confirmation, and waits for telemetry](../../tests/browser/panel.spec.mjs#L935)
 
 **Anwendungsfälle** [UC-0079](#uc-0079)
 
@@ -12229,13 +12229,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Die Geräteübersicht muss registrierte Rollen, freigegebene Funktionen und geordnete Kaskadenbeziehungen unabhängig von der Prognose beziehen.
 
-**Abnahmekriterium** Auch beim Warten auf die Erstplanung sind Hauptspeicher, Zusatzspeicher, Endlast und Haushaltsgeräte einander zugeordnet. Änderungen an Kennung, Bereich, Verfügbarkeit im Register oder Kontorechten lösen eine neue Abfrage aus.
+**Abnahmekriterium** Auch beim Warten auf die Erstplanung sind Hauptspeicher, Zusatzspeicher, Endlast und Haushaltsgeräte einander zugeordnet. Die Übersicht kann den DC-Austausch und beide Seiten des DC/DC-Wandlers einzeln aus zugeordneten Leistungssensoren beziehen. Eine ausdrückliche Zuordnung für den Austausch hat Vorrang. Ohne sie genügt nur ein eindeutig als Victron-DC-Systemleistung registrierter DC-Lastsensor. Änderungen an Kennung, Bereich, Verfügbarkeit im Register oder Kontorechten lösen eine neue Abfrage aus.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194) · [test_inventory_invalidations_follow_registry_and_account](../../tests/ha/test_panel.py#L263)
+**Prüfhinweis** [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194) · [test_inventory_invalidations_follow_registry_and_account](../../tests/ha/test_panel.py#L263) · [test_inventory_dc_exchange_requires_victron_system_power](../../tests/ha/test_panel.py#L393) · [test_panel_display_changes_keep_running_controller](../../tests/ha/test_panel.py#L448) · [test_inventory_counter_never_proves_psu_power](../../tests/ha/test_panel.py#L720) · [test_inventory_preserves_dc_boundaries_on_conflicting_bindings](../../tests/ha/test_panel.py#L511) · [test_inventory_reserved_meter_rename_survives_display_edit](../../tests/ha/test_panel.py#L558)
 
 **Anwendungsfälle** [UC-0074](#uc-0074)
 
@@ -12248,13 +12248,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Die Bestandsabfrage muss Lesen und Bedienen je HA-Entität getrennt prüfen. Vollständige Haushaltsgerätedaten erfordern Leserechte an den eigenen Sensoren und allen im Snapshot verwendeten Quellen. Alternative Messrollen der Übersicht erfordern eine gültige Entitätszuordnung und Leserechte.
 
-**Abnahmekriterium** Verdeckte Geräte, Pfadteile und Quellen fehlen in der Antwort. Ein lesbarer Rohschalter gewährt keine Bedienung. Der Entzug einer einzelnen Quellfreigabe sperrt die Detailabfrage. Ein deaktiviertes Konto erhält keine Daten.
+**Abnahmekriterium** Verdeckte Geräte, Pfadteile und Quellen fehlen in der Antwort. Eine leere Liste freigegebener Versorgungspfade bleibt leer. Die Anzeige übernimmt Rückmeldungen nur für die zugänglichen Pfade mit den erforderlichen Rechten an den beteiligten Quellen. Der gesonderte Abruf von Meldezeiten liefert nur Kennung und Zeitangaben je lesbarer Leistungsrolle des Haupteintrags. Eine frei gewählte Entität wird abgewiesen. Ein lesbarer Rohschalter gewährt keine Bedienung. Der Entzug einer einzelnen Quellfreigabe sperrt die Detailabfrage. Ein deaktiviertes Konto erhält keine Daten.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [test_inventory_read_and_control_are_independent](../../tests/ha/test_panel.py#L349) · [test_appliance_details_require_own_sensors_and_all_snapshot_sources](../../tests/ha/test_panel.py#L384) · [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194)
+**Prüfhinweis** [test_inventory_read_and_control_are_independent](../../tests/ha/test_panel.py#L349) · [test_appliance_details_require_own_sensors_and_all_snapshot_sources](../../tests/ha/test_panel.py#L738) · [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194) · [filtered inventories hide removed branches and preserve independent authorized measurements](../../tests/frontend/supply-flow.test.mjs#L199) · [test_inventory_dc_exchange_requires_victron_system_power](../../tests/ha/test_panel.py#L393) · [test_panel_display_changes_keep_running_controller](../../tests/ha/test_panel.py#L448) · [test_inventory_supply_read_permissions](../../tests/ha/test_panel.py#L653) · [test_inventory_power_reports_follow_identical_samples_and_grants](../../tests/ha/test_panel.py#L585)
 
 **Anwendungsfälle** [UC-0074](#uc-0074), [UC-0078](#uc-0078)
 
@@ -12311,7 +12311,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [test_panel_forecast_uses_captured_pv_band_grid_and_spot_intervals](../../tests/ha/test_panel.py#L424) · [plan slots keep end-tagged feed-in independent of supply samples and price gaps](../../tests/frontend/panel-plan.test.mjs#L82) · [balance distinguishes paired grid flows, simultaneous main battery directions and export correction](../../tests/browser/panel-plan.spec.mjs#L206) · [balance integrates four independent plan flows on a complete clipped interval and keeps gaps unknown](../../tests/frontend/planning-display.test.mjs#L69) · [test_lower_psu_intake_never_invents_export_or_battery_energy](../../tests/ha/test_consumption_projection.py#L249) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L2781) · [test_partial_pv_after_charge_serves_bus_once_before_any_verified_support](../../tests/core/test_psu_supply.py#L1323) · [test_psu_milliseconds_at_five_minute_edge](../../tests/core/test_psu_supply.py#L112) · [test_battery_net_expectation_is_limited_to_observed_night](../../tests/ha/test_psu_forecast_display.py#L196) · [SoC tracks follow a mid-slot battery boundary and end without a fictitious reading](../../tests/browser/panel-plan.spec.mjs#L332) · [test_battery_power_keeps_both_directions_and_submicrosecond_energy](../../tests/ha/test_psu_forecast_display.py#L880) · [test_small_winter_discharge_keeps_conditional_soc_and_matching_power](../../tests/ha/test_psu_forecast_display.py#L916)
+**Prüfhinweis** [test_panel_forecast_uses_captured_pv_band_grid_and_spot_intervals](../../tests/ha/test_panel.py#L778) · [plan slots keep end-tagged feed-in independent of supply samples and price gaps](../../tests/frontend/panel-plan.test.mjs#L82) · [balance distinguishes paired grid flows, simultaneous main battery directions and export correction](../../tests/browser/panel-plan.spec.mjs#L206) · [balance integrates four independent plan flows on a complete clipped interval and keeps gaps unknown](../../tests/frontend/planning-display.test.mjs#L69) · [test_lower_psu_intake_never_invents_export_or_battery_energy](../../tests/ha/test_consumption_projection.py#L249) · [test_direct_helper_baseline_round_trip_and_restart](../../tests/ha/test_grid_charge.py#L2781) · [test_partial_pv_after_charge_serves_bus_once_before_any_verified_support](../../tests/core/test_psu_supply.py#L1323) · [test_psu_milliseconds_at_five_minute_edge](../../tests/core/test_psu_supply.py#L112) · [test_battery_net_expectation_is_limited_to_observed_night](../../tests/ha/test_psu_forecast_display.py#L196) · [SoC tracks follow a mid-slot battery boundary and end without a fictitious reading](../../tests/browser/panel-plan.spec.mjs#L332) · [test_battery_power_keeps_both_directions_and_submicrosecond_energy](../../tests/ha/test_psu_forecast_display.py#L880) · [test_small_winter_discharge_keeps_conditional_soc_and_matching_power](../../tests/ha/test_psu_forecast_display.py#L916)
 
 **Anwendungsfälle** [UC-0065](#uc-0065), [UC-0076](#uc-0076)
 
@@ -12360,15 +12360,15 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 [Quelle](06-betrieb.md#bm-bet-164)
 
-**Vertrag** Die Übersicht muss die Flussrichtung aus den verfügbaren Messungen bestimmen, die Tagesbilanz sowie nächste Ereignisse zeigen und gespeicherte Beobachtungen von aktuellen Ladeständen unterscheiden. Alternative Messungen müssen eindeutig der jeweiligen AC- oder DC-Grenze zugeordnet sein. Ein Energiefluss bleibt auch bei fehlender direkter Haus- oder Solarmessung verständlich. Übersicht und Planung stellen je Energieart die Messung seit HA-Ortsmitternacht, die Restprognose und die erwartete Tagessumme gegenüber.
+**Vertrag** Die Übersicht muss die Flussrichtung aus den verfügbaren Messungen bestimmen, die Tagesbilanz sowie nächste Ereignisse zeigen und gespeicherte Beobachtungen von aktuellen Ladeständen unterscheiden. Alternative Messungen müssen eindeutig der jeweiligen AC- oder DC-Grenze zugeordnet sein. Jede belegte Messgrenze muss ihre Richtung unabhängig von einer Messung auf der Gegenseite zeigen. Eine Zuordnung einzelner Quellen zu Verbrauchern unterbleibt. Übersicht und Planung stellen je Energieart die Messung seit HA-Ortsmitternacht, die Restprognose und die erwartete Tagessumme gegenüber.
 
-**Abnahmekriterium** Ein saldierter Netzsensor hat Vorrang. Ersatzweise müssen beide Richtungen vorliegen. Falsche Einheiten und veraltete Messungen bleiben unberücksichtigt. Ein SOC von 0 % ist ein Messwert. Der letzte Stand eines schlafenden Speichers gilt nur für das passende Ziel. Ohne zugeordneten direkten Hauslastsensor ergibt sich die AC-Restlast aus max(0, Netz + AC-Ausgang − AC-Eingang) mit drei unterschiedlichen aktuellen und vorzeichenbehafteten Quellen. Der für die AC-Grenze zugeordnete Netzsensor muss dieselbe Quelle wie der saldierte Netzsensor sein. Separat gemessene PV sowie AC-Aufnahme und DC-Abgabe der Netzteile bleiben jeweils eigene Werte. Belegte gerichtete Pfade bleiben bei reduzierter Bewegung erkennbar. Unbelegte Pfade erhalten keine geschätzte Leistung. Ein Archivmittel erfordert vollständige Zeitabdeckung, realisierte Zähler verwenden die bestehenden Tageswerte. Die Tagessumme setzt passende Mess- und Restwerte desselben Ortskalendertags voraus. Die Restprognose beginnt am bereits erfassten Messabschluss, falls dieser nach Planbeginn liegt. Die Lastsumme erfordert eindeutige Zähler und durchgehende Zeitabdeckung aller einbezogenen Einzellasten. Eine fehlende oder unzureichend belegte Teilspanne bleibt mit Grund sichtbar. Die Tagesbilanz läuft an HA-Ortsmitternacht auch ohne neuen Plan oder Messwert ab.
+**Abnahmekriterium** Ein saldierter Netzsensor hat Vorrang. Ersatzweise müssen beide Richtungen vorliegen. Falsche Einheiten und veraltete Messungen bleiben unberücksichtigt. Eine neue HA-Meldung mit unverändertem Wert zählt nur bei passender Rolle, Entität und letzter Zustandsänderung. Ohne passenden Zeitnachweis läuft die Messung regulär ab. Ein SOC von 0 % ist ein Messwert. Der letzte Stand eines schlafenden Speichers gilt nur für das passende Ziel. Ohne zugeordneten direkten Hauslastsensor ergibt sich die AC-Restlast aus max(0, Netz + AC-Ausgang − AC-Eingang) mit drei unterschiedlichen aktuellen und vorzeichenbehafteten Quellen. Der für die AC-Grenze zugeordnete Netzsensor muss dieselbe Quelle wie der saldierte Netzsensor sein. Separat gemessene PV wird nicht hinzugezählt. Nur bei vollständigen, eindeutigen und stimmigen AC-Eingangswerten aller konfigurierten Netzteile lässt sich der übrige Anteil der Haus- oder AC-Restlast bestimmen. Bei insgesamt 218 W und Eingängen von 47 W und 51 W bleiben 120 W. Jedes Netzteil speist nur seine eigene Schiene. Der DC/DC-Wandler führt von 48 V zu 24 V. Eingänge und Ausgänge erfordern getrennte Leistungsmessungen. Eine bestätigte Schaltstellung ersetzt keine Leistungsmessung. Bei vollständigen Messungen ergeben die Ausgänge des 24-V-Netzteils und des Wandlers zusammen die 24-V-Last. Die 48-V-Last entspricht der Abgabe des 48-V-Netzteils plus Austausch minus Wandlereingang. Negative Ergebnisse bleiben als Widerspruch erkennbar. Positiver DC-Austausch führt vom Batterieanschluss zum 48-V-Kreis. Bei −15 W Austausch und 0 W Batteriesaldo fließen 15 W zum Anschluss, die Batterie bleibt in Ruhe. Feste Pfeile zeigen die Richtung, Punkte bewegen sich abhängig von der Leistung. Reduzierte Bewegung erhält die Pfeile. Bei 0 W, ungültigen oder widersprüchlichen Messungen bleibt der betroffene Abschnitt ohne Bewegung. Unbelegte Pfade erhalten keine geschätzte Leistung. Ein Archivmittel erfordert vollständige Zeitabdeckung, realisierte Zähler verwenden die bestehenden Tageswerte. Die Tagessumme setzt passende Mess- und Restwerte desselben Ortskalendertags voraus. Die Restprognose beginnt am bereits erfassten Messabschluss, falls dieser nach Planbeginn liegt. Die Lastsumme erfordert eindeutige Zähler und durchgehende Zeitabdeckung aller einbezogenen Einzellasten. Eine fehlende oder unzureichend belegte Teilspanne bleibt mit Grund sichtbar. Die Tagesbilanz läuft an HA-Ortsmitternacht auch ohne neuen Plan oder Messwert ab.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [power flow uses measured signed watts once and withholds stale or assumed data](../../tests/frontend/panel.test.mjs#L81) · [sleeping battery observations stay distinct from live SOC, forecasts and another order](../../tests/frontend/panel.test.mjs#L127) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L160) · [real HA sidebar opens the versioned panel and retains navigation across reload](../../tests/browser/panel-ha.spec.mjs#L53) · [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194) · [overview shows net AC demand and separate PSU input without duplicate idle warnings](../../tests/browser/panel.spec.mjs#L553) · [AC residual requires distinct fresh signed sources and never adds PV or either supply rail](../../tests/frontend/panel-status.test.mjs#L200) · [test_recorder_closes_interval_with_previous_plan_on_activation](../../tests/ha/test_operation_recorder.py#L227) · [today separates booked amounts from forecast, handles repeated local hours and never totals gaps](../../tests/frontend/panel-plan.test.mjs#L205) · [an open balance expires at HA midnight without waiting for another plan or meter event](../../tests/browser/panel.spec.mjs#L720)
+**Prüfhinweis** [power flow uses measured signed watts once and withholds stale or assumed data](../../tests/frontend/panel.test.mjs#L81) · [sleeping battery observations stay distinct from live SOC, forecasts and another order](../../tests/frontend/panel.test.mjs#L127) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L160) · [real HA sidebar opens the versioned panel and retains navigation across reload](../../tests/browser/panel-ha.spec.mjs#L53) · [test_inventory_live_roles_and_ordered_members_survive_missing_plan](../../tests/ha/test_panel.py#L194) · [overview shows net AC demand and separate PSU input without duplicate idle warnings](../../tests/browser/panel.spec.mjs#L553) · [AC residual requires distinct fresh signed sources and never adds PV or either supply rail](../../tests/frontend/panel-status.test.mjs#L200) · [test_recorder_closes_interval_with_previous_plan_on_activation](../../tests/ha/test_operation_recorder.py#L227) · [today separates booked amounts from forecast, handles repeated local hours and never totals gaps](../../tests/frontend/panel-plan.test.mjs#L205) · [an open balance expires at HA midnight without waiting for another plan or meter event](../../tests/browser/panel.spec.mjs#L1043) · [supply balances separate the signed shunt from battery power and split both PSU inputs once](../../tests/frontend/supply-flow.test.mjs#L75) · [partial paths never use a switch or an hourly estimate as a missing meter](../../tests/frontend/supply-flow.test.mjs#L109) · [power and feedback expire on their own clocks and reject invalid evidence](../../tests/frontend/supply-flow.test.mjs#L130) · [conflicting directions, duplicate meters and impossible sums isolate only the affected paths](../../tests/frontend/supply-flow.test.mjs#L243) · [only current independent power publications can restore a rejected DC measurement](../../tests/frontend/supply-flow.test.mjs#L332) · [test_inventory_counter_never_proves_psu_power](../../tests/ha/test_panel.py#L720) · [circuit arrows distinguish AC branches, the shunt, and individually metered converter sides](../../tests/browser/panel.spec.mjs#L688) · [circuit labels and arrowheads fit narrow and wide layouts in either language](../../tests/browser/panel.spec.mjs#L838) · [overview refreshes only matching HA report times and stops on navigation](../../tests/browser/panel.spec.mjs#L890) · [power particles speed up without restarting and expire independently of reduced motion](../../tests/browser/panel.spec.mjs#L767) · [AC readings and balances reject reused meters except for grid and PV aliases](../../tests/frontend/supply-flow.test.mjs#L287) · [decimal balance roundoff cannot create a fictitious flow or conceal a real deficit](../../tests/frontend/supply-flow.test.mjs#L433) · [unchanged HA readings require a recent report for the same role, entity and state version](../../tests/frontend/supply-flow.test.mjs#L380) · [test_inventory_power_reports_follow_identical_samples_and_grants](../../tests/ha/test_panel.py#L585) · [test_inventory_preserves_dc_boundaries_on_conflicting_bindings](../../tests/ha/test_panel.py#L511)
 
 **Anwendungsfälle** [UC-0074](#uc-0074)
 
@@ -12387,7 +12387,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/L
 
-**Prüfhinweis** [adaptive panel stays navigable with keyboard and touch across themes, widths and zoom](../../tests/browser/panel.spec.mjs#L291) · [device search preserves equal names and identity while the registry changes](../../tests/browser/panel.spec.mjs#L335) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L160) · [late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices](../../tests/browser/panel.spec.mjs#L492)
+**Prüfhinweis** [adaptive panel stays navigable with keyboard and touch across themes, widths and zoom](../../tests/browser/panel.spec.mjs#L291) · [device search preserves equal names and identity while the registry changes](../../tests/browser/panel.spec.mjs#L335) · [overview uses measured SOC, hides absent functions and retains a renamed or removed device](../../tests/browser/panel.spec.mjs#L160) · [late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices](../../tests/browser/panel.spec.mjs#L492) · [circuit labels and arrowheads fit narrow and wide layouts in either language](../../tests/browser/panel.spec.mjs#L838)
 
 **Anwendungsfälle** [UC-0076](#uc-0076)
 
@@ -12400,13 +12400,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Die Seite muss Administratoren bei der Netzladung die ausgewählte Batterie, den bekannten Ladeweg und die verfügbare Bezugsleistung zur Prüfung zeigen. Ein zum Ziel passender gespeicherter Speicherstand erscheint als letzter bekannter Wert mit Zeitangabe. Bei einem sicher gebundenen schlafenden Einzelspeicher ist die einmalige SOC-Abfrage für Administratoren am Speicher und in passenden Hinweisen zugänglich.
 
-**Abnahmekriterium** Für B2 über B1 bleibt B2 das einzige Ziel. Fehlende Pfadteile werden nicht ergänzt. Export erhöht den Bezugsspielraum nicht. Meldungen und Planverlust erhalten Eingabe und Fokus. Nach Verlust der Administratorrechte verschwindet das Formular. Der archivierte Stand bleibt eine frühere Beobachtung. Eine aktuelle Meldung ersetzt ihn in der Anzeige. Die Ladefreigabe erfordert den vorgesehenen Auftragsablauf. Ausstehende Abfrage, begrenzte Messdauer und Grund einer fehlenden Freigabe beziehen sich auf das gewählte Ziel. Der Bestätigungsdialog erklärt, dass eine Rückstellung wegen Mindestlaufzeit oder Ausgangsrückmeldung länger dauern kann. Der Dienst prüft die Freigabe beim Aufruf erneut.
+**Abnahmekriterium** In der Übersicht sind Gerätelink und Aktualisieren-Symbol getrennte Tippziele. Der lokalisierte Hinweis zur Abfrage erscheint bei Mauszeiger und Tastaturfokus. Escape schließt den Hinweis und lässt den Fokus auf der Taste. Erst eine bestätigte Aktion startet die Abfrage. Für B2 über B1 bleibt B2 das einzige Ziel. Fehlende Pfadteile werden nicht ergänzt. Export erhöht den Bezugsspielraum nicht. Meldungen und Planverlust erhalten Eingabe und Fokus. Nach Verlust der Administratorrechte verschwindet das Formular. Der archivierte Stand bleibt eine frühere Beobachtung. Eine aktuelle Meldung ersetzt ihn in der Anzeige. Die Ladefreigabe erfordert den vorgesehenen Auftragsablauf. Ausstehende Abfrage, begrenzte Messdauer und Grund einer fehlenden Freigabe beziehen sich auf das gewählte Ziel. Der Bestätigungsdialog erklärt, dass eine Rückstellung wegen Mindestlaufzeit oder Ausgangsrückmeldung länger dauern kann. Der Dienst prüft die Freigabe beim Aufruf erneut.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [charging B2 through B1 keeps its draft and focus through live updates and a lost plan](../../tests/browser/panel.spec.mjs#L228) · [duplicate storage names show a bounded path before submitting and export cannot inflate the import margin](../../tests/browser/panel.spec.mjs#L362) · [inactive grid charge keeps the last reported SOC and time apart from live readings](../../tests/browser/grid-charge.spec.mjs#L419) · [storage wake requires an eligible individual path, permission and confirmation, and waits for telemetry](../../tests/browser/panel.spec.mjs#L640)
+**Prüfhinweis** [charging B2 through B1 keeps its draft and focus through live updates and a lost plan](../../tests/browser/panel.spec.mjs#L228) · [duplicate storage names show a bounded path before submitting and export cannot inflate the import margin](../../tests/browser/panel.spec.mjs#L362) · [inactive grid charge keeps the last reported SOC and time apart from live readings](../../tests/browser/grid-charge.spec.mjs#L419) · [storage wake requires an eligible individual path, permission and confirmation, and waits for telemetry](../../tests/browser/panel.spec.mjs#L935)
 
 **Anwendungsfälle** [UC-0077](#uc-0077), [UC-0079](#uc-0079)
 
@@ -12438,13 +12438,13 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Vertrag** Panel, Karten und Geräteeditor müssen beim Wechsel von Konto, Rolle oder Verbindung geschützte Inhalte und ausstehende Antworten der vorigen Sitzung verwerfen. Ein Rechteentzug muss auch bei unveränderten Sensorzuständen wirken.
 
-**Abnahmekriterium** Nach Entzug der Freigabe verschwinden Lernhistorie, fremde Quellen und alte Empfehlungen. Ein verweigerter Geräteabruf darf keinen alten Verlauf als Ersatz zeigen. Eine verspätete Antwort kann weder den neuen Bestand noch die aktuelle Geräteansicht überschreiben.
+**Abnahmekriterium** Nach Entzug der Freigabe verschwinden Lernhistorie, fremde Quellen, betroffene Leistungsflüsse und Gerätezustände sowie alte Empfehlungen. Nur die geöffnete Übersicht fragt zusätzliche Meldezeiten ab. Beim Verlassen der Seite oder Wechsel des Inventars verfallen bisherige Abfragen. Ein verweigerter Geräteabruf darf keinen alten Verlauf als Ersatz zeigen. Eine verspätete Antwort kann weder den neuen Bestand noch die aktuelle Geräteansicht überschreiben.
 
 **Quelle** [Seitenleiste](../F-PANEL.md#spezifikation-und-abnahme)
 
 **Stand** B/L
 
-**Prüfhinweis** [inventory sharing discards obsolete responses, disconnected data and earlier permissions](../../tests/frontend/panel.test.mjs#L9) · [full cards and editor discard old sessions, delayed history and revoked sources without a sensor change](../../tests/browser/compact.spec.mjs#L457) · [compact fallback retains live readings and drops recommendations on invalidation and user change](../../tests/browser/compact.spec.mjs#L273)
+**Prüfhinweis** [inventory sharing discards obsolete responses, disconnected data and earlier permissions](../../tests/frontend/panel.test.mjs#L9) · [full cards and editor discard old sessions, delayed history and revoked sources without a sensor change](../../tests/browser/compact.spec.mjs#L457) · [compact fallback retains live readings and drops recommendations on invalidation and user change](../../tests/browser/compact.spec.mjs#L273) · [filtered inventories hide removed branches and preserve independent authorized measurements](../../tests/frontend/supply-flow.test.mjs#L199) · [only current independent power publications can restore a rejected DC measurement](../../tests/frontend/supply-flow.test.mjs#L332) · [test_inventory_supply_read_permissions](../../tests/ha/test_panel.py#L653) · [circuit arrows distinguish AC branches, the shunt, and individually metered converter sides](../../tests/browser/panel.spec.mjs#L688) · [overview refreshes only matching HA report times and stops on navigation](../../tests/browser/panel.spec.mjs#L890) · [test_inventory_power_reports_follow_identical_samples_and_grants](../../tests/ha/test_panel.py#L585)
 
 **Anwendungsfälle** [UC-0074](#uc-0074), [UC-0075](#uc-0075), [UC-0077](#uc-0077), [UC-0078](#uc-0078)
 
@@ -12474,7 +12474,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-001](#bm-anl-001), [BM-ANL-002](#bm-anl-002), [BM-ANL-003](#bm-anl-003)
 
-**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L362), [`BatteryManagerConfigFlow.async_step_control`](../../custom_components/battery_manager/config_flow.py#L1287), [`BatteryManagerConfigFlow.async_step_user`](../../custom_components/battery_manager/config_flow.py#L1114)
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L363), [`BatteryManagerConfigFlow.async_step_control`](../../custom_components/battery_manager/config_flow.py#L1316), [`BatteryManagerConfigFlow.async_step_user`](../../custom_components/battery_manager/config_flow.py#L1143)
 
 <a id="adr-002"></a>
 #### ADR-002 · Geräte nach Untereintrag
@@ -12497,7 +12497,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-004](#bm-anl-004), [BM-ANL-005](#bm-anl-005)
 
-**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L362), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L545), [`async_setup_entry`](../../custom_components/battery_manager/binary_sensor.py#L42), [`async_add_by_subentry`](../../custom_components/battery_manager/entity.py#L19), [`ensure_devices`](../../custom_components/battery_manager/entity.py#L41)
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/__init__.py#L363), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L552), [`async_setup_entry`](../../custom_components/battery_manager/binary_sensor.py#L42), [`async_add_by_subentry`](../../custom_components/battery_manager/entity.py#L19), [`ensure_devices`](../../custom_components/battery_manager/entity.py#L41)
 
 <a id="adr-003"></a>
 #### ADR-003 · Speicher abhängig vom Lasttyp konfigurieren
@@ -12520,7 +12520,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-006](#bm-anl-006), [BM-ANL-023](#bm-anl-023), [BM-ANL-024](#bm-anl-024), [BM-ANL-026](#bm-anl-026), [BM-LAST-031](#bm-last-031)
 
-**Implementierung** [`SurplusLoadSubentryFlow._handle_basic`](../../custom_components/battery_manager/config_flow.py#L2074), [`SurplusLoadSubentryFlow.async_step_storage`](../../custom_components/battery_manager/config_flow.py#L2143), [`_validate_load_control`](../../custom_components/battery_manager/config_flow.py#L918), [`_loads`](../../custom_components/battery_manager/system_config.py#L146)
+**Implementierung** [`SurplusLoadSubentryFlow._handle_basic`](../../custom_components/battery_manager/config_flow.py#L2106), [`SurplusLoadSubentryFlow.async_step_storage`](../../custom_components/battery_manager/config_flow.py#L2175), [`_validate_load_control`](../../custom_components/battery_manager/config_flow.py#L947), [`_loads`](../../custom_components/battery_manager/system_config.py#L146)
 
 <a id="adr-004"></a>
 #### ADR-004 · Kaskadentopologie vor dem Schreiben prüfen
@@ -12543,7 +12543,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-007](#bm-anl-007), [BM-ANL-025](#bm-anl-025), [BM-ANL-027](#bm-anl-027), [BM-LAST-035](#bm-last-035)
 
-**Implementierung** [`CascadeSubentryFlow._validate`](../../custom_components/battery_manager/config_flow.py#L2348), [`CascadeSubentryFlow._validate_entry`](../../custom_components/battery_manager/config_flow.py#L2352), [`SurplusLoadSubentryFlow._finish`](../../custom_components/battery_manager/config_flow.py#L1936), [`SystemConfig.__post_init__`](../../custom_components/battery_manager/core/model.py#L851)
+**Implementierung** [`CascadeSubentryFlow._validate`](../../custom_components/battery_manager/config_flow.py#L2380), [`CascadeSubentryFlow._validate_entry`](../../custom_components/battery_manager/config_flow.py#L2384), [`SurplusLoadSubentryFlow._finish`](../../custom_components/battery_manager/config_flow.py#L1968), [`SystemConfig.__post_init__`](../../custom_components/battery_manager/core/model.py#L851)
 
 <a id="adr-005"></a>
 #### ADR-005 · Exklusiver Aktorbesitz
@@ -12579,7 +12579,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Alternativen** Neuinstallation oder vollständige Eingabe aller Basisrollen verlangen.
 
-**Beschluss** Beim Quellentausch bleibt der vorhandene Eintrag maßgeblich. Nur geänderte oder geleerte Rollen werden aktualisiert.
+**Beschluss** Beim Quellentausch bleibt der vorhandene Eintrag maßgeblich. Nur geänderte oder geleerte Rollen werden aktualisiert. Die drei optionalen Leistungsmesser für DC-Austausch und Wandler sind reine Anzeigequellen. Ihr Wechsel lässt Steuerung und Lernprofil in Betrieb.
 
 **Folgen** Tagesprognosen genügen und unabhängige Einstellungen bleiben erhalten.
 
@@ -12589,7 +12589,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-011](#bm-anl-011), [BM-ANL-012](#bm-anl-012), [BM-ANL-013](#bm-anl-013), [BM-ANL-014](#bm-anl-014), [BM-ANL-028](#bm-anl-028), [BM-SIG-015](#bm-sig-015)
 
-**Implementierung** [`BatteryManagerConfigFlow.async_step_reconfigure`](../../custom_components/battery_manager/config_flow.py#L1147), [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1388), [`_power_schema_fields`](../../custom_components/battery_manager/config_flow.py#L611)
+**Implementierung** [`BatteryManagerConfigFlow.async_step_reconfigure`](../../custom_components/battery_manager/config_flow.py#L1176), [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1419), [`_display_meter_valid`](../../custom_components/battery_manager/config_flow.py#L281), [`_power_schema_fields`](../../custom_components/battery_manager/config_flow.py#L640), [`_support_meter_errors`](../../custom_components/battery_manager/config_flow.py#L300), [`update_display`](../../custom_components/battery_manager/panel.py#L62)
 
 <a id="adr-007"></a>
 #### ADR-007 · Betriebsgrenzen im Dialog validieren
@@ -12612,7 +12612,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-015](#bm-anl-015), [BM-ANL-016](#bm-anl-016), [BM-ANL-017](#bm-anl-017), [BM-ANL-018](#bm-anl-018), [BM-ANL-019](#bm-anl-019)
 
-**Implementierung** [`_validate_feedin`](../../custom_components/battery_manager/config_flow.py#L851), [`_validate_pv_windows`](../../custom_components/battery_manager/config_flow.py#L494), [`_validate_soc_bounds`](../../custom_components/battery_manager/config_flow.py#L474), [`_validate_support_hysteresis`](../../custom_components/battery_manager/config_flow.py#L522)
+**Implementierung** [`_validate_feedin`](../../custom_components/battery_manager/config_flow.py#L880), [`_validate_pv_windows`](../../custom_components/battery_manager/config_flow.py#L523), [`_validate_soc_bounds`](../../custom_components/battery_manager/config_flow.py#L503), [`_validate_support_hysteresis`](../../custom_components/battery_manager/config_flow.py#L551)
 
 <a id="adr-008"></a>
 #### ADR-008 · Versionierte Konfigurationsmigration
@@ -12635,7 +12635,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-020](#bm-anl-020), [BM-ANL-021](#bm-anl-021), [BM-ANL-022](#bm-anl-022)
 
-**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L689)
+**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L696)
 
 <a id="adr-009"></a>
 #### ADR-009 · PV-Tagesanker nach Herkunft und Datum
@@ -13026,7 +13026,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-PLAN-086](#bm-plan-086), [BM-PLAN-087](#bm-plan-087), [BM-PLAN-088](#bm-plan-088), [BM-PLAN-089](#bm-plan-089), [BM-PLAN-090](#bm-plan-090)
 
-**Implementierung** [`_validate_buffer_clamps`](../../custom_components/battery_manager/config_flow.py#L465), [`BatteryManagerCoordinator._consumption_uncertainty_snapshot`](../../custom_components/battery_manager/coordinator.py#L3863), [`BatteryManagerCoordinator._dynamic_buffer`](../../custom_components/battery_manager/coordinator.py#L4052), [`build`](../../custom_components/battery_manager/system_config.py#L312)
+**Implementierung** [`_validate_buffer_clamps`](../../custom_components/battery_manager/config_flow.py#L494), [`BatteryManagerCoordinator._consumption_uncertainty_snapshot`](../../custom_components/battery_manager/coordinator.py#L3863), [`BatteryManagerCoordinator._dynamic_buffer`](../../custom_components/battery_manager/coordinator.py#L4052), [`build`](../../custom_components/battery_manager/system_config.py#L312)
 
 <a id="adr-026"></a>
 #### ADR-026 · Prognosefehler gegen die Veröffentlichung messen
@@ -13256,7 +13256,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-LAST-017](#bm-last-017), [BM-LAST-018](#bm-last-018), [BM-PLAN-040](#bm-plan-040), [BM-PLAN-041](#bm-plan-041), [BM-PLAN-042](#bm-plan-042), [BM-PLAN-043](#bm-plan-043), [BM-PLAN-044](#bm-plan-044), [BM-PLAN-045](#bm-plan-045), [BM-PLAN-050](#bm-plan-050)
 
-**Implementierung** [`SurplusLoadSubentryFlow._renumber_siblings`](../../custom_components/battery_manager/config_flow.py#L2029), [`_Allocation._accept_candidate`](../../custom_components/battery_manager/core/allocation.py#L701), [`_Allocation.allocate_direct_surplus`](../../custom_components/battery_manager/core/allocation.py#L806), [`_Allocation.allocate_storage_preconditioning`](../../custom_components/battery_manager/core/allocation.py#L920), [`_quantised_hours`](../../custom_components/battery_manager/core/planning_rules.py#L279), [`ordered_load_subentries`](../../custom_components/battery_manager/system_config.py#L121)
+**Implementierung** [`SurplusLoadSubentryFlow._renumber_siblings`](../../custom_components/battery_manager/config_flow.py#L2061), [`_Allocation._accept_candidate`](../../custom_components/battery_manager/core/allocation.py#L701), [`_Allocation.allocate_direct_surplus`](../../custom_components/battery_manager/core/allocation.py#L806), [`_Allocation.allocate_storage_preconditioning`](../../custom_components/battery_manager/core/allocation.py#L920), [`_quantised_hours`](../../custom_components/battery_manager/core/planning_rules.py#L279), [`ordered_load_subentries`](../../custom_components/battery_manager/system_config.py#L121)
 
 <a id="adr-036"></a>
 #### ADR-036 · Tagesblock für Dauerlasten
@@ -13371,7 +13371,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-059](#bm-bet-059), [BM-BET-060](#bm-bet-060), [BM-BET-061](#bm-bet-061), [BM-BET-063](#bm-bet-063), [BM-PLAN-057](#bm-plan-057), [BM-PLAN-101](#bm-plan-101), [BM-PLAN-104](#bm-plan-104)
 
-**Implementierung** [`_async_setup_coordinator`](../../custom_components/battery_manager/__init__.py#L431), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L545), [`BatteryManagerCoordinator._async_planning_protection`](../../custom_components/battery_manager/coordinator.py#L4251), [`BatteryManagerCoordinator._async_update_data_serial`](../../custom_components/battery_manager/coordinator.py#L4488), [`BatteryManagerCoordinator._queue_plan_retry`](../../custom_components/battery_manager/coordinator.py#L4411), [`PlanningRunner.async_run`](../../custom_components/battery_manager/planning.py#L133), [`PlanningRunner.lead_seconds`](../../custom_components/battery_manager/planning.py#L110)
+**Implementierung** [`_async_setup_coordinator`](../../custom_components/battery_manager/__init__.py#L432), [`async_unload_entry`](../../custom_components/battery_manager/__init__.py#L552), [`BatteryManagerCoordinator._async_planning_protection`](../../custom_components/battery_manager/coordinator.py#L4251), [`BatteryManagerCoordinator._async_update_data_serial`](../../custom_components/battery_manager/coordinator.py#L4488), [`BatteryManagerCoordinator._queue_plan_retry`](../../custom_components/battery_manager/coordinator.py#L4411), [`PlanningRunner.async_run`](../../custom_components/battery_manager/planning.py#L133), [`PlanningRunner.lead_seconds`](../../custom_components/battery_manager/planning.py#L110)
 
 <a id="adr-041"></a>
 #### ADR-041 · Begrenzte gemeinsame Marktsuche
@@ -13716,7 +13716,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-LAST-001](#bm-last-001), [BM-LAST-002](#bm-last-002), [BM-LAST-003](#bm-last-003), [BM-LAST-004](#bm-last-004), [BM-LAST-005](#bm-last-005), [BM-LAST-013](#bm-last-013), [BM-LAST-014](#bm-last-014), [BM-LAST-015](#bm-last-015)
 
-**Implementierung** [`SurplusLoadSubentryFlow._basic_schema`](../../custom_components/battery_manager/config_flow.py#L1750), [`_validate_load_control`](../../custom_components/battery_manager/config_flow.py#L918), [`BatteryManagerCoordinator._observe_load_availability`](../../custom_components/battery_manager/coordinator.py#L8508), [`availability_reported`](../../custom_components/battery_manager/load_safety.py#L57), [`load_sources_available`](../../custom_components/battery_manager/load_safety.py#L66)
+**Implementierung** [`SurplusLoadSubentryFlow._basic_schema`](../../custom_components/battery_manager/config_flow.py#L1782), [`_validate_load_control`](../../custom_components/battery_manager/config_flow.py#L947), [`BatteryManagerCoordinator._observe_load_availability`](../../custom_components/battery_manager/coordinator.py#L8508), [`availability_reported`](../../custom_components/battery_manager/load_safety.py#L57), [`load_sources_available`](../../custom_components/battery_manager/load_safety.py#L66)
 
 <a id="adr-056"></a>
 #### ADR-056 · Lastaufträge bis zur Rückmeldung überwachen
@@ -13923,7 +13923,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-027](#bm-bet-027), [BM-LAST-045](#bm-last-045), [BM-LAST-046](#bm-last-046), [BM-LAST-047](#bm-last-047)
 
-**Implementierung** [`_cascade_service_target`](../../custom_components/battery_manager/__init__.py#L869), [`CascadeManager._restore_terminal_test_snapshot`](../../custom_components/battery_manager/cascade_manager.py#L1505), [`CascadeManager.async_cancel_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L1940), [`CascadeManager.async_recover_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L2056), [`CascadeManager.async_test_terminal`](../../custom_components/battery_manager/cascade_manager.py#L1599)
+**Implementierung** [`_cascade_service_target`](../../custom_components/battery_manager/__init__.py#L876), [`CascadeManager._restore_terminal_test_snapshot`](../../custom_components/battery_manager/cascade_manager.py#L1505), [`CascadeManager.async_cancel_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L1940), [`CascadeManager.async_recover_terminal_tests`](../../custom_components/battery_manager/cascade_manager.py#L2056), [`CascadeManager.async_test_terminal`](../../custom_components/battery_manager/cascade_manager.py#L1599)
 
 <a id="adr-065"></a>
 #### ADR-065 · Historische Messgrenze rekonstruieren
@@ -13946,7 +13946,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-028](#bm-bet-028), [BM-LAST-048](#bm-last-048), [BM-LAST-049](#bm-last-049), [BM-LAST-050](#bm-last-050), [BM-LAST-064](#bm-last-064), [BM-LAST-089](#bm-last-089)
 
-**Implementierung** [`_register_services`](../../custom_components/battery_manager/__init__.py#L218), [`ProfileLearner._appliance_subtractions`](../../custom_components/battery_manager/history_profile.py#L3404), [`ProfileLearner._fetch_configuration_epochs`](../../custom_components/battery_manager/history_profile.py#L2499), [`ProfileLearner._load_series`](../../custom_components/battery_manager/history_profile.py#L3386), [`ProfileLearner.async_repair_history`](../../custom_components/battery_manager/history_profile.py#L2407), [`_reported_offline_spans`](../../custom_components/battery_manager/history_profile.py#L3918)
+**Implementierung** [`_register_services`](../../custom_components/battery_manager/__init__.py#L219), [`ProfileLearner._appliance_subtractions`](../../custom_components/battery_manager/history_profile.py#L3404), [`ProfileLearner._fetch_configuration_epochs`](../../custom_components/battery_manager/history_profile.py#L2499), [`ProfileLearner._load_series`](../../custom_components/battery_manager/history_profile.py#L3386), [`ProfileLearner.async_repair_history`](../../custom_components/battery_manager/history_profile.py#L2407), [`_reported_offline_spans`](../../custom_components/battery_manager/history_profile.py#L3918)
 
 <a id="adr-066"></a>
 #### ADR-066 · Lauf und Programmwahl getrennt behandeln
@@ -13969,7 +13969,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-LAST-051](#bm-last-051), [BM-LAST-052](#bm-last-052), [BM-LAST-053](#bm-last-053), [BM-LAST-054](#bm-last-054), [BM-LAST-057](#bm-last-057), [BM-LAST-061](#bm-last-061), [BM-LAST-074](#bm-last-074)
 
-**Implementierung** [`duration_hours`](../../custom_components/battery_manager/appliance_learning.py#L168), [`ApplianceRuntime.planning_values`](../../custom_components/battery_manager/appliance_runtime.py#L164), [`ApplianceSubentryFlow._schema`](../../custom_components/battery_manager/config_flow.py#L2178), [`BatteryManagerCoordinator._get_appliance_runs`](../../custom_components/battery_manager/coordinator.py#L3732), [`_apply_appliance_runs`](../../custom_components/battery_manager/core/series.py#L458), [`appliance_run_energy`](../../custom_components/battery_manager/core/series.py#L491), [`insert_appliance_run`](../../custom_components/battery_manager/core/series.py#L510)
+**Implementierung** [`duration_hours`](../../custom_components/battery_manager/appliance_learning.py#L168), [`ApplianceRuntime.planning_values`](../../custom_components/battery_manager/appliance_runtime.py#L164), [`ApplianceSubentryFlow._schema`](../../custom_components/battery_manager/config_flow.py#L2210), [`BatteryManagerCoordinator._get_appliance_runs`](../../custom_components/battery_manager/coordinator.py#L3732), [`_apply_appliance_runs`](../../custom_components/battery_manager/core/series.py#L458), [`appliance_run_energy`](../../custom_components/battery_manager/core/series.py#L491), [`insert_appliance_run`](../../custom_components/battery_manager/core/series.py#L510)
 
 <a id="adr-067"></a>
 #### ADR-067 · Geräteprofile aus vollständigen Läufen
@@ -14038,7 +14038,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-LAST-077](#bm-last-077), [BM-LAST-078](#bm-last-078), [BM-LAST-079](#bm-last-079)
 
-**Implementierung** [`_notify_services`](../../custom_components/battery_manager/config_flow.py#L297), [`_notify_targets`](../../custom_components/battery_manager/config_flow.py#L309), [`BatteryManagerCoordinator._latch_hold_ok`](../../custom_components/battery_manager/coordinator.py#L7429), [`BatteryManagerCoordinator._latch_shadow_active`](../../custom_components/battery_manager/coordinator.py#L7387), [`BatteryManagerCoordinator._update_power_warnings`](../../custom_components/battery_manager/coordinator.py#L2114), [`BatteryManagerCoordinator._update_tank_forecast`](../../custom_components/battery_manager/coordinator.py#L2334)
+**Implementierung** [`_notify_services`](../../custom_components/battery_manager/config_flow.py#L326), [`_notify_targets`](../../custom_components/battery_manager/config_flow.py#L338), [`BatteryManagerCoordinator._latch_hold_ok`](../../custom_components/battery_manager/coordinator.py#L7429), [`BatteryManagerCoordinator._latch_shadow_active`](../../custom_components/battery_manager/coordinator.py#L7387), [`BatteryManagerCoordinator._update_power_warnings`](../../custom_components/battery_manager/coordinator.py#L2114), [`BatteryManagerCoordinator._update_tank_forecast`](../../custom_components/battery_manager/coordinator.py#L2334)
 
 <a id="adr-070"></a>
 #### ADR-070 · Fossibot über separaten Blueprint ansteuern
@@ -14107,7 +14107,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-001](#bm-bet-001), [BM-BET-002](#bm-bet-002), [BM-BET-003](#bm-bet-003), [BM-BET-004](#bm-bet-004), [BM-BET-005](#bm-bet-005), [BM-BET-006](#bm-bet-006), [BM-BET-120](#bm-bet-120)
 
-**Implementierung** [`_async_setup_card`](../../custom_components/battery_manager/__init__.py#L159), [`_coverage_intervals`](../../custom_components/battery_manager/market.py#L44), [`read_prices`](../../custom_components/battery_manager/market.py#L56), [`calculate`](../../custom_components/battery_manager/planning_cycle.py#L82), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L756), [`PlanningStatusSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L621), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L321), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1139), [`PlanDisplay.read`](../../frontend/plan-state.js#L4), [`coverageRows`](../../frontend/reports.js#L322), [`inverterControlReport`](../../frontend/reports.js#L269), [`reserveReport`](../../frontend/reports.js#L727), [`sourceHealthReport`](../../frontend/reports.js#L400), [`stateNotice`](../../frontend/reports.js#L249)
+**Implementierung** [`_async_setup_card`](../../custom_components/battery_manager/__init__.py#L160), [`_coverage_intervals`](../../custom_components/battery_manager/market.py#L44), [`read_prices`](../../custom_components/battery_manager/market.py#L56), [`calculate`](../../custom_components/battery_manager/planning_cycle.py#L82), [`BatteryManagerSocForecastSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L756), [`PlanningStatusSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L621), [`BatteryManagerConsumptionCard._renderChart`](../../frontend/consumption-card.js#L321), [`BatteryManagerForecastCard._showSlot`](../../frontend/forecast-card.js#L1139), [`PlanDisplay.read`](../../frontend/plan-state.js#L4), [`coverageRows`](../../frontend/reports.js#L322), [`inverterControlReport`](../../frontend/reports.js#L269), [`reserveReport`](../../frontend/reports.js#L727), [`sourceHealthReport`](../../frontend/reports.js#L400), [`stateNotice`](../../frontend/reports.js#L249)
 
 <a id="adr-073"></a>
 #### ADR-073 · Diagramme auf realer Zeitachse bedienen
@@ -14199,7 +14199,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-021](#bm-bet-021), [BM-BET-022](#bm-bet-022), [BM-BET-023](#bm-bet-023), [BM-BET-024](#bm-bet-024), [BM-BET-089](#bm-bet-089), [BM-BET-092](#bm-bet-092)
 
-**Implementierung** [`_async_export_hourly_details`](../../custom_components/battery_manager/__init__.py#L970), [`_async_export_learned_profiles`](../../custom_components/battery_manager/__init__.py#L992), [`_async_write_export`](../../custom_components/battery_manager/__init__.py#L923), [`_validate_file_path`](../../custom_components/battery_manager/__init__.py#L95)
+**Implementierung** [`_async_export_hourly_details`](../../custom_components/battery_manager/__init__.py#L977), [`_async_export_learned_profiles`](../../custom_components/battery_manager/__init__.py#L999), [`_async_write_export`](../../custom_components/battery_manager/__init__.py#L930), [`_validate_file_path`](../../custom_components/battery_manager/__init__.py#L96)
 
 <a id="adr-077"></a>
 #### ADR-077 · Download an Konto und Frist binden
@@ -14521,7 +14521,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-PRESENCE-01](#bm-presence-01), [BM-PRESENCE-02](#bm-presence-02), [BM-PRESENCE-03](#bm-presence-03), [BM-PRESENCE-04](#bm-presence-04), [BM-PRESENCE-07](#bm-presence-07)
 
-**Implementierung** [`_presence_errors`](../../custom_components/battery_manager/config_flow.py#L414), [`ProfileLearner.async_load`](../../custom_components/battery_manager/history_profile.py#L649), [`PresenceController.update`](../../custom_components/battery_manager/presence.py#L288), [`evaluate`](../../custom_components/battery_manager/presence_model.py#L108), [`next_decision`](../../custom_components/battery_manager/presence_model.py#L274), [`sensor_evidence`](../../custom_components/battery_manager/presence_model.py#L297), [`valid_presence`](../../custom_components/battery_manager/presence_model.py#L320), [`PresenceSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L659)
+**Implementierung** [`_presence_errors`](../../custom_components/battery_manager/config_flow.py#L443), [`ProfileLearner.async_load`](../../custom_components/battery_manager/history_profile.py#L649), [`PresenceController.update`](../../custom_components/battery_manager/presence.py#L288), [`evaluate`](../../custom_components/battery_manager/presence_model.py#L108), [`next_decision`](../../custom_components/battery_manager/presence_model.py#L274), [`sensor_evidence`](../../custom_components/battery_manager/presence_model.py#L297), [`valid_presence`](../../custom_components/battery_manager/presence_model.py#L320), [`PresenceSensor.extra_state_attributes`](../../custom_components/battery_manager/sensor.py#L659)
 
 <a id="adr-091"></a>
 #### ADR-091 · Manuellen Urlaub ausdrücklich übergeben
@@ -14682,7 +14682,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ENER-332](#bm-ener-332), [BM-ENER-333](#bm-ener-333), [BM-ENER-334](#bm-ener-334)
 
-**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L689), [`_Transition._describe_targets`](../../custom_components/battery_manager/coordinated_supply.py#L920), [`_Transition._refresh_protection`](../../custom_components/battery_manager/coordinated_supply.py#L577), [`_Transition._select_rail_target`](../../custom_components/battery_manager/coordinated_supply.py#L784), [`Dc24Stability.block`](../../custom_components/battery_manager/dc24_stability.py#L1289), [`Dc24Stability.enabled`](../../custom_components/battery_manager/dc24_stability.py#L356)
+**Implementierung** [`async_migrate_entry`](../../custom_components/battery_manager/__init__.py#L696), [`_Transition._describe_targets`](../../custom_components/battery_manager/coordinated_supply.py#L920), [`_Transition._refresh_protection`](../../custom_components/battery_manager/coordinated_supply.py#L577), [`_Transition._select_rail_target`](../../custom_components/battery_manager/coordinated_supply.py#L784), [`Dc24Stability.block`](../../custom_components/battery_manager/dc24_stability.py#L1289), [`Dc24Stability.enabled`](../../custom_components/battery_manager/dc24_stability.py#L356)
 
 <a id="adr-107"></a>
 #### ADR-107 · Live-Freigabe in der Überlappung
@@ -14820,7 +14820,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-029](#bm-anl-029)
 
-**Implementierung** [`_async_remove_entry_storage`](../../custom_components/battery_manager/__init__.py#L660), [`_async_retire_removed_entry`](../../custom_components/battery_manager/__init__.py#L587), [`async_remove_entry`](../../custom_components/battery_manager/__init__.py#L633), [`BatteryManagerCoordinator.async_cancel_actuation_tasks`](../../custom_components/battery_manager/coordinator.py#L8921), [`GridCharge._tick_retirement`](../../custom_components/battery_manager/grid_charge.py#L619), [`GridCharge.prepare_retirement`](../../custom_components/battery_manager/grid_charge.py#L503), [`GridCharge.resume_retirement`](../../custom_components/battery_manager/grid_charge.py#L546), [`ProfileLearner.async_remove`](../../custom_components/battery_manager/history_profile.py#L924)
+**Implementierung** [`_async_remove_entry_storage`](../../custom_components/battery_manager/__init__.py#L667), [`_async_retire_removed_entry`](../../custom_components/battery_manager/__init__.py#L594), [`async_remove_entry`](../../custom_components/battery_manager/__init__.py#L640), [`BatteryManagerCoordinator.async_cancel_actuation_tasks`](../../custom_components/battery_manager/coordinator.py#L8921), [`GridCharge._tick_retirement`](../../custom_components/battery_manager/grid_charge.py#L619), [`GridCharge.prepare_retirement`](../../custom_components/battery_manager/grid_charge.py#L503), [`GridCharge.resume_retirement`](../../custom_components/battery_manager/grid_charge.py#L546), [`ProfileLearner.async_remove`](../../custom_components/battery_manager/history_profile.py#L924)
 
 <a id="adr-113"></a>
 #### ADR-113 · Getrennte Freigaben vor dem Speichern prüfen
@@ -14843,7 +14843,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-ANL-030](#bm-anl-030), [BM-ANL-031](#bm-anl-031), [BM-ANL-032](#bm-anl-032), [BM-ANL-033](#bm-anl-033)
 
-**Implementierung** [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1388), [`GridCharge.configured`](../../custom_components/battery_manager/grid_charge.py#L208), [`GridCharge.enabled`](../../custom_components/battery_manager/grid_charge.py#L204), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717), [`baseline`](../../custom_components/battery_manager/grid_settings.py#L75), [`baseline_supported`](../../custom_components/battery_manager/grid_settings.py#L86), [`error`](../../custom_components/battery_manager/grid_settings.py#L121), [`fields`](../../custom_components/battery_manager/grid_settings.py#L38), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32)
+**Implementierung** [`BatteryManagerOptionsFlow.async_step_init`](../../custom_components/battery_manager/config_flow.py#L1419), [`GridCharge.configured`](../../custom_components/battery_manager/grid_charge.py#L208), [`GridCharge.enabled`](../../custom_components/battery_manager/grid_charge.py#L204), [`ChargeControl.regular`](../../custom_components/battery_manager/grid_control.py#L717), [`baseline`](../../custom_components/battery_manager/grid_settings.py#L75), [`baseline_supported`](../../custom_components/battery_manager/grid_settings.py#L86), [`error`](../../custom_components/battery_manager/grid_settings.py#L121), [`fields`](../../custom_components/battery_manager/grid_settings.py#L38), [`grid_meter`](../../custom_components/battery_manager/grid_settings.py#L32)
 
 <a id="adr-114"></a>
 #### ADR-114 · Messwerte anhand ihrer Meldung qualifizieren
@@ -15073,7 +15073,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-156](#bm-bet-156)
 
-**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/panel.py#L92), [`async_setup_entry.remove_panel`](../../custom_components/battery_manager/panel.py#L202), [`BatteryManagerPanel.connectedCallback`](../../frontend/panel.js#L137), [`route`](../../frontend/panel.js#L49)
+**Implementierung** [`async_setup_entry`](../../custom_components/battery_manager/panel.py#L150), [`async_setup_entry.remove_panel`](../../custom_components/battery_manager/panel.py#L262), [`BatteryManagerPanel.connectedCallback`](../../frontend/panel.js#L161), [`route`](../../frontend/panel.js#L57)
 
 <a id="adr-124"></a>
 #### ADR-124 · Bestand und Rechte je Entitätsrolle ermitteln
@@ -15082,11 +15082,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Status** Aktiv · belegter Fachvertrag
 
-**Kontext** **Bestand und Rechte je Entitätsrolle ermitteln.** Konfiguration, Lesbarkeit und Bedienung können sich unabhängig vom Plan ändern.
+**Kontext** **Bestand und Rechte je Entitätsrolle ermitteln.** Konfiguration, Lesbarkeit und Bedienung können sich unabhängig vom Plan ändern. Das Leserecht an einer Leistungsmessung sagt nichts über das Leserecht an der Rückmeldung desselben Geräts aus.
 
 **Alternativen** Den gesamten Konfigurationseintrag zum Browser übertragen oder Berechtigungen aus dem Namen des Geräts ableiten.
 
-**Beschluss** Das Backend verbindet geordnete Gerätemitglieder und registrierte Rollen mit den aktuellen HA-Rechten. Der WebSocket für Haushaltsgeräte prüft auch die Quellen der Detailansicht.
+**Beschluss** Das Backend verbindet geordnete Gerätemitglieder und registrierte Rollen mit den aktuellen HA-Rechten. Nur ohne ausdrückliche Zuordnung kann die Registry eine bestehende Victron-DC-Systemmessung für den Austausch qualifizieren. Das Inventar begrenzt Messrollen, sichtbare Versorgungszweige und bestätigte Rückmeldungen getrennt. Es kennzeichnet unvollständige Messsätze für die Berechnung von Teilverbräuchen. Die optionale Abfrage der HA-Meldezeiten prüft die aktuellen Leserechte erneut. Auch nach einer Umbenennung bleiben getrennte Messgrenzen an ihre registrierten Quellen gebunden. Der WebSocket für Haushaltsgeräte prüft auch die Quellen der Detailansicht.
 
 **Folgen** Die Anlagenstruktur bleibt ohne gültigen Plan verfügbar. Lesbare Messquellen begründen keine Steuerrechte.
 
@@ -15096,7 +15096,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-157](#bm-bet-157), [BM-BET-158](#bm-bet-158)
 
-**Implementierung** [`appliance_snapshot`](../../custom_components/battery_manager/appliance_api.py#L71), [`readable_appliances`](../../custom_components/battery_manager/appliance_api.py#L21), [`inventory`](../../custom_components/battery_manager/panel.py#L42), [`inventory_changed`](../../custom_components/battery_manager/panel.py#L66), [`devices`](../../custom_components/battery_manager/panel_inventory.py#L73), [`view`](../../custom_components/battery_manager/panel_inventory.py#L214)
+**Implementierung** [`appliance_snapshot`](../../custom_components/battery_manager/appliance_api.py#L71), [`readable_appliances`](../../custom_components/battery_manager/appliance_api.py#L21), [`inventory`](../../custom_components/battery_manager/panel.py#L93), [`inventory_changed`](../../custom_components/battery_manager/panel.py#L124), [`_supply_paths`](../../custom_components/battery_manager/panel_inventory.py#L170), [`_victron_dc_system`](../../custom_components/battery_manager/panel_inventory.py#L131), [`devices`](../../custom_components/battery_manager/panel_inventory.py#L202), [`display_conflicts`](../../custom_components/battery_manager/panel_inventory.py#L144), [`power_reports`](../../custom_components/battery_manager/panel_inventory.py#L492), [`view`](../../custom_components/battery_manager/panel_inventory.py#L369)
 
 <a id="adr-125"></a>
 #### ADR-125 · Kartenansicht pro Konfiguration wählen
@@ -15151,11 +15151,11 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Status** Aktiv · belegter Fachvertrag
 
-**Kontext** **Messwerte und Geräte über stabile Kennungen verbinden.** Ein Betreiber soll die vollständige Anlage ebenso wie ein einzelnes Gerät auf dem Telefon prüfen können. Die AC- und DC-Leistungsgrenzen bleiben auch bei alternativen Messquellen unterscheidbar. Die Tageserwartung braucht gültige, ihrem Zeitraum zugeordnete Eingänge.
+**Kontext** **Messwerte und Geräte über stabile Kennungen verbinden.** Ein Betreiber soll die vollständige Anlage ebenso wie ein einzelnes Gerät auf dem Telefon prüfen können. Eine Messung kann einen gerichteten Teilpfad belegen, auch wenn am anderen Ende der Anlage ein Messwert fehlt. Die AC- und DC-Leistungsgrenzen bleiben auch bei alternativen Messquellen unterscheidbar. Die Tageserwartung braucht gültige, ihrem Zeitraum zugeordnete Eingänge.
 
-**Alternativen** Geräte nach dem Anzeigenamen zusammenfassen und die aktuelle Ladung aus dem nächsten Prognosewert ableiten.
+**Alternativen** Für jede Richtung eine gemessene Gegenrichtung voraussetzen oder aus dem Schaltzustand auf Leistung schließen. Geräte nach dem Anzeigenamen zusammenfassen und die aktuelle Ladung aus dem nächsten Prognosewert ableiten.
 
-**Beschluss** Die Übersicht wertet Live-Rollen mit Einheiten und Quellenstatus aus. Geräteziele und Suchergebnisse verwenden dieselbe Kennung wie die zugehörigen Plan- und Auftragsdaten. Alternative Leistungsrollen halten AC-Solarmessung, AC-Netzteilaufnahme und DC-Ausgang getrennt. Die AC-Restlast nutzt dieselbe Messgrenze wie die Lastbeobachtung. Das Haus liegt im Zentrum des Flussbilds. Gerichtete Pfade beruhen auf belegten Messungen. Richtung bleibt bei reduzierter Bewegung erkennbar. Übersicht und Planung verwenden dieselbe Tagesbilanz.
+**Beschluss** Die Übersicht wertet Live-Rollen mit Einheiten und Quellenstatus aus. Geräteziele und Suchergebnisse verwenden dieselbe Kennung wie die zugehörigen Plan- und Auftragsdaten. Die AC-Restlast nutzt dieselbe Messgrenze wie die Lastbeobachtung. Der übrige AC-Anteil ergibt sich erst nach Abzug aller belegten Netzteilaufnahmen. Die Anschlüsse der Netzteile und des Wandlers haben getrennte Leistungsmesser. Der Austausch mit dem 48-V-Kreis und der Batteriesaldo verwenden unabhängige Vorzeichen am gemeinsamen Batterieanschluss. Jede gültige Messgrenze kann einen eigenen gerichteten Teilpfad belegen. Die aktuelle HA-Meldezeit ergänzt den Zustandsstrom bei unveränderten Messwerten, sofern Rolle, Entität und Änderungszeit übereinstimmen. Die Ansicht aktualisiert Werte auf bestehenden Linien. Feste Pfeile erhalten die Richtung auch bei reduzierter Bewegung. Übersicht und Planung verwenden dieselbe Tagesbilanz.
 
 **Folgen** Umbenennungen und gleiche Anzeigenamen verändern die Zuordnung nicht. Fehlende Messungen und Ziele bleiben erkennbar. Archive benötigen volle Zeitabdeckung für einen Mittelwert. Die Tagesbilanz verwendet `measured_until` zur zeitlich lückenfreien Verbindung mit der Restprognose. Der Wechsel des Ortskalendertags aktualisiert eine geöffnete Ansicht.
 
@@ -15165,7 +15165,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-164](#bm-bet-164), [BM-BET-165](#bm-bet-165)
 
-**Implementierung** [`LiveACRuntime.measured_demand`](../../custom_components/battery_manager/live_ac.py#L177), [`OperationRecorder.summary`](../../custom_components/battery_manager/operation_recorder.py#L447), [`devices`](../../custom_components/battery_manager/panel_inventory.py#L73), [`dayBalance`](../../frontend/day-balance.js#L182), [`dayValues`](../../frontend/day-balance.js#L52), [`deviceDetail`](../../frontend/panel-devices.js#L142), [`deviceList`](../../frontend/panel-devices.js#L67), [`deviceRows`](../../frontend/panel-model.js#L158), [`meterHealth`](../../frontend/panel-model.js#L48), [`powerFlow`](../../frontend/panel-model.js#L70), [`upcoming`](../../frontend/panel-model.js#L342), [`overviewBottom`](../../frontend/panel-overview.js#L241), [`overviewTop`](../../frontend/panel-overview.js#L237), [`PanelPlan.balance`](../../frontend/panel-plan.js#L556), [`BatteryManagerPanel.render`](../../frontend/panel.js#L262)
+**Implementierung** [`LiveACRuntime.measured_demand`](../../custom_components/battery_manager/live_ac.py#L177), [`OperationRecorder.summary`](../../custom_components/battery_manager/operation_recorder.py#L447), [`devices`](../../custom_components/battery_manager/panel_inventory.py#L202), [`dayBalance`](../../frontend/day-balance.js#L182), [`dayValues`](../../frontend/day-balance.js#L52), [`EnergyFlow.update`](../../frontend/energy-flow.js#L318), [`deviceDetail`](../../frontend/panel-devices.js#L142), [`deviceList`](../../frontend/panel-devices.js#L67), [`deviceRows`](../../frontend/panel-model.js#L218), [`meterHealth`](../../frontend/panel-model.js#L52), [`powerFlow`](../../frontend/panel-model.js#L104), [`publishedAt`](../../frontend/panel-model.js#L88), [`sharedMeters`](../../frontend/panel-model.js#L76), [`upcoming`](../../frontend/panel-model.js#L402), [`overviewBottom`](../../frontend/panel-overview.js#L118), [`overviewTop`](../../frontend/panel-overview.js#L59), [`PanelPlan.balance`](../../frontend/panel-plan.js#L556), [`BatteryManagerPanel.render`](../../frontend/panel.js#L289), [`balanceWatts`](../../frontend/supply-flow.js#L13), [`supplyFlow`](../../frontend/supply-flow.js#L79)
 
 <a id="adr-128"></a>
 #### ADR-128 · Auftrag und Ladeweg an das Ziel binden
@@ -15178,7 +15178,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Alternativen** Den übergeordneten Speicher als Ziel verwenden oder Formulare bei jeder Messung neu anlegen.
 
-**Beschluss** Die Netzladeseite ergänzt den gemeinsamen Ladeeditor um den bekannten Kaskadenpfad und den verbleibenden Bezugsspielraum. Der Auftragszustand stammt vom gewählten Speichersensor. Die Speicherzeile veröffentlicht die vier Hinweise `soc_refresh_available`, `soc_refresh_pending`, `soc_refresh_reason`, `soc_refresh_timeout_s` und `soc_refresh_min_runtime_min` für die einmalige SOC-Abfrage.
+**Beschluss** Die Netzladeseite ergänzt den gemeinsamen Ladeeditor um den bekannten Kaskadenpfad und den verbleibenden Bezugsspielraum. Der Auftragszustand stammt vom gewählten Speichersensor. Gerätelink und Aktualisieren-Symbol sind getrennt bedienbar. Das Symbol benennt das Ziel und erklärt bei Mauszeiger und Fokus die einmalige Abfrage. Die Speicherzeile veröffentlicht die Hinweise `soc_refresh_available`, `soc_refresh_pending`, `soc_refresh_reason`, `soc_refresh_timeout_s` und `soc_refresh_min_runtime_min` für die einmalige SOC-Abfrage.
 
 **Folgen** Ein vorgeschalteter Speicher erhält keinen zweiten Auftrag. Bei Planverlust bleibt die Eingabe am Ziel erhalten. Eine zum Ziel passende frühere Beobachtung trägt einen als solchen bezeichneten letzten Speicherstand. Die Hinweise gelten zum Beobachtungszeitpunkt. Vor dem Aktorauftrag gelten die serverseitigen Freigaben. Der Bestätigungsdialog erläutert die Höchstdauer der Messfreigabe und die mögliche Verzögerung bis zur physischen Rückstellung.
 
@@ -15188,7 +15188,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-166](#bm-bet-166)
 
-**Implementierung** [`single_refresh_min_runtime`](../../custom_components/battery_manager/grid_storage.py#L367), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L450), [`GridChargeDisplay.update`](../../frontend/grid-charge.js#L228), [`path`](../../frontend/panel-devices.js#L105), [`chargingTargets`](../../frontend/panel-model.js#L409), [`BatteryManagerPanel.render`](../../frontend/panel.js#L262), [`budget`](../../frontend/panel.js#L87)
+**Implementierung** [`single_refresh_min_runtime`](../../custom_components/battery_manager/grid_storage.py#L367), [`GridChargeDisplay.act`](../../frontend/grid-charge.js#L450), [`GridChargeDisplay.update`](../../frontend/grid-charge.js#L228), [`path`](../../frontend/panel-devices.js#L105), [`chargingTargets`](../../frontend/panel-model.js#L469), [`refreshSoc`](../../frontend/panel-operations.js#L95), [`BatteryManagerPanel.render`](../../frontend/panel.js#L289), [`budget`](../../frontend/panel.js#L95)
 
 <a id="adr-129"></a>
 #### ADR-129 · Betriebsbefehle und Rückmeldung trennen
@@ -15211,7 +15211,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-167](#bm-bet-167)
 
-**Implementierung** [`acknowledge`](../../frontend/panel-operations.js#L278), [`actions`](../../frontend/panel-operations.js#L225), [`execute`](../../frontend/panel-operations.js#L311), [`refreshSoc`](../../frontend/panel-operations.js#L95)
+**Implementierung** [`acknowledge`](../../frontend/panel-operations.js#L286), [`actions`](../../frontend/panel-operations.js#L233), [`execute`](../../frontend/panel-operations.js#L319), [`refreshSoc`](../../frontend/panel-operations.js#L95)
 
 <a id="adr-130"></a>
 #### ADR-130 · Geschützte Daten an die Sitzung binden
@@ -15224,7 +15224,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Alternativen** Private Daten bis zur nächsten Sensoränderung oder einer neuen erfolgreichen Detailabfrage behalten.
 
-**Beschluss** Panel und Karten teilen ein Inventar je aktiver Verbindung, Benutzerkennung und Administratorstatus. Änderungen verwerfen frühere Abfragen. Geräteansicht und Editor entfernen bei Rechteverlust ihre bisherigen Details.
+**Beschluss** Panel und Karten teilen ein Inventar je aktiver Verbindung, Benutzerkennung und Administratorstatus. Änderungen verwerfen frühere Abfragen. Geräteansicht und Editor entfernen bei Rechteverlust ihre bisherigen Details. Auch gerichtete Messpfade und bestätigte Schaltzustände sind an die aktuelle Freigabe gebunden. Die Übersicht fragt die Meldezeiten im Abstand von 15 Sekunden nach jeder Antwort ab. Mit einem Seiten-, Inventar- oder Sitzungswechsel endet die bisherige Abfrage.
 
 **Folgen** Ein vorhandener HA-Zustand und eine verspätete Antwort reichen nach dem Entzug der Freigabe nicht für eine erneute Anzeige.
 
@@ -15234,7 +15234,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Betroffene Regeln** [BM-BET-168](#bm-bet-168)
 
-**Implementierung** [`BatteryManagerAppliancesCard._clearSession`](../../frontend/appliances-card.js#L76), [`BatteryManagerAppliancesCard._fetch`](../../frontend/appliances-card.js#L270), [`BatteryManagerAppliancesEditor._invalidateAccess`](../../frontend/appliances-card.js#L498), [`sessionChanged`](../../frontend/compact.js#L51), [`withCardView`](../../frontend/compact.js#L73), [`authorizedHass`](../../frontend/panel-data.js#L7), [`inventorySession`](../../frontend/panel-data.js#L52), [`subscribeInventory`](../../frontend/panel-data.js#L27), [`BatteryManagerPanel.reset`](../../frontend/panel.js#L147)
+**Implementierung** [`BatteryManagerAppliancesCard._clearSession`](../../frontend/appliances-card.js#L76), [`BatteryManagerAppliancesCard._fetch`](../../frontend/appliances-card.js#L270), [`BatteryManagerAppliancesEditor._invalidateAccess`](../../frontend/appliances-card.js#L498), [`sessionChanged`](../../frontend/compact.js#L51), [`withCardView`](../../frontend/compact.js#L73), [`PowerReports.stop`](../../frontend/panel-data.js#L146), [`PowerReports.watch`](../../frontend/panel-data.js#L118), [`authorizedHass`](../../frontend/panel-data.js#L7), [`inventorySession`](../../frontend/panel-data.js#L52), [`subscribeInventory`](../../frontend/panel-data.js#L27), [`BatteryManagerPanel.reset`](../../frontend/panel.js#L171)
 
 <a id="adr-095"></a>
 #### ADR-095 · Modulabdeckung einzeln prüfen

@@ -609,9 +609,9 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
   await expect(diagram).toContainText("Aus Netz und Wechselrichter berechnet");
   await expect(diagram.locator(".meter.house strong")).toHaveText("190 W");
   await expect(diagram.locator(".meter.house")).toContainText("AC-Restlast");
-  await expect(diagram.locator(".wire.house")).toHaveCount(0);
-  await expect(diagram).toContainText("24 V · AC-Aufnahme · 38 W");
-  await expect(diagram).not.toContainText("DC-Abgabe");
+  await expect(diagram.locator(".wire.house[marker-start]")).toHaveCount(1);
+  await expect(diagram.locator(".meter.psu24 strong")).toHaveText("AC 38 W");
+  await expect(diagram.locator(".wire.dc24")).toHaveCount(0);
   await expect(page.locator("#alerts")).not.toContainText(/bestätigung/i);
   await page.evaluate(() => {
     const a = window.site.states["sensor.plan"].attributes;
@@ -635,6 +635,301 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
     "href",
     "/battery-manager/devices/item/one",
   );
+});
+
+async function openCircuit(page) {
+  await open(page, "", true);
+  await page.evaluate(async () => {
+    const main = window.inventory.devices[0];
+    const ids = main.entities;
+    delete ids.house;
+    Object.assign(ids, { ac_grid: ids.grid, quality: "sensor.quality" });
+    main.supply = main.supply_feedback = ["psu24", "psu48", "dcdc"];
+    main.psu_inputs_complete = main.supply_complete = true;
+    const confirmed = (state) => ({
+      state,
+      status: "confirmed",
+      reported_at: Date.now() / 1000,
+    });
+    window.publish(ids.quality, {
+      entity_id: ids.quality,
+      state: "95",
+      attributes: {
+        supply: {
+          feedback: {
+            psu24: confirmed(true),
+            psu48: confirmed(true),
+            dcdc: confirmed(false),
+          },
+        },
+      },
+    });
+    for (const [role, value] of Object.entries({
+      grid: 228,
+      ac_input: 10,
+      ac_output: 0,
+      pv: 76,
+      power: 0,
+      psu24: 47,
+      psu48: 51,
+      dc_exchange: -15,
+    })) {
+      const entity_id = (ids[role] ??= "sensor." + role);
+      window.publish(entity_id, {
+        ...window.site.states[ids.grid],
+        entity_id,
+        state: String(value),
+      });
+    }
+    await window.refresh();
+  });
+}
+
+test("circuit arrows distinguish AC branches, the shunt, and individually metered converter sides", async ({
+  page,
+}) => {
+  await openCircuit(page);
+  const flow = page.locator(".energy");
+  const watts = (name) => flow.locator(".meter." + name + " strong");
+  await expect(watts("house")).toHaveText("218 W");
+  await expect(watts("otherAc")).toHaveText("120 W");
+  await expect(watts("power")).toHaveText("0 W");
+  await expect(watts("exchange")).toHaveText("15 W");
+  await expect(flow).toContainText("15 W vom 48-V-Kreis zum Batterieanschluss");
+  await expect(flow.locator(".wire.exchange[marker-start]")).toHaveCount(1);
+  await expect(
+    flow.locator(
+      ".wire.grid[marker-end], .wire.pv[marker-end], .wire.psu24[marker-end], .wire.psu48[marker-end]",
+    ),
+  ).toHaveCount(4);
+  await expect(watts("dcdc")).toHaveText("Aus");
+  await expect(
+    flow.locator(
+      ".wire.power, .wire.dc24, .wire.dc48, .wire.dcdc_input, .wire.dcdc_output",
+    ),
+  ).toHaveCount(0);
+  await expect(watts("load48")).toHaveText("—");
+  await page.evaluate(async () => {
+    const quality = window.site.states["sensor.quality"];
+    quality.attributes.supply.feedback.dcdc.state = true;
+    window.publish("sensor.quality", { ...quality });
+    window.publish("sensor.dc_exchange", { state: "26" });
+    window.publish("sensor.power", { state: "-120" });
+  });
+  await expect(watts("dcdc")).toHaveText("Ein");
+  await expect(flow.locator(".wire.dcdc_input, .wire.dcdc_output")).toHaveCount(
+    0,
+  );
+  await expect(
+    flow.locator(".wire.power[marker-end],.wire.exchange[marker-end]"),
+  ).toHaveCount(2);
+  await page.evaluate(async () => {
+    for (const [role, value] of Object.entries({
+      dc24: 41,
+      dc48: 46,
+      dcdc_input: 50,
+      dcdc_output: 45,
+    })) {
+      const entity_id = "sensor." + role;
+      window.inventory.devices[0].entities[role] = entity_id;
+      window.publish(entity_id, {
+        ...window.site.states["sensor.net"],
+        entity_id,
+        state: String(value),
+      });
+    }
+    await window.refresh();
+  });
+  await expect(watts("load48")).toHaveText("22 W");
+  await expect(watts("load24")).toHaveText("86 W");
+  await expect(
+    flow.locator(".wire.dcdc_input[marker-end], .wire.dcdc_output[marker-end]"),
+  ).toHaveCount(2);
+  await page.evaluate(() =>
+    window.publish("sensor.dcdc_input", { state: "10" }),
+  );
+  await expect(flow).toContainText("Widersprüchliche Messwerte");
+  await expect(flow.locator(".wire.dcdc_input, .wire.dcdc_output")).toHaveCount(
+    0,
+  );
+  await expect(watts("load48")).toHaveText("—");
+  await page.evaluate(async () => {
+    window.inventory.devices[0].supply = [];
+    delete window.inventory.devices[0].entities.dc_exchange;
+    await window.refresh();
+  });
+  await expect(
+    flow.locator(".rail24,.rail48,.dcdc,.psu24,.psu48,.exchange"),
+  ).toHaveCount(0);
+  await expect(watts("house")).toHaveText("218 W");
+});
+
+test("power particles speed up without restarting and expire independently of reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openCircuit(page);
+  const dot = page.locator(".bus .grid .particle");
+  const pixelsPerSecond = (e) => {
+    const a = e.getAnimations()[0];
+    return a
+      ? (1000 * e.getTotalLength() * a.playbackRate) /
+          a.effect.getTiming().duration
+      : 0;
+  };
+  const speed = () => dot.evaluate(pixelsPerSecond);
+  const psu24 = page.locator(".bus .psu24 .particle");
+  const psu48 = page.locator(".bus .psu48 .particle");
+  await expect
+    .poll(async () => {
+      const [grid, small, large] = await Promise.all([
+        speed(),
+        psu24.evaluate(pixelsPerSecond),
+        psu48.evaluate(pixelsPerSecond),
+      ]);
+      return small > 0 && large > small && grid > large;
+    })
+    .toBe(true);
+  const initial = await speed();
+  await dot.evaluate((e) => {
+    window.originalAnimation = e.getAnimations()[0];
+  });
+  await page.evaluate(() => window.publish("sensor.net", { state: "1200" }));
+  await expect.poll(speed).toBeGreaterThan(initial);
+  expect(
+    await dot.evaluate(
+      (e) => window.originalAnimation === e.getAnimations()[0],
+    ),
+  ).toBe(true);
+  const position = await dot.evaluate((e) => {
+    const animation = e.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = 200;
+    const before = getComputedStyle(e).strokeDashoffset;
+    window.publish("sensor.net", { state: "-1200" });
+    return [before, getComputedStyle(e).strokeDashoffset];
+  });
+  expect(position[0]).toBe(position[1]);
+  await expect(page.locator(".wire.grid[marker-start]")).toHaveCount(1);
+  await expect(dot).toHaveCSS("animation-direction", "reverse");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(speed).toBe(0);
+  await expect(page.locator(".wire.grid[marker-start]")).toHaveCount(1);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(speed).toBeGreaterThan(initial);
+  await page.evaluate(() => window.publish("sensor.net", { state: "0.001" }));
+  await expect(page.locator(".meter.grid strong")).toHaveText("< 0,01 W");
+  await expect(page.locator(".wire.grid[marker-end]")).toHaveCount(1);
+  await page.evaluate(() => window.publish("sensor.net", { state: "0" }));
+  await expect(page.locator(".meter.grid strong")).toHaveText("0 W");
+  await expect.poll(speed).toBe(0);
+  await page.evaluate(() => window.publish("sensor.net", { state: "1200" }));
+  await expect.poll(speed).toBeGreaterThan(initial);
+  await page.evaluate(() =>
+    window.publish("sensor.dc_exchange", {
+      last_updated: new Date(Date.now() - 31000).toISOString(),
+    }),
+  );
+  await expect(page.locator(".wire.exchange")).toHaveCount(0);
+  await expect(page.locator(".meter.exchange strong")).toHaveText("—");
+  await expect(page.locator(".wire.grid[marker-end]")).toHaveCount(1);
+});
+
+test("circuit labels and arrowheads fit narrow and wide layouts in either language", async ({
+  page,
+}) => {
+  await openCircuit(page);
+  for (const language of ["en", "de"]) {
+    await page.evaluate((lang) => {
+      window.site.language = lang;
+      window.publish("sensor.net", { state: "228" });
+    }, language);
+    await expect(page.locator(".energy h2")).toHaveText(
+      language === "en" ? "Power now" : "Energiefluss jetzt",
+    );
+    for (const width of [320, 390, 768, 1200, 1920]) {
+      await page.setViewportSize({ width, height: 940 });
+      await expect
+        .poll(() =>
+          page.locator(".flow").evaluate((flow) => {
+            const area = flow.getBoundingClientRect();
+            const ports = [...flow.querySelectorAll(".port")].map((port) =>
+              port.getBoundingClientRect(),
+            );
+            const fits = ports.every(
+              (p, i) =>
+                p.left >= area.left &&
+                p.right <= area.right &&
+                ports
+                  .slice(i + 1)
+                  .every(
+                    (q) =>
+                      q.left >= p.right ||
+                      q.right <= p.left ||
+                      q.top >= p.bottom ||
+                      q.bottom <= p.top,
+                  ),
+            );
+            const lines = [...flow.querySelectorAll(".wire")];
+            return (
+              fits &&
+              lines.length === 7 &&
+              lines.every(
+                (line) =>
+                  line.getTotalLength() > 10 &&
+                  line.getBoundingClientRect().right <= area.right,
+              )
+            );
+          }),
+        )
+        .toBe(true);
+    }
+  }
+});
+
+test("overview refreshes only matching HA report times and stops on navigation", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openCircuit(page);
+  await page.evaluate(async () => {
+    const initial = window.site.callWS;
+    window.reads = 0;
+    window.site.callWS = async (msg) => {
+      if (!msg.power_reports) return initial(msg);
+      window.reads++;
+      if (window.offline) throw new Error("offline");
+      const entity_id = "sensor.dc_exchange";
+      return {
+        entry_id: "home",
+        power_reports: {
+          dc_exchange: {
+            entity_id,
+            last_updated: window.site.states[entity_id].last_updated,
+            last_reported: new Date().toISOString(),
+          },
+        },
+      };
+    };
+    window.publish("sensor.net", {});
+    await window.refresh();
+  });
+  const shunt = page.locator(".wire.exchange");
+  await page.clock.fastForward(16000);
+  await page.clock.fastForward(16000);
+  await expect(shunt).toHaveCount(1);
+  // No renewed report was received for the PSU.
+  await expect(page.locator(".wire.psu24")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.offline = true;
+  });
+  await page.clock.fastForward(31000);
+  await expect(shunt).toHaveCount(0);
+  const reads = await page.evaluate(() => window.reads);
+  expect(reads).toBeGreaterThan(1);
+  await page.locator('#nav a[href$="/devices"]').click();
+  await page.clock.fastForward(31000);
+  expect(await page.evaluate(() => window.reads)).toBe(reads);
 });
 
 test("storage wake requires an eligible individual path, permission and confirmation, and waits for telemetry", async ({
@@ -663,11 +958,39 @@ test("storage wake requires an eligible individual path, permission and confirma
     window.publish("sensor.order", {});
   });
   await expect(button).toBeVisible();
+  const tip = button.locator(".wake-tip");
+  await expect(button).toHaveCSS("width", "44px");
+  await expect(button.locator("svg")).toHaveCSS("width", "20px");
+  await expect(tip).toBeHidden();
+  await button.hover();
+  await expect(tip).toBeVisible();
+  await page.mouse.move(0, 0);
+  await button.focus();
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText("Kurz wecken und SoC lesen");
+  await page.keyboard.press("Escape");
+  await expect(tip).toBeHidden();
+  await expect(button).toBeFocused();
   page.once("dialog", (dialog) => dialog.dismiss());
-  await button.click();
+  await page.keyboard.press("Enter");
   expect(await page.evaluate(() => window.calls)).toEqual([]);
+  await page.evaluate(() => {
+    window.site.language = "en";
+    window.publish("sensor.order", {});
+  });
+  const english = page.getByRole("button", {
+    name: /B2 · Wake briefly and read SoC/,
+  });
+  await english.focus();
+  await expect(english.locator(".wake-tip")).toHaveText(
+    "Wake briefly and read SoC",
+  );
+  await page.evaluate(() => {
+    window.site.language = "de";
+    window.publish("sensor.order", {});
+  });
   const question = page.waitForEvent("dialog");
-  const click = button.click();
+  const click = button.tap();
   const dialog = await question;
   expect(dialog.message()).toContain("120 s");
   expect(dialog.message()).toContain("5 min");

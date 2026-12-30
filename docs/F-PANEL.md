@@ -60,8 +60,7 @@ veraltete Tageskennung. Das Archiv liefert mit `measured_until` das
 Ende der erfassten Zeit. Bei einem Abschluss nach Planbeginn wird nur
 der Anschluss ab diesem Zeitpunkt prognostiziert. Die Verbrauchssumme
 erfordert eindeutige Zähler und durchgehende Messungen aller Einzellasten.
-Pfeile verlangen gerichtete, verfügbare Messungen
-auf beiden Seiten. Bei reduzierter Bewegung bleiben sie statisch.
+Für die Flussrichtung gilt ab 0.89.0 die einzelne Messgrenze.
 Binäre Betriebsfunktionen erhalten einen Schalter, dessen bestätigter
 Zustand sich erst nach der HA-Rückmeldung ändert.
 
@@ -79,6 +78,25 @@ halboffenes Intervall `start` bis `end` und die nichtnegativen Leistungen
 einer Stunde erhält einen eigenen Auswahlzeitpunkt. Für fehlende Werte
 bleibt die Anzeige leer. Weder der Netzsaldo noch der stündliche Mittelwert
 darf eine fehlende Messung oder einen fehlenden Teilabschnitt ersetzen.
+
+### Energiefluss und Speicherbedienung ab 0.89.0
+
+Ein Pfeil zeigt die Richtung an **einer** Messstelle. Ein aktueller
+Netzbezug bleibt auch ohne direkte Hausmessung erkennbar. Dasselbe gilt
+für Einspeisung, Solarleistung, Hauslast und den Saldo der Hausbatterie.
+Welche Quelle einen bestimmten Verbraucher versorgt, lässt sich daraus
+nicht ableiten. Die frühere Voraussetzung einer gemessenen Gegenrichtung
+entfällt. Die [Bedienhinweise](BATTERY_MANAGER_GUIDE.md#energiefluss-jetzt)
+erklären die Messgrenzen und die optionale Zuordnung der Sensoren.
+
+| Prüfpunkt | Erwartung |
+|---|---|
+| AC-Verteilung | Eine direkte Hausmessung hat Vorrang. Die ersatzweise aus Netz und Wechselrichter berechnete AC-Restlast enthält die AC-Aufnahme der Netzteile. Bei 218 W und belegten Eingängen von 47 W und 51 W verbleiben 120 W für weitere AC-Verbraucher. Eine Messlücke lässt diesen Anteil offen. |
+| Netzteile und Wandler | Die beiden Netzteile speisen jeweils nur ihre 24-V- bzw. 48-V-Schiene. Der DC/DC-Wandler führt von 48 V zu 24 V. Jede Seite zeigt nur ihre eigene belegte Leistung. Eine bestätigte Schalterstellung allein begründet keinen Leistungswert. |
+| Batterieanschluss | Positive DC-Systemleistung fließt vom Anschluss in den 48-V-Kreis. Bei −15 W fließen 15 W in Gegenrichtung. Gleichzeitig können an der Hausbatterie 0 W gemessen sein. Es entsteht kein Ladepfeil an der Batterie. |
+| Lasten der DC-Kreise | Bei vollständigen Messungen gilt für 24 V die Summe der Ausgänge von Netzteil und Wandler. Für 48 V gilt DC-Abgabe des 48-V-Netzteils plus vorzeichenbehafteter Austausch minus Wandlereingang. Negative Ergebnisse bleiben als Widerspruch erkennbar. |
+| Bewegung | Feste Pfeile und bewegte Punkte folgen der belegten Richtung. Mit der Leistung ändert sich die Geschwindigkeit. Fehlende, veraltete und widersprüchliche Werte sowie 0 W erzeugen am betroffenen Pfad keine Bewegung. Reduzierte Bewegung erhält die Pfeile ohne laufende Punkte. |
+| Speicherübersicht | Das Aktualisieren-Symbol eines freigegebenen Einzelspeichers hat ein eigenes Tippziel neben dem Gerätelink. Mauszeiger und Tastaturfokus zeigen die lokalisierte Aktion. Erst die ausdrückliche Bestätigung durch einen Administrator löst die einmalige Abfrage aus. |
 
 ## Entwurf
 
@@ -116,11 +134,23 @@ Verbraucher und Schutzregeln weniger Leistung freigeben.
 
 Für BM-BET-164 bleibt eine negative Quellenmeldung auch bei Planverlust
 wirksam, bis eine neuere Messung oder positive Quellenmeldung vorliegt.
-Das Panel merkt sich dazu pro freigegebener Quelle nur Kennung, Status und
-Meldezeit. Es prüft die Messzeit auch ohne Prognose und ohne zusätzliche
-Anfragen. Es verwendet die bestehenden Aktualitätsgrenzen aus
+Das Panel merkt sich dazu pro freigegebener Quelle Kennung, Status und
+Meldezeit. Es prüft die Messzeit auch ohne Prognose. Es verwendet die
+bestehenden Aktualitätsgrenzen aus
 `grid_inputs.fresh` für Netz und Batterie (30 s) und aus
 `source_health_snapshot` für die Betriebszähler (300 s).
+
+Bei unveränderten Messwerten kann eine erneute Meldung im normalen
+HA-Zustandsstrom fehlen. Nur die geöffnete Übersicht fragt deshalb
+`battery_manager/inventory` mit `power_reports: true` ab. Der erste Abruf
+erfolgt beim Öffnen, der nächste 15 Sekunden nach Abschluss des vorigen.
+Die Antwort enthält die Eintragskennung und für jede lesbare Leistungsrolle
+des Haupteintrags mit vorhandenem Zustand die Entitätskennung,
+`last_updated` und `last_reported`. Freie Entitätsabfragen sind ausgeschlossen.
+Der Wert selbst stammt weiter aus dem HA-Zustand. Nur bei gleicher Rolle,
+Entität und Änderungszeit kann eine neue Meldezeit die Gültigkeit
+verlängern. Bei einem Abruffehler bleibt die bisherige Ablauffrist wirksam.
+Seiten-, Bestands- und Sitzungswechsel verwerfen ausstehende Antworten.
 
 BM-BET-157 umfasst Umbenennungen externer Messquellen im laufenden
 Eintrag. Das Verzeichnis bindet sie über die HA-Registry-ID und prüft das
@@ -143,3 +173,25 @@ belegt keine AC-Kopplung. Der Gerätestatus veröffentlicht
 `observation_block` unabhängig von der Startempfehlung. Die Anzeige
 verwendet `input_control.meter_w` als Messung am Planzeitpunkt,
 getrennt vom geglätteten Planungswert und der Abweichungsdiagnose.
+
+Die optionalen Zuordnungen `dc_exchange_power_entity`,
+`dcdc_input_power_entity` und `dcdc_output_power_entity` gelten nur für die
+Anzeige. Ohne explizite Austauschmessung kommt ausschließlich der in der
+HA-Registry eindeutig zugeordnete Victron-DC-Systemsensor der vorhandenen
+DC-Lastrolle infrage. Verbrauchslernen, Plan und Aktorführung bleiben
+unverändert.
+
+Das Inventar liefert die lesbaren Messrollen `dc_exchange`, `dcdc_input`
+und `dcdc_output`. `main.supply` begrenzt die Anzeige auf freigegebene
+Zweige, auch bei leerer Liste. `main.supply_feedback` begrenzt die
+Verwendung der bestätigten Zustände aus dem Qualitätssensor. Angaben zur
+Vollständigkeit verhindern eine Aufteilung aus nur teilweise sichtbaren
+Messungen. Die Leistungswerte von Netzteilen, Austausch und Wandler sind
+höchstens 30 Sekunden gültig. Für eine bestätigte Schaltstellung gelten
+die Rückmeldefristen des jeweiligen Geräts, 65 Minuten für das 24-V-Netzteil
+und den Wandler sowie 15 Minuten für das 48-V-Netzteil. Ein bestätigtes AUS
+bei positiver Leistung oder eine höhere Ausgangs- als Eingangsleistung
+unterdrückt die Pfeile am betroffenen Zweig. Die Ansicht prüft die
+Gültigkeit unabhängig von der nächsten HA-Meldung. Sie aktualisiert Werte
+und Richtungen in der bestehenden Grafik, damit gleichbleibende Flüsse bei
+neuen Meldungen weiterlaufen.

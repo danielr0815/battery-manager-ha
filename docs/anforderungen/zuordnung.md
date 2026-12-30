@@ -14,6 +14,14 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.14 für 0.89.0
+
+| Vertragsquelle | Präzisierte Regeln |
+|---|---|
+| [Anzeigequellen und Rechte](../F-PANEL.md#entwurf) | [BM-ANL-014](01-anlage.md#bm-anl-014) · [BM-BET-157](06-betrieb.md#bm-bet-157) · [BM-BET-158](06-betrieb.md#bm-bet-158) · [BM-BET-168](06-betrieb.md#bm-bet-168) |
+| [AC- und DC-Messgrenzen](../F-PANEL.md#energiefluss-und-speicherbedienung-ab-0890) | [BM-SIG-011](02-signale.md#bm-sig-011) · [BM-BET-164](06-betrieb.md#bm-bet-164) |
+| [Speicherübersicht und Bestätigung](../F-PANEL.md#energiefluss-und-speicherbedienung-ab-0890) | [BM-BET-166](06-betrieb.md#bm-bet-166) · [BM-LAST-102](05-verbraucher.md#bm-last-102) |
+
 ## Fassung 1.13 für 0.88.0
 
 | Betreiberbefund und Vertragsquelle | Präzisierte Regeln |

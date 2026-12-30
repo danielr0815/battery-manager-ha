@@ -381,6 +381,360 @@ async def test_inventory_read_and_control_are_independent(
     ] == "not_loaded"
 
 
+async def _flow_entry(hass, **settings):
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={**ENTRY_DATA, **settings})
+    entry.add_to_hass(hass)
+    _set_input_states(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_inventory_dc_exchange_requires_victron_system_power(
+    hass, hass_ws_client, hass_admin_user
+):
+    """Names, platform alone and generic DC load learning do not locate the shunt."""
+    source = "sensor.local_dc_meter"
+    await _flow_entry(hass, dc_load_entity=source)
+    ws = await hass_ws_client(hass)
+
+    async def current():
+        return _index(await _read(ws))["main"]["entities"].get("dc_exchange")
+
+    assert await current() is None
+    registry = er.async_get(hass)
+    row = registry.async_get_or_create(
+        "sensor",
+        "victron",
+        "local_battery_power",
+        suggested_object_id="local_dc_meter",
+        original_device_class="power",
+        capabilities={"state_class": "measurement"},
+        unit_of_measurement="W",
+    )
+    await hass.async_block_till_done()
+    assert row.entity_id == source and await current() is None
+    subscription = await _request(ws, "inventory_changed")
+
+    async def update(**changes):
+        registry.async_update_entity(source, **changes)
+        await hass.async_block_till_done()
+        assert await asyncio.wait_for(ws.receive_json(), 5) == {
+            "type": "event",
+            "id": subscription["id"],
+            "event": {},
+        }
+        return await current()
+
+    assert await update(new_unique_id="local_system_system_power") == source
+    assert await update(unit_of_measurement="Wh") is None
+    assert await update(unit_of_measurement="W", original_device_class="energy") is None
+    assert (
+        await update(
+            original_device_class="power", capabilities={"state_class": "total"}
+        )
+        is None
+    )
+    assert await update(capabilities={"state_class": "measurement"}) == source
+    assert await update(new_entity_id="sensor.renamed_shunt") == "sensor.renamed_shunt"
+    quality = _index(await _read(ws))["main"]["entities"]["quality"]
+    _restricted(hass_admin_user, [quality, source])
+    assert await current() is None
+    _restricted(hass_admin_user, [quality, "sensor.renamed_shunt"])
+    assert await current() == "sensor.renamed_shunt"
+
+
+@pytest.mark.parametrize("platform", ["victron", "other"])
+async def test_panel_display_changes_keep_running_controller(
+    hass, hass_ws_client, hass_admin_user, platform
+):
+    registry = er.async_get(hass)
+    shunt = registry.async_get_or_create(
+        "sensor",
+        platform,
+        "site_system_system_power",
+        original_device_class="power",
+        capabilities={"state_class": "measurement"},
+        unit_of_measurement="W",
+    )
+    entry = await _flow_entry(hass, dc_load_entity=shunt.entity_id)
+    c = entry.runtime_data
+    fingerprint = c.learner._cleaning_fingerprint(c.raw_config)
+    system = c.build_system_config()
+    ws = await hass_ws_client(hass)
+    before = _index(await _read(ws))["main"]
+    assert before["supply"] == []
+    expected = shunt.entity_id if platform == "victron" else None
+    assert before["entities"].get("dc_exchange") == expected
+    subscription = await _request(ws, "inventory_changed")
+
+    async def change(options):
+        hass.config_entries.async_update_entry(entry, options=options)
+        await hass.async_block_till_done()
+        assert await asyncio.wait_for(ws.receive_json(), 5) == {
+            "type": "event",
+            "id": subscription["id"],
+            "event": {},
+        }
+        assert entry.runtime_data is c
+        assert c.learner._cleaning_fingerprint(c.raw_config) == fingerprint
+        assert c.build_system_config() == system
+        return _index(await _read(ws))["main"]
+
+    explicit = registry.async_get_or_create("sensor", "other", "shunt")
+    updated = await change(
+        {
+            "dc_exchange_power_entity": explicit.entity_id,
+            "dcdc_input_power_entity": "sensor.converter_in",
+            "dcdc_output_power_entity": "sensor.converter_out",
+        }
+    )
+    assert updated["supply"] == ["dcdc"] and updated["supply_feedback"] == []
+    assert updated["entities"]["dc_exchange"] == explicit.entity_id
+    assert updated["entities"]["dcdc_input"] == "sensor.converter_in"
+    assert updated["entities"]["dcdc_output"] == "sensor.converter_out"
+    _restricted(hass_admin_user, [before["entities"]["quality"], shunt.entity_id])
+    hidden = _index(await _read(ws))["main"]
+    assert hidden["supply"] == [] and not hidden["supply_complete"]
+    assert "dc_exchange" not in hidden["entities"]
+    cleared = await change({})
+    assert cleared["supply"] == [] and cleared["supply_complete"]
+    assert cleared["entities"].get("dc_exchange") == expected
+    assert "dcdc_input" not in cleared["entities"]
+    assert "dcdc_output" not in cleared["entities"]
+    registry.async_remove(explicit.entity_id)
+    await hass.async_block_till_done()
+    # A cleared channel must no longer send registry invalidations.
+    assert _index(await _read(ws))["main"] == cleared
+
+
+async def test_inventory_preserves_dc_boundaries_on_conflicting_bindings(
+    hass, hass_ws_client
+):
+    """A bad converter assignment cannot repurpose a verified DC system shunt."""
+    registry = er.async_get(hass)
+    shunt = registry.async_get_or_create(
+        "sensor",
+        "victron",
+        "installation_system_system_power",
+        original_device_class="power",
+        capabilities={"state_class": "measurement"},
+        unit_of_measurement="W",
+    )
+    entry = await _flow_entry(
+        hass,
+        dc_load_entity=shunt.entity_id,
+        dc24_live_pv_entity="sensor.pv_generation",
+        soc_expectation_grid_power_entity="sensor.grid",
+        dcdc_input_power_entity=shunt.entity_id,
+        dcdc_output_power_entity="sensor.pv_generation",
+    )
+    ws = await hass_ws_client(hass)
+    main = _index(await _read(ws))["main"]
+    assert main["entities"]["dc_exchange"] == shunt.entity_id
+    assert main["entities"]["pv_generation"] == "sensor.pv_generation"
+    assert main["supply"] == [] and not main["supply_complete"]
+    assert (
+        "dcdc_input" not in main["entities"] and "dcdc_output" not in main["entities"]
+    )
+    registry.async_update_entity(shunt.entity_id, new_entity_id="sensor.moved_shunt")
+    await hass.async_block_till_done()
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            "dcdc_input_power_entity": "sensor.grid",
+            "dcdc_output_power_entity": "sensor.moved_shunt",
+        },
+    )
+    await hass.async_block_till_done()
+    main = _index(await _read(ws))["main"]
+    assert main["entities"]["dc_exchange"] == "sensor.moved_shunt"
+    assert main["entities"]["grid"] == "sensor.grid"
+    assert (
+        "dcdc_input" not in main["entities"] and "dcdc_output" not in main["entities"]
+    )
+
+
+async def test_inventory_reserved_meter_rename_survives_display_edit(
+    hass, hass_ws_client
+):
+    from test_config_flow import _no_change_options_payload
+
+    registry = er.async_get(hass)
+    original = registry.async_get_or_create("sensor", "example", "live_battery")
+    entry = await _flow_entry(hass, dc24_live_battery_entity=original.entity_id)
+    registry.async_update_entity(original.entity_id, new_entity_id="sensor.moved")
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    payload = _no_change_options_payload(form["data_schema"].schema)
+    payload["planner_tuning"]["dc24_live_battery_entity"] = original.entity_id
+    payload["support_paths"]["dc_exchange_power_entity"] = "sensor.moved"
+    result = await options.async_configure(form["flow_id"], payload)
+    assert result["errors"]["dc_exchange_power_entity"] == "display_meter_conflict"
+    options.async_abort(form["flow_id"])
+    hass.config_entries.async_update_entry(
+        entry, options={"dc_exchange_power_entity": "sensor.moved"}
+    )
+    await hass.async_block_till_done()
+    main = _index(await _read(await hass_ws_client(hass)))["main"]
+    assert "dc_exchange" not in main["entities"]
+    assert "sensor.moved" not in repr(main)
+
+
+async def test_inventory_power_reports_follow_identical_samples_and_grants(
+    hass, hass_ws_client, hass_admin_user, freezer
+):
+    entry = await _flow_entry(
+        hass,
+        dc_exchange_power_entity="sensor.shunt",
+        dcdc_input_power_entity="sensor.converter",
+        live_ac_grid_power_entity="sensor.grid",
+        live_ac_input_power_entity="sensor.input",
+        live_ac_output_power_entity="sensor.output",
+        support_dc24_switch_entity="switch.source",
+        # Malformed legacy assignment must not expose the actuator as a meter.
+        support_dc24_power_entity="switch.source",
+    )
+    ws = await hass_ws_client(hass)
+    main = _index(await _read(ws))["main"]["entities"]
+    assert "psu24" not in main
+    # Authenticate before moving the virtual clock beyond the token lifetime.
+    now = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    freezer.move_to(now)
+    sources = {
+        "dc_exchange": "sensor.shunt",
+        "grid": "sensor.grid",
+        "ac_grid": "sensor.grid",
+        "ac_input": "sensor.input",
+        "ac_output": "sensor.output",
+    }
+    attrs = {"unit_of_measurement": "W"}
+    for source in set(sources.values()):
+        hass.states.async_set(source, "0", attrs)
+    hass.states.async_set("switch.source", "on")
+    hass.states.async_set("sensor.private", "99", attrs)
+    # Cached dictionaries can still carry the previous publication time.
+    hass.states.get("sensor.shunt").as_dict()
+    expected = {
+        role: {
+            "entity_id": source,
+            "last_updated": now.isoformat(),
+            "last_reported": now.isoformat(),
+        }
+        for role, source in sources.items()
+    }
+    assert (await _request(ws, power_reports=True))["result"] == {
+        "entry_id": entry.entry_id,
+        "power_reports": expected,
+    }
+    later = now + timedelta(seconds=31)
+    freezer.move_to(later)
+    hass.states.async_set("sensor.shunt", "0", attrs)
+    expected["dc_exchange"]["last_reported"] = later.isoformat()
+    assert (await _request(ws, power_reports=True))["result"][
+        "power_reports"
+    ] == expected
+    assert not (await _request(ws, power_reports=True, entity_id="sensor.private"))[
+        "success"
+    ]
+    _restricted(hass_admin_user, [main["quality"], "sensor.shunt"])
+    assert (await _request(ws, power_reports=True))["result"]["power_reports"] == {
+        "dc_exchange": expected["dc_exchange"]
+    }
+    _restricted(hass_admin_user, [main["quality"]])
+    assert (await _request(ws, power_reports=True))["result"]["power_reports"] == {}
+    _restricted(hass_admin_user, ["sensor.shunt"])
+    assert (await _request(ws, power_reports=True))["error"][
+        "code"
+    ] == websocket_api.ERR_UNAUTHORIZED
+
+
+async def test_inventory_supply_read_permissions(hass, hass_ws_client, hass_admin_user):
+    """Path visibility, power readings and quality feedback need distinct grants."""
+    registry = er.async_get(hass)
+    actor = registry.async_get_or_create(
+        "switch", "mqtt", "converter", suggested_object_id="converter"
+    )
+    await _flow_entry(
+        hass,
+        support_dc24_switch_entity="switch.source24",
+        support_dc24_feedback="binary_sensor.report24",
+        support_dc24_power_entity="sensor.intake24",
+        support_dc48_switch_entity="switch.source48",
+        dc24_live_48v_feedback="binary_sensor.report48",
+        support_dc48_power_entity="sensor.intake48",
+        dcdc_switch_entity=actor.entity_id,
+        support_dcdc_feedback="2/1/32@1.1.14",
+        dcdc_output_power_entity="sensor.output24",
+    )
+    ws = await hass_ws_client(hass)
+    main = _index(await _read(ws))["main"]
+    all_paths = ["psu24", "psu48", "dcdc"]
+    assert main["supply"] == main["supply_feedback"] == all_paths
+    assert main["psu_inputs_complete"] and main["supply_complete"]
+    for private in (
+        "switch.source24",
+        "switch.source48",
+        actor.entity_id,
+        "binary_sensor.report24",
+        "binary_sensor.report48",
+        "2/1/32@1.1.14",
+    ):
+        assert private not in repr(main)
+    quality = main["entities"]["quality"]
+
+    async def limited(*grants):
+        _restricted(hass_admin_user, grants)
+        return _index(await _read(ws))["main"]
+
+    hidden = await limited(quality)
+    assert hidden["supply"] == hidden["supply_feedback"] == []
+    assert not hidden["psu_inputs_complete"] and not hidden["supply_complete"]
+    metered = await limited(
+        quality, "sensor.intake24", "sensor.intake48", "sensor.output24"
+    )
+    assert metered["supply"] == all_paths and metered["supply_feedback"] == []
+    assert metered["psu_inputs_complete"] and metered["supply_complete"]
+    assert metered["entities"]["dcdc_output"] == "sensor.output24"
+    actors = ("switch.source24", "switch.source48", actor.entity_id)
+    switched = await limited(quality, *actors)
+    assert switched["supply"] == all_paths and switched["supply_feedback"] == ["dcdc"]
+    assert not switched["psu_inputs_complete"] and switched["supply_complete"]
+    assert switched["entities"] == {"quality": quality}
+    reports = ("binary_sensor.report24", "binary_sensor.report48")
+    with_feedback = await limited(quality, *actors, *reports)
+    assert with_feedback["supply_feedback"] == all_paths
+    no_quality = await limited(main["entities"]["forecast"], *actors, *reports)
+    assert no_quality["supply_feedback"] == []
+    registry.async_update_entity(actor.entity_id, new_entity_id="switch.moved")
+    registry.async_get_or_create(
+        "switch", "other", "new", suggested_object_id="converter"
+    )
+    await hass.async_block_till_done()
+    stale = await limited(quality, *actors, *reports, "switch.moved")
+    assert stale["supply"] == stale["supply_feedback"] == ["psu24", "psu48"]
+    assert not stale["supply_complete"]
+
+
+async def test_inventory_counter_never_proves_psu_power(hass, hass_ws_client):
+    await _flow_entry(
+        hass,
+        support_dc24_energy_entity="sensor.counter",
+        support_dc48_output_power_entity="sensor.delivered",
+        dc_exchange_power_entity="sensor.shared",
+        dcdc_input_power_entity="sensor.shared",
+    )
+    main = _index(await _read(await hass_ws_client(hass)))["main"]
+    assert main["supply"] == ["psu24", "psu48"]
+    assert not main["psu_inputs_complete"] and not main["supply_complete"]
+    assert "sensor.counter" not in repr(main)
+    assert main["entities"]["dc48"] == "sensor.delivered"
+    assert (
+        "dc_exchange" not in main["entities"] and "dcdc_input" not in main["entities"]
+    )
+
+
 async def test_appliance_details_require_own_sensors_and_all_snapshot_sources(
     hass, site, hass_admin_user, hass_ws_client
 ):

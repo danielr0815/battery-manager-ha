@@ -155,6 +155,14 @@ SUPPORT_POWER_ENTITY_KEYS = (
     CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
 )
+# Display-only channels must stay out of SUPPORT_POWER_ENTITY_KEYS. That
+# collection also defines the learner's historical attribution fingerprint.
+CONF_DC_EXCHANGE_POWER_ENTITY = "dc_exchange_power_entity"
+DISPLAY_POWER_SOURCES = {
+    CONF_DC_EXCHANGE_POWER_ENTITY: "dc_exchange",
+    "dcdc_input_power_entity": "dcdc_input",
+    "dcdc_output_power_entity": "dcdc_output",
+}
 CONF_DCDC_SWITCH = "dcdc_switch_entity"
 CONF_SUPPORT_SWITCH_DELAY_S = "support_switch_delay_s"
 # Escalation thresholds (D-A9): four ABSOLUTE battery-SOC % that drive the

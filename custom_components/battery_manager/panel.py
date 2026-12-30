@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.auth import EVENT_USER_UPDATED
@@ -17,7 +18,7 @@ from homeassistant.helpers.dispatcher import (
 from homeassistant.util.hass_dict import HassKey
 
 from . import panel_inventory
-from .const import DOMAIN, INTEGRATION_NAME
+from .const import DISPLAY_POWER_SOURCES, DOMAIN, INTEGRATION_NAME
 from .schema_compat import vol
 
 if TYPE_CHECKING:
@@ -26,9 +27,54 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 PATH = "battery-manager"
 _CHANGED = "battery_manager/inventory_changed"
-_BINDINGS: HassKey[tuple[BatteryManagerCoordinator, list[panel_inventory.Device]]] = (
-    HassKey("battery_manager.panel_bindings")
-)
+
+
+@dataclass(slots=True)
+class _Bindings:
+    coordinator: BatteryManagerCoordinator
+    devices: list[panel_inventory.Device]
+    sources: set[str] = field(default_factory=set)
+
+    def refresh_sources(self) -> None:
+        """Watch configured and currently resolved IDs, dropping retired meters."""
+        registry = er.async_get(self.coordinator.hass)
+        self.sources.clear()
+        for device in self.devices:
+            self.sources.update(
+                source for source in device.tracked_sources().values() if source
+            )
+            for identity in device.registry_ids.values():
+                if row := registry.async_get(identity):
+                    self.sources.add(row.entity_id)
+
+
+_BINDINGS: HassKey[_Bindings] = HassKey("battery_manager.panel_bindings")
+
+
+def display_conflicts(hass: HomeAssistant, cfg: dict[str, Any]) -> set[str]:
+    """Apply the same loaded registry identities in options as in the inventory."""
+    current = hass.data.get(_BINDINGS)
+    aliases = current.devices[0].aliases(er.async_get(hass)) if current else {}
+    return panel_inventory.display_conflicts(cfg, aliases)
+
+
+@callback
+def update_display(c: BatteryManagerCoordinator, changed: set[str]) -> None:
+    """Rebind only edited meters. Preserve all other captured registry identities."""
+    current = c.hass.data.get(_BINDINGS)
+    if current is None or current.coordinator is not c:
+        return
+    main = current.devices[0]
+    registry = er.async_get(c.hass)
+    for key in changed:
+        role = DISPLAY_POWER_SOURCES[key]
+        source = c.raw_config.get(key)
+        main.sources[role] = source
+        main.registry_ids.pop(role, None)
+        if source and (row := registry.async_get(source)):
+            main.registry_ids[role] = row.id
+    current.refresh_sources()
+    async_dispatcher_send(c.hass, _CHANGED)
 
 
 @callback
@@ -37,7 +83,12 @@ def async_register_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, inventory_changed)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "battery_manager/inventory"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "battery_manager/inventory",
+        vol.Optional("power_reports"): bool,
+    }
+)
 @callback
 def inventory(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -46,18 +97,25 @@ def inventory(
     current = hass.data.get(_BINDINGS)
     if (
         current is None
-        or hass.data.get(DOMAIN, {}).get(current[0].entry.entry_id) is not current[0]
-        or current[0].actuation_stopped()
+        or hass.data.get(DOMAIN, {}).get(current.coordinator.entry.entry_id)
+        is not current.coordinator
+        or current.coordinator.actuation_stopped()
     ):
         connection.send_error(msg["id"], "not_loaded", "Battery Manager is not loaded")
         return
     user = connection.user
-    result = panel_inventory.view(*current, user) if user.is_active else None
+    result = (
+        panel_inventory.view(current.coordinator, current.devices, user)
+        if user.is_active
+        else None
+    )
     if result is None:
         connection.send_error(
             msg["id"], websocket_api.ERR_UNAUTHORIZED, "Not authorized"
         )
         return
+    if msg.get("power_reports"):
+        result = panel_inventory.power_reports(current.coordinator, result)
     connection.send_result(msg["id"], result)
 
 
@@ -98,12 +156,9 @@ async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> No
         row.entity_id
         for row in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
-    sources = {
-        entity_id
-        for device in bindings
-        for entity_id in device.sources.values()
-        if entity_id
-    }
+    current = _Bindings(c, bindings)
+    current.refresh_sources()
+    sources = current.sources
 
     @callback
     def changed(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
@@ -120,6 +175,11 @@ async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> No
                     "config_subentry_id",
                     "area_id",
                     "device_id",
+                    "unique_id",
+                    "capabilities",
+                    "device_class",
+                    "original_device_class",
+                    "unit_of_measurement",
                 }
                 & data["changes"].keys()
             )
@@ -141,10 +201,10 @@ async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> No
             # Sources can first register after our config entry has loaded.
             # Follow their immutable identity only for the read-only UI.
             for binding in bindings:
-                for role, configured in binding.sources.items():
+                for role, configured in binding.tracked_sources().items():
                     if configured in (old_id, entity_id):
                         binding.registry_ids.setdefault(role, row.id)
-            sources.add(entity_id)
+            current.refresh_sources()
         async_dispatcher_send(hass, _CHANGED)
 
     @callback
@@ -181,7 +241,7 @@ async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> No
         hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, area_changed)
     )
     entry.async_on_unload(clear)
-    hass.data[_BINDINGS] = (c, bindings)
+    hass.data[_BINDINGS] = current
     async_dispatcher_send(hass, _CHANGED)
 
     if frontend.async_panel_exists(hass, PATH):

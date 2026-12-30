@@ -41,6 +41,7 @@ from .const import (
     CONF_WARNING_NOTIFY_ON_RESOLVE,
     CONF_WARNING_NOTIFY_TARGETS,
     DEFAULT_CONFIG,
+    DISPLAY_POWER_SOURCES,
     DOMAIN,
     FEEDIN_BOOKING_STORE_KEY,
     LEARNED_STORE_KEY,
@@ -494,7 +495,11 @@ async def _async_setup_coordinator(
         }
 
     loaded_subentries = bindings()
-    notify_keys = {CONF_WARNING_NOTIFY_TARGETS, CONF_WARNING_NOTIFY_ON_RESOLVE}
+    live_options = {
+        CONF_WARNING_NOTIFY_TARGETS,
+        CONF_WARNING_NOTIFY_ON_RESOLVE,
+        *DISPLAY_POWER_SOURCES,
+    }
 
     async def updated(
         hass: HomeAssistant, updated_entry: BatteryManagerConfigEntry
@@ -507,14 +512,16 @@ async def _async_setup_coordinator(
             != coordinator.raw_config.get(key, _FORM_DEFAULTS.get(key))
         }
         if (
-            changed <= notify_keys
+            changed <= live_options
             and updated_entry.title == loaded_title
             and loaded_data == updated_entry.data
             and loaded_subentries == bindings()
             and hass.data.get(DOMAIN, {}).get(updated_entry.entry_id) is coordinator
             and not coordinator.actuation_stopped()
         ):
-            coordinator.raw_config.update({key: effective[key] for key in changed})
+            coordinator.raw_config.update({key: effective.get(key) for key in changed})
+            if display := changed.intersection(DISPLAY_POWER_SOURCES):
+                panel.update_display(coordinator, display)
             return
         # Entry subentries already contain the new bindings. Never transfer an
         # outstanding purchase across a device, authority or baseline change.

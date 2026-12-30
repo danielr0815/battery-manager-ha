@@ -1,0 +1,254 @@
+#top:has(.energy) {
+  align-items: start;
+}
+#top:has(.energy[hidden]) .store-area,
+#top:has(.store-area:empty) .energy {
+  grid-column: 1/-1;
+}
+.store-area:empty {
+  display: none;
+}
+.energy {
+  container: energy / inline-size;
+}
+.flow {
+  --side: 0px;
+  --diameter: clamp(88px, 21cqi, 106px);
+  --step: clamp(8px, 2.4cqi, 14px);
+  position: relative;
+  max-width: 540px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
+  align-items: center;
+  padding-right: var(--side);
+  line-height: 1.2;
+  font-size: clamp(0.75rem, 3cqi, 0.89rem);
+  text-align: center;
+}
+.flow.with-ac {
+  --side: clamp(22px, 6cqi, 34px);
+}
+.flow .bus {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.flow :is(.pv, .psu24, .psu48, .dc24, .dc48) {
+  --wire: color-mix(in srgb, #e99918 88%, var(--bm-text));
+}
+.flow .grid {
+  --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));
+}
+.flow :is(.house, .ac, .psu24, .psu48, .otherAc) {
+  --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));
+}
+.flow :is(.power, .dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {
+  --wire: var(--battery);
+}
+.flow :is(.dc24, .rail24, .dcdc_output, .load24) {
+  --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));
+}
+.flow :is(.junction, .hub, .dcdc) {
+  --wire: var(--bm-muted);
+}
+.bus .link {
+  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));
+  stroke-width: 2;
+  fill: none;
+}
+.bus .wire {
+  stroke: color-mix(in srgb, var(--wire) 70%, var(--bm-surface));
+  stroke-width: 2.5;
+}
+.bus marker path {
+  fill: var(--wire);
+}
+.bus .particle {
+  display: none;
+  fill: none;
+  stroke: var(--wire);
+  stroke-linecap: round;
+  stroke-width: 8;
+  stroke-dasharray: 0.01 99.99;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wire + .particle {
+    display: inline;
+    animation: transfer 1s linear infinite;
+  }
+  .reverse .particle {
+    animation-direction: reverse;
+  }
+}
+@keyframes transfer {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+.flow .meter {
+  position: relative;
+  padding-block: var(--step);
+  width: 100%;
+  display: grid;
+  justify-items: center;
+}
+.flow .port {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 12px;
+  background: var(--bm-surface);
+  color: var(--bm-muted);
+}
+.flow .port > :empty:not(svg) {
+  display: none;
+}
+.flow .port svg {
+  color: var(--wire);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  width: clamp(19px, 5.8cqi, 28px);
+}
+.flow .port strong {
+  font-size: clamp(0.86rem, 3.8cqi, 1.1rem);
+  font-weight: 600;
+  color: var(--bm-text);
+  white-space: pre-line;
+}
+.flow .meter:is(.grid, .pv, .power, .house) .port {
+  width: var(--diameter);
+  min-height: var(--diameter);
+  border-radius: 50%;
+  border: 2px solid var(--wire);
+  background: color-mix(in srgb, var(--wire) 6%, var(--bm-surface));
+  padding-block: 6px;
+}
+.flow .meter[data-missing] {
+  --wire: var(--bm-muted);
+}
+.flow .meter:is(.hub, .dc, .rail24, .rail48, .ac, .dcdc) .port {
+  background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));
+  border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));
+  font-weight: 600;
+  padding: 6px 10px;
+  color: var(--bm-text);
+}
+.flow .meter.hub .port {
+  border-radius: 50%;
+  padding: clamp(8px, 2.4cqi, 13px);
+}
+.flow .hub svg {
+  fill: currentColor;
+  stroke-width: 1;
+}
+.flow .meter:is(.psu48, .psu24) .port {
+  padding: 4px;
+}
+.flow .meter:is(.psu48, .psu24) strong {
+  font-size: 1em;
+}
+.flow .port small {
+  font-size: 0.87em;
+}
+.flow .power small {
+  color: var(--bm-text);
+}
+.flow:has(.meter.exchange) .meter:is(.psu48, .rail48, .load48) {
+  margin-top: 24px;
+}
+.flow .meter.exchange {
+  position: absolute;
+  top: var(--shunt-y);
+  left: calc(50% - var(--side) / 2 + 10px);
+  transform: translateY(-50%);
+  padding: 0;
+  width: max-content;
+}
+.flow .exchange small {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.flow .meter.dcdc .port {
+  padding: 6px;
+  width: clamp(68px, 21cqi, 106px);
+}
+.flow .meter.dcdc {
+  padding-block: 0;
+}
+.flow .meter:is(.rail48, .rail24) {
+  padding-block: 34px;
+}
+.flow .meter:is(.dcdc_input, .dcdc_output) {
+  font-size: 0.94em;
+  padding-block: 0;
+}
+.flow-notes:not(:empty) {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--bm-divider);
+  color: var(--bm-muted);
+  font-size: 0.97rem;
+}
+@container energy (max-width:365px) {
+  .flow {
+    font-size: 0.7rem;
+    --diameter: clamp(72px, 26.5cqi, 88px);
+  }
+  .flow .meter:is(.house, .grid, .power, .pv) .port {
+    gap: 0;
+    padding-block: 4px;
+  }
+  .flow .meter:is(.house, .grid, .power, .pv) span {
+    font-size: clamp(0.65rem, 3.8cqi, 0.75rem);
+  }
+  .flow .port strong {
+    font-size: 0.8rem;
+  }
+  .flow .meter:is(.psu48, .psu24) .port {
+    padding-inline: 0;
+  }
+  .flow .meter:is(.rail24, .rail48, .dc) .port {
+    padding-inline: 6px;
+  }
+  .bus .particle {
+    stroke-width: 6;
+  }
+  .flow .power small {
+    font-size: 0.7rem;
+  }
+}
+
+/* Put the near-term decisions and day totals beside the extended circuit
+   when a second column fits. Keep the forecast at its full width. */
+@container (min-width:701px) {
+  #content:has(.extended):has(.store) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: min-content auto;
+    align-items: start;
+  }
+  #content:has(.extended):has(.store) #top {
+    display: contents;
+  }
+  #content:has(.extended):has(.store) .energy {
+    grid-area: 1/1/3/2;
+  }
+  #content:has(.extended):has(.store) .store-area {
+    grid-area: 1/2;
+  }
+  #content:has(.extended):has(.store) #bottom {
+    grid-area: 2/2;
+    grid-template-columns: 1fr;
+  }
+  #content:has(.extended):has(.store) #chart {
+    grid-column: 1/-1;
+  }
+}

@@ -214,7 +214,7 @@
             }
           },
           "support_paths": {
-            "name": "Stützpfade (Schalter)",
+            "name": "Stützpfade (Schalter und Messungen)",
             "description": "Not-Stützung der DC-Ebenen über netzgespeiste Netzteile.",
             "data": {
               "support_dc48_switch_entity": "Schalter 48-V-Stütznetzteil",
@@ -235,6 +235,9 @@
               "support_dc24_energy_entity": "AC-Energiezähler 24-V-Netzteil (optional)",
               "support_dc48_energy_entity": "AC-Energiezähler 48-V-Netzteil (optional)",
               "support_dc48_power_entity": "AC-Aufnahmeleistung 48-V-Netzteil (optional)",
+              "dc_exchange_power_entity": "DC-Austausch am Batterieanschluss (optional)",
+              "dcdc_input_power_entity": "DC/DC-Eingangsleistung (48 V, optional)",
+              "dcdc_output_power_entity": "DC/DC-Ausgangsleistung (24 V, optional)",
               "support_dc48_output_power_entity": "DC-Ausgangsleistung 48-V-Netzteil (optional)"
             },
             "data_description": {
@@ -256,6 +259,9 @@
               "support_dc24_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_power_entity": "Misst die tatsächliche AC-Aufnahme. Macht AC-Stunden während der 48-V-Stützung lernbar, ohne die Leistung aus Schaltzustand oder Busspannung zu schätzen.",
+              "dc_exchange_power_entity": "Nur für die Anzeige. W oder kW, positiv vom Batterieanschluss zum 48-V-Kreis, negativ in Gegenrichtung. Ohne Auswahl wird nur ein eindeutig erkannter Victron-DC-Systemleistungssensor aus dem DC-Lastprofil übernommen.",
+              "dcdc_input_power_entity": "Nur für die Anzeige. Gemessene Aufnahme des Wandlers aus dem 48-V-Kreis in W oder kW. Für die Abgabe an den 24-V-Kreis einen eigenen Sensor verwenden.",
+              "dcdc_output_power_entity": "Nur für die Anzeige. Gemessene Abgabe des Wandlers an den 24-V-Kreis in W oder kW. Der Schaltzustand allein liefert keinen Leistungswert.",
               "support_dc48_output_power_entity": "Misst die tatsächliche Abgabe in den DC-Bus. Macht den DC-Verbrauch auch während Regelung und Batterieladung lernbar. Hier gehört die Netzteilabgabe hin, nicht die saldierte Batterieleistung."
             }
           },
@@ -310,6 +316,8 @@
       "pv_windows_out_of_order": "Die PV-Fenster müssen aufsteigend geordnet sein: Morgen-Start < Morgen-Ende < Nachmittag-Ende.",
       "invalid_rail_feedback": "Je Quelle einen unterschiedlichen Binärsensor oder eine gültige KNX-Statusgruppe mit Absender angeben.",
       "support_entities_not_distinct": "24-V-Netzteil, 48-V-Netzteil und DC/DC-Wandler müssen unterschiedliche Schalter-Entitäten verwenden.",
+      "invalid_display_meter": "Wähle einen Leistungssensor in W oder kW mit momentanen Messwerten.",
+      "display_meter_conflict": "Verwende für jeden Messpunkt im Energiefluss einen eigenen Leistungssensor.",
       "invalid_support_meter": "Wähle für Leistung einen Sensor in W oder kW und für Energie einen Zähler in Wh oder kWh. Prüfe auch die Geräteklasse.",
       "support_meter_conflict": "Jeder Netzteil-Messkanal benötigt einen eigenen Sensor außerhalb der Verbrauchsbilanz.",
       "balance_out_without_in": "Abfluss-Zähler ohne Zufluss-Zähler: Die Zählerbilanz braucht mindestens eine Zufluss-Entität.",
@@ -630,6 +638,8 @@
       "pv_windows_out_of_order": "Die PV-Fenster müssen aufsteigend geordnet sein: Morgen-Start < Morgen-Ende < Nachmittag-Ende.",
       "invalid_rail_feedback": "Je Quelle einen unterschiedlichen Binärsensor oder eine gültige KNX-Statusgruppe mit Absender angeben.",
       "support_entities_not_distinct": "24-V-Netzteil, 48-V-Netzteil und DC/DC-Wandler müssen unterschiedliche Schalter-Entitäten verwenden.",
+      "invalid_display_meter": "Wähle einen Leistungssensor in W oder kW mit momentanen Messwerten.",
+      "display_meter_conflict": "Verwende für jeden Messpunkt im Energiefluss einen eigenen Leistungssensor.",
       "invalid_support_meter": "Wähle für Leistung einen Sensor in W oder kW und für Energie einen Zähler in Wh oder kWh. Prüfe auch die Geräteklasse.",
       "support_meter_conflict": "Jeder Netzteil-Messkanal benötigt einen eigenen Sensor außerhalb der Verbrauchsbilanz.",
       "balance_out_without_in": "Abfluss-Zähler ohne Zufluss-Zähler: Die Zählerbilanz braucht mindestens eine Zufluss-Entität.",
@@ -855,7 +865,7 @@
             }
           },
           "support_paths": {
-            "name": "Stützpfade (Schalter)",
+            "name": "Stützpfade (Schalter und Messungen)",
             "description": "Not-Stützung der DC-Ebenen über netzgespeiste Netzteile.",
             "data": {
               "support_dc48_switch_entity": "Schalter 48-V-Stütznetzteil",
@@ -876,6 +886,9 @@
               "support_dc24_energy_entity": "AC-Energiezähler 24-V-Netzteil (optional)",
               "support_dc48_energy_entity": "AC-Energiezähler 48-V-Netzteil (optional)",
               "support_dc48_power_entity": "AC-Aufnahmeleistung 48-V-Netzteil (optional)",
+              "dc_exchange_power_entity": "DC-Austausch am Batterieanschluss (optional)",
+              "dcdc_input_power_entity": "DC/DC-Eingangsleistung (48 V, optional)",
+              "dcdc_output_power_entity": "DC/DC-Ausgangsleistung (24 V, optional)",
               "support_dc48_output_power_entity": "DC-Ausgangsleistung 48-V-Netzteil (optional)"
             },
             "data_description": {
@@ -897,6 +910,9 @@
               "support_dc24_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_energy_entity": "Kumulierte AC-Energie in Wh oder kWh für das Verbrauchslernen. Bei Lücken dient die Leistungsmessung als Rückfall.",
               "support_dc48_power_entity": "Misst die tatsächliche AC-Aufnahme. Macht AC-Stunden während der 48-V-Stützung lernbar, ohne die Leistung aus Schaltzustand oder Busspannung zu schätzen.",
+              "dc_exchange_power_entity": "Nur für die Anzeige. W oder kW, positiv vom Batterieanschluss zum 48-V-Kreis, negativ in Gegenrichtung. Ohne Auswahl wird nur ein eindeutig erkannter Victron-DC-Systemleistungssensor aus dem DC-Lastprofil übernommen.",
+              "dcdc_input_power_entity": "Nur für die Anzeige. Gemessene Aufnahme des Wandlers aus dem 48-V-Kreis in W oder kW. Für die Abgabe an den 24-V-Kreis einen eigenen Sensor verwenden.",
+              "dcdc_output_power_entity": "Nur für die Anzeige. Gemessene Abgabe des Wandlers an den 24-V-Kreis in W oder kW. Der Schaltzustand allein liefert keinen Leistungswert.",
               "support_dc48_output_power_entity": "Misst die tatsächliche Abgabe in den DC-Bus. Macht den DC-Verbrauch auch während Regelung und Batterieladung lernbar. Hier gehört die Netzteilabgabe hin, nicht die saldierte Batterieleistung."
             }
           },

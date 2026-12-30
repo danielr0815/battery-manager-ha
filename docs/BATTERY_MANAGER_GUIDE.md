@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.87.1 vom 29.12.2026. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.89.0. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -36,6 +36,64 @@ Wenn Sie eine externe Messquelle in HA umbenennen, folgt die Anzeige dem
 Registrierungseintrag im laufenden Betrieb. Ändern Sie die zugehörige
 Entitäts-ID auch in der Einrichtung des Battery Managers, bevor Sie die
 Integration neu laden. Die Steuerung verwendet die gespeicherte Zuordnung.
+
+### Energiefluss jetzt
+
+Ein Pfeil zeigt, in welche Richtung die Leistung an der jeweiligen
+Messstelle fließt. Je höher die Leistung, desto schneller laufen die Punkte.
+Bei reduzierter Bewegung bleiben die Pfeile stehen. Auch ohne Hausmessung
+können Sie so Bezug oder Einspeisung am Netzanschluss ablesen. Wie viel
+Solarstrom in ein bestimmtes Gerät fließt, lässt sich daraus nicht bestimmen.
+
+**Haus und Netzteile.** Ohne zugeordneten Hauslastsensor berechnet die
+Übersicht die **AC-Restlast** aus Netzsaldo plus AC-Ausgang minus AC-Eingang
+des Wechselrichters, mindestens 0 W. Dazu müssen alle drei Messungen aktuell
+sein. Eine separat gemessene Solarleistung wird nicht hinzugerechnet.
+
+Die AC-Restlast enthält bereits die Aufnahme beider Netzteile. Bei 218 W
+insgesamt und 47 W sowie 51 W an den beiden Eingängen bleiben **120 W für
+die übrigen AC-Verbraucher**. Auch eine direkte Hausmessung muss für diese
+Aufteilung die Netzteile mit erfassen. Fehlt eine der benötigten Messungen
+oder passen die Werte nicht zusammen, bleibt der übrige Anteil offen.
+
+**24 V und 48 V.** Jedes Netzteil speist seinen eigenen Kreis. Der
+DC/DC-Wandler bezieht Leistung aus dem 48-V-Kreis und gibt sie an den
+24-V-Kreis ab. Eingang und Ausgang sind zwei Messstellen desselben Geräts.
+Addieren Sie die Werte nicht. Ein bestätigtes EIN zeigt die Schaltstellung.
+Erst eine Leistungsmessung belegt den Fluss. Gemessene 0 W bedeuten
+Stillstand an dieser Messstelle. Fehlende oder veraltete Messungen bleiben
+offen.
+
+Wenn ein Sensor denselben Wert erneut meldet, kann die Anzeige aktuell
+bleiben. Dazu prüft die geöffnete Übersicht alle 15 Sekunden die
+Meldezeiten in Home Assistant. Ohne neue Meldung läuft der Wert nach
+der für die Messstelle geltenden Frist ab.
+
+**Batterieanschluss.** Ein positiver DC-Austausch bedeutet, dass Leistung
+vom Batterieanschluss in den 48-V-Kreis fließt. Bei −15 W fließen 15 W
+zum Anschluss zurück. Die Hausbatterie selbst kann dabei 0 W melden.
+Ob sie lädt oder entlädt, zeigt ihre eigene Messung.
+
+Die Übersicht kann bei vollständigen, stimmigen Messungen die Lasten der
+beiden Kreise berechnen. Zur **24-V-Last** tragen die Ausgänge des
+24-V-Netzteils und des Wandlers bei. Für die **48-V-Last** wird zur
+DC-Abgabe des 48-V-Netzteils der vorzeichenbehaftete DC-Austausch addiert
+und die Eingangsleistung des Wandlers abgezogen. So zählt die Versorgung
+der 24-V-Geräte nur einmal.
+
+Unter **Stützpfade (Schalter und Messungen)** können Sie drei Sensoren
+für die Anzeige auswählen. Verwenden Sie Leistung in W oder kW.
+
+| Feld | Passende Messstelle |
+|---|---|
+| **DC-Austausch am Batterieanschluss** | Vorzeichenbehaftete Leistung zwischen Batterieanschluss und 48-V-Kreis |
+| **DC/DC-Eingangsleistung** | Aufnahme des Wandlers auf der 48-V-Seite |
+| **DC/DC-Ausgangsleistung** | Abgabe des Wandlers auf der 24-V-Seite |
+
+Wenn der zugeordnete DC-Lastsensor in Home Assistant eindeutig als
+Victron-DC-Systemleistung registriert ist, erkennt die Übersicht den
+Austausch automatisch. Eine eigene Auswahl hat Vorrang. Die drei Felder
+ändern weder die Steuerung noch das Verbrauchslernen.
 
 ### Was die Bilanz zeigt
 
@@ -74,12 +132,6 @@ nimmt keinen durchgehenden Mindestbezug an. Sinkt die geschätzte Aufnahme
 eines Netzteils, kann der prognostizierte Netzbezug bis auf null fallen.
 Aus der verbleibenden Differenz lässt sich keine Einspeisung ableiten.
 
-In der Übersicht bedeutet **AC-Restlast** die verbleibende Leistung aus
-Netzsaldo plus AC-Ausgang minus AC-Eingang des Wechselrichters, mindestens
-null. Sie ersetzt keine direkte Messung des Brutto-Hausverbrauchs.
-Netzteilaufnahme auf der AC-Seite und DC-Abgabe beschreiben unterschiedliche
-Messstellen. Addieren Sie diese Leistungswerte nicht.
-
 ### Schlafende Speicher und Bestätigungen
 
 Eine Gerätebestätigung ist die automatische Rückmeldung zu einer
@@ -87,10 +139,13 @@ Schaltung. Sie müssen die Speicher nicht täglich wecken. Solange sie
 schlafen, hilft die letzte Messung mit Zeitangabe bei der Planung.
 Vor einer Ladung ist ein aktueller Ladestand erforderlich.
 
-Für eine neue Messung wählen Sie in der **Übersicht** oder unter
-**Geräte → Speicher** die Aktion **Kurz wecken und SoC lesen**. Sie ist
-für Administratoren bei eingerichteter Netzladung und geeigneten
-Einzelspeichern verfügbar. Alternativ verwenden Sie die HA-Aktion
+Für eine neue Messung wählen Sie in der **Übersicht** das
+Aktualisieren-Symbol neben dem Speicher. Der Mauszeiger oder der
+Tastaturfokus zeigt **Kurz wecken und SoC lesen**. Mit **Escape** blenden
+Sie den Hinweis aus. Ein Tipp auf den Gerätenamen öffnet die Details.
+Die Aktion finden Sie auch unter **Geräte → Speicher**. Die Abfrage ist für Administratoren bei
+eingerichteter Netzladung und geeigneten Einzelspeichern verfügbar.
+Alternativ verwenden Sie die HA-Aktion
 `battery_manager.refresh_storage_soc` mit `entry_id` und `storage_id`.
 Kaskaden und konkurrierende Schaltaufträge sperren die Abfrage.
 
