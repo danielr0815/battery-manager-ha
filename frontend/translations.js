@@ -1988,6 +1988,18 @@ Object.assign(STRINGS.en, {
   outlook_issue_grid_unavailable: "Grid unavailable",
   outlook_issue_pv_change: "PV generation resumed",
   outlook_power_budget: "Power outside the plausible range",
+  outlook_low_draw:
+    "Low battery draw confirmed by night readings and power supply input. Projection applies while these conditions hold.",
+  outlook_issue_missing_cap: "Check the power supply limit.",
+  outlook_issue_native_load: "The 48 V load is outside the supported range.",
+  outlook_issue_ac_limit: "AC input exceeds the power supply limit.",
+  outlook_issue_draw_excess:
+    "Excess draw lasted too long or used too much energy.",
+  outlook_issue_draw_unconfirmed:
+    "Awaiting independent confirmation of low battery draw.",
+  outlook_issue_ac_insufficient:
+    "Measured AC input cannot cover the assumed load.",
+  outlook_issue_draw_range: "Battery or power supply readings vary too much.",
   outlook_pulse: "Waiting for the discharge pulse to end",
   outlook_changed: "Observation changed during planning",
   outlook_topology_changed: "Supply state changed",
@@ -2034,6 +2046,19 @@ Object.assign(STRINGS.de, {
   outlook_issue_grid_unavailable: "Netz nicht verfügbar",
   outlook_issue_pv_change: "PV-Erzeugung hat eingesetzt",
   outlook_power_budget: "Leistungsbilanz unplausibel",
+  outlook_low_draw:
+    "Nachtmessung und Netzteilaufnahme bestätigen die geringe Entladung. Die Schätzung gilt bei gleichbleibender Versorgung.",
+  outlook_issue_missing_cap: "Leistungsgrenze des Netzteils prüfen.",
+  outlook_issue_native_load: "Die 48-V-Last liegt außerhalb des Stützbereichs.",
+  outlook_issue_ac_limit: "Die AC-Aufnahme liegt über der Netzteilgrenze.",
+  outlook_issue_draw_excess:
+    "Die erhöhte Entladung dauerte zu lange oder verbrauchte zu viel Energie.",
+  outlook_issue_draw_unconfirmed:
+    "Die geringe Restentladung ist noch nicht unabhängig bestätigt.",
+  outlook_issue_ac_insufficient:
+    "Die gemessene Netzteilaufnahme reicht für die angenommene Last nicht aus.",
+  outlook_issue_draw_range:
+    "Die Batterie- oder Netzteilleistung schwankt zu stark.",
   outlook_pulse: "Entladeimpuls dauert an",
   outlook_changed: "Messphase während der Planung geändert",
   outlook_topology_changed: "Versorgungszustand geändert",

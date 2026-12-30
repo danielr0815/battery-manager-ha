@@ -17,7 +17,8 @@ import {
   inputControlReport,
   storageReport,
 } from "./reports.js";
-import { actions } from "./panel-operations.js";
+import { actions, refreshSoc } from "./panel-operations.js";
+import { powerGuidance } from "./collection.js";
 
 const kinds = {
   main: ["Hauptspeicher", "Main battery"],
@@ -148,10 +149,13 @@ export function deviceDetail(context, row) {
     lines.push(inputControlReport(hass, decision.input_control));
   if (decision?.storage) lines.push(storageReport(hass, decision.storage));
   const status = actions(context, [row]);
+  const advice = powerGuidance(hass, row.load);
   return `<a class="jump" href="${base}/devices">${icon("arrow-left")}${t("Alle Geräte", "All devices")}</a>
     <section class="surface"><div class="spread"><h2>${deviceLabel(row)}</h2><strong>${deviceValue(hass, row)}</strong></div>
     <p>${t(...kinds[row.kind])} · ${esc(row.label)}</p>
     ${row.storedText ? `<p>${esc(row.storedText)}</p>` : ""}
+    ${refreshSoc(context, row, true)}
+    ${advice ? `<p>${esc(advice)}</p>` : ""}
     ${row.power != null ? `<p>${t("Leistung", "Power")} · ${quantity(hass, row.power, "W", 0)}</p>` : ""}
     ${row.entities.grid_charge ? `<a class="jump" href="${chargePath(row.id)}">${t("Netzladung", "Grid charging")}${icon("chevron-right")}</a>` : ""}
     ${lines.map((line) => `<p>${line}</p>`).join("")}${status}</section>

@@ -126,14 +126,35 @@ export function planCharts(hass, t, model, range) {
       )
       .join("")}</div>`;
   };
-  const pairedPeak = (a, b) =>
-    model.slots
+  const pairedPeak = (a, b, series = model.slots) =>
+    series
       .filter(visible)
       .reduce((max, slot) => Math.max(max, slot[a] ?? 0, slot[b] ?? 0), 1);
   const gridPeak = pairedPeak("imported", "exported");
   const batteryPeak = pairedPeak("batteryCharge", "batteryDischarge");
+  const storagePeak = pairedPeak("charge_w", "discharge_w", model.batteryPower);
   return {
     soc,
+    charge_w: () =>
+      chart(
+        "charge_w",
+        t("batteryCharge"),
+        "var(--bp-green)",
+        model.batteryPower,
+        "charge_w",
+        "W",
+        { peak: storagePeak },
+      ),
+    discharge_w: () =>
+      chart(
+        "discharge_w",
+        t("batteryDischarge"),
+        "var(--bp-plum)",
+        model.batteryPower,
+        "discharge_w",
+        "W",
+        { peak: storagePeak },
+      ),
     demand: () =>
       chart(
         "demand",

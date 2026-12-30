@@ -739,6 +739,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._feedin_write_pending = False
         self._feedin_last_written_w: float | None = None
         self._feedin_last_write_at: datetime | None = None
+        self._feedin_confirmed_export: tuple[State, datetime] | None = None
         # One-shot startup adoption flag: the first judgement pass adopts the
         # actual entity value (and flags manual when it drifted from the
         # persisted own value while HA was down).
@@ -5597,7 +5598,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         owns the value, which stays visible in today's forecast). On resumes
         planning and plan-following. Store persistence retains the pause.
         """
-        if self._feedin_switch_on == on:
+        if self.grid_charge.retired or self._feedin_switch_on == on:
             return
         self._feedin_switch_on = on
         _LOGGER.info("Early feed-in runtime switch turned %s", "on" if on else "off")
@@ -8137,7 +8138,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _feedin_protection_reason(self, soc: float | None) -> str | None:
-        if self.grid_charge.block_export:
+        if self.grid_charge.retired or self.grid_charge.block_export:
             return "grid_charge"
         if not self.raw_config.get(CONF_FEEDIN_ENABLED):
             return "feature disabled"

@@ -15,7 +15,7 @@ from .const import (
     SUPPORT_MODE_MANUAL,
 )
 from .consumption_projection import project_consumption, projected_grid
-from .core.model import LoadPlan, Trajectory
+from .core.model import HourFlows, HourSlot, LoadPlan, Trajectory
 from .core.optimize import elapsed_to_max
 from .core.series import fixed_local_time
 from .core.simulation_steps import switching_schedule
@@ -252,6 +252,61 @@ def _load_plans(
     return load_plans
 
 
+def _battery_power(slot: HourSlot, flow: HourFlows) -> list[dict[str, Any]]:
+    """Keep actual supply edges and both directions, including battery losses."""
+    origin = start = fixed_local_time(slot.start)
+    segments = flow._battery_segments or (
+        (slot.duration, flow.battery_charge_wh, flow.battery_discharge_wh),
+    )
+    rows: list[dict[str, Any]] = []
+    elapsed = charged = drawn = 0.0
+    row_hours = 0.0
+    for i, (hours, stored, withdrawn) in enumerate(segments):
+        elapsed += hours
+        charged += stored
+        drawn += withdrawn
+        end = origin + timedelta(
+            hours=elapsed if i + 1 < len(segments) else slot.duration
+        )
+        # A boundary rounded to the previous microsecond has no width.
+        # Carry its energy to the next visible interval.
+        if end <= start and (i + 1 < len(segments) or not rows):
+            continue
+        duration = (end - start).total_seconds() / 3600
+        charge, discharge = (
+            (charged / duration, drawn / duration) if duration else (0.0, 0.0)
+        )
+        if rows and (
+            not duration
+            or (
+                abs(rows[-1]["charge_w"] - charge) < 1e-8
+                and abs(rows[-1]["discharge_w"] - discharge) < 1e-8
+            )
+        ):
+            last = rows[-1]
+            last["end"] = end.isoformat()
+            last["charge_w"] = (last["charge_w"] * row_hours + charged) / (
+                row_hours + duration
+            )
+            last["discharge_w"] = (last["discharge_w"] * row_hours + drawn) / (
+                row_hours + duration
+            )
+            row_hours += duration
+        else:
+            row_hours = duration
+            rows.append(
+                dict(
+                    start=start.isoformat(),
+                    end=end.isoformat(),
+                    charge_w=charge,
+                    discharge_w=discharge,
+                )
+            )
+        start = end
+        charged = drawn = 0.0
+    return rows
+
+
 def _forecast_fields(
     coordinator: BatteryManagerCoordinator,
     plan: CyclePlan,
@@ -418,6 +473,11 @@ def _forecast_fields(
         "soc_expectation": expectation,
         "hourly_details": hourly_details,
         "consumption_forecast": consumption_forecast,
+        "battery_power_forecast": [
+            row
+            for slot, flow in zip(inputs.slots, trajectory.flows, strict=True)
+            for row in _battery_power(slot, flow)
+        ],
         "market_prices": [
             {
                 "start": price.start.isoformat(),

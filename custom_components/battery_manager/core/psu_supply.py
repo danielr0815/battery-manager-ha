@@ -67,13 +67,25 @@ def _slice(slot: HourSlot, start: datetime, hours: float) -> HourSlot:
     )
 
 
-def _settle_slot(before: HourFlows, parts: list[HourFlows]) -> HourFlows:
+def _settle_slot(
+    before: HourFlows, parts: list[HourFlows], durations: list[float]
+) -> HourFlows:
     return replace(
         before,
         **{name: sum(getattr(part, name) for part in parts) for name in _ENERGY_FIELDS},
         soc_start_percent=parts[0].soc_start_percent,
         soc_end_percent=parts[-1].soc_end_percent,
         gate_open=any(part.gate_open for part in parts),
+        # A supported prefix can itself contain a PV gain discharge and
+        # subsequent return. Keep both sides of every such edge.
+        _battery_segments=tuple(
+            segment
+            for hours, part in zip(durations, parts, strict=True)
+            for segment in (
+                part._battery_segments
+                or ((hours, part.battery_charge_wh, part.battery_discharge_wh),)
+            )
+        ),
         dc_deficit_intervals=tuple(
             interval for part in parts for interval in part.dc_deficit_intervals or ()
         ),
@@ -495,7 +507,12 @@ def _estimate_flow(
         last, floor_at = settle(
             first.soc_end_percent, start + timedelta(hours=delay), hours - delay, power
         )
-        return _settle_slot(first, [first, last]), floor_at, returned
+        settled_hours = (floor_at - start).total_seconds() / 3600 if floor_at else hours
+        return (
+            _settle_slot(first, [first, last], [delay, settled_hours - delay]),
+            floor_at,
+            returned,
+        )
     flow, floor_at = settle(soc, start, hours, power)
     return flow, floor_at, returned
 
@@ -729,6 +746,7 @@ def _settle(
             ):
                 stop = "pv_window"
         parts = []
+        durations = []
         if hold_until is not None and stop is None:
             dispatch = _hold_for_confirmation(dispatch, hold_until)
         for small, commanded, limit_w in dispatch:
@@ -815,13 +833,14 @@ def _settle(
                     )
                 )
                 parts.append(flow)
+                durations.append(segment.duration)
                 soc = flow.soc_end_percent
                 if power > 0:
                     covered_end = segment_end
                     covered_soc = soc
                     if covered_end >= expires:
                         stop = expiry_reason
-        flows.append(_settle_slot(accepted, parts))
+        flows.append(_settle_slot(accepted, parts, durations))
     assert covered_soc is not None
     return replace(
         result,

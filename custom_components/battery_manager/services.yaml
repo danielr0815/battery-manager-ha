@@ -215,6 +215,21 @@ update_grid_charge:
       selector:
         boolean:
 
+refresh_storage_soc:
+  name: Refresh storage state of charge
+  description: Briefly wake an eligible sleeping storage device to read its state of charge.
+  fields:
+    entry_id:
+      required: true
+      advanced: true
+      selector:
+        config_entry:
+          integration: battery_manager
+    storage_id:
+      required: true
+      selector:
+        text:
+
 cancel_grid_charge:
   name: Cancel grid charging
   description: End the order and release the charging path.

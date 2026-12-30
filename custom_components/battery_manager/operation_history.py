@@ -487,6 +487,11 @@ class OperationHistory:
         self._record_event(at, row, raw_event)
         return key
 
+    @property
+    def measured_until(self) -> str | None:
+        """Return the sample boundary, never the later report read time."""
+        return self._previous[0].isoformat() if self._previous is not None else None
+
     def sample(self, at: datetime, measurements: dict, actors: dict):
         row, raw = self._prepare_event(
             at,

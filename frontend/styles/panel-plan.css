@@ -326,3 +326,78 @@
     font-size: 0.94rem;
   }
 }
+
+.today-balance {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.today-balance table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin: 8px 0 12px;
+  font-size: 0.9rem;
+}
+.today-balance caption {
+  color: var(--bm-muted);
+  text-align: left;
+  padding-bottom: 10px;
+}
+.today-balance tr {
+  border-bottom: 1px solid var(--bm-divider);
+}
+.today-balance tr > :is(th, td) {
+  text-align: right;
+  vertical-align: middle;
+  padding: 10px 0 10px 6px;
+  font-weight: 400;
+}
+.today-balance th:first-child {
+  text-align: left;
+  width: 35%;
+  padding-left: 0;
+}
+.today-balance thead th {
+  color: var(--bm-muted);
+  font-size: 0.84rem;
+}
+.today-balance tr > :last-child {
+  font-weight: 600;
+}
+.today-balance small {
+  display: block;
+  color: var(--bm-muted);
+}
+@container (max-width:510px) {
+  .today-balance :is(table, thead, tbody, caption) {
+    display: block;
+  }
+  .today-balance tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center;
+  }
+  .today-balance thead th:first-child {
+    display: none;
+  }
+  .today-balance tr :nth-child(2) {
+    text-align: left;
+    padding-left: 0;
+  }
+  .today-balance tr :nth-child(3) {
+    text-align: center;
+  }
+  .today-balance tr > :is(th, td) {
+    padding: 5px 0;
+    font-size: clamp(0.75rem, 4cqi, 0.9rem);
+  }
+  .today-balance tbody th:first-child {
+    grid-column: 1/-1;
+    width: auto;
+    padding-top: 10px;
+    color: var(--bm-muted);
+  }
+  .today-balance td {
+    padding-bottom: 10px;
+  }
+}

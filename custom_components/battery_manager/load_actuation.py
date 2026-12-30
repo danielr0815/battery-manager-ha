@@ -1250,6 +1250,15 @@ def _record_revoked_attempt(
     *,
     grid_stop: GridStopEvidence | None = None,
 ) -> None:
+    command = request.command
+    if (
+        command is not None
+        and command.grid_wake
+        and command.grid_probe_stop_allowed is not None
+    ):
+        # A probe books even unconfirmed input edges in the grid journal.
+        # Generic charge cleanup could otherwise turn off a foreign gate.
+        return
     sub = c.entry.subentries.get(load_id)
     if (
         sub is None
@@ -2133,6 +2142,10 @@ async def _execute_load_switching(
                     (False, None) if bypass_guards else _confirmation_veto(self)
                 )
             if blocked:
+                if command.grid_wake and command.grid_probe_stop_allowed is not None:
+                    # The measuring path owns only the input. Its journal
+                    # withdraws the input once the separate gate is safe.
+                    continue
                 if owned_gate and not confirmed_load_actor_on(
                     self, subentry_id, owned_gate
                 ):

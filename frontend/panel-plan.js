@@ -16,6 +16,7 @@ import { switchingLanes } from "./switching.js";
 import { dateTimeFormat, instantMs, rangeTime, selectionTime } from "./time.js";
 import { localize } from "./translations.js";
 import { planCharts } from "./panel-plan-charts.js";
+import { dayBalance } from "./day-balance.js";
 import { chargePath, devicePath } from "./panel-model.js";
 import {
   BALANCE_FLOWS,
@@ -68,6 +69,10 @@ const words = {
   exported: ["Netzeinspeisung", "Grid export"],
   batteryCharge: ["Hauptspeicher lädt", "Main battery charging"],
   batteryDischarge: ["Hauptspeicher entlädt", "Main battery discharging"],
+  storageBasis: [
+    "Die Lade- und Entladeleistung zeigt, wie sich die gespeicherte Energie im Plan ändert. Umwandlungsverluste sind berücksichtigt.",
+    "Charging and discharging show how stored energy changes in the forecast, including conversion losses.",
+  ],
   gridCharge: ["Netzladeauftrag", "Grid charging order"],
   measured: ["Rückmeldung jetzt", "Reported now"],
   switching: ["Schaltplan", "Switching schedule"],
@@ -188,6 +193,9 @@ export class PanelPlan {
     const context = JSON.stringify([
       hass.language,
       hass.config?.time_zone,
+      section === "balance"
+        ? dateTimeFormat(hass, { dateStyle: "short" }).format(Date.now())
+        : null,
       section,
       at,
       interval,
@@ -391,10 +399,20 @@ export class PanelPlan {
     const group = !overview && this.tracks();
     this.lanes = group ? [...group.pinned, ...group.shown] : [];
     const showPrices = this.inventory.features.market;
+    const showPower =
+      !overview &&
+      section === "soc" &&
+      model.batteryPower.some(visibleIn(range));
     const primary = overview
       ? ["soc"]
       : {
-          soc: ["soc", "demand", "pv", "price"],
+          soc: [
+            "soc",
+            ...(showPower ? ["charge_w", "discharge_w"] : []),
+            "demand",
+            "pv",
+            "price",
+          ],
           consumption: ["demand", "pv", "soc", "price"],
           prices: ["price", "soc", "demand", "pv"],
           balance: [
@@ -412,7 +430,14 @@ export class PanelPlan {
     const missingPrices = showPrices && !model.prices.some(visibleIn(range));
     const explanation = model.estimated
       ? outlookExplanation(hass, a.soc_outlook)
-      : socExpectationExplanation(hass, a.soc_expectation);
+      : [
+          socExpectationExplanation(hass, a.soc_expectation),
+          a.soc_outlook?.last_stop === "power_budget"
+            ? outlookExplanation(hass, a.soc_outlook)
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
     const lanes = group
       ? `<section class="bp-lanes"><h3>${t("switching")}</h3>
       <p>${t("switchHint")}</p>
@@ -424,6 +449,7 @@ export class PanelPlan {
       {
         ...model,
         slots: overview ? [] : model.slots,
+        batteryPower: showPower ? model.batteryPower : [],
         prices: overview || !showPrices ? [] : model.prices,
       },
       range,
@@ -442,6 +468,8 @@ export class PanelPlan {
         </div>
         <p data-plan-range>${t("range")} · ${esc(rangeTime(hass, range))}</p>
         <div class="bp-summary">${summary}</div>
+        ${showPower ? `<p>${t("storageBasis")}</p>` : ""}
+        ${showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
         ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
         ${section === "balance" && Number.isFinite(baseline) && baseline > 0 ? `<p>${t("gridBaseline")} +${quantity(hass, baseline, "W")} · ${t("gridBaselineHint")}</p>` : ""}
         <div class="bp-time">
@@ -455,7 +483,7 @@ export class PanelPlan {
             ? pageLink(route("soc"), t("open") + " →")
             : `
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
-          ${explanation ? `<p>${esc(explanation)}</p>` : ""}
+          ${!showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
           ${section === "balance" ? this.balance() + this.daily() : ""}
           ${lanes}
@@ -503,8 +531,10 @@ export class PanelPlan {
       day: "numeric",
       month: "short",
     });
-    return `<section class="bp-days"><h3>${t("daily")}</h3><p>${t("planOnly")}</p>
+    const balance = dayBalance(hass, this.plan.attributes);
+    return `<section class="bp-days"><h3>${t("daily")}</h3>${balance || `<p>${t("planOnly")}</p>`}
       ${rows(this.plan.attributes.daily)
+        .slice(balance ? 1 : 0)
         .map((day) => {
           const dt = Date.parse(day.date + "T00:00:00Z");
           if (!Number.isFinite(dt)) return "";
@@ -589,6 +619,13 @@ export class PanelPlan {
       const name = row.dataset.track;
       let text;
       if (name === "soc") text = quantity(hass, point?.soc, "%");
+      else if (name === "charge_w" || name === "discharge_w")
+        text = quantity(
+          hass,
+          at < range.end ? inSlot(model.batteryPower, at)?.[name] : undefined,
+          "W",
+          2,
+        );
       else if (name === "price")
         text = quantity(
           hass,

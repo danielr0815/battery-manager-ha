@@ -1,6 +1,67 @@
 import { confirmationPending, powerIssue } from "./device-status.js";
 import { esc } from "./shared.js";
 import { localize } from "./translations.js";
+import { quantity } from "./presentation.js";
+
+// Keep the values sampled for the warning distinct from any later meter
+// reading. A latched warning alone says nothing about today's power draw.
+export function powerGuidance(hass, item) {
+  const reason = powerIssue(item);
+  if (!reason) return "";
+  const de = hass.language?.startsWith("de");
+  if (reason === "offline")
+    return de
+      ? "Im Ruhezustand fehlt die Messung. Die alte Warnung bleibt gespeichert, bis das Gerät im Betrieb wieder im Sollbereich liegt."
+      : "No reading while idle. The earlier warning clears when the device runs within range again.";
+  const { expected_power_w: expected, measured_power_w: measured } = item;
+  const watts = (value) => quantity(hass, value, "W");
+  const facts = [];
+  if (Number.isFinite(expected))
+    facts.push((de ? "Soll " : "Expected ") + watts(expected));
+  if (Number.isFinite(measured))
+    facts.push((de ? "bei Prüfung " : "at check ") + watts(measured));
+  if (Number.isFinite(expected) && Number.isFinite(measured))
+    facts.push(
+      (de ? "Differenz " : "Difference ") +
+        (measured > expected ? "+" : "") +
+        watts(measured - expected),
+    );
+  const meter = item.input_control?.meter_w;
+  if (Number.isFinite(meter) && measured !== meter)
+    facts.push((de ? "zuletzt " : "latest ") + watts(meter));
+  facts.push(
+    meter === null || !Number.isFinite(measured)
+      ? de
+        ? "Steckdose und Leistungssensor bei Betrieb prüfen."
+        : "Check the plug and meter when running."
+      : de
+        ? "Gerät und eingestellte Nennleistung prüfen."
+        : "Check the device and configured rated power.",
+  );
+  return facts.join(" · ");
+}
+
+function requestGuidance(hass, events) {
+  const de = hass.language?.startsWith("de");
+  const messages = new Set();
+  for (const event of events)
+    for (const [id, request] of Object.entries(event?.actor_requests ?? {})) {
+      if (
+        !request ||
+        request.state === "confirmed" ||
+        typeof request.desired !== "boolean"
+      )
+        continue;
+      const state = request.desired ? (de ? "Ein" : "On") : de ? "Aus" : "Off";
+      messages.add(`${id} → ${state}`);
+    }
+  messages.add(
+    de
+      ? "HA prüft die Rückmeldung automatisch. Bleibt sie aus, Erreichbarkeit und Schaltzustand prüfen."
+      : "HA checks feedback automatically. If it does not arrive, check connectivity and switch state.",
+  );
+  return [...messages].join(" · ");
+}
 
 // Filter before limiting expensive charts. Pagination also reaches identical
 // names. Safety-critical lanes are reserved by the caller on every page.
@@ -55,7 +116,7 @@ export function bindCollections(card) {
 }
 
 // A filter or page limit may hide a chart, never its protective state.
-export function protectionNotices(hass, items = [], decisions = {}) {
+export function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
   return items
     .flatMap((item) => {
       const ids = new Set(
@@ -97,8 +158,14 @@ export function protectionNotices(hass, items = [], decisions = {}) {
         .filter(([active]) => active)
         .map(([, key]) => localize(hass, key));
       if (!reasons.length) return [];
+      if (checks[0][0]) reasons.push(requestGuidance(hass, events));
+      if (power && power !== "offline") reasons.push(powerGuidance(hass, item));
+      const message = `${esc(item.name || item.cascade_id || item.load_id || "?")} · ${esc(reasons.join(" · "))}`;
+      const href = hrefFor?.(item);
       return [
-        `<p class="fault">${esc(item.name || item.cascade_id || item.load_id || "?")} · ${esc(reasons.join(" · "))}</p>`,
+        href
+          ? `<a class="fault" href="${esc(href)}"><span>${message}</span><ha-icon icon="mdi:chevron-right" aria-hidden="true"></ha-icon></a>`
+          : `<p class="fault">${message}</p>`,
       ];
     })
     .join("");

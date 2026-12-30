@@ -73,9 +73,106 @@ const adminServices = {
     "Temporarily power and test the terminal load",
   ],
 };
+const refreshRole = "refresh_storage_soc";
+function canRefresh(context, row) {
+  const { hass, inventory } = context;
+  const job = row.charge;
+  return (
+    row.kind === "storage" &&
+    !row.parent &&
+    hass.user?.is_admin &&
+    hass.services?.battery_manager?.[refreshRole] &&
+    job?.entry_id === inventory.entry_id &&
+    job?.storage_id === row.id &&
+    job.kind === "load" &&
+    !job.active &&
+    job.soc == null &&
+    !job.soc_refresh_pending &&
+    job.soc_refresh_available === true
+  );
+}
+
+export function refreshSoc(context, row, detail = false) {
+  const { hass, pending } = context;
+  const t = translate(hass);
+  const job = row.charge;
+  if (row.kind !== "storage") return "";
+  const key = keyOf(row, refreshRole);
+  const event = pending.get(key);
+  const waiting = job?.soc_refresh_pending || event?.busy;
+  const cmd = command(context, row, refreshRole);
+  const minimum = Number(job?.soc_refresh_min_runtime_min);
+  const reasons = {
+    unsupported: t(
+      "In einer Kaskade muss der gesamte Strompfad geprüft werden. Eine Einzelabfrage ist gesperrt.",
+      "A cascade needs a full path check. Individual wake-up is disabled.",
+    ),
+    device: t(
+      "Eingang und Ladefreigabe müssen aus sein. Prüfen Sie auch den Ausgang und die Abschaltregel.",
+      "Input and charge enable must be off. Also check the output and the shutoff policy.",
+    ),
+    conflict: t(
+      "Laufenden Auftrag oder Schaltvorgang abwarten.",
+      "Wait for the current order or switching sequence to finish.",
+    ),
+    cleanup: t(
+      `Rückstellung läuft. ${minimum > 0 ? `Mindestlaufzeit von ${minimum} min und ` : ""}Schalterrückmeldung abwarten.`,
+      `Restoring the input. Waiting for ${minimum > 0 ? `the ${minimum} min minimum runtime and ` : ""}switch feedback.`,
+    ),
+    protection: t(
+      "Netzschutz, freie Leistung und Messwerte prüfen.",
+      "Check grid protection, available power and meter readings.",
+    ),
+  };
+  const status = waiting
+    ? job?.soc_refresh_reason === "cleanup"
+      ? reasons.cleanup
+      : t(
+          "SoC-Abfrage läuft. Warte auf eine neue Messung.",
+          "Requesting SoC. Waiting for a fresh reading.",
+        )
+    : event?.error
+      ? t(
+          "Abfrage fehlgeschlagen. Gerätezustand und HA-Protokoll prüfen.",
+          "Request failed. Check the device state and HA log.",
+        )
+      : event?.expired
+        ? t(
+            "Keine Rückmeldung zur Abfrage. Eingang prüfen.",
+            "No response to the request. Check the input.",
+          )
+        : detail && job?.soc == null && hass.user?.is_admin
+          ? reasons[job?.soc_refresh_reason]
+          : "";
+  const note =
+    detail && (row.storedText || job?.soc === null)
+      ? t(
+          "Im Ruhezustand ist keine regelmäßige Bestätigung nötig. HA prüft Schaltbefehle automatisch. Der letzte Ladestand dient nur der Planung.",
+          "No periodic confirmation is needed while idle. HA checks switching commands automatically. The last reading is for planning only.",
+        )
+      : "";
+  if (!note && !cmd && !status) return "";
+  return `<div class="soc-refresh">${note ? `<small>${note}</small>` : ""}${status ? `<small role="status">${esc(status)}</small>` : ""}${cmd ? `<button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" aria-label="${esc(row.displayName)} · ${cmd.name}" ${waiting ? "disabled" : ""}>${icon("refresh")}${cmd.name}</button>` : ""}</div>`;
+}
 function command(context, row, role) {
   const { hass, inventory } = context;
   const t = translate(hass);
+  if (role === refreshRole) {
+    if (!canRefresh(context, row)) return;
+    const seconds = Number(row.charge.soc_refresh_timeout_s);
+    const min = Number(row.charge.soc_refresh_min_runtime_min);
+    if (!(seconds > 0 && seconds <= 120)) return;
+    return {
+      name: t("Kurz wecken und SoC lesen", "Wake briefly and read SoC"),
+      domain: "battery_manager",
+      service: role,
+      data: { entry_id: inventory.entry_id, storage_id: row.id },
+      confirm: t(
+        `Die Abfrage dauert bis zu ${seconds} s. ${min > 0 ? `Der Eingang bleibt mindestens ${min} min an. ` : ""}Eine fehlende Ausgangsrückmeldung kann die Abschaltung verzögern. Die AC-Entladung des Hauptspeichers wird im ganzen Haus vorübergehend gesperrt. Es wird kein Ladeauftrag erstellt.`,
+        `The reading can take up to ${seconds} s. ${min > 0 ? `The input stays on for at least ${min} min. ` : ""}Missing output feedback can delay shutoff. Main battery AC discharge will temporarily be blocked for the entire house. No charging order will be created.`,
+      ),
+    };
+  }
   const label = adminServices[role];
   if (label) {
     const test = role === "test_cascade_terminal";
@@ -172,7 +269,7 @@ export function actions(context, rows, maintenance = null) {
                     ? t("Wird angefordert …", "Requesting…")
                     : "";
           return `<div class="action"><span>${row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text ? `<small role="status">${text}</small>` : ""}</span>
-        <button data-command="${esc(key)}" data-focus-key="${esc(key)}" ${event?.busy ? "disabled" : ""}>${cmd.value ?? t("Anfordern", "Request")}</button></div>`;
+        <button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" ${event?.busy ? "disabled" : ""} ${upkeep ? "" : `role="switch" aria-checked="${cmd.source === "on"}" aria-label="${esc(row.displayName)} · ${esc(cmd.name)}"`}>${upkeep ? (cmd.value ?? t("Anfordern", "Request")) : '<span aria-hidden="true"></span>'}</button></div>`;
         })
         .join("");
     })
@@ -195,6 +292,9 @@ export function acknowledge({ rows, hass, pending }) {
     }
     if (
       !row ||
+      (role === refreshRole &&
+        event.sent &&
+        (row.charge?.soc_refresh_pending || row.charge?.soc != null)) ||
       (event.id && row.entities[role] !== event.id) ||
       (event.sent &&
         event.id &&
@@ -234,7 +334,7 @@ export async function execute(context, key, render) {
   try {
     await hass.callService(cmd.domain, cmd.service, cmd.data);
     event.sent = true;
-    event.busy = Boolean(event.id);
+    event.busy = Boolean(event.id) || role === refreshRole;
     if (event.busy)
       event.timer = setTimeout(() => {
         if (event.busy && pending.get(key) === event) {

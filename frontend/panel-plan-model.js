@@ -79,7 +79,7 @@ export function planSeries(state) {
       ? a.soc_expectation
       : undefined;
   const time = Number.isFinite(supply?.end_at)
-    ? supply.end_at * 1000
+    ? Math.round(supply.end_at * 1e6) / 1000
     : instantMs(supply?.end_at);
   const i = curve.findIndex((point) => point.time >= time);
   if (i > 0 && time < curve[i].time && percent(supply.end_soc)) {
@@ -116,7 +116,17 @@ export function planSeries(state) {
   const prices = intervals(a.market_prices).filter((p) =>
     Number.isFinite(p.eur_per_mwh),
   );
-  return { start, end, curve, slots, prices, feedin, estimated };
+  // A supply estimate can end mid-slot. Hourly averages would put power on
+  // the wrong side of that boundary. Only use the selected curve's own data.
+  const battery = intervals(a.battery_power_forecast)
+    .filter((s) =>
+      [s.charge_w, s.discharge_w].every((n) => Number.isFinite(n) && n >= 0),
+    )
+    .sort((a, b) => a.start - b.start);
+  const batteryPower = battery.some((s, i) => i && battery[i - 1].end > s.start)
+    ? []
+    : battery;
+  return { start, end, curve, slots, prices, feedin, estimated, batteryPower };
 }
 
 export function balanceTotals(slots, { start, end }) {
@@ -201,6 +211,7 @@ export function selectionStops(model, window, lanes) {
   for (const { time } of model.curve) stops.add(time);
   for (const series of [
     model.slots,
+    model.batteryPower ?? [],
     model.prices,
     ...lanes.map((l) => l.schedule),
   ]) {

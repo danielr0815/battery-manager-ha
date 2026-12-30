@@ -39,6 +39,23 @@ Integration neu laden. Die Steuerung verwendet die gespeicherte Zuordnung.
 
 ### Was die Bilanz zeigt
 
+**Bilanz heute** zeigt drei Spalten. **Bisher** enthält die bis zum
+Planbeginn oder späteren Archivstand erfasste Energie. **Rest heute**
+beginnt am jeweiligen Übergang und zeigt die Prognose bis zur
+nächsten Mitternacht in der Zeitzone von Home Assistant. **Gesamter Tag**
+fasst beide Anteile zusammen. Fehlen ein passender Zähler, die vollständige
+Messzeit oder das Ende des Planungstags, steht beim Gesamtwert ein Strich.
+Ein Wert von 0 kWh ist dagegen eine vorhandene Angabe. Frühe Einspeisung ist
+bereits in der Netzeinspeisung enthalten. Vermiedene Einspeisung kann auch
+aus der Laufzeit geschätzt sein.
+
+Unter **Planung → Ladezustand → Gesamter Plan** zeigen **Hauptspeicher lädt**
+und **Hauptspeicher entlädt** die Leistung in Watt, die zur SoC-Kurve gehört.
+Sie enthält die Umwandlungsverluste. Die angezeigte Leistung kann deshalb
+vom Momentanwert am Batterieanschluss abweichen. Bei bestätigter
+Netzteilstützung kann die Prognose mit geringer Restentladung rechnen.
+Entfällt der Nachweis, wird wieder vorsichtiger gerechnet.
+
 Öffnen Sie **Planung → Bilanz**. Unter **Geplante Energie im Zeitraum**
 stehen die Summen in kWh. Wählen Sie eine Uhrzeit, um die mittlere Leistung
 in W und die Energie des Abschnitts in Wh zu vergleichen.
@@ -62,6 +79,40 @@ Netzsaldo plus AC-Ausgang minus AC-Eingang des Wechselrichters, mindestens
 null. Sie ersetzt keine direkte Messung des Brutto-Hausverbrauchs.
 Netzteilaufnahme auf der AC-Seite und DC-Abgabe beschreiben unterschiedliche
 Messstellen. Addieren Sie diese Leistungswerte nicht.
+
+### Schlafende Speicher und Bestätigungen
+
+Eine Gerätebestätigung ist die automatische Rückmeldung zu einer
+Schaltung. Sie müssen die Speicher nicht täglich wecken. Solange sie
+schlafen, hilft die letzte Messung mit Zeitangabe bei der Planung.
+Vor einer Ladung ist ein aktueller Ladestand erforderlich.
+
+Für eine neue Messung wählen Sie in der **Übersicht** oder unter
+**Geräte → Speicher** die Aktion **Kurz wecken und SoC lesen**. Sie ist
+für Administratoren bei eingerichteter Netzladung und geeigneten
+Einzelspeichern verfügbar. Alternativ verwenden Sie die HA-Aktion
+`battery_manager.refresh_storage_soc` mit `entry_id` und `storage_id`.
+Kaskaden und konkurrierende Schaltaufträge sperren die Abfrage.
+
+Nach Bestätigung sperrt der Battery Manager vorübergehend die AC-Entladung
+des Hauptspeichers im Haus und schaltet den Eingang des gewählten Geräts
+ein. Die Ladefreigabe bleibt aus. Die Messfreigabe endet mit der ersten
+neuen Messung oder nach der eingestellten Weckzeit von höchstens
+120 Sekunden. Der Eingang kann länger eingeschaltet bleiben. Bei
+automatischer Abschaltung mit konfiguriertem Ausgang wartet die Steuerung
+auf das Ende der Mindestlaufzeit und die bestätigte Aus-Meldung des
+Ausgangs. Prüfen Sie bei anhaltender Rückstellung den Ausgang und dessen
+Erreichbarkeit. Eine neue Abfrage ist dafür nicht erforderlich.
+
+Bei einer **Leistungswarnung** vergleichen Sie die Nennleistung mit der
+Messung zum Prüfzeitpunkt. Eine frühere Warnung bleibt auch im ausgeschalteten
+Zustand gespeichert. Fehlt bei getrenntem Gerät die Messung, lässt sich
+keine aktuelle Abweichung beziffern. Im normalen Betrieb verschwindet die
+Warnung, sobald der Verbraucher wieder im Sollbereich liegt.
+
+Unter **Betrieb** zeigen Schalter den bestätigten HA-Zustand. Warten Sie
+nach einer Änderung die Rückmeldung ab. Einmalige Aktionen wie die
+Kalibrierung behalten eine Taste.
 
 ### Haushaltsgeräte ohne Strom im Ruhezustand
 

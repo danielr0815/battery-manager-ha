@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import (
     CoreState,
+    Event,
+    EventStateChangedData,
     HomeAssistant,
     ServiceCall,
     State,
@@ -32,7 +36,10 @@ from . import grid_storage
 from .const import (
     ACTOR_CONFIRM_TIMEOUT_S,
     CONF_CASCADE_TERMINAL_LOAD_ID,
+    CONF_LOAD_CHARGE_ENABLE,
+    CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
     CONF_LOAD_POWER_ENTITY,
+    CONF_LOAD_SOC_ENTITY,
     DOMAIN,
 )
 from .grid_control import ChargeControl
@@ -63,6 +70,7 @@ _LOGGER = logging.getLogger(__name__)
 START = "start_grid_charge"
 UPDATE = "update_grid_charge"
 CANCEL = "cancel_grid_charge"
+REFRESH_SOC = "refresh_storage_soc"
 
 _STOPPING_MAIN: ContextVar[asyncio.Task[Any] | None] = ContextVar(
     "grid_charge_stopping_main", default=None
@@ -106,6 +114,13 @@ def register(hass: HomeAssistant) -> None:
         response = await c.grid_charge.action(call.service, dict(call.data))
         return response if call.return_response else None
 
+    async def refresh_soc(call: ServiceCall) -> dict[str, Any] | None:
+        from . import _service_coordinator
+
+        _, c = _service_coordinator(hass, call)
+        response = await c.grid_charge.refresh_storage_soc(call.data["storage_id"])
+        return response if call.return_response else None
+
     common = {vol.Optional("entry_id"): str, vol.Required("storage_id"): cv.string}
     order = {
         **common,
@@ -127,6 +142,20 @@ def register(hass: HomeAssistant) -> None:
                 schema=vol.Schema(common if action == CANCEL else order),
                 supports_response=SupportsResponse.OPTIONAL,
             )
+    if not hass.services.has_service(DOMAIN, REFRESH_SOC):
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            REFRESH_SOC,
+            refresh_soc,
+            schema=vol.Schema(
+                {
+                    vol.Required("entry_id"): vol.All(cv.string, vol.Length(min=1)),
+                    vol.Required("storage_id"): vol.All(cv.string, vol.Length(min=1)),
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
 
 
 class GridCharge:
@@ -150,6 +179,9 @@ class GridCharge:
         self._save_lock = asyncio.Lock()
         self.closed = False
         self.invalidated = False
+        self.retired = False
+        self._retirement_finished: Callable[[], Awaitable[None]] | None = None
+        self._retirement_exports: set[str] = set()
         self.recovering = False
         self.previous: dict[str, Any] = {}
         self._callbacks: list[Any] = []
@@ -162,6 +194,7 @@ class GridCharge:
         self._reserved: dict[str, float] = {}
         self._probe: tuple[str, datetime] | None = None
         self._probe_attempted: set[str] = set()
+        self._soc_refresh: tuple[str, datetime] | None = None
         self._manual_pending = False
         self._manual_orders: dict[str, Order] = {}
         self._manual_cancelled: set[str] = set()
@@ -361,7 +394,7 @@ class GridCharge:
             elif self.configured and self.block_export:
                 await self._release()
         await self.tick()
-        if not self.configured and not self.block_export:
+        if not self.configured and not self.block_export and not c.grid_storage.paths:
             return
         watch = {
             v
@@ -380,9 +413,14 @@ class GridCharge:
             if v
         }
         watch.update(
-            str(s.data["soc_entity"])
-            for s in c.entry.subentries.values()
-            if s.data.get("soc_entity")
+            entity
+            for sub in c.entry.subentries.values()
+            for key in (
+                CONF_LOAD_SOC_ENTITY,
+                CONF_LOAD_CHARGE_ENABLE,
+                CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
+            )
+            if (entity := sub.data.get(key))
         )
         self._callbacks = [
             async_track_time_interval(c.hass, self._timer, timedelta(seconds=1)),
@@ -398,6 +436,9 @@ class GridCharge:
     def _changed(self, event: Any) -> None:
         # Capture even a brief return to the deadband while awaiting an actuator.
         self.control.observe(dt_util.utcnow())
+        if not self.closed and grid_storage.unsafe_soc_refresh_cleanup(self.c):
+            self._request_soc_refresh_protection()
+            self.schedule_tick()
         if (
             self.setpoint.observe(
                 event.data["entity_id"],
@@ -416,6 +457,8 @@ class GridCharge:
     def manual_input(
         self, entity: str, state: State, operator: OperatorValue, valid: bool
     ) -> None:
+        if self.retired:
+            return
         if not self._journal_loaded:
             self._startup_input = (entity, state, operator, valid)
         self.control.manual_input(entity, operator, valid)
@@ -449,11 +492,153 @@ class GridCharge:
         if not self.lock.locked() and (
             self.orders
             or self.block_export
+            or self.c.grid_storage.paths
+            or self.retired
             or self.setpoint.manual_owns(self.cfg.get(gs.ACTOR, ""))
             or self.cfg.get(gs.TAKEOVER)
             or now.second % 30 == 0
         ):
             await self.tick()
+
+    async def prepare_retirement(self) -> None:
+        """Stop the normal Grid cycle before HA detaches the removed entry."""
+        self.invalidated = self.retired = True
+        self.block_export = True
+        self._capture_retirement_exports()
+        c = self.c
+        actors = {
+            actor for path in c.grid_storage.paths.values() for actor in path.actors
+        } | self._retirement_exports
+        if helper := self.cfg.get(gs.ACTOR):
+            actors.add(helper)
+
+        @callback
+        def actor_changed(event: Event[EventStateChangedData]) -> None:
+            if (state := event.data["new_state"]) is not None:
+                c.grid_storage.observe_retired_probe_input(state)
+            if self._retirement_finished is not None:
+                self.schedule_tick()
+
+        # Install the remaining observer before either set of normal
+        # listeners is detached. OFF followed by foreign ON transfers input.
+        old_callbacks = self._callbacks
+        self._callbacks = (
+            [async_track_state_change_event(c.hass, actors, actor_changed)]
+            if actors
+            else []
+        )
+        for remove in old_callbacks:
+            remove()
+        async with self.lock:
+            self.orders.clear()
+            self.allowed.clear()
+
+    def _capture_retirement_exports(self) -> None:
+        c = self.c
+        if c._feedin_owned_entity:
+            self._retirement_exports.add(c._feedin_owned_entity)
+        self._retirement_exports.update(
+            export.entity_id
+            for context, export in c._feedin_open_exports.items()
+            if context != c._feedin_booked_context
+        )
+
+    def resume_retirement(self, finished: Callable[[], Awaitable[None]]) -> None:
+        """Keep only the callbacks that can settle already journaled stops."""
+        c = self.c
+        self._retirement_finished = finished
+        self._capture_retirement_exports()
+
+        async def shutdown(_event: Event) -> None:
+            await self.close()
+
+        self._callbacks.extend(
+            [
+                async_track_time_interval(c.hass, self._timer, timedelta(seconds=1)),
+                c.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown),
+            ]
+        )
+
+    async def _stop_retirement_exports(self) -> None:
+        """Return only automatic exports still proven by their command context."""
+        c = self.c
+        async with c._feedin_lock:
+            if self.control.owns_import:
+                return
+            for entity in tuple(self._retirement_exports):
+                state = c.hass.states.get(entity)
+                actual = c._feedin_actual_power_w(state)
+                if actual is None or state is None:
+                    continue
+                late_report = (
+                    actual > 0
+                    and state.context.user_id is None
+                    and not c._feedin_manual_owns(entity)
+                    and sum(
+                        write.entity_id == entity
+                        and key != c._feedin_booked_context
+                        and abs(write.power_w - actual) <= 0.5
+                        for key, write in c._feedin_open_exports.items()
+                    )
+                    == 1
+                )
+                if late_report:
+                    c._observe_feedin_feedback(entity, state)
+                receipt = c._feedin_confirmed_export
+                own_export = (
+                    actual > 0
+                    and state.context.user_id is None
+                    and (
+                        receipt is not None
+                        and receipt[0] is state
+                        and receipt[1] == state.last_reported
+                        or any(
+                            key is not None
+                            and (write := c._feedin_export_history.get(key)) is not None
+                            and write.entity_id == entity
+                            and abs(write.power_w - actual) <= 0.5
+                            for key in (state.context.id, state.context.parent_id)
+                        )
+                    )
+                )
+                if not c._feedin_manual_owns(entity):
+                    if own_export:
+                        if not late_report:
+                            c._observe_feedin_feedback(entity, state)
+                        c._latch_feedin_stop(entity, "battery manager entry removed")
+                    stop = c._feedin_stops.get(entity)
+                    if stop is not None and (own_export or actual == 0):
+                        if actual == 0:
+                            c._observe_feedin_feedback(entity, state)
+                        await c._settle_feedin_helper(stop)
+                        if entity in c._feedin_stops:
+                            continue
+                if not c._feedin_entity_export_open(entity):
+                    self._retirement_exports.discard(entity)
+
+    async def _tick_retirement(self) -> None:
+        finished = self._retirement_finished
+        if finished is None:
+            return
+        stopped = False
+
+        async def release_storage() -> None:
+            nonlocal stopped
+            stopped = await self._release()
+
+        await await_independent_stops(
+            release_storage(), self._stop_retirement_exports()
+        )
+        if not stopped or self.c.grid_storage.paths or self._retirement_exports:
+            await self.save(require_write=False)
+            return
+        await self.c.async_flush_persistent_state()
+        self.c.operation_recorder.storage.stop_scheduling()
+        await self.save()
+        await finished()
+        self.closed = True
+        self._unsubscribe()
+        self._retirement_finished = None
 
     async def close(self) -> bool:
         self.closed = True
@@ -468,13 +653,18 @@ class GridCharge:
                 await self._cancel_manual_orders(require_write=require_write)
                 if not self.configured and not self._journal_loaded:
                     await self._restore_journal()
-                if self.configured or self.block_export or manual_pending:
+                if (
+                    self.configured
+                    or self.block_export
+                    or self.c.grid_storage.paths
+                    or manual_pending
+                ):
                     if self.invalidated:
                         self.last.update(dict.fromkeys(self.orders, "cancelled"))
                         self.orders.clear()
                     await self._release()
                     await self.save(require_write=require_write)
-                if self.block_export:
+                if require_write and (self.block_export or self.c.grid_storage.paths):
                     return False
                 self._unsubscribe()
                 completed = True
@@ -489,9 +679,17 @@ class GridCharge:
             now = dt_util.utcnow()
             key = data["storage_id"]
             units = storages(self.c, now) if self.enabled else {}
+            path = self.c.grid_storage.paths.get(key)
             if (
                 self.closed
                 or self.invalidated
+                or not data.get("preview")
+                and (
+                    self._soc_refresh is not None
+                    or action == START
+                    and path is not None
+                    and path.soc_refresh
+                )
                 or key not in units
                 or (action == START) == (key in self.orders)
             ):
@@ -574,6 +772,119 @@ class GridCharge:
                 raise
             return self.view[key]
 
+    def _feedin_busy(self) -> bool:
+        c = self.c
+        return bool(
+            c._pending_feedin_stops()
+            or c._feedin_write_pending
+            or c._feedin_open_exports
+            or c._feedin_task is not None
+            and not c._feedin_task.done()
+        )
+
+    def _soc_refresh_feedin_idle(self) -> bool:
+        helper = self.cfg.get(gs.ACTOR)
+        return not self._feedin_busy() and (
+            not helper
+            or self.control.baseline_problem(
+                self.c.hass.states.get(helper), self.setpoint.baseline_w
+            )
+            is None
+        )
+
+    def _soc_refresh_readiness(
+        self, key: str, unit: Storage | None
+    ) -> tuple[int | None, str | None]:
+        if (
+            unit is None
+            or key == gs.MAIN
+            or key in self.c.cascade_manager.managed_load_ids()
+        ):
+            return None, "unsupported"
+        if self.recovering or self.c.grid_storage.owned:
+            return None, "cleanup"
+        if (
+            self.orders
+            or self.block_export
+            or self.control.owns_import
+            or self.control.override
+        ):
+            return None, "conflict"
+        seconds = grid_storage.single_refresh_timeout(self.c, key)
+        if seconds is None:
+            return None, "device"
+        if (
+            self.denied()
+            or not self._soc_refresh_feedin_idle()
+            or not self._headroom_for({key: unit.power})
+        ):
+            return None, "protection"
+        return seconds, None
+
+    def _soc_refresh_authorized(self, key: str) -> bool:
+        refresh = self._soc_refresh
+        return bool(
+            refresh is not None
+            and refresh[0] == key
+            and dt_util.utcnow() < refresh[1]
+            and self.enabled
+            and not self.denied()
+            and self._soc_refresh_feedin_idle()
+            and self._headroom()
+            and self.c._inverter_limit_confirmed(True)
+            and grid_storage.single_refresh_safe(self.c, key)
+        )
+
+    async def refresh_storage_soc(self, key: str) -> dict[str, Any]:
+        """Book one measurement wake under the existing grid protections."""
+        c = self.c
+        async with self.lock:
+            now = dt_util.utcnow()
+            unit = (
+                storages(c, now).get(key)
+                if self.enabled and self._journal_loaded
+                else None
+            )
+            seconds, reason = self._soc_refresh_readiness(key, unit)
+            if seconds is None or unit is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="soc_refresh_unavailable",
+                    translation_placeholders={"reason": reason or "device"},
+                )
+            self._soc_refresh = key, now + timedelta(seconds=seconds)
+            self._reserved = {key: unit.power}
+            self.block_export = True
+            try:
+                c._request_feedin_stop("storage SoC refresh")
+                if self._soc_refresh_feedin_idle():
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(seconds):
+                            await self._confirm_storage_discharge()
+                            if self._soc_refresh_authorized(key):
+                                # The ceiling checks eligibility only. The
+                                # probe path never commands the charge gate.
+                                await grid_storage.apply(
+                                    c,
+                                    {key: 100},
+                                    self._soc_refresh_authorized,
+                                    probe=True,
+                                    soc_refresh=True,
+                                )
+                await self._cycle()
+            except BaseException:
+                await self._release()
+                await self.save(require_write=False)
+                raise
+            row = self.view.get(key)
+            if row is None or row["soc"] is None and not row["soc_refresh_pending"]:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="soc_refresh_unavailable",
+                    translation_placeholders={"reason": "protection"},
+                )
+            return row
+
     def _row(self, key: str, unit: Storage) -> dict[str, Any]:
         row = {
             "entry_id": self.c.entry.entry_id,
@@ -613,6 +924,8 @@ class GridCharge:
             or c._reserve_grid_available() is not True
         ):
             return "grid"
+        if grid_storage.unsafe_soc_refresh_cleanup(c):
+            return "cleanup"
         if c._load_power_calibration_id:
             return "conflict"
         if self._manual_pending:
@@ -676,6 +989,9 @@ class GridCharge:
         return selected
 
     def _headroom(self) -> bool:
+        return self._headroom_for(self._reserved)
+
+    def _headroom_for(self, reserved: dict[str, float]) -> bool:
         """Recheck the WHOLE vector, including gates still awaiting a reply.
 
         The live meter may change while HA is waiting for the discharge lock,
@@ -687,7 +1003,7 @@ class GridCharge:
         if grid is None or battery is None or grid > self.cfg[gs.LIMIT]:
             return False
         required = grid + max(0.0, -battery)
-        for key, power in self._reserved.items():
+        for key, power in reserved.items():
             if key == gs.MAIN:
                 measured = max(0.0, battery) if self.control.owns_import else 0
             else:
@@ -715,12 +1031,21 @@ class GridCharge:
         )
 
     async def _release(self) -> bool:
+        c = self.c
         self.allowed.clear()
         self._probe = None
+        self._soc_refresh = None
         self._starting.clear()
 
+        for path in c.grid_storage.paths.values():
+            if path.soc_refresh:
+                path.stopping = True
+        protect = grid_storage.unsafe_soc_refresh_cleanup(c)
+        if protect:
+            self._request_soc_refresh_protection()
+
         async def stop_storage() -> None:
-            await grid_storage.apply(self.c, {}, self.authorized)
+            await grid_storage.apply(c, {}, self.authorized)
 
         stopped = False
 
@@ -729,37 +1054,63 @@ class GridCharge:
             stopped = await self._stop_main()
 
         try:
-            if self.c.grid_storage.owned:
+            if protect:
+                await await_independent_stops(
+                    stop_main(), stop_storage(), self._confirm_storage_discharge()
+                )
+            elif c.grid_storage.owned:
                 await await_independent_stops(stop_main(), stop_storage())
             else:
                 await stop_main()
+            if grid_storage.unsafe_soc_refresh_cleanup(c):
+                # The gate may have changed while stopping another path,
+                # and the feed-in stop can proceed once ESS releases import.
+                self._request_soc_refresh_protection()
+                if not protect:
+                    await self._confirm_storage_discharge()
         finally:
-            self.block_discharge = bool(self.c.grid_storage.owned)
+            self.block_discharge = grid_storage.discharge_locked(c)
             self.block_export = not stopped or self.block_discharge
             self.recovering = self.block_export
         return not self.block_export
+
+    def _request_soc_refresh_protection(self) -> None:
+        self.block_export = self.block_discharge = True
+        if not self.retired:
+            self.c._request_feedin_stop("storage SoC refresh cleanup")
 
     async def tick(self) -> None:
         async with self.lock:
             self._scheduled = False
             if self.closed:
                 return
+            if self.retired:
+                try:
+                    await self._tick_retirement()
+                except Exception:
+                    _LOGGER.exception("Pending grid rollback after entry removal")
+                return
             try:
                 if self.configured:
                     await self._cycle()
-                elif self.block_export:
+                elif self.block_export or self.c.grid_storage.paths:
                     previous_block = self.block_discharge
                     stopped = await self._release()
                     await self.save(require_write=False)
                     if previous_block and not self.block_discharge:
                         self.c.hass.async_create_task(self.c.async_request_refresh())
-                    if stopped:
+                    if stopped and not self.c.grid_storage.paths and not self.retired:
                         self._unsubscribe()
             except Exception:
                 _LOGGER.exception("Grid charging failed, withdrawing permission")
                 stopped = await self._release()
                 await self.save(require_write=False)
-                if stopped and not self.configured:
+                if (
+                    stopped
+                    and not self.configured
+                    and not self.c.grid_storage.paths
+                    and not self.retired
+                ):
                     self._unsubscribe()
 
     def _measure(self, key: str, unit: Storage, now: datetime) -> None:
@@ -784,6 +1135,14 @@ class GridCharge:
         self.control.observe(now)
         if self.enabled:
             grid_storage.remember_live_soc(c, now)
+        refresh = self._soc_refresh
+        if (
+            refresh is not None
+            and grid_storage.soc_reading(c, refresh[0], now) is not None
+        ):
+            # A requested confirmation also records a same-day publication
+            # when the actual percentage did not change.
+            c._save_persistent_state()
         units = storages(c, now) if self.enabled else {}
         for key, o in list(self.orders.items()):
             unit = units[key]
@@ -853,7 +1212,16 @@ class GridCharge:
             if active or future
             else None
         )
-        if active and not problem:
+        if refresh is not None:
+            path = c.grid_storage.paths.get(refresh[0])
+            if (
+                path is None
+                or path.stopping
+                or grid_storage.reported(c, path.actors[0]) is not True
+                or not self._soc_refresh_authorized(refresh[0])
+            ):
+                await self._release()
+        elif active and not problem:
             await self._dispatch(active, units, rows)
         elif (
             allow_probe
@@ -876,7 +1244,8 @@ class GridCharge:
             await self._release()
             for key in active:
                 rows[key].update(status="blocked", reason=problem)
-        await self.control.regular()
+        if not self.retired:
+            await self.control.regular()
         main = rows.get(gs.MAIN)
         if (
             main
@@ -891,6 +1260,32 @@ class GridCharge:
             ) - active.keys():
                 if key in rows:
                     rows[key].update(status="stopping", reason="cleanup")
+        for key, row in rows.items():
+            path = c.grid_storage.paths.get(key)
+            pending = self._soc_refresh is not None and self._soc_refresh[0] == key
+            cleanup = path is not None and path.soc_refresh and not pending
+            seconds, reason = (
+                (None, None)
+                if pending
+                else (None, "cleanup")
+                if cleanup
+                else self._soc_refresh_readiness(key, units[key])
+            )
+            row.update(
+                soc_refresh_available=seconds is not None,
+                soc_refresh_pending=pending or cleanup,
+                soc_refresh_reason=reason,
+                soc_refresh_timeout_s=seconds,
+                soc_refresh_min_runtime_min=(
+                    grid_storage.single_refresh_min_runtime(c, key)
+                    if pending or cleanup or seconds is not None
+                    else None
+                ),
+            )
+            if pending:
+                row.update(status="waiting_device", reason="device")
+            elif cleanup:
+                row.update(status="stopping", reason="cleanup")
         if previous_block and not self.block_discharge:
             c.hass.async_create_task(c.async_request_refresh())
         await self.save(require_write=False)
@@ -973,6 +1368,13 @@ class GridCharge:
         except TimeoutError:
             await self._release()
 
+    async def _confirm_storage_discharge(self) -> None:
+        c = self.c
+        self.block_discharge = True
+        async with c._switch_lock:
+            if not c._inverter_limit_confirmed(True):
+                await c._confirm_inverter_limit(True, {})
+
     async def _dispatch(
         self,
         active: dict[str, float],
@@ -1011,12 +1413,7 @@ class GridCharge:
         self.block_export = True
         if not self.control.owns_import:
             c._request_feedin_stop("grid charge")
-        if (
-            c._pending_feedin_stops()
-            or c._feedin_write_pending
-            or c._feedin_open_exports
-            or (c._feedin_task is not None and not c._feedin_task.done())
-        ):
+        if self._feedin_busy():
             await self._release()
             for key in active:
                 rows[key].update(status="blocked", reason="setpoint")
@@ -1032,10 +1429,7 @@ class GridCharge:
                     rows[key].update(status="blocked", reason="cleanup")
                 return
         if targets:
-            self.block_discharge = True
-            async with c._switch_lock:
-                if not c._inverter_limit_confirmed(True):
-                    await c._confirm_inverter_limit(True, {})
+            await self._confirm_storage_discharge()
         if targets or c.grid_storage.owned:
             if probe and targets and c._inverter_limit_confirmed(True):
                 await self._apply_probe(targets)
@@ -1048,7 +1442,9 @@ class GridCharge:
         # Only an unconfirmed 0 W command or an owned path can retain the
         # house-wide block. A declined gate is not a supply restriction.
         self.block_discharge = bool(
-            c.grid_storage.owned or targets and not c._inverter_limit_confirmed(True)
+            grid_storage.discharge_locked(c)
+            or targets
+            and not c._inverter_limit_confirmed(True)
         )
         for key in targets if not probe else ():
             power = units[key].measured_w

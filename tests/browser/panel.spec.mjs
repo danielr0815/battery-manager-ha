@@ -79,7 +79,9 @@ async function open(page, path = "", minimal = false) {
         })),
         daily: [
           {
-            date: iso(0).slice(0, 10),
+            date: new Intl.DateTimeFormat("sv-SE", {
+              timeZone: "Europe/Berlin",
+            }).format(now),
             grid_import_kwh: 1.2,
             loads_kwh: 3.26,
             planned_feedin_kwh: 0.1,
@@ -265,13 +267,15 @@ test("switch requests wait for actual feedback and require confirmation before d
   page,
 }) => {
   await open(page, "/operations");
-  const button = page.locator("[data-command]");
+  const button = page.getByRole("switch", { name: /Urlaubsmodus/ });
+  await expect(button).not.toBeChecked();
   page.once("dialog", (dialog) => dialog.dismiss());
   await button.click();
   expect(await page.evaluate(() => window.calls)).toEqual([]);
   page.once("dialog", (dialog) => dialog.accept());
   await button.click();
   await expect(button).toBeDisabled();
+  await expect(button).not.toBeChecked();
   await expect(page.locator(".action")).toContainText(
     "Warte auf Zustandsmeldung",
   );
@@ -280,7 +284,7 @@ test("switch requests wait for actual feedback and require confirmation before d
   ]);
   await page.evaluate(() => window.publish("switch.vacation", { state: "on" }));
   await expect(button).toBeEnabled();
-  await expect(button).toHaveText("Ausschalten");
+  await expect(button).toBeChecked();
   await expect(page.locator("#alerts")).toContainText("Urlaubsmodus aktiv");
 });
 
@@ -450,7 +454,7 @@ test("rejected and unconfirmed cascade activations unlock safely without retryin
   const button = page
     .locator(".action")
     .filter({ hasText: "Automatik" })
-    .getByRole("button");
+    .getByRole("switch");
   const questions = [];
   page.on("dialog", (dialog) => {
     questions.push(dialog.message());
@@ -602,7 +606,10 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
   });
   const diagram = page.locator(".energy");
   await expect(diagram).toContainText("420 W");
-  await expect(diagram).toContainText("AC-Restlast (berechnet) · 190 W");
+  await expect(diagram).toContainText("Aus Netz und Wechselrichter berechnet");
+  await expect(diagram.locator(".meter.house strong")).toHaveText("190 W");
+  await expect(diagram.locator(".meter.house")).toContainText("AC-Restlast");
+  await expect(diagram.locator(".wire.house")).toHaveCount(0);
   await expect(diagram).toContainText("24 V · AC-Aufnahme · 38 W");
   await expect(diagram).not.toContainText("DC-Abgabe");
   await expect(page.locator("#alerts")).not.toContainText(/bestätigung/i);
@@ -622,6 +629,101 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
     });
   });
   await expect(page.locator("#alerts")).toHaveText(
-    "Storage · Gerätebestätigung ausstehend",
+    "Storage · Gerätebestätigung ausstehend · HA prüft die Rückmeldung automatisch. Bleibt sie aus, Erreichbarkeit und Schaltzustand prüfen.",
   );
+  await expect(page.locator("#alerts a.fault")).toHaveAttribute(
+    "href",
+    "/battery-manager/devices/item/one",
+  );
+});
+
+test("storage wake requires an eligible individual path, permission and confirmation, and waits for telemetry", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(async () => {
+    window.inventory.devices.find((d) => d.kind === "cascade").members = ["1"];
+    window.site.services = { battery_manager: { refresh_storage_soc: {} } };
+    const job = window.site.states["sensor.order"].attributes.grid_charge;
+    Object.assign(job, {
+      kind: "load",
+      active: false,
+      status: "idle",
+      soc_refresh_available: true,
+      soc_refresh_timeout_s: 120,
+      soc_refresh_min_runtime_min: 5,
+    });
+    window.site.user = { id: "a", is_admin: false };
+    await window.refresh();
+  });
+  const button = page.getByRole("button", { name: /B2 · Kurz wecken/ });
+  await expect(button).toHaveCount(0);
+  await page.evaluate(() => {
+    window.site.user = { id: "a", is_admin: true };
+    window.publish("sensor.order", {});
+  });
+  await expect(button).toBeVisible();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await button.click();
+  expect(await page.evaluate(() => window.calls)).toEqual([]);
+  const question = page.waitForEvent("dialog");
+  const click = button.click();
+  const dialog = await question;
+  expect(dialog.message()).toContain("120 s");
+  expect(dialog.message()).toContain("5 min");
+  expect(dialog.message()).toContain("kein Ladeauftrag");
+  await dialog.accept();
+  await click;
+  await expect(button).toBeDisabled();
+  expect(await page.evaluate(() => window.calls)).toEqual([
+    [
+      "battery_manager",
+      "refresh_storage_soc",
+      { entry_id: "home", storage_id: "2" },
+    ],
+  ]);
+  await page.evaluate(() => {
+    const job = window.site.states["sensor.order"].attributes.grid_charge;
+    window.publish("sensor.order", {
+      attributes: {
+        grid_charge: {
+          ...job,
+          soc_refresh_available: false,
+          soc_refresh_pending: true,
+        },
+      },
+    });
+  });
+  await expect(button).toHaveCount(0);
+  await expect(page.locator(".soc-refresh")).toContainText("neue Messung");
+  await page.evaluate(() => {
+    const job = window.site.states["sensor.order"].attributes.grid_charge;
+    window.publish("sensor.order", {
+      attributes: {
+        grid_charge: { ...job, soc: 51, soc_refresh_reason: "cleanup" },
+      },
+    });
+  });
+  await expect(page.locator(".soc-refresh")).toContainText("5 min");
+  await expect(button).toHaveCount(0);
+  await page.evaluate(() => {
+    const job = window.site.states["sensor.order"].attributes.grid_charge;
+    window.publish("sensor.order", {
+      attributes: {
+        grid_charge: { ...job, soc_refresh_pending: false, soc: 51 },
+      },
+    });
+  });
+  await expect(page.locator(".soc-refresh")).toHaveCount(0);
+});
+
+test("an open balance expires at HA midnight without waiting for another plan or meter event", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-10-25T22:58:00Z") });
+  await open(page, "/plan/balance", true);
+  await expect(page.locator(".today-balance")).toBeVisible();
+  await page.clock.runFor(121000);
+  await expect(page.locator(".today-balance")).toHaveCount(0);
+  await expect(page.locator(".bp-days")).toContainText("0,72 kWh");
 });

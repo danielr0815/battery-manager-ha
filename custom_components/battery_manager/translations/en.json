@@ -1639,6 +1639,20 @@
         }
       }
     },
+    "refresh_storage_soc": {
+      "name": "Refresh storage state of charge",
+      "description": "Briefly wake an eligible sleeping storage device to read its state of charge.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry",
+          "description": "Target installation."
+        },
+        "storage_id": {
+          "name": "Storage ID",
+          "description": "ID of the individual storage device."
+        }
+      }
+    },
     "cancel_grid_charge": {
       "name": "Cancel grid charging",
       "description": "End the order and release the charging path.",
@@ -1655,6 +1669,9 @@
     }
   },
   "exceptions": {
+    "soc_refresh_unavailable": {
+      "message": "The selected storage device cannot be woken safely right now ({reason})."
+    },
     "entry_not_setup": {
       "message": "No Battery Manager entry is set up"
     },

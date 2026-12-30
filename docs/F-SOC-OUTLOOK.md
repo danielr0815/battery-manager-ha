@@ -1,5 +1,74 @@
 # SOC, Quellen und Prognosequalität ab 0.77.0
 
+## Kleine Restentladung bei bestätigter Netzversorgung ab 0.88.0
+
+Ein eingeschaltetes Netzteil kann einen Teil der Last decken, während der
+Akku noch wenige Watt abgibt. Beispielsweise sind bei 35 W Last und
+4,385 W gemessener Restentladung rund 30,615 W Stützung plausibel. Bleibt
+die Versorgung gleich und gibt es keinen PV-Ertrag, entnimmt das Modell
+einem 5-kWh-Speicher bei 97 % Entladewirkungsgrad rund 4,52 Wh pro Stunde.
+Der SOC fällt damit in 48 Stunden um rund 4,34 Prozentpunkte. Ein
+einzelner Messwert von 4 W genügt für diese Annahme nicht.
+
+Für die **bedingte Anzeige** gibt es einen zusätzlichen Nachweis, wenn
+die übliche 4-W-Grenze länger als 30 Sekunden oder ihr Energiebudget von
+0,25 Wh je halber Stunde überschritten wird. Die reguläre Beobachtung,
+die Vergleichsmessungen und die streng befristete Betriebsprognose behalten
+ihre Grenzen. Die zusätzliche Annahme ändert keine Schaltfreigabe,
+Sicherheitsreserve, Spannungsschwelle oder Ladeberechtigung.
+
+- Beide Netzteile müssen bestätigt eingeschaltet sein. Wandler und Inverter
+  müssen wie bisher nachweislich inaktiv sein. Die BMS-Koordinate, Spannung,
+  Bindungen und Originalmeldungen müssen gültig sein.
+- Mindestens 1800 Sekunden zusammenhängender Messzeit sind erforderlich.
+  Am Netzanschluss muss der Bezug durchgehend um mehr als 50 W über dem
+  nichtnegativen Sollwert liegen. Zusätzlich ist der unabhängige
+  [PV-freie Messnachweis am Akku](F-SOC-RECONCILIATION.md#erwartung-aus-der-gemessenen-batterieentladung)
+  erforderlich. Er berücksichtigt je Intervall den höheren der benachbarten
+  Entladewerte und mindestens die aktuelle Entladung. Bei zeitlich versetzten
+  Meldungen müssen beide Beobachtungen ihre eigene halbe Stunde erreichen.
+- Die Anzeige lässt als Modellannahme einen zusätzlichen Messschritt von
+  1 W zu. Die Restentladung darf höchstens 5 W betragen. Bei Spitzen bis
+  9 W gelten oberhalb der 5-W-Linie weiterhin höchstens 30 Sekunden am
+  Stück und 0,25 Wh je halber Stunde. Übersteigt der Messwert 5 W, wartet
+  die Berechnung vor einer neuen Schätzung auf das Ende des Impulses.
+  Eine Ladeanzeige über 1 W beendet diesen Nachweis.
+- Jede gemessene 48-V-AC-Aufnahme muss über 5 W und innerhalb von 5 W
+  ihres zeitgewichteten Mittels liegen. Die bisherige Plausibilitätsprüfung
+  gegen die Hardwaregrenze bleibt bestehen. Für die angesetzte Restentladung
+  zählt der größte Wert aus zeitgewichtetem Entladungsmittel, PV-freiem
+  Batterienachweis und ungedeckter Last. Die schwächste AC-Aufnahme mal
+  Wirkungsgrad und die Hardwaregrenze begrenzen die Stützung.
+
+Die Berechnung verwendet die unveränderten Schaltentscheidungen bis zum
+Ende des vergleichbaren Betriebs. Der Beitrag kann bis zum Planende gelten.
+Für die Zeit nach tatsächlicher PV-Ladung gelten die bisherigen unabhängigen
+Vergleichsbereiche. Diese Ausnahme erzeugt selbst keine Vergleichswerte,
+keine Rückkehr nach einer PV-Übernahme und keine Überbrückung von Messlücken.
+Sie ist auch beim vorläufigen Anlauf ausgeschlossen. Die Messgrundlage wird
+vor Veröffentlichung erneut geprüft. Bei Widerruf wechseln SOC, Leistung,
+Bilanz und Stundenwert gemeinsam zurück auf die Sicherheitsplanung.
+
+`soc_outlook.low_draw` kennzeichnet diesen zusätzlichen Netzbezugsnachweis.
+`rest_w` ist das Zeitmittel, `net_discharge_w` der eigenständige
+Batterienachweis und `residual_w` die im Plan angesetzte Restentladung.
+`excess_wh` und `low_draw_excess_wh` beziehen sich auf die 4-W- und die
+5-W-Linie. Bei verworfener Leistungsbilanz geben `last_issue` und
+`last_budget` den Grund und die zuletzt geprüften Werte an, auch während
+des erneuten Anlaufs.
+
+### Zeitliche Zuordnung der Speicherleistung
+
+`battery_power_forecast` enthält für den gewählten Verlauf die Teilintervalle
+mit `start`, `end`, `charge_w` und `discharge_w`. Beide Leistungen sind
+nichtnegative Beträge an der Speichergrenze. Die gespeicherte Leistung
+berücksichtigt den Ladewirkungsgrad, die entnommene Leistung die Verluste
+bei der Abgabe. So ergibt die Differenz aus Ladung und Entladung mal
+verstrichener Zeit die Speicheränderung. Die Werte stammen aus den
+Energieflüssen vor der Rundung des SOC. Bei einem Ende des Messnachweises
+innerhalb einer Stunde zeigt die Prognose beide Leistungsabschnitte.
+Die Stundenbilanz enthält weiterhin ihre Summe in Wh.
+
 ## Spezifikation für kurze Messunterbrechungen nach 0.77.9
 
 Die folgenden Regeln ändern ausschließlich die bedingte SOC-Anzeige.

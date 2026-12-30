@@ -131,6 +131,13 @@ def test_psu_milliseconds_at_five_minute_edge(reserve, edge_offset):
         (35 - 0.04275) * seconds / 3600, abs=1e-10
     )
     assert operating.flows[0].psu48_battery_charge_wh == 0
+    elapsed = 0.0
+    for hours, charged, drawn in operating.flows[0]._battery_segments:
+        assert charged == 0
+        expected = 0.04275 if elapsed + 1e-6 < seconds else 35
+        assert drawn / hours == pytest.approx(expected / 0.97)
+        elapsed += hours * 3600
+    assert elapsed == pytest.approx(1041.580098)
     assert all(flow.psu48_delivered_wh == 0 for flow in operating.flows[1:])
     assert (
         operating.total_import_wh - result.trajectory.total_import_wh
@@ -1324,6 +1331,14 @@ def test_partial_pv_after_charge_serves_bus_once_before_any_verified_support(
     sun, mixed = result.estimated_trajectory.flows
     assert sun.battery_charge_wh == pytest.approx(50)
     # 25 Wh AC after rail, less 5 Wh standby, yields 16 Wh on the DC bus.
+    for flow in (sun, mixed):
+        assert sum(t for t, _, _ in flow._battery_segments) == pytest.approx(1)
+        assert sum(c for _, c, _ in flow._battery_segments) == pytest.approx(
+            flow.battery_charge_wh
+        )
+        assert sum(d for _, _, d in flow._battery_segments) == pytest.approx(
+            flow.battery_discharge_wh
+        )
     # No PV remains for the PSU. Its whole AC intake must appear as import.
     assert mixed.psu48_delivered_wh == pytest.approx(expected_w)
     assert mixed.grid_import_wh == pytest.approx(expected_w / 0.89)

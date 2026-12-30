@@ -58,8 +58,10 @@ from .net_discharge import (
     _GRID_POWER,
     _GRID_SETPOINT,
     _GRID_SETPOINT_MAX_AGE,
+    _MAX_GRID_PULSE_W,
     _NIGHT_DEPRESSION,
     _PV_POWER,
+    _ZERO_NOISE_W,
     NetDischargeCapture,
     _certified_dark_until,
     _dark_margin,
@@ -97,6 +99,10 @@ if TYPE_CHECKING:
 _WINDOW = MIN_OBSERVED_SECONDS
 _MAX_EXCESS_WH = 0.25
 _MAX_PULSE_SECONDS = 30
+# Display only. Allow one meter count above the ordinary residual threshold
+# only with a separate, complete battery-net proof and continuous grid import.
+_LOW_DRAW_W = _MAX_GRID_PULSE_W + _ZERO_NOISE_W
+_LOW_DRAW_PEAK_W = _LOW_DRAW_W + _MAX_GRID_PULSE_W
 _MAX_SAMPLES = 8192
 # For a brief, explicit meter outage require much closer agreement than
 # for a normal AC load step. Exclude the whole unclosed AC interval.
@@ -199,6 +205,9 @@ class ResidualWindow:
     def __init__(self) -> None:
         self.samples: dict[str, deque[_Reading]] = {BATTERY: deque(), AC: deque()}
         self.pulse: float | None = None
+        self.high_pulse: float | None = None
+        self.sustained_at: float | None = None
+        self.low_draw_excess_wh = 0.0
         self.charge_w = 0.0
         # Probe retention is independent of the current episode. If a probe
         # overflows, the live outlook can still qualify without learning.
@@ -234,8 +243,21 @@ class ResidualWindow:
         if key == BATTERY:
             if reading.value > _MAX_CHARGE_W:
                 return "charging"
-            if self.pulse is not None and reading.at - self.pulse > _MAX_PULSE_SECONDS:
+            if (
+                self.high_pulse is not None
+                and reading.at - self.high_pulse > _MAX_PULSE_SECONDS
+            ):
                 return "sustained_draw"
+            if reading.value < -_LOW_DRAW_W:
+                if self.high_pulse is None:
+                    self.high_pulse = reading.at
+            else:
+                self.high_pulse = None
+            if self.pulse is not None and reading.at - self.pulse > _MAX_PULSE_SECONDS:
+                # Preserve the measurements, not the ordinary qualification.
+                # The last affected interval must leave the entire rolling
+                # window before a regular observation can train a reference.
+                self.sustained_at = reading.at
             if reading.value < -4:
                 if self.pulse is None:
                     self.pulse = reading.at
@@ -259,10 +281,20 @@ class ResidualWindow:
         for left_at, right_at in reversed(gaps):
             if right_at > start:
                 start -= right_at - left_at
-        draw = intake = excess = charge = 0.0
-        for key, values in self.samples.items():
+        for values in self.samples.values():
             while len(values) > 1 and values[1].at <= start:
                 values.popleft()
+        draw, intake, excess, charge, low_draw_excess = self.integrals(start, end, gaps)
+        self.charge_w = charge / duration
+        self.low_draw_excess_wh = low_draw_excess / 3600
+        return draw / duration, intake / duration, excess / 3600
+
+    def integrals(
+        self, start: float, end: float, gaps: tuple[tuple[float, float], ...] = ()
+    ) -> tuple[float, float, float, float, float]:
+        """Read watt-seconds without advancing either meter's retained window."""
+        draw = intake = excess = charge = low_draw_excess = 0.0
+        for key, values in self.samples.items():
             for left, right in zip(values, list(values)[1:], strict=False):
                 seconds = max(0.0, min(end, right.at) - max(start, left.at))
                 for gap_start, gap_end in gaps:
@@ -276,8 +308,8 @@ class ResidualWindow:
                     draw += max(0.0, -left.value) * seconds
                     charge += max(0.0, left.value) * seconds
                     excess += max(0.0, -left.value - 4) * seconds
-        self.charge_w = charge / duration
-        return draw / duration, intake / duration, excess / 3600
+                    low_draw_excess += max(0.0, -left.value - _LOW_DRAW_W) * seconds
+        return draw, intake, excess, charge, low_draw_excess
 
 
 @dataclass
@@ -383,6 +415,7 @@ class SocOutlook:
         self.charge_pulses = _Excursions(_MAX_EXCESS_WH)
         self.confirmed_w: float | None = None
         self._grid_continuation: SupplyEstimate | None = None
+        self._pending_draw_end: tuple[dict[str, Any], float] | None = None
         self.confirmed_min_ac_w = 0.0
         self.ac_frame: dict[str, _Reading] = {}
         self.draw_since_ac = False
@@ -391,6 +424,7 @@ class SocOutlook:
         self.pending_frame: dict[str, _Reading] = {}
         self.last_channel: str | None = None
         self.last_issue: str | None = None
+        self.last_budget: dict[str, Any] | None = None
         self.age_seconds: float | None = None
         self.events: deque[dict[str, Any]] = deque(maxlen=16)
         self.scores = OutlookScores(owner.raw_config)
@@ -678,11 +712,20 @@ class SocOutlook:
             deadline = min(deadline, self.pv.at + _MAX_AGE)
         if self.paused is not None:
             deadline = min(deadline, self.paused + _GAP_LIMIT)
+        if self.window.high_pulse is not None:
+            deadline = min(deadline, self.window.high_pulse + _MAX_PULSE_SECONDS)
         return deadline
 
     def _expired(self, at: float) -> bool:
         if not self.readings or at <= self._deadline(at):
             return False
+        if (
+            self.window.high_pulse is not None
+            and at - self.window.high_pulse > _MAX_PULSE_SECONDS
+        ):
+            self._contradiction(at)
+            self.reset("sustained_draw", at)
+            return True
         if at > self.charge_pulses.deadline(at):
             self.reset("charging", at)
             return True
@@ -738,6 +781,7 @@ class SocOutlook:
     def reset(
         self, reason: str, at: float, key: str | None = None, issue: str | None = None
     ) -> None:
+        self._pending_draw_end = None
         had_transfer = self.transfer is not None
         if reason in ("coordinate_changed", "unavailable"):
             self._forget()
@@ -768,6 +812,7 @@ class SocOutlook:
 
     def _diagnostic(self) -> dict[str, Any]:
         return {
+            **({"last_budget": self.last_budget} if self.last_budget else {}),
             "last_stop": self.last_stop,
             "last_stop_at": self.last_stop_at,
             "last_channel": self.last_channel,
@@ -783,6 +828,21 @@ class SocOutlook:
                 return
             self._forget()
         self.last_stop, self.last_stop_at = reason, at
+        self.last_budget = (
+            {
+                key: self.detail.get(key)
+                for key in (
+                    "rest_w",
+                    "ac_w",
+                    "excess_wh",
+                    "low_draw_excess_wh",
+                    "cap_w",
+                    "modeled_dc_w",
+                )
+            }
+            if reason == "power_budget" and "excess_wh" in self.detail
+            else None
+        )
         self.last_channel = next(
             (e for e, role in self.channels.items() if role == key), None
         )
@@ -926,6 +986,7 @@ class SocOutlook:
         if published.get("status") == "estimated" and (
             published.get("basis") == "measured_zero_pv"
             or published.get("return_basis") == "measured_zero_pv"
+            or published.get("low_draw")
         ):
             self._withdraw("telemetry", at, _PV_POWER, issue)
         self.pv = None
@@ -1130,6 +1191,46 @@ class SocOutlook:
             self.grid_since = at
 
     @callback
+    def _check_draw_end(self) -> None:
+        """Check the closed pulse after HA delivered the independent meter events."""
+        if self._pending_draw_end is None:
+            return
+        published, end = self._pending_draw_end
+        if (self.owner.data or {}).get("soc_outlook") is not published:
+            self._pending_draw_end = None
+            return
+        now = dt_util.utcnow()
+        net = self.owner.voltage_gate.net_discharge_diagnostic(now)
+        if net.get("reason") == "net_publication_unconfirmed":
+            return
+        measured = net.get("net_discharge_w")
+        if measured is not None and net.get("evidence_mode") is None:
+            if net["observed_until"] < end:
+                # Another channel still has to close the pulse interval.
+                return
+            self._pending_draw_end = None
+            if measured <= _LOW_DRAW_W:
+                # The strict mean spans the entire episode. A cluster of
+                # short peaks can still exceed the separate half-hour budget.
+                # Inspect the exact battery edge without trimming slower AC
+                # or setpoint reports needed for the next plan capture.
+                draw, _, excess, _, low_excess = self.window.integrals(
+                    end - _WINDOW, end
+                )
+                if low_excess > _MAX_EXCESS_WH * 3600:
+                    self.detail.update(
+                        rest_w=round(draw / _WINDOW, 2),
+                        excess_wh=round(excess / 3600, 3),
+                        low_draw_excess_wh=round(low_excess / 3600, 3),
+                    )
+                    self._withdraw(
+                        "power_budget", now.timestamp(), BATTERY, "draw_excess"
+                    )
+                return
+        self._pending_draw_end = None
+        self._withdraw("power_budget", now.timestamp(), BATTERY, "draw_unconfirmed")
+
+    @callback
     def observe(self, event: Event[Any]) -> None:
         topology = self.topology
         if topology is None:
@@ -1245,6 +1346,8 @@ class SocOutlook:
             self._contradiction(at)
         if self._expired(at):
             return
+        if self._pending_draw_end is not None:
+            self.owner.hass.loop.call_soon(self._check_draw_end)
         if key == _PV_POWER:
             self._solar(reading, at, event)
             return
@@ -1269,6 +1372,28 @@ class SocOutlook:
         if not self._resume(key, reading):
             return
         published = (getattr(self.owner, "data", None) or {}).get("soc_outlook") or {}
+        if published.get("low_draw") and published.get("status") == "estimated":
+            if (
+                key == BATTERY
+                and not -_LOW_DRAW_PEAK_W <= reading.value <= _ZERO_NOISE_W
+            ):
+                self._withdraw("power_budget", at, key, "draw_range")
+            elif key == AC and (
+                reading.value <= _STANDBY_W
+                or not published["reference_min_ac_w"]
+                <= reading.value
+                <= published["reference_max_ac_w"]
+            ):
+                self._withdraw("ac_change", at, key)
+            elif (
+                key == BATTERY
+                and self.window.high_pulse is not None
+                and reading.value >= -_LOW_DRAW_W
+            ):
+                # The outlook may receive a report before the strict monitor.
+                # Never consume or reset its independent proof mid-publication.
+                self._pending_draw_end = (published, at)
+                self.owner.hass.loop.call_soon(self._check_draw_end)
         if (
             published.get("provisional")
             and published.get("status") == "estimated"
@@ -1317,11 +1442,22 @@ class SocOutlook:
         # A charging impulse is accounted for separately, never subtracted
         # from discharge. The signed battery score above still sees it.
         sample = _Reading(at, 0) if key == BATTERY and self.charge_frame else reading
+        previous_sustained = self.window.sustained_at
         if key in (AC, BATTERY) and (reason := self.window.add(key, sample)):
             if reason == "sustained_draw":
                 self._contradiction(at)
             self.reset(reason, at)
             return
+        if (
+            key == BATTERY
+            and self.window.sustained_at == at
+            and (previous_sustained is None or previous_sustained <= at - _WINDOW)
+        ):
+            self._contradiction(at)
+            self.confirmed_w = None
+            self._grid_continuation = None
+            if not published.get("low_draw"):
+                self._withdraw("sustained_draw", at)
         if len(self.readings) != len(self.channels) - int(self.pv_entity is not None):
             return
         if self.start_at is None:
@@ -1478,38 +1614,65 @@ class SocOutlook:
             )
         ):
             return None
-        if self.window.pulse is not None:
-            self.reason = "pulse"
-            return None
+        sustained = (
+            self.window.sustained_at is not None
+            and self.window.sustained_at > end - duration
+        )
         draw, intake, excess = self.window.average(
             end, tuple((a, b) for a, b, _ in self.gaps if b <= end), duration
         )
+        # A series of short peaks can exceed the energy budget without a
+        # sustained excursion. Select the applicable pulse limit only now.
+        extended = sustained or excess > _MAX_EXCESS_WH
+        if self.window.pulse is not None and (
+            provisional or not extended or self.window.high_pulse is not None
+        ):
+            self.reason = "pulse"
+            return None
         native = support.native48_base_w
         cap = support.psu48_max_power_w
         modeled_dc = intake * support.psu48_eta
-        if (
-            excess > _MAX_EXCESS_WH
-            or not cap
-            or draw >= native
-            # The AC meter and modeled efficiency can slightly overstate
-            # rated DC delivery. Only the plausibility check gets this band.
-            or modeled_dc > cap + max(1.0, min(3.0, 0.05 * cap))
-        ):
-            if not provisional:
-                self.reset("power_budget", at)
-            return None
-        residual = max(draw, native - min(cap, modeled_dc))
         self.detail.update(
             rest_w=round(draw, 2),
             ac_w=round(intake, 2),
-            missing_w=round(residual - draw, 2),
             excess_wh=round(excess, 3),
+            low_draw_excess_wh=round(self.window.low_draw_excess_wh, 3),
+            cap_w=cap,
+            modeled_dc_w=round(modeled_dc, 3),
         )
+        # The AC meter and modeled efficiency can slightly overstate
+        # rated DC delivery. Only the plausibility check gets this band.
+        if (
+            not cap
+            or draw >= native
+            or modeled_dc > cap + max(1.0, min(3.0, 0.05 * cap))
+        ):
+            if not provisional:
+                self.reset(
+                    "power_budget",
+                    at,
+                    issue=(
+                        "missing_cap"
+                        if not cap
+                        else "native_load"
+                        if draw >= native
+                        else "ac_limit"
+                    ),
+                )
+            return None
+        residual = max(draw, native - min(cap, modeled_dc))
+        self.detail["missing_w"] = round(residual - draw, 2)
         last = inputs.slots[-1]
         horizon = last.start.timestamp() + last.duration * 3600
         if horizon <= at:
             self.reason = "changed"
             return None
+        if extended:
+            if provisional:
+                return None
+            return self._low_draw_capture(
+                support, now, horizon, span, grid_seconds, draw, intake, residual
+            )
         # Grid margin cannot establish that the PSU supplied the load
         # without assistance from solar generation.
         start = end - duration - skipped
@@ -1662,6 +1825,93 @@ class SocOutlook:
             self._grid_continuation = estimate
         return estimate
 
+    def _low_draw_capture(
+        self,
+        support: SupportParams,
+        now: datetime,
+        horizon: float,
+        span: float,
+        grid_seconds: float,
+        draw: float,
+        intake: float,
+        residual: float,
+    ) -> SupplyEstimate | None:
+        """A separate display observation, never a new strict or learned proof."""
+        assert self.start_at is not None
+        at = now.timestamp()
+        self.confirmed_w = None
+        self._grid_continuation = None
+        if self.window.low_draw_excess_wh > _MAX_EXCESS_WH or any(
+            not -_LOW_DRAW_PEAK_W <= r.value <= _ZERO_NOISE_W
+            for r in self.window.samples[BATTERY]
+        ):
+            self.reset("power_budget", at, BATTERY, "draw_excess")
+            return None
+        if (
+            grid_seconds < _WINDOW
+            or self.gaps
+            or self.detail["uncertain"]
+            or any(
+                r.value <= _STANDBY_W or abs(r.value - intake) > 5
+                for r in self.window.samples[AC]
+            )
+        ):
+            self.reset("power_budget", at, issue="draw_unconfirmed")
+            return None
+        # Unlike a short grid-import proof, a night observation excludes
+        # PV independently and uses the larger of adjacent terminal readings.
+        net = self.owner.voltage_gate.net_discharge_diagnostic(now)
+        measured = net.get("net_discharge_w")
+        if net.get("reason") == "net_episode_too_short":
+            # The two monitors may start a report apart. Do not lose an
+            # entire half hour because one common endpoint is still missing.
+            self.reason = "warming"
+            self.detail["remaining_seconds"] = max(
+                0.0, _WINDOW - net.get("observed_seconds", 0.0)
+            )
+            return None
+        if (
+            measured is None
+            or net.get("evidence_mode") is not None
+            or measured > _LOW_DRAW_W
+            or net["observed_seconds"] < _WINDOW
+        ):
+            self.reset("power_budget", at, BATTERY, "draw_unconfirmed")
+            return None
+        native = support.native48_base_w
+        weakest = min(r.value for r in self.window.samples[AC])
+        residual = max(residual, measured, native - weakest * support.psu48_eta)
+        if residual > _LOW_DRAW_W or residual >= native:
+            self.reset("power_budget", at, AC, "ac_insufficient")
+            return None
+        self.reason = "ready"
+        self.detail.update(
+            basis="grid_import",
+            low_draw=True,
+            net_discharge_w=round(measured, 3),
+            missing_w=round(residual - draw, 2),
+            reference_min_ac_w=max(
+                intake - 5, (native - residual - 0.25) / support.psu48_eta
+            ),
+            reference_max_ac_w=intake + 5,
+            valid_until=horizon,
+        )
+        gate = self.owner.voltage_gate
+        assert self.topology is not None
+        return SupplyEstimate(
+            at,
+            min(span, net["observed_seconds"]),
+            horizon,
+            residual,
+            max(self.start_at, net["observed_from"]),
+            self.readings[_GRID_POWER].value,
+            self.readings[_GRID_SETPOINT].value,
+            low_draw=True,
+            support_bands=self.learning.bands(
+                at, gate.learner, gate.monitor, support, self.topology.threshold_v
+            ),
+        )
+
     def _return_sample(
         self,
         sample: OnWindow,
@@ -1743,6 +1993,7 @@ class SocOutlook:
                 and captured is previous_continuation
             )
             or current.provisional != captured.provisional
+            or current.low_draw != captured.low_draw
             or (current.bridge is None) != (captured.bridge is None)
             or current.bridge is not None
             and captured.bridge is not None

@@ -22,3 +22,7 @@ TEST-02729	ADR-017	Die in ADR-111 beschriebene Anzeige verwendet die Betriebspro
 TEST-03010	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-03011	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
 TEST-03088	ADR-050	Der zusätzliche Fachnachweis ergänzt die bisherige Entwurfszuordnung. Deren eigene Erwartung bleibt erhalten.
+TEST-00700	ADR-017	Der Prüffall berechnet auch die Wirkung erwarteter Netzteillieferung auf die Betriebskurve.
+TEST-02983	ADR-074	Führt seit 0.88.0 auch die deutschen und englischen Beschreibungen der SOC-Abfrage.
+TEST-02984	ADR-076	Gleicht den in HA sichtbaren Aktionskatalog und die dokumentierten Felder ab.
+TEST-02985	ADR-076	Prüft den gemeinsamen Eintragsselektor aller dokumentierten HA-Aktionen.

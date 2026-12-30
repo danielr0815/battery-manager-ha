@@ -1639,6 +1639,20 @@
         }
       }
     },
+    "refresh_storage_soc": {
+      "name": "Speicher-Ladestand abrufen",
+      "description": "Einen geeigneten schlafenden Speicher kurz aufwecken und seinen Ladestand abfragen.",
+      "fields": {
+        "entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Ausgewählte Installation."
+        },
+        "storage_id": {
+          "name": "Speicher-ID",
+          "description": "Kennung des einzelnen Speichers."
+        }
+      }
+    },
     "cancel_grid_charge": {
       "name": "Netzladung abbrechen",
       "description": "Eigenen Ladeauftrag beenden und Ladeweg freigeben.",
@@ -1655,6 +1669,9 @@
     }
   },
   "exceptions": {
+    "soc_refresh_unavailable": {
+      "message": "Der ausgewählte Speicher kann derzeit nicht sicher geweckt werden ({reason})."
+    },
     "entry_not_setup": {
       "message": "Es ist kein Battery-Manager-Eintrag eingerichtet."
     },

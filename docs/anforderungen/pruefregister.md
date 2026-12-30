@@ -129,7 +129,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-SIG-023 · Standortnachweis für Netzbezug](02-signale.md#bm-sig-023) | Zugeordnet | B/L | HA | 3 |  |
 | [BM-SIG-024 · Stetiger Bezug oberhalb des Sollwerts](02-signale.md#bm-sig-024) | Zugeordnet | B/R | HA | 3 |  |
 | [BM-SIG-025 · Ruhe und kurze Entladeimpulse](02-signale.md#bm-sig-025) | Zugeordnet | B/R | HA | 2 |  |
-| [BM-SIG-026 · Begrenzte Fortschreibung](02-signale.md#bm-sig-026) | Zugeordnet | B/R | HA | 2 |  |
+| [BM-SIG-026 · Begrenzte Fortschreibung](02-signale.md#bm-sig-026) | Zugeordnet | B/R | HA | 9 |  |
 | [BM-SIG-027 · Diagnose der Messrollen](02-signale.md#bm-sig-027) | Zugeordnet | B/L | HA | 1 |  |
 | [BM-SIG-028 · Eingefrorener Haus-SOC](02-signale.md#bm-sig-028) | Zugeordnet | B/R | HA | 3 |  |
 | [BM-SIG-029 · Längerer Verlust von Pflichtdaten](02-signale.md#bm-sig-029) | Zugeordnet | B/R | HA | 6 |  |
@@ -522,12 +522,12 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 
 | Regel | Prüfsuite | Testdefinitionen |
 |---|---|---:|
-| [BM-ANL-029 · Löschung der Laufzeit- und Lernprofilspeicher](01-anlage.md#bm-anl-029) | HA | 2 |
+| [BM-ANL-029 · Löschung der Laufzeit- und Lernprofilspeicher](01-anlage.md#bm-anl-029) | HA | 4 |
 | [BM-ANL-030 · Separate Freigaben](01-anlage.md#bm-anl-030) | HA | 1 |
 | [BM-ANL-031 · Bindungen vor Aktivierung prüfen](01-anlage.md#bm-anl-031) | HA | 9 |
 | [BM-ANL-032 · Bestätigte Übergabe der regulären Sperre](01-anlage.md#bm-anl-032) | HA | 4 |
 | [BM-ANL-033 · Bestandsbetrieb ohne Freigabe](01-anlage.md#bm-anl-033) | HA | 3 |
-| [BM-BET-141 · Bedingte SOC-Kurve als Hauptanzeige](06-betrieb.md#bm-bet-141) | HA und Browser | 8 |
+| [BM-BET-141 · Bedingte SOC-Kurve als Hauptanzeige](06-betrieb.md#bm-bet-141) | HA und Browser | 9 |
 | [BM-BET-142 · Fremde Aktualisierungen gezielt verarbeiten](06-betrieb.md#bm-bet-142) | Browser und Node | 3 |
 | [BM-BET-143 · Offenen Geräteverlauf erhalten](06-betrieb.md#bm-bet-143) | Browser | 1 |
 | [BM-BET-144 · Verspätete Planquelle erkennen](06-betrieb.md#bm-bet-144) | Browser | 3 |
@@ -547,12 +547,12 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-158 · Rechte für Geräte und Quellen](06-betrieb.md#bm-bet-158) | HA | 3 |
 | [BM-BET-159 · Kompakte Karten und Vollansicht](06-betrieb.md#bm-bet-159) | Browser | 3 |
 | [BM-BET-160 · Kennwerte und Gültigkeit](06-betrieb.md#bm-bet-160) | Browser und Node | 11 |
-| [BM-BET-161 · Leistung, Energie und Preise je Intervall](06-betrieb.md#bm-bet-161) | HA und Browser und Node | 6 |
-| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 7 |
+| [BM-BET-161 · Leistung, Energie und Preise je Intervall](06-betrieb.md#bm-bet-161) | Kern und HA und Browser und Node | 12 |
+| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 9 |
 | [BM-BET-163 · Gefilterte Planung und Schutzmeldungen](06-betrieb.md#bm-bet-163) | HA und Browser und Node | 8 |
-| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 7 |
+| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 10 |
 | [BM-BET-165 · Navigation und stabile Geräteauswahl](06-betrieb.md#bm-bet-165) | Browser | 4 |
-| [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 3 |
+| [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 4 |
 | [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser und Node | 4 |
 | [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | Browser und Node | 3 |
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
@@ -574,6 +574,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-LAST-099 · Zusatzladung bei Ziel oder Widerruf beenden](05-verbraucher.md#bm-last-099) | HA | 6 |
 | [BM-LAST-100 · Rückstellpflicht im Zusatzladepfad](05-verbraucher.md#bm-last-100) | HA | 15 |
 | [BM-LAST-101 · Keine Freigabe gewöhnlicher Lasten](05-verbraucher.md#bm-last-101) | HA | 1 |
+| [BM-LAST-102 · Ladestand eines Einzelspeichers manuell abfragen](05-verbraucher.md#bm-last-102) | HA | 20 |
 | [BM-PLAN-105 · Reale Auftragsgrenzen](03-planung.md#bm-plan-105) | Kern und HA | 6 |
 | [BM-PLAN-106 · Sofortbedarf mit Ladeverlusten](03-planung.md#bm-plan-106) | Kern | 1 |
 | [BM-PLAN-107 · Preiswahl im Zeitfenster](03-planung.md#bm-plan-107) | Kern und HA | 6 |

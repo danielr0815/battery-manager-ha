@@ -328,3 +328,34 @@ test("German planning and overview fit narrow layouts and keep their absolute mi
   await page.evaluate(() => window.view.destroy());
   await expect(page.locator(".bm-plan")).toHaveCount(0);
 });
+
+test("SoC tracks follow a mid-slot battery boundary and end without a fictitious reading", async ({
+  page,
+}) => {
+  await page.evaluate((start) => {
+    const stamp = (m) => new Date(start + m * 60000).toISOString();
+    window.plan.attributes.battery_power_forecast = [
+      { start: stamp(0), end: stamp(17), charge_w: 0, discharge_w: 4.52 },
+      { start: stamp(17), end: stamp(120), charge_w: 0, discharge_w: 36.08 },
+    ];
+    window.view.update(
+      window.hass,
+      window.site,
+      "soc",
+      start,
+      window.plan,
+      "entire",
+    );
+  }, start);
+  const readout = (name) =>
+    page.locator(`[data-track="${name}"] [data-readout]`);
+  await expect(readout("discharge_w")).toHaveText(/4[.,]52 W/);
+  await expect(readout("charge_w")).toHaveText("0 W");
+  const slider = page.getByRole("slider");
+  await slider.press("ArrowRight");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuenow", String(at(17)));
+  await expect(readout("discharge_w")).toHaveText(/36[.,]08 W/);
+  await slider.press("End");
+  await expect(readout("discharge_w")).toHaveText("—");
+});

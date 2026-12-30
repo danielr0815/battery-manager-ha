@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { dayBalance, dayValues } from "../../frontend/day-balance.js";
 import assert from "node:assert/strict";
 import {
   chargingPlans,
@@ -16,6 +17,39 @@ const forecast = [
   { t: iso(0.5), soc: 58, feedin: 100 },
   { t: iso(1), soc: 50 },
 ];
+
+test("the numeric outlook endpoint and ISO battery switch share a single microsecond stop", () => {
+  const edge = "2026-12-29T22:21:00.562902Z";
+  const t0 = "2026-12-29T22:00:00Z",
+    t1 = "2026-12-29T23:00:00Z";
+  const model = planSeries({
+    state: "70",
+    attributes: {
+      forecast: [
+        { t: t0, soc: 71 },
+        { t: t1, soc: 70 },
+      ],
+      soc_outlook: {
+        status: "estimated",
+        soc: [71, 70.5],
+        end_at: 1798582860.562902,
+        end_soc: 70.96,
+      },
+      battery_power_forecast: [
+        { start: t0, end: edge, charge_w: 0, discharge_w: 4.52 },
+        { start: edge, end: t1, charge_w: 0, discharge_w: 36.08 },
+      ],
+    },
+  });
+  const stops = selectionStops(model, model, []);
+  assert.deepEqual(stops, [
+    Date.parse(t0),
+    1798582860562902 / 1000,
+    Date.parse(t1),
+  ]);
+  assert.equal(model.curve[1].time, stops[1]);
+  assert.equal(inSlot(model.batteryPower, stops[1]).discharge_w, 36.08);
+});
 
 test("plan windows follow Berlin midnights across 23 and 25 hour days and cap elapsed horizons", () => {
   const hass = { config: { time_zone: "Europe/Berlin" } };
@@ -166,4 +200,81 @@ test("plan charge tracks use only active administrator-visible storage of the cu
   job.storage_id = "B2";
   job.active = false;
   assert.deepEqual(chargingPlans(hass, inventory), []);
+});
+
+test("today separates booked amounts from forecast, handles repeated local hours and never totals gaps", () => {
+  const hass = { config: { time_zone: "Europe/Berlin" }, language: "de" };
+  const grid = { actual_wh: 3250, coverage_hours: 3.5 };
+  const day = {
+    day: "2026-10-25",
+    timezone: "Europe/Berlin",
+    metrics: { grid_import: grid },
+    gap_hours: 0,
+  };
+  const a = {
+    forecast: [{ t: iso(3.5) }, { t: iso(25) }],
+    daily: [
+      {
+        date: day.day,
+        grid_import_kwh: 1.75,
+        lost_surplus_kwh: 0.3,
+        loads_kwh: 0.12,
+      },
+    ],
+    realized: {
+      date: day.day,
+      lost_surplus_realized_kwh: 0.2,
+      lost_surplus_today_kwh: 0.5,
+    },
+    operation_report: {
+      days: [day],
+      measured_until: iso(3.5),
+      sources: { "load:one": "sensor.power" },
+    },
+  };
+  const now = start + 4 * HOUR;
+  const entry = (i) => dayValues(hass, a, now).entries[i];
+  assert.deepEqual(entry(0), {
+    label: "Netzbezug",
+    past: 3.25,
+    rest: 1.75,
+    total: 5,
+  });
+  assert.equal(entry(1).total, undefined);
+  a.loads = [{ load_id: "one" }];
+  day.metrics["load:one"] = { actual_wh: 380, coverage_hours: 3.5 };
+  assert.equal(entry(1).total, 0.5);
+  a.loads.push({ load_id: "two" });
+  a.operation_report.sources["load:two"] = "sensor.power";
+  day.metrics["load:two"] = day.metrics["load:one"];
+  assert.equal(entry(1).total, undefined);
+  a.loads.pop();
+  delete day.metrics["load:two"];
+  a.cascades = [{ members: ["one"] }];
+  assert.equal(entry(1).total, undefined);
+  assert.equal(entry(2).total, 0.5);
+  assert.match(dayBalance(hass, a, now), /Bisher.*Rest heute.*Gesamter Tag/);
+  assert.equal(dayBalance(hass, a, start + 25 * HOUR), "");
+  a.consumption_forecast = [
+    { t: iso(3.5), duration_h: 0.5, grid_import_wh: 500 },
+    { t: iso(4), duration_h: 21, grid_import_wh: 1250 },
+  ];
+  a.operation_report.measured_until = iso(3.5 + 1 / HOUR);
+  grid.coverage_hours = 3.5 + 1 / HOUR;
+  assert.ok(Math.abs(entry(0).total - (5 - 1 / HOUR)) < 1e-10);
+  a.operation_report.measured_until = iso(3.75);
+  grid.coverage_hours = 3.75;
+  assert.equal(entry(0).rest, 1.5);
+  assert.equal(entry(0).total, 4.75);
+  grid.coverage_hours = 2.5;
+  assert.equal(entry(0).past, undefined);
+  assert.equal(entry(0).total, undefined);
+  assert.equal(entry(0).rest, 1.75);
+  a.realized.date = "2026-10-24";
+  assert.equal(entry(2).total, undefined);
+  a.realized.date = day.day;
+  a.forecast[1].t = iso(24);
+  assert.equal(entry(2).total, undefined);
+  a.daily[0].date = "2026-10-26";
+  assert.equal(dayBalance(hass, a, now), "");
 });

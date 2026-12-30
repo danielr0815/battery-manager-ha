@@ -14,6 +14,15 @@
 
 <a id="fassung-17-für-0820"></a>
 
+## Fassung 1.13 für 0.88.0
+
+| Betreiberbefund und Vertragsquelle | Präzisierte Regeln |
+|---|---|
+| [Energiefluss und Tagesbilanz](../F-PANEL.md#bedienung-und-prognose-ab-0880) | [BM-BET-164](06-betrieb.md#bm-bet-164) · [BM-BET-035](06-betrieb.md#bm-bet-035) |
+| [Evidenz, SOC-Kurve und Speicherleistungen](../F-SOC-OUTLOOK.md) | [BM-SIG-026](02-signale.md#bm-sig-026) · [BM-BET-141](06-betrieb.md#bm-bet-141) · [BM-BET-161](06-betrieb.md#bm-bet-161) · [BM-BET-162](06-betrieb.md#bm-bet-162) |
+| [Gerätemeldungen, SOC-Abfrage und Bedienung](../F-PANEL.md#spezifikation-und-abnahme) | [BM-BET-163](06-betrieb.md#bm-bet-163) · [BM-BET-166](06-betrieb.md#bm-bet-166) · [BM-BET-167](06-betrieb.md#bm-bet-167) · [BM-LAST-102](05-verbraucher.md#bm-last-102) |
+| Erzwungene Entfernung und Rückstellverpflichtung | [BM-ANL-029](01-anlage.md#bm-anl-029) · [BM-LAST-102](05-verbraucher.md#bm-last-102) |
+
 ## Fassung 1.12 für 0.87.1
 
 | Bereich | Präzisierte Fachregeln |

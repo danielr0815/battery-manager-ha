@@ -232,6 +232,8 @@ def _settle_write(
     )
     if desired_w > 0.0 and (confirmed or unit_changed_acknowledged):
         coordinator._feedin_open_exports.pop(context.id, None)
+        if state is not None:
+            coordinator._feedin_confirmed_export = state, state.last_reported
     if (
         desired_w <= 0.0
         and (stop := coordinator._feedin_stops.get(entity_id)) is not None
@@ -504,6 +506,7 @@ def observe(
         and abs(reported.power_w - actual) <= 0.5
     ):
         coordinator._feedin_open_exports.pop(reported.context_id, None)
+        coordinator._feedin_confirmed_export = state, state.last_reported
         coordinator._save_persistent_state()
     if (
         old is not None

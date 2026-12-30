@@ -12,6 +12,8 @@ from pathlib import Path
 import yaml
 from homeassistant.helpers.selector import validate_selector
 
+from custom_components.battery_manager.grid_charge import REFRESH_SOC
+
 INTEGRATION_DIR = Path(__file__).parents[2] / "custom_components" / "battery_manager"
 GRID_ORDER_FIELDS = (
     "entry_id",
@@ -26,6 +28,7 @@ SERVICE_FIELDS = {
     "start_grid_charge": GRID_ORDER_FIELDS,
     "update_grid_charge": GRID_ORDER_FIELDS,
     "cancel_grid_charge": ("entry_id", "storage_id"),
+    "refresh_storage_soc": ("entry_id", "storage_id"),
     "correct_absence": ("entry_id", "start", "end", "preview"),
     "revert_absence": ("entry_id", "correction_id", "preview"),
     "repair_consumption_history": ("entry_id", "since"),
@@ -52,6 +55,9 @@ def test_services_yaml_documents_every_service():
     fields of the voluptuous schema in __init__.py."""
     services = _load_services_yaml()
     assert sorted(services) == sorted(SERVICE_FIELDS)
+    assert REFRESH_SOC == "refresh_storage_soc"
+    for field in SERVICE_FIELDS[REFRESH_SOC]:
+        assert services[REFRESH_SOC]["fields"][field]["required"] is True
     for name, fields in SERVICE_FIELDS.items():
         service = services[name]
         assert service["name"]

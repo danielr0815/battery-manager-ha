@@ -449,6 +449,7 @@ class OperationRecorder:
             **self.restore_diagnostics(),
             "schema_version": 1,
             "days": deepcopy(self.history.reports()),
+            "measured_until": self.history.measured_until,
             "dropped_events": self.history.dropped_events,
             "sources": self._sources(),
             "retention": self.history.retention(),

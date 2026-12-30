@@ -241,6 +241,7 @@ async def test_recorder_closes_interval_with_previous_plan_on_activation(
     hass.states.async_set("sensor.pv", "600", {"unit_of_measurement": "W"})
     rec.plan(*planned(later, 600))
     closed, activation = rec.history.events[-2:]
+    assert rec.summary()["measured_until"] == later.isoformat()
     assert closed["kind"] == "sample"
     assert closed["at"] == activation["at"] == later.isoformat()
     assert closed["plan_id"] == original_plan
@@ -254,6 +255,9 @@ async def test_recorder_closes_interval_with_previous_plan_on_activation(
     rec.sample()
     assert rec.history.events[-1]["plan_id"] == replacement_plan
     assert (pv["actual_wh"], pv["planned_wh"]) == (150, 200)
+    assert rec.summary()["measured_until"] == (later + timedelta(minutes=5)).isoformat()
+    rec.history.break_observation(later + timedelta(minutes=5), "stopped")
+    assert rec.summary()["measured_until"] is None
 
 
 @pytest.mark.parametrize("number", [False, True])

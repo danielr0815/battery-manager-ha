@@ -108,6 +108,21 @@ test("an inactive missing meter is information, a running loss or a measured dev
     input_control: { ...idle.input_control, meter_w: 0 },
   };
   assert.equal(row(measured).problem, "Abweichende Leistung");
+  assert.match(
+    protectionNotices(hass, [measured]),
+    /Soll 200 W · bei Prüfung 0 W · Differenz -200 W/,
+  );
+  const request = {
+    ...idle,
+    execution: {
+      ...idle.execution,
+      actor_requests: { "switch.plug": { state: "waiting", desired: true } },
+    },
+  };
+  assert.match(
+    protectionNotices(hass, [request]),
+    /switch.plug → Ein · HA prüft/,
+  );
   assert.match(summary("loads", [device], {}, [measured]).warning, /Unit/);
 });
 

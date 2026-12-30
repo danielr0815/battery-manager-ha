@@ -182,9 +182,13 @@ def aggregate_flows(
     peak_after = None
     segments: list[tuple[float, float]] = []
     grid = []
+    battery = []
     elapsed = 0.0
     for (small, _), part in zip(steps, parts, strict=True):
         elapsed += small.duration
+        battery.append(
+            (small.duration, part.battery_charge_wh, part.battery_discharge_wh)
+        )
         grid.append(
             (
                 elapsed,
@@ -215,6 +219,7 @@ def aggregate_flows(
         feedin_segments=tuple(segments) if len(segments) > 1 else (),
         load_grid_deficit=any(part.load_grid_deficit for part in parts),
         grid_segments=tuple(grid),
+        _battery_segments=tuple(battery),
         inverter_on=all(part.inverter_on for part in parts)
         if coordinated
         else first.inverter_on,

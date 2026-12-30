@@ -1320,6 +1320,9 @@ class SupplyEstimate:
     bridge: OutlookBridge | None = None
     # Short startup window backed by a previously qualified observation.
     provisional: bool = False
+    # A distinct full-window observation, never interchangeable with a
+    # startup reference or a grid-gap continuation at publication.
+    low_draw: bool = False
 
     def __post_init__(self) -> None:
         _finite_fields(self)
@@ -1354,6 +1357,11 @@ class SupplyEstimate:
             and self.power_w >= 0
             and self.observed_seconds >= 0
             and type(self.provisional) is bool
+            and type(self.low_draw) is bool
+            and (
+                not self.low_draw
+                or (self.kind == "estimate" and self.return_evidence is None)
+            )
             and (
                 not self.provisional
                 or (self.kind == "reference" and self.return_evidence is not None)
@@ -1583,6 +1591,11 @@ class HourFlows:
     # End offset (h), import/export (W), inverter state. None marks older
     # recordings without subslot evidence, () a single uniform step.
     grid_segments: tuple[tuple[float, float, float, bool], ...] | None = None
+    # Display only, before a slot total erases a supply change. Each tuple
+    # contains elapsed hours, stored Wh and withdrawn Wh at the battery.
+    _battery_segments: tuple[tuple[float, float, float], ...] = field(
+        default=(), compare=False, repr=False, metadata={"record": False}
+    )
 
     @property
     def maximum_soc(self) -> float:

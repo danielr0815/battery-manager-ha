@@ -685,6 +685,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             "consumption_profile",
             "live_ac",
             "load_grid_guard",
+            "battery_power_forecast",
             "consumption_forecast",
             "market_prices",
             "cascades",
@@ -872,6 +873,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             },
             # Consumption forecast card (v0.25.5): per-slot planned W split
             # by voltage level (AC / 48 V / 24 V) + planned surplus loads.
+            "battery_power_forecast": data.get("battery_power_forecast") or [],
             "consumption_forecast": data.get("consumption_forecast") or [],
             "market_prices": data.get("market_prices") or [],
             "gate_calibration": data.get("gate_calibration") or {},

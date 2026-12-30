@@ -51,6 +51,35 @@ Gespeicherte Abweichungen sind keine aktuellen Leistungsmesswerte.
 Fehlende Rückmeldungen während eines laufenden Programms und eine
 ausgesetzte Beobachtung bleiben auch ohne Startempfehlungen sichtbar.
 
+### Bedienung und Prognose ab 0.88.0
+
+Die Oberfläche verwendet den [Tagesvergleich und die Messgrenzen](BATTERY_MANAGER_GUIDE.md#was-die-bilanz-zeigt)
+in Übersicht und Planung. Die Testfälle unterscheiden den doppelten
+Herbststundenwert, unvollständige Zeitabdeckung, fehlende Zähler und eine
+veraltete Tageskennung. Das Archiv liefert mit `measured_until` das
+Ende der erfassten Zeit. Bei einem Abschluss nach Planbeginn wird nur
+der Anschluss ab diesem Zeitpunkt prognostiziert. Die Verbrauchssumme
+erfordert eindeutige Zähler und durchgehende Messungen aller Einzellasten.
+Pfeile verlangen gerichtete, verfügbare Messungen
+auf beiden Seiten. Bei reduzierter Bewegung bleiben sie statisch.
+Binäre Betriebsfunktionen erhalten einen Schalter, dessen bestätigter
+Zustand sich erst nach der HA-Rückmeldung ändert.
+
+Die [Abfrage eines schlafenden Speichers](BATTERY_MANAGER_GUIDE.md#schlafende-speicher-und-bestätigungen)
+ist eine einmalige Admin-Aktion. Der Controller bindet die Berechtigung
+an den überprüften Einzelpfad. Ein alter SoC, eine abgelehnte Abfrage oder
+ein angenommener Dienstaufruf gelten nicht als neue Messung. Die
+Rückstellung bleibt über einen Neustart erhalten. Ein verweigerter
+Zugriff oder ein konkurrierender Auftrag darf keine Aktoren schalten.
+
+Die Leistungskurven beruhen auf `battery_power_forecast` der
+[gewählten SoC-Prognose](F-SOC-OUTLOOK.md). Jede Zeile enthält ein
+halboffenes Intervall `start` bis `end` und die nichtnegativen Leistungen
+`charge_w` und `discharge_w` an der Speichergrenze. Ein Wechsel innerhalb
+einer Stunde erhält einen eigenen Auswahlzeitpunkt. Für fehlende Werte
+bleibt die Anzeige leer. Weder der Netzsaldo noch der stündliche Mittelwert
+darf eine fehlende Messung oder einen fehlenden Teilabschnitt ersetzen.
+
 ## Entwurf
 
 Ein natives Custom Panel unter `/battery-manager` verwendet dieselbe

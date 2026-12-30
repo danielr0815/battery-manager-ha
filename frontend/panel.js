@@ -13,7 +13,12 @@ import {
 import { QualityDisplay } from "./quality.js";
 import { GridChargeDisplay } from "./grid-charge.js";
 import { PanelPlan } from "./panel-plan.js";
-import { planInterval, planQuery } from "./panel-plan-model.js";
+import {
+  HOUR,
+  planInterval,
+  planQuery,
+  planWindows,
+} from "./panel-plan-model.js";
 import { updateDisclosure } from "./dom.js";
 import { quantity } from "./presentation.js";
 import { authorizedHass, navigate, subscribeInventory } from "./panel-data.js";
@@ -298,6 +303,20 @@ class BatteryManagerPanel extends HTMLElement {
       this.health,
     );
     let expires = Infinity;
+    if (attributes?.daily?.length && (!page || page === "plan")) {
+      // Reuse the HA-day boundary until it changes. Avoid a date search
+      // on every meter event, including nights when no events arrive.
+      const zone = hass.config?.time_zone;
+      if (!(now < this.midnight) || zone !== this.midnightZone) {
+        this.midnight = planWindows(
+          hass,
+          { start: now, end: now + 27 * HOUR },
+          false,
+        )[0].end;
+        this.midnightZone = zone;
+      }
+      expires = this.midnight;
+    }
     const powers = powerFlow(
       hass,
       main,

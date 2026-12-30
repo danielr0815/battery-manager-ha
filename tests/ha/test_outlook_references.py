@@ -763,3 +763,262 @@ async def test_explicit_unavailability_ends_grid_continuation_even_if_ac_returns
     assert m.capture() is None
     await m.report(seconds=1, **(steady | {"grid": 46}))
     assert m.capture() is None
+
+
+@pytest.mark.parametrize("event", ["grid", "sustained", "range", "solar", "meter"])
+async def test_low_draw_needs_independent_proof_and_revokes_between_plans(
+    measurement, runtime, event
+):
+    """A continuous five-watt residual cannot qualify via pulse tolerance alone."""
+    m = measurement
+    await m.report(60, watts=-5, grid=110)
+    assert m.capture() is None
+    await m.report(watts=-5, grid=110)
+    estimate = m.capture()
+    assert estimate is not None, m.outlook.detail
+    assert estimate.low_draw and estimate.power_w == 5
+    assert estimate.return_evidence is None
+    assert not m.outlook.learning.windows
+    m.inputs.supply_estimate = estimate
+    now = dt_util.utcnow()
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(
+            min_soc_percent=68, flows=[SimpleNamespace(soc_end_percent=68)]
+        ),
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=68,
+        estimate_stop="forecast_ends",
+    )
+    runtime.owner.data = {
+        "soc_outlook": m.outlook.publish(m.inputs, result, _SUPPORT, now)
+    }
+    assert runtime.owner.data["soc_outlook"]["status"] == "estimated"
+    updates = []
+    runtime.owner.async_update_listeners = lambda: updates.append(True)
+    if event == "sustained":
+        await m.report(2, watts=-6, grid=110, seconds=17)
+        await m.report(watts=-6, grid=110, seconds=14)
+    else:
+        await m.report(
+            seconds=1,
+            watts=-10 if event == "range" else -5,
+            grid=50 if event == "grid" else 110,
+            ac=30 if event == "meter" else 45,
+            pv=1 if event == "solar" else 0,
+        )
+    assert updates == [True]
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert m.capture() is None
+    assert not m.outlook.learning.windows
+
+
+@pytest.mark.parametrize(
+    ("watts", "grid", "pv", "ac", "issue"),
+    [
+        (-5, 50, 0, 42, "draw_unconfirmed"),
+        (-5, 80, 1, 42, "draw_unconfirmed"),
+        (-5, 80, 0, 30, "ac_insufficient"),
+        (-5, 80, 0, 70, "ac_limit"),
+        (-9, 80, 0, 42, "draw_excess"),
+    ],
+)
+async def test_low_draw_rejection_keeps_the_budget_diagnostic(
+    measurement, watts, grid, pv, ac, issue
+):
+    m = measurement
+    for i in range(61):
+        await m.report(
+            watts=0 if watts == -9 and not i % 2 else watts, grid=grid, pv=pv, ac=ac
+        )
+    assert m.capture() is None
+    assert m.outlook.last_issue == issue
+    await m.report(watts=-4, grid=110, ac=42)
+    assert m.capture() is None
+    assert m.outlook.reason == "warming"
+    assert m.outlook.last_stop == "power_budget"
+    budget = m.outlook.last_budget
+    assert budget["ac_w"] == ac
+    assert budget["modeled_dc_w"] == pytest.approx(ac * 0.89)
+    assert budget["cap_w"] == 57
+    assert not m.outlook.learning.windows
+
+
+async def test_low_draw_waits_for_last_independent_report_and_rechecks_at_publication(
+    measurement, runtime, monkeypatch
+):
+    """Arrival order cannot throw away the earlier AC window or renew stale proof."""
+    m = measurement
+    await m.report(61, watts=-5, grid=110)
+    net = runtime.net_discharge_diagnostic(dt_util.utcnow())
+    assert net["net_discharge_w"] == 5
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            runtime,
+            "net_discharge_diagnostic",
+            lambda now: {
+                "reason": "net_episode_too_short",
+                "observed_seconds": 1777.03,
+            },
+        )
+        assert m.capture() is None
+        assert m.outlook.detail["remaining_seconds"] == pytest.approx(22.97)
+    await m.report(seconds=23, watts=-5, grid=110)
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.low_draw
+    assert m.inputs.supply_estimate.observed_seconds == 1823
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            runtime,
+            "net_discharge_diagnostic",
+            lambda now: {**net, "net_discharge_w": 5.01},
+        )
+        result = SimpleNamespace(estimated_trajectory=None)
+        published = m.outlook.publish(m.inputs, result, _SUPPORT, dt_util.utcnow())
+        assert published["status"] == "unavailable"
+        assert published["last_issue"] == "draw_unconfirmed"
+
+
+@pytest.mark.parametrize(
+    "event", ["standby", "pulse", "late_pv", "valid_pulse", "new_plan"]
+)
+async def test_low_draw_standby_and_closed_pulse_recheck_the_active_proof(
+    measurement, runtime, hass, event
+):
+    """AC standby and conservative terminal energy each revoke independently."""
+    m = measurement
+    standby = event == "standby"
+    ac = 6 if standby else 45
+    watts = -4.5 if event == "valid_pulse" else -5
+    support = (
+        SupportParams(native48_base_w=9, psu48_max_power_w=57, psu48_eta=0.89)
+        if standby
+        else _SUPPORT
+    )
+    await m.report(61, watts=watts, ac=ac, grid=110)
+    now = dt_util.utcnow()
+    estimate = m.outlook.capture(m.inputs, support, now)
+    assert estimate.low_draw
+    m.inputs.supply_estimate = estimate
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(
+            min_soc_percent=68, flows=[SimpleNamespace(soc_end_percent=68)]
+        ),
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=68,
+        estimate_stop="forecast_ends",
+    )
+    published = m.outlook.publish(m.inputs, result, support, now)
+    assert published["status"] == "estimated"
+    runtime.owner.data = {"soc_outlook": published}
+    updates = []
+    runtime.owner.async_update_listeners = lambda: updates.append(True)
+    if standby:
+        assert published["reference_min_ac_w"] < 5
+        await m.report(seconds=1, watts=-5, grid=110, ac=5)
+    else:
+        await m.report(seconds=10, watts=-9, grid=110)
+        assert not updates
+        staggered = event in ("late_pv", "new_plan")
+        await m.report(
+            seconds=20, watts=watts, grid=110, skip=(_PV,) if staggered else ()
+        )
+        if staggered:
+            assert not updates
+            if event == "new_plan":
+                replacement = {"status": "estimated", "basis": "grid_import"}
+                runtime.owner.data["soc_outlook"] = replacement
+            _set(hass, _PV, 0)
+            await hass.async_block_till_done()
+            if event == "new_plan":
+                assert runtime.owner.data["soc_outlook"] is replacement
+                assert not updates
+                return
+        if event == "valid_pulse":
+            assert not updates
+            assert runtime.owner.data["soc_outlook"] is published
+            assert m.capture().power_w == pytest.approx((1800 * 4.5 + 30 * 9) / 1830)
+            return
+    assert updates == [True]
+    assert runtime.owner.data["soc_outlook"]["status"] == "unavailable"
+    assert runtime.owner.data["soc_outlook"]["reason"] == (
+        "ac_change" if standby else "power_budget"
+    )
+    assert m.outlook.capture(m.inputs, support, dt_util.utcnow()) is None
+    # The independent operating observation still exists for the next plan.
+    strict = runtime.net_discharge_diagnostic(dt_util.utcnow())
+    assert strict["net_discharge_w"] == pytest.approx(
+        5 if standby else (1800 * 5 + 30 * 9) / 1830
+    )
+
+
+@pytest.mark.parametrize("watts", [-5, -5.01])
+async def test_low_draw_excess_selects_its_own_open_pulse_limit(
+    measurement, runtime, watts
+):
+    m = measurement
+    for i in range(180):
+        await m.report(seconds=10, watts=-9 if i % 9 == 4 else -2, grid=110)
+    await m.report(seconds=10, watts=watts, grid=110)
+    assert m.outlook.window.sustained_at is None
+    assert (
+        runtime.net_discharge_diagnostic(dt_util.utcnow())["net_discharge_w"] == -watts
+    )
+    estimate = m.capture()
+    if watts == -5:
+        assert estimate.low_draw and estimate.power_w == 5
+        assert m.outlook.detail["excess_wh"] == pytest.approx(0.278)
+        assert m.outlook.detail["low_draw_excess_wh"] == pytest.approx(0.222)
+    else:
+        assert estimate is None
+        assert m.outlook.reason == "pulse"
+    assert not m.outlook.learning.windows
+
+
+@pytest.mark.parametrize("seconds", [25, 28])
+async def test_low_draw_closed_pulse_checks_rolling_energy_without_trimming(
+    measurement, runtime, seconds
+):
+    """The strict episode mean stays valid on both sides of the 0.25 Wh limit."""
+    m = measurement
+    for i in range(181):
+        await m.report(seconds=10, watts=-9 if i % 9 == 4 else -2, grid=110)
+    now = dt_util.utcnow()
+    m.inputs.supply_estimate = m.capture()
+    assert m.inputs.supply_estimate.low_draw
+    result = SimpleNamespace(
+        estimated_trajectory=SimpleNamespace(
+            min_soc_percent=68, flows=[SimpleNamespace(soc_end_percent=68)]
+        ),
+        estimate_until=now.timestamp() + 3600,
+        estimate_end_soc=68,
+        estimate_stop="forecast_ends",
+    )
+    published = m.outlook.publish(m.inputs, result, _SUPPORT, now)
+    assert published["status"] == "estimated"
+    assert published["low_draw_excess_wh"] == 0.222
+    runtime.owner.data = {"soc_outlook": published}
+    updates = []
+    runtime.owner.async_update_listeners = lambda: updates.append(True)
+    initial = {k: samples[0] for k, samples in m.outlook.window.samples.items()}
+    await m.report(seconds=10, watts=-9, grid=110)
+    assert not updates
+    await m.report(seconds=seconds, watts=-2, grid=110)
+    assert {k: samples[0] for k, samples in m.outlook.window.samples.items()} == initial
+    strict = runtime.net_discharge_diagnostic(dt_util.utcnow())
+    assert strict["net_discharge_w"] == pytest.approx(
+        (1800 * 2 + 20 * 20 * 7 + (10 + seconds) * 9) / (1810 + seconds)
+    )
+    assert strict["net_discharge_w"] < 5
+    if seconds == 25:
+        assert not updates
+        assert runtime.owner.data["soc_outlook"] is published
+        assert m.capture().low_draw
+        assert m.outlook.window.low_draw_excess_wh == pytest.approx(0.25)
+    else:
+        assert updates == [True]
+        revoked = runtime.owner.data["soc_outlook"]
+        assert revoked["status"] == "unavailable"
+        assert revoked["last_issue"] == "draw_excess"
+        assert revoked["last_budget"]["low_draw_excess_wh"] == 0.253
+        assert m.capture() is None
+    assert runtime.net_discharge_diagnostic(dt_util.utcnow()) == strict

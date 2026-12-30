@@ -17,7 +17,9 @@ from test_voltage_gate_runtime import fresh
 from test_voltage_gate_runtime import gate as gate
 
 from custom_components.battery_manager.const import DOMAIN
+from custom_components.battery_manager.core.model import HourFlows, HourSlot
 from custom_components.battery_manager.core.optimize import plan
+from custom_components.battery_manager.plan_publication import _battery_power
 from custom_components.battery_manager.quality_sensor import QualitySensor
 from custom_components.battery_manager.sensor import (
     BatteryManagerSocForecastSensor,
@@ -238,6 +240,20 @@ async def test_battery_net_expectation_is_limited_to_observed_night(
     assert diagnostic["status"] == "available"
     assert diagnostic["net_discharge_w"] == 0
     assert diagnostic["observed_seconds"] == 7200
+    boundary = datetime.fromisoformat(diagnostic["end_at"])
+    rows = c.data["battery_power_forecast"]
+    before = next(row for row in rows if datetime.fromisoformat(row["end"]) == boundary)
+    after = next(
+        row for row in rows if datetime.fromisoformat(row["start"]) == boundary
+    )
+    assert before["charge_w"] == before["discharge_w"] == 0
+    assert after["charge_w"] == 0
+    assert after["discharge_w"] == pytest.approx(35 / config.battery.eta_discharge)
+    assert _battery_energy(rows) == pytest.approx(
+        config.battery.capacity_wh
+        * (result.operating_trajectory.end_soc_percent - 69)
+        / 100
+    )
     assert "delivery_w" not in diagnostic
     forecast = state.attributes["forecast"]
     assert result.operating_trajectory is not None
@@ -848,3 +864,156 @@ async def test_psu_snapshot_is_withdrawn_before_first_ha_publication(
         *(round(flow.soc_end_percent, 1) for flow in result.trajectory.flows),
     ]
     assert c.data["min_soc_forecast_percent"] == result.trajectory.min_soc_percent
+
+
+def _battery_energy(rows):
+    return sum(
+        (row["charge_w"] - row["discharge_w"])
+        * (
+            datetime.fromisoformat(row["end"]) - datetime.fromisoformat(row["start"])
+        ).total_seconds()
+        / 3600
+        for row in rows
+    )
+
+
+def test_battery_power_keeps_both_directions_and_submicrosecond_energy():
+    start = datetime.fromisoformat("2026-10-25T02:30:00+02:00")
+    slot = HourSlot(0, start, 1, 2, 0, 0, 0)
+    tiny = 1e-10
+    flow = HourFlows(
+        60,
+        59,
+        0,
+        0,
+        48.5,
+        100 / 0.97,
+        False,
+        0,
+        0,
+        False,
+        False,
+        _battery_segments=(
+            (tiny, tiny * 97, 0),
+            (0.5 - tiny, (0.5 - tiny) * 97, 0),
+            (0.5 - tiny, 0, (0.5 - tiny) * 200 / 0.97),
+            (tiny, 0, tiny * 200 / 0.97),
+        ),
+    )
+    rows = _battery_power(slot, flow)
+    assert len(rows) == 2
+    assert rows[0]["charge_w"] == pytest.approx(97)
+    assert rows[0]["discharge_w"] == rows[1]["charge_w"] == 0
+    assert rows[1]["discharge_w"] == pytest.approx(200 / 0.97)
+    assert _battery_energy(rows) == pytest.approx(48.5 - 100 / 0.97, abs=1e-12)
+    assert datetime.fromisoformat(rows[0]["end"]) == start + timedelta(minutes=30)
+    assert datetime.fromisoformat(rows[1]["end"]) == start + timedelta(hours=1)
+    assert _battery_energy(
+        _battery_power(slot, replace(flow, _battery_segments=()))
+    ) == pytest.approx(_battery_energy(rows))
+
+
+async def test_small_winter_discharge_keeps_conditional_soc_and_matching_power(
+    forecast_sensor, hass, freezer
+):
+    """Synthetic reports reproduce measured means and excess, not household history."""
+    c, sensor = forecast_sensor
+    hass.config.latitude = 52.5
+    hass.config.longitude = 13.4
+    freezer.move_to("2026-12-29T21:51:00.562907Z")
+    grid = "sensor.site_grid"
+    target = "number.site_target"
+    c.raw_config.update(
+        battery_capacity_wh=5000,
+        battery_discharge_efficiency=0.97,
+        battery_charge_efficiency=0.97,
+        ac_base_load_w=250,
+        psu48_output_voltage_v=49.56,
+        psu48_efficiency=0.89,
+        soc_expectation_grid_power_entity=grid,
+        soc_expectation_grid_setpoint_entity=target,
+    )
+    c.voltage_gate.start_observing()
+
+    async def report(seconds, watts, intake):
+        freezer.tick(timedelta(seconds=seconds))
+        for entity, state in (
+            (PSU24, "on"),
+            (PSU48, "on"),
+            (DCDC, "off"),
+            ("binary_sensor.synthetic_grid", "on"),
+        ):
+            hass.states.async_set(entity, state)
+        for entity, power in ((AC_INPUT, intake), (grid, 216), (target, 20)):
+            hass.states.async_set(entity, str(power), {"unit_of_measurement": "W"})
+        fresh(hass, voltage=49.49, soc=71, power=watts)
+        await hass.async_block_till_done()
+
+    # Each 90 s cycle has the same mean draw and duration above 4 W.
+    # The strict proof integrates the greater of adjacent draws. Split the
+    # last zero interval so that it independently reconstructs 4.385 W.
+    mean = 3.4809287725554574
+    net = 4.384755942584778
+    high = 198.9239296913147 / 20
+    normal = (mean * 90 - 9 * high) / 4
+    idle = 90 - normal - high
+    tail = ((net - mean) * 90 - 50) / 4
+    ac = (42.37077449459499 * 90 - 39.9 * high - 45.6 * tail) / (90 - high - tail)
+    # Bind the original meter values before the first complete interval.
+    await report(0, -4, ac)
+    await report(1, -4, ac)
+    for _ in range(20):
+        await report((normal - 10) / 2, -4, ac)
+        await report((normal - 10) / 2, -4, ac)
+        await report(10, -9, 39.9)
+        await report(high, 0, ac)
+        await report(idle - tail, 0, 45.6)
+        await report(tail, -4, ac)
+    await report(0.001, -4, 41.3)
+    for period in ("today", "tomorrow", "day_after"):
+        hass.states.async_set(
+            f"sensor.synthetic_pv_{period}",
+            "0",
+            {"unit_of_measurement": "kWh"},
+            force_update=True,
+        )
+    c.data = await c._async_update_data_serial()
+    c.async_update_listeners()
+    attrs = hass.states.get(sensor.entity_id).attributes
+    config, inputs, result = c._last_planner_recording
+    outlook = attrs["soc_outlook"]
+    assert outlook["status"] == "estimated", outlook
+    assert outlook["low_draw"]
+    assert outlook["rest_w"] == pytest.approx(mean, abs=0.005)
+    assert outlook["excess_wh"] == pytest.approx(0.2762832356823816, abs=0.0005)
+    assert outlook["ac_w"] == 42.37
+    assert inputs.psu48_supply.kind == "night"
+    assert inputs.psu48_supply.power_w == pytest.approx(net, abs=0.0001)
+    assert inputs.supply_estimate.power_w == pytest.approx(net, abs=0.0001)
+    assert inputs.supply_estimate.return_evidence is None
+    assert not c.voltage_gate.outlook.learning.windows
+    assert attrs["soc_expectation"]["basis"] == "conditional"
+    assert result.psu48_supply_until < inputs.now.timestamp() + 3600
+    assert result.estimate_until > inputs.now.timestamp() + 48 * 3600
+    assert (
+        result.trajectory
+        == plan(config, replace(inputs, supply_estimate=None)).trajectory
+    )
+    rows = attrs["battery_power_forecast"]
+    assert rows == c.data["battery_power_forecast"]
+    assert "battery_power_forecast" in sensor._unrecorded_attributes
+    assert rows[0]["charge_w"] == 0
+    assert rows[0]["discharge_w"] == pytest.approx(net / 0.97, abs=0.0001)
+    assert all(a["end"] == b["start"] for a, b in zip(rows, rows[1:], strict=False))
+    assert _battery_energy(rows) == pytest.approx(
+        (result.estimated_trajectory.end_soc_percent - 71) * 50
+    )
+    assert float(hass.states.get(sensor.entity_id).state) == 70.9
+    # Loss of transformer input must retire the entire conditional publication.
+    await report(1, -4, 5)
+    assert c.data["soc_outlook"]["status"] == "unavailable"
+    fallback = c.data["battery_power_forecast"]
+    assert fallback[0]["discharge_w"] == pytest.approx(35 / 0.97)
+    assert _battery_energy(fallback) == pytest.approx(
+        (result.trajectory.end_soc_percent - 71) * 50
+    )

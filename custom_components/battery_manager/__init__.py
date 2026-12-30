@@ -584,14 +584,87 @@ async def async_unload_entry(
     return unload_ok
 
 
+async def _async_retire_removed_entry(
+    hass: HomeAssistant,
+    entry: BatteryManagerConfigEntry,
+    coordinator: BatteryManagerCoordinator,
+) -> None:
+    """Detach a forcibly removed entry while preserving its owned stops."""
+    entries = hass.data.get(DOMAIN)
+    if entries is not None and entries.get(entry.entry_id) is coordinator:
+        del entries[entry.entry_id]
+        if not entries and hass.data.get(DOMAIN) is entries:
+            hass.data.pop(DOMAIN)
+
+    def still_owns_entry() -> bool:
+        current = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        return (current is None or current is coordinator) and hass.data.get(
+            _OWNER
+        ) == entry.entry_id
+
+    async def finish_removal() -> None:
+        if not still_owns_entry():
+            return
+        await _async_remove_entry_storage(hass, entry, coordinator)
+        if still_owns_entry():
+            hass.data.pop(_OWNER)
+
+    grid = coordinator.grid_charge
+    await grid.prepare_retirement()
+    try:
+        coordinator.presence.stop()
+        coordinator.learner.async_unschedule()
+        await coordinator.async_cancel_actuation_tasks()
+        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        # HA skips its registered unload callbacks when live unload fails,
+        # even though removal has already deleted the config entry.
+        await entry._async_process_on_unload(hass)
+        await coordinator.async_shutdown()
+        await coordinator.async_flush_final_state()
+        await coordinator.learner.async_flush_presence()
+    finally:
+        coordinator.cleanup()
+        coordinator.learner.close()
+        if still_owns_entry():
+            grid.resume_retirement(finish_removal)
+            await grid.tick()
+
+
 async def async_remove_entry(
     hass: HomeAssistant, entry: BatteryManagerConfigEntry
 ) -> None:
     """Clean up the per-entry storage (SOC cache, learned profiles)."""
+    coordinator = getattr(entry, "runtime_data", None)
+    grid_store = Store[dict[str, object]](
+        hass, 1, f"{DOMAIN}.grid_charge.{entry.entry_id}"
+    )
+    if coordinator is not None and (
+        hass.data.get(DOMAIN, {}).get(entry.entry_id) is coordinator
+        or coordinator.grid_storage.paths
+    ):
+        # HA can remove a config entry after refusing to unload it. Keep
+        # the live rollback and its evidence until the input is safe.
+        await _async_retire_removed_entry(hass, entry, coordinator)
+        if not coordinator.grid_charge.closed:
+            _LOGGER.warning(
+                "Kept battery manager data for pending grid storage cleanup"
+            )
+        return
+    journal = await grid_store.async_load()
+    if journal and journal.get("storage"):
+        _LOGGER.warning("Kept battery manager data for pending grid storage cleanup")
+        return
+    await _async_remove_entry_storage(hass, entry, coordinator)
+
+
+async def _async_remove_entry_storage(
+    hass: HomeAssistant,
+    entry: BatteryManagerConfigEntry,
+    coordinator: BatteryManagerCoordinator | None,
+) -> None:
     ir.async_delete_issue(hass, DOMAIN, f"duplicate_entry_{entry.entry_id}")
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
     await Store(hass, 1, f"{DOMAIN}.quality.{entry.entry_id}").async_remove()
-    await Store(hass, 1, f"{DOMAIN}.grid_charge.{entry.entry_id}").async_remove()
     await Store(
         hass, STORAGE_VERSION, f"{DOMAIN}.{FEEDIN_BOOKING_STORE_KEY}.{entry.entry_id}"
     ).async_remove()
@@ -601,7 +674,7 @@ async def async_remove_entry(
     from .archive_storage import ArchiveStorage
 
     await ArchiveStorage(hass, entry.entry_id).async_remove()
-    if coordinator := getattr(entry, "runtime_data", None):
+    if coordinator is not None:
         coordinator.learner.close()
         await coordinator.learner.async_remove()
     else:
@@ -610,6 +683,7 @@ async def async_remove_entry(
             LEARNED_STORE_MAJOR,
             f"{DOMAIN}.{LEARNED_STORE_KEY}.{entry.entry_id}",
         ).async_remove()
+    await Store(hass, 1, f"{DOMAIN}.grid_charge.{entry.entry_id}").async_remove()
 
 
 async def async_migrate_entry(

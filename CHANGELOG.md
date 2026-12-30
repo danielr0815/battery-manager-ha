@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.88.0] - 2026-12-30
+
+### Added
+
+- **Kurz wecken und SoC lesen** fragt einen schlafenden Einzelspeicher
+  direkt in der Übersicht oder im Gerät ab. Die Admin-Aktion
+  `battery_manager.refresh_storage_soc` erstellt keinen Ladeauftrag.
+  Mindestlaufzeit und Ausgangsrückmeldung können das Abschalten verzögern.
+- **Planung → Ladezustand** zeigt die prognostizierte Lade- und
+  Entladeleistung des Hauptspeichers auch bei unterstündigen Wechseln.
+
+### Changed
+
+- **Bilanz heute** trennt bisher erfasste Energie, Restprognose und
+  erwarteten Gesamttag. Unvollständige Tageswerte bleiben offen.
+- Der Energiefluss zeigt Messstellen und belegte Richtungen. In **Betrieb**
+  folgen Schalter der HA-Rückmeldung. Hinweise nennen ausstehende Aktionen,
+  Soll- und Istleistung, soweit bekannt, und den nächsten Prüfschritt.
+
+### Fixed
+
+- Bei bestätigter Netzteilstützung und unabhängig belegter geringer
+  Restentladung kann die SoC-Schätzung auch kurze Leistungsspitzen
+  berücksichtigen. Die Sicherheitsplanung bleibt unverändert.
+
 ## [0.87.1] - 2026-12-29
 
 ### Fixed

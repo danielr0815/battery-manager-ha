@@ -12,6 +12,8 @@ import {
   upcoming,
 } from "./panel-model.js";
 import { protectionNotices } from "./collection.js";
+import { refreshSoc } from "./panel-operations.js";
+import { dayBalance } from "./day-balance.js";
 
 export function notices({ hass, rows, attributes, quality, main }) {
   const t = translate(hass);
@@ -39,7 +41,7 @@ export function notices({ hass, rows, attributes, quality, main }) {
   return notices.join("");
 }
 
-export function allProtection({ hass, attributes }) {
+export function allProtection({ hass, attributes, rows }) {
   if (!attributes) return "";
   return protectionNotices(
     hass,
@@ -47,16 +49,19 @@ export function allProtection({ hass, attributes }) {
       Array.isArray(items) ? items.filter(Boolean) : [],
     ),
     attributes.load_decisions,
+    (item) => {
+      const id = item.load_id || item.cascade_id;
+      return id && rows?.some((row) => row.id === id) ? devicePath(id) : "";
+    },
   );
 }
 
 function energy({ hass, main, powers }) {
   const t = translate(hass);
   const nodes = [
-    ["pv", "solar-power", t("Solar", "Solar"), 1],
+    ["pv", t("Solar", "Solar"), 1],
     [
       "grid",
-      "transmission-tower",
       powers.grid < 0
         ? t("Einspeisung", "Export")
         : powers.grid > 0
@@ -64,10 +69,9 @@ function energy({ hass, main, powers }) {
           : t("Netz", "Grid"),
       1,
     ],
-    ["house", "home-outline", t("Haus", "House"), -1],
+    ["house", t("Haus", "House"), -1],
     [
       "power",
-      "battery-medium",
       powers.power > 0
         ? t("Laden", "Charging")
         : powers.power < 0
@@ -101,38 +105,78 @@ function energy({ hass, main, powers }) {
   // Each leg describes a meter relative to the bus, never a reconstructed
   // source-to-consumer allocation. Suppress arrows for contradictory evidence.
   const possible = nodes.filter(([role]) => powers[role] != null);
-  const direction = ([role, , , sign]) => Math.sign(powers[role]) * sign;
+  const direction = ([role, , sign]) => Math.sign(powers[role]) * sign;
   const flow =
     possible.some((node) => direction(node) > 0) &&
     possible.some((node) => direction(node) < 0);
-  const show = ([role, symbol, label]) => `<div class="meter ${role}">
-    ${icon(symbol)}<span>${label}</span>
+  // A line without an arrow denotes a connected meter, never an inferred
+  // transfer. The centre is a junction, not another consumption meter.
+  if (powers.residual != null)
+    nodes.push(["residual", t("AC-Restlast*", "Net AC demand*"), -1]);
+  const house = nodes.some(([role]) => role === "house" || role === "residual");
+  const solar = nodes.some(([role]) => role === "pv");
+  const paths = {
+    pv: "M200 86V124",
+    grid: "M112 154H170",
+    house: "M288 154H230",
+    residual: "M288 154H230",
+    power: house ? "M200 222V184" : "M288 154H230",
+  };
+  const symbols = {
+    pv: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+    grid: '<path d="M5 22 11 2h2l6 20M4 7h16M2 12h20M6 20l10-8m2 8L8 12M4 7v2m16-2v2M2 12v2m20-2v2"/>',
+    house: '<path d="m2 11 10-9 10 9M5 9v12h5v-7h4v7h5V9"/>',
+    power:
+      '<rect x="5" y="4" width="14" height="18" rx="3"/><path d="M10 1h4m-5 17h6m-6-4h6m-6-4h6"/>',
+  };
+  const show = ([
+    role,
+    label,
+  ]) => `<div class="meter ${role === "residual" ? "house" : role}" ${powers[role] == null ? "data-missing" : ""}>
+    <svg viewBox="0 0 24 24" aria-hidden="true">${symbols[role === "residual" ? "house" : role]}</svg>
+    <span>${label}</span>
     <strong>${quantity(hass, powers[role] == null ? undefined : Math.abs(powers[role]), "W", 0)}</strong>
   </div>`;
-  const paths = {
-    pv: "M200 86V121",
-    grid: "M109 145H176",
-    house: "M291 145H224",
-    power: "M200 204V169",
-  };
-  const diagram = flow
-    ? `<svg class="bus" viewBox="0 0 400 290" aria-hidden="true">
+  const wires = nodes
+    .map((node) => {
+      const role = node[0];
+      const dir =
+        role !== "residual" && flow && powers[role] != null
+          ? direction(node)
+          : 0;
+      const line = `<path class="link ${role === "residual" ? "house" : role}" d="${paths[role]}"/>`;
+      return !dir
+        ? line
+        : line +
+            `<path class="wire ${role} ${dir < 0 ? "reverse" : ""}" d="${paths[role]}" marker-${dir > 0 ? "end" : "start"}="url(#arrow)"/>`;
+    })
+    .join("");
+  const diagram = `<svg class="bus" viewBox="0 0 400 308" aria-hidden="true">
     <defs><marker id="arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto-start-reverse"><path d="M0 0 L5 2.5 L0 5Z" fill="context-stroke"/></marker></defs>
-    ${possible.map((node) => (direction(node) ? `<path class="wire ${node[0]}" d="${paths[node[0]]}" marker-${direction(node) > 0 ? "end" : "start"}="url(#arrow)"/>` : "")).join("")}
-    <circle cx="200" cy="145" r="20" fill="var(--bm-control)"/>
-    <path d="M201 132l-10 15h8l-1 11 11-16h-9z" fill="currentColor"/>
-  </svg>`
-    : "";
+    ${wires}
+    <circle cx="200" cy="154" r="27" fill="var(--bm-control)" stroke="var(--bm-divider)"/>
+    <path d="M202 138l-13 18h10l-2 14 14-20h-10z" fill="var(--bm-accent)"/>
+  </svg>`;
+  const layout = !house
+    ? solar
+      ? " without-house"
+      : " without-house compact-flow"
+    : solar
+      ? ""
+      : " without-solar";
   const dc = pathsMeasured
-    .map(
-      ([role, label]) =>
-        `<span>${label} · ${quantity(hass, powers[role], "W", 0)}</span>`,
+    .map(([role, label]) =>
+      role === "residual" && powers.residual != null
+        ? `<span>${t("* Aus Netz und Wechselrichter berechnet", "* Calculated from grid and inverter readings")}</span>`
+        : `<span>${label} · ${quantity(hass, powers[role], "W", 0)}</span>`,
     )
     .join("");
-  return `<section class="surface energy"><h2>${t("Energiefluss jetzt", "Power now")}</h2><div class="${flow ? "flow" : "readings"}">${diagram}${nodes.map(show).join("")}</div>${dc ? `<div class="dc">${dc}</div>` : ""}</section>`;
+  const missing = nodes.some(([role]) => powers[role] == null);
+  return `<section class="surface energy"><h2>${t("Energiefluss jetzt", "Power now")}</h2><div class="flow${layout}">${diagram}${nodes.map(show).join("")}</div>${dc ? `<div class="dc">${dc}</div>` : ""}${missing ? `<small>${t("— Messwert fehlt oder ist veraltet", "— Reading missing or stale")}</small>` : ""}</section>`;
 }
 
-function storage({ hass, rows, plan, main }) {
+function storage(context) {
+  const { hass, rows, plan, main } = context;
   const t = translate(hass);
   const stores = rows.filter((row) => ["main", "storage"].includes(row.kind));
   if (!stores.length) return "";
@@ -143,7 +187,7 @@ function storage({ hass, rows, plan, main }) {
     ${row.level == null ? "" : `<meter min="0" max="100" aria-label="${deviceLabel(row)}" value="${row.level}"></meter>`}
     <div class="muted"><span>${esc(row.storedText || row.label)}</span>
     <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? quantity(hass, Math.abs(row.power), "W", 0) : ""}</span></div>
-  </a>`;
+  </a>${refreshSoc(context, row)}`;
   const singles = stores.filter((row) => !row.parent);
   const groups = rows
     .filter((row) => row.kind === "cascade")
@@ -205,20 +249,7 @@ export function overviewBottom({ hass, rows, attributes }) {
     <time>${selectionTime(hass, item.time)}</time><span>${esc(item.title)}<small>${item.action}</small></span>${icon("chevron-right")}</a>`,
     )
     .join("");
-  const daily = attributes?.daily?.[0];
-  const metrics = [
-    [t("Netzbezug · Plan", "Grid import · plan"), daily?.grid_import_kwh],
-    [t("Verbraucher · Plan", "Loads · plan"), daily?.loads_kwh],
-    [t("Einspeisung · Plan", "Feed-in · plan"), daily?.lost_surplus_kwh],
-    [
-      t("Vermiedene Einspeisung · Ist", "Avoided export · actual"),
-      attributes?.realized?.prevented_export_realized_kwh,
-    ],
-    [
-      t("Frühe Einspeisung · Ist", "Early feed-in · actual"),
-      attributes?.realized?.early_feed_in_realized_kwh,
-    ],
-  ].filter(([, n]) => Number.isFinite(n));
+  const balance = dayBalance(hass, attributes);
   return `<section class="surface"><h2>${t("Als Nächstes", "Up next")}</h2>${next || `<p class="muted">${t("Keine weiteren Zeiten gemeldet", "No upcoming times reported")}</p>`}</section>
-  ${metrics.length ? `<section class="surface"><h2>${t("Bilanz heute", "Today’s balance")}</h2><dl>${metrics.map(([key, n]) => `<dt>${key}</dt><dd>${quantity(hass, n, "kWh", 2)}</dd>`).join("")}</dl><a class="jump" href="${base}/plan/balance">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
+  ${balance ? `<section class="surface"><h2>${t("Bilanz heute", "Today’s balance")}</h2>${balance}<a class="jump" href="${base}/plan/balance">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
 }
