@@ -184,6 +184,9 @@ def persistent_payload(self: BatteryManagerCoordinator) -> dict[str, Any]:
             }
             for entity, request in self._load_actor_requests.items()
             if request.state != "confirmed"
+            # The grid journal already owns manual measurement starts and
+            # their late physical edges, including across restart.
+            and (request.command is None or not request.command.soc_refresh_start)
         },
         # F-FEEDIN: see async_load_persistent_state for the rationale.
         **self._persistent_feedin_state(),

@@ -21,7 +21,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -186,6 +186,7 @@ class GridCharge:
         self.previous: dict[str, Any] = {}
         self._callbacks: list[Any] = []
         self._journal_loaded = False
+        self._startup_journal: dict[str, Any] | None = None
         self._last_save: datetime | None = None
         self._scheduled = False
         self._meter: dict[str, tuple[datetime, float]] = {}
@@ -338,8 +339,69 @@ class GridCharge:
             self._last_save = now
             self.previous = payload
 
+    async def prepare_soc_refresh_startup(self, runtime: dict[str, Any] | None) -> None:
+        """Restore measurement ownership before feedback listeners can see edges."""
+        async with self.lock:
+            if self.closed or self._journal_loaded or self._startup_journal is not None:
+                return
+            raw = await self.store.async_load() or {}
+            storage = grid_storage.StorageControl()
+            storage.restore(raw.get("storage"))
+            if runtime is not None:
+                await self._migrate_soc_refresh_requests(runtime, storage)
+            self.c.grid_storage.paths.update(
+                (key, path) for key, path in storage.paths.items() if path.soc_refresh
+            )
+            self._startup_journal = raw
+
+    async def _migrate_soc_refresh_requests(
+        self, runtime: dict[str, Any], storage: grid_storage.StorageControl
+    ) -> None:
+        c = self.c
+        duplicates = {}
+        for key, path in storage.paths.items():
+            plug = path.actors[0]
+            request = c._load_actor_requests.get(plug)
+            if (
+                request is not None
+                and request.command is None
+                and path.matches_soc_refresh_start(key, plug, request)
+            ):
+                duplicates[plug] = request
+        if not duplicates:
+            return
+
+        # The coordinator has only restored part of this Store. Keep the
+        # original envelope's other sections, including legacy history.
+        requests = runtime["load_actor_requests"]
+        payload = {
+            **runtime,
+            "load_actor_requests": {
+                plug: request
+                for plug, request in requests.items()
+                if plug not in duplicates
+            },
+        }
+
+        def omitted(payload: dict[str, Any]) -> bool:
+            return all(
+                payload["load_actor_requests"].get(plug, {}).get("context_id")
+                != request.context_id
+                for plug, request in duplicates.items()
+            )
+
+        if not await c._store.async_book_handover(lambda: payload, omitted):
+            raise ConfigEntryNotReady("Could not migrate storage SoC wake requests")
+        for plug, request in duplicates.items():
+            if c._load_actor_requests.get(plug) is request:
+                c._load_actor_requests.pop(plug)
+
     async def _restore_journal(self) -> dict[str, Any]:
-        raw = await self.store.async_load() or {}
+        raw = self._startup_journal
+        early_paths = dict(self.c.grid_storage.paths) if raw is not None else {}
+        if raw is None:
+            raw = await self.store.async_load() or {}
+        self._startup_journal = None
         control = raw.get("control") or {}
         binding = raw.get("binding")
         # Older control records kept the ESS sensor only in the order binding.
@@ -350,6 +412,8 @@ class GridCharge:
         self.control.restore(control)
         self.setpoint.restore(raw.get("setpoint"))
         self.c.grid_storage.restore(raw.get("storage"))
+        # A linked ON or a handover may arrive between listener setup and here.
+        self.c.grid_storage.paths.update(early_paths)
         load_bindings = binding.get("loads") if isinstance(binding, dict) else None
         for key, path in self.c.grid_storage.paths.items():
             if not path.soc_refresh:
@@ -379,30 +443,35 @@ class GridCharge:
         self._journal_loaded = True
         return raw
 
+    def _restore_orders(self, raw: dict[str, Any]) -> None:
+        c = self.c
+
+        if self.enabled and self._matches_binding(raw.get("binding")):
+            now = dt_util.utcnow()
+            units = storages(c, now)
+            self.last.update(raw.get("last", {}))
+            self._manual_cancelled.update(raw.get("manual_cancelled", []))
+            self.charged.update(raw.get("charged", {}))
+            for item in raw.get("orders", []):
+                try:
+                    key = item["storage_id"]
+                    self.orders[key] = parse_order(item, units[key].max_target_soc, now)
+                except KeyError, ValueError, TypeError, ServiceValidationError:
+                    _LOGGER.warning("Ignored expired or invalid grid charge order")
+            if isinstance(attempted := raw.get("probe_attempted"), list):
+                self._probe_attempted.update(
+                    key
+                    for key in attempted
+                    if isinstance(key, str) and key in self.orders
+                )
+
     async def start(self) -> None:
         c = self.c
         async with self.lock:
+            if self.closed:
+                return
             raw = await self._restore_journal()
-            if self.enabled and self._matches_binding(raw.get("binding")):
-                now = dt_util.utcnow()
-                units = storages(c, now)
-                self.last.update(raw.get("last", {}))
-                self._manual_cancelled.update(raw.get("manual_cancelled", []))
-                self.charged.update(raw.get("charged", {}))
-                for item in raw.get("orders", []):
-                    try:
-                        key = item["storage_id"]
-                        self.orders[key] = parse_order(
-                            item, units[key].max_target_soc, now
-                        )
-                    except KeyError, ValueError, TypeError, ServiceValidationError:
-                        _LOGGER.warning("Ignored expired or invalid grid charge order")
-                if isinstance(attempted := raw.get("probe_attempted"), list):
-                    self._probe_attempted.update(
-                        key
-                        for key in attempted
-                        if isinstance(key, str) and key in self.orders
-                    )
+            self._restore_orders(raw)
             if self._startup_input:
                 self.manual_input(*self._startup_input)
                 self._startup_input = None
@@ -665,10 +734,25 @@ class GridCharge:
                 # HA defers writes during STOP. A live unload still needs a
                 # receipt, but shutdown can let HA flush the final payload.
                 require_write = self.c.hass.state is not CoreState.stopping
+                if not self._journal_loaded and not self.c._control_ready:
+                    # The runtime ownership and handovers are still loading.
+                    # Leave the durable obligations for the next setup.
+                    self._unsubscribe()
+                    completed = True
+                    return True
+                # Only replay a configured entry during the actual setup gap.
+                # A running controller may already have queued an intermediate
+                # STOP payload that its latest in-memory state must supersede.
+                if not self._journal_loaded and (
+                    self._startup_journal is not None or not self.configured
+                ):
+                    raw = await self._restore_journal()
+                    self._restore_orders(raw)
+                    if self._startup_input:
+                        self.manual_input(*self._startup_input)
+                        self._startup_input = None
                 manual_pending = self._manual_pending
                 await self._cancel_manual_orders(require_write=require_write)
-                if not self.configured and not self._journal_loaded:
-                    await self._restore_journal()
                 if (
                     self.configured
                     or self.block_export

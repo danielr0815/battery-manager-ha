@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import ATTR_ASSUMED_STATE, ATTR_RESTORED
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.battery_manager import grid_storage, load_decision, load_safety
@@ -688,4 +689,103 @@ async def test_undispatched_gate_is_removed_from_pending_edges_if_receipt_fails(
     assert rig.calls == []
     assert rig.state(B1_GATE) == "off"
     assert await rig.apply() == set()
+    assert not c.grid_storage.snapshot()
+
+
+@pytest.mark.parametrize("outcome", ["fresh", "silent", "error", "missing", "other"])
+async def test_quiet_matter_input_needs_a_real_report_after_manual_wake(
+    make_grid_rig, hass, monkeypatch, freezer, outcome
+):
+    import sys
+
+    rig = make_grid_rig()
+    c = rig.coordinator
+    path = grid_storage.GridPath(
+        ("b1",),
+        (ROOT, B1_GATE),
+        False,
+        stopping=True,
+        probe=True,
+        soc_refresh=True,
+        pending={ROOT: NOW.isoformat()},
+        probe_context="manual-wake",
+    )
+    c.grid_storage.paths["b1"] = path
+    hass.states.async_remove(ROOT)
+    registry = grid_storage.er.async_get(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=c.entry.entry_id, identifiers={("matter", "test-plug")}
+    )
+    registry.async_get_or_create(
+        "switch",
+        "other" if outcome == "other" else "matter",
+        "plug",
+        suggested_object_id="grid_input",
+        device_id=device.id,
+    )
+    hass.states.async_set(ROOT, "off")
+    hass.config.components.add("matter")
+
+    async def read(*, node_id):
+        assert node_id == 42
+        if outcome == "error":
+            raise TimeoutError
+        if outcome == "fresh":
+            hass.states.async_set(ROOT, "off")
+
+    interview = AsyncMock(side_effect=read)
+    helpers = SimpleNamespace(
+        get_matter=lambda _: SimpleNamespace(
+            matter_client=SimpleNamespace(interview_node=interview)
+        ),
+        node_from_ha_device_id=lambda _, key: (
+            SimpleNamespace(node_id=42)
+            if key == device.id and outcome != "missing"
+            else None
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "homeassistant.components.matter.helpers", helpers)
+    freezer.move_to(NOW + timedelta(seconds=59))
+    await rig.apply()
+    interview.assert_not_awaited()
+    assert ROOT in path.pending
+
+    freezer.move_to(NOW + timedelta(seconds=60))
+    await rig.apply()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await rig.apply()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    if outcome in ("other", "missing"):
+        interview.assert_not_awaited()
+    else:
+        interview.assert_awaited_once_with(node_id=42)
+    assert not rig.calls
+    assert hass.states.get(ROOT).last_changed == NOW
+    if outcome == "fresh":
+        assert not c.grid_storage.paths
+    else:
+        assert c.grid_storage.paths["b1"].pending == {ROOT: NOW.isoformat()}
+
+
+async def test_manual_wake_losing_dispatch_ownership_leaves_no_phantom_command(
+    make_grid_rig, hass, monkeypatch
+):
+    rig = make_grid_rig()
+    c = rig.coordinator
+    hass.states.async_set("sensor.b1_soc", "unavailable")
+    ownership = []
+
+    def lost_ownership(entity_id, turn_on, actor_owner):
+        ownership.append((entity_id, turn_on, actor_owner))
+        assert ROOT in c.grid_storage.paths["b1"].pending
+        return False
+
+    monkeypatch.setattr(c, "_switch_entity_owned", lost_ownership)
+    monkeypatch.setattr(c, "async_request_refresh", AsyncMock())
+    await grid_storage.apply(
+        c, {"b1": 100}, lambda _: True, probe=True, soc_refresh=True
+    )
+    assert ownership == [(ROOT, True, "load:b1")]
+    assert not rig.calls
+    assert ROOT not in c._load_actor_requests
     assert not c.grid_storage.snapshot()

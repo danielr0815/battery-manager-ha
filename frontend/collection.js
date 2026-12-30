@@ -53,6 +53,14 @@ function requestGuidance(hass, events) {
       )
         continue;
       const state = request.desired ? (de ? "Ein" : "On") : de ? "Aus" : "Off";
+      if (request.state === "coordinate_changed") {
+        messages.add(
+          de
+            ? `${id} · Frühere Anforderung „${state}“ ist nicht mehr gültig`
+            : `${id} · Previous request “${state}” is no longer valid`,
+        );
+        continue;
+      }
       messages.add(`${id} → ${state}`);
     }
   messages.add(

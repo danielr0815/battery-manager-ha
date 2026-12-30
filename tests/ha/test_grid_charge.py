@@ -10,8 +10,9 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import (
     EVENT_HOMEASSISTANT_FINAL_WRITE,
     EVENT_HOMEASSISTANT_STOP,
+    EVENT_STATE_CHANGED,
 )
-from homeassistant.core import Context, CoreState
+from homeassistant.core import Context, CoreState, Event
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
@@ -23,6 +24,9 @@ from custom_components.battery_manager import (
     async_remove_entry,
     grid_setpoint,
     grid_storage,
+)
+from custom_components.battery_manager import (
+    coordinator as coordinator_module,
 )
 from custom_components.battery_manager import grid_charge as gc
 from custom_components.battery_manager import grid_settings as gs
@@ -59,7 +63,14 @@ from custom_components.battery_manager.const import (
 )
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.entity import ensure_devices
-from custom_components.battery_manager.runtime_restore import load_ownership
+from custom_components.battery_manager.load_actuation import (
+    ActorRequest,
+    reconcile_feedback,
+)
+from custom_components.battery_manager.runtime_restore import (
+    load_ownership,
+    pending_actions,
+)
 from custom_components.battery_manager.schema_compat import vol
 from custom_components.battery_manager.sensor import (
     GridChargeSensor,
@@ -3624,3 +3635,302 @@ async def test_direct_helper_edit_before_start_revokes_journalled_return(
         await rig.hass.async_block_till_done()
     assert rig.calls == ([(HELPER, 20), (HELPER, 0)] if pending else [(HELPER, 20)])
     assert not rig.grid.setpoint.manual_owns(HELPER)
+
+
+async def _start_unconfirmed_manual_soc_refresh(make_grid_charge, hass, monkeypatch):
+    rig = await make_grid_charge(takeover=False)
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PORTABLE_SOC, "unavailable")
+    await rig.grid.start()
+
+    async def accept_without_feedback(call):
+        assert call.data["entity_id"] == PLUG
+        rig.calls.append((PLUG, True))
+
+    hass.services.async_register("homeassistant", "turn_on", accept_without_feedback)
+    monkeypatch.setattr(
+        coordinator_module,
+        "confirm_state",
+        AsyncMock(side_effect=lambda *_args: _args[2] is False),
+    )
+    row = await rig.action(
+        gc.REFRESH_SOC, storage_id=PORTABLE, entry_id=rig.c.entry.entry_id
+    )
+    request = rig.c._load_actor_requests[PLUG]
+    assert request.sent and rig.calls == [(LIMIT, 0), (PLUG, True)]
+    assert row["soc_refresh_pending"] and rig.grid.block_discharge
+    assert PLUG not in rig.c._persistent_payload()["load_actor_requests"]
+    assert PORTABLE in rig.c.grid_storage.paths
+    return rig, request
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_manual_soc_refresh_retires_correlated_start_after_same_off_report(
+    make_grid_charge, hass, hass_storage, monkeypatch, restart
+):
+    rig, request = await _start_unconfirmed_manual_soc_refresh(
+        make_grid_charge, hass, monkeypatch
+    )
+    if restart:
+        # Simulate the duplicate runtime booking written before this update.
+        runtime = rig.c._persistent_payload()
+        runtime["legacy_migration_evidence"] = {"unrelated": ["retained"]}
+        runtime["load_actor_requests"][PLUG] = {
+            "desired": True,
+            "requested_at": request.requested_at.isoformat(),
+            "state": request.state,
+            "owner": request.owner,
+            "sent": True,
+            "context_id": request.context_id,
+        }
+        await rig.c._store.async_save(runtime)
+        rig.grid._unsubscribe()
+        rig.c.grid_storage = grid_storage.StorageControl()
+        rig.c._load_actor_requests.clear()
+        pending_actions(rig.c, runtime)
+        rig.c.grid_charge = gc.GridCharge(rig.c)
+        await rig.grid.prepare_soc_refresh_startup(runtime)
+        assert PLUG not in rig.c._load_actor_requests
+        assert hass_storage[rig.c._store.key]["data"]["legacy_migration_evidence"] == {
+            "unrelated": ["retained"]
+        }
+        reconcile_feedback(rig.c)
+        assert not rig.c.live_ac.revoked_load_starts
+        await rig.grid.start()
+    rig.time(61)
+    await rig.grid.tick()
+    assert rig.c._load_actor_requests.get(PLUG) is (None if restart else request)
+    assert rig.grid.view[PORTABLE]["soc_refresh_pending"]
+    assert rig.grid.block_discharge
+
+    if not restart:
+        rig.c.async_set_updated_data(
+            {
+                "load_plans": {
+                    PORTABLE: {
+                        "execution": {
+                            "actor_requests": {
+                                PLUG: {
+                                    "requested_at": request.requested_at.isoformat(),
+                                    "desired": True,
+                                    "state": request.state,
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    state = hass.states.get(PLUG)
+    old_changed, old_reported = state.last_changed, state.last_reported
+    hass.states.async_set(PLUG, "off", {})
+    assert hass.states.get(PLUG) is state
+    assert state.last_changed == old_changed
+    assert state.last_reported > old_reported
+    await rig.grid.tick()
+
+    assert PLUG not in rig.c._load_actor_requests
+    if not restart:
+        assert not rig.c.data["load_plans"][PORTABLE]["execution"]["actor_requests"]
+    assert not rig.grid.block_discharge
+    assert rig.grid.view[PORTABLE]["soc_refresh_available"]
+    assert not rig.grid.view[PORTABLE]["soc_refresh_pending"]
+    assert rig.calls == [(LIMIT, 0), (PLUG, True)]
+    assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
+    if restart:
+        assert PLUG not in hass_storage[rig.c._store.key]["data"]["load_actor_requests"]
+
+
+@pytest.mark.parametrize("different", ["context", "owner", "newer", "newer_on"])
+async def test_manual_soc_refresh_off_leaves_other_start_requests_intact(
+    make_grid_charge, hass, monkeypatch, different
+):
+    rig, request = await _start_unconfirmed_manual_soc_refresh(
+        make_grid_charge, hass, monkeypatch
+    )
+    rig.time(61)
+    competing = ActorRequest(
+        True,
+        NOW + timedelta(seconds=1)
+        if different.startswith("newer")
+        else request.requested_at,
+        owner="load:other" if different == "owner" else request.owner,
+        context_id=Context().id if different == "context" else request.context_id,
+        sent=True,
+    )
+    rig.c._load_actor_requests[PLUG] = competing
+    if different == "newer_on":
+        hass.states.async_set(PLUG, "on", context=Context(id=request.context_id))
+    else:
+        hass.states.async_set(PLUG, "off")
+    await rig.grid.tick()
+    assert rig.c._load_actor_requests[PLUG] is competing
+    assert rig.calls == [(LIMIT, 0), (PLUG, True)]
+    if different == "newer_on":
+        assert PORTABLE in rig.c.grid_storage.paths
+        rig.c._load_actor_requests.pop(PLUG)
+        await rig.grid.tick()
+        assert rig.calls[-1] == (PLUG, False)
+    assert PORTABLE not in rig.c.grid_storage.paths
+
+
+@pytest.mark.parametrize("origin", ["own", "foreign", "neutral", "own_then_neutral"])
+async def test_manual_soc_refresh_restart_handles_late_on_in_grid_journal_only(
+    make_grid_charge, hass, monkeypatch, origin
+):
+    rig, request = await _start_unconfirmed_manual_soc_refresh(
+        make_grid_charge, hass, monkeypatch
+    )
+    rig.grid._unsubscribe()
+    rig.c.grid_storage = grid_storage.StorageControl()
+    runtime = rig.c._persistent_payload()
+    runtime["load_actor_requests"][PLUG] = {
+        "desired": True,
+        "requested_at": request.requested_at.isoformat(),
+        "state": request.state,
+        "owner": request.owner,
+        "sent": True,
+        "context_id": request.context_id,
+    }
+    await rig.c._store.async_save(runtime)
+    pending_actions(rig.c, runtime)
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    if origin == "own_then_neutral":
+        # Old journals could already have observed ON and dropped pending.
+        journal = await rig.grid.store.async_load()
+        old_path = {
+            k: v
+            for k, v in journal["storage"][PORTABLE].items()
+            if k not in ("pending", "probe_requested_at")
+        }
+        await rig.grid.store.async_save({**journal, "storage": {PORTABLE: old_path}})
+    await rig.grid.prepare_soc_refresh_startup(runtime)
+    assert PLUG not in rig.c._load_actor_requests
+    if origin != "own_then_neutral":
+        await rig.grid.start()
+
+    rig.time(61)
+    context = (
+        Context(id=request.context_id)
+        if origin.startswith("own")
+        else Context(user_id=rig.admin)
+        if origin == "foreign"
+        else Context()
+    )
+    old_state = hass.states.get(PLUG)
+    hass.states.async_set(PLUG, "on", context=context)
+    state = hass.states.get(PLUG)
+    reconcile_feedback(
+        rig.c,
+        Event(
+            EVENT_STATE_CHANGED,
+            {"entity_id": PLUG, "old_state": old_state, "new_state": state},
+        ),
+    )
+    if origin == "own_then_neutral":
+        assert (
+            rig.c.grid_storage.paths[PORTABLE].probe_confirmed_at == state.last_changed
+        )
+        assert (PLUG, False) not in rig.calls
+        rig.time(62)
+        hass.states.async_set(PLUG, "on", {"other": True})
+        assert hass.states.get(PLUG).last_changed == state.last_changed
+        await rig.grid.start()
+    await rig.grid.tick()
+    assert PORTABLE not in rig.c.live_ac.revoked_load_starts
+    assert PORTABLE not in rig.c.grid_storage.paths
+    assert hass.states.is_state(GATE, "off")
+    extra = [(PLUG, False)] if origin.startswith("own") else []
+    assert rig.calls == [(LIMIT, 0), (PLUG, True), *extra]
+
+
+async def test_manual_soc_refresh_discards_start_rejected_before_dispatch(
+    make_grid_charge, hass, monkeypatch
+):
+    rig = await make_grid_charge(takeover=False)
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PORTABLE_SOC, "unavailable")
+    await rig.grid.start()
+    original = grid_storage.prepare_start
+
+    async def after_booking(c, owner, actor, permitted):
+        return await original(c, owner, actor, lambda: False)
+
+    with monkeypatch.context() as transient:
+        transient.setattr(grid_storage, "prepare_start", after_booking)
+        with pytest.raises(ServiceValidationError):
+            await rig.action(
+                gc.REFRESH_SOC, storage_id=PORTABLE, entry_id=rig.c.entry.entry_id
+            )
+
+    assert PLUG not in rig.c._load_actor_requests
+    assert PORTABLE not in rig.c.grid_storage.paths
+    assert rig.calls == [(LIMIT, 0)]
+    assert rig.grid.view[PORTABLE]["soc_refresh_available"]
+    row = await rig.action(
+        gc.REFRESH_SOC, storage_id=PORTABLE, entry_id=rig.c.entry.entry_id
+    )
+    assert row["soc_refresh_pending"]
+    assert rig.calls == [(LIMIT, 0), (PLUG, True)]
+
+
+@pytest.mark.parametrize("phase", ["early", "prepared", "late_on"])
+async def test_manual_soc_refresh_shutdown_during_setup_preserves_journal(
+    make_grid_charge, hass, hass_storage, phase
+):
+    rig = await make_grid_charge(takeover=False)
+    hass.states.async_set(PLUG, "off")
+    await rig.action(
+        gc.START,
+        storage_id=PORTABLE,
+        target_soc=65,
+        start=(NOW + timedelta(hours=1)).isoformat(),
+        end=(NOW + timedelta(hours=2)).isoformat(),
+    )
+    journal = await rig.grid.store.async_load()
+    context = Context()
+    journal = {
+        **journal,
+        "storage": {
+            PORTABLE: {
+                "members": [PORTABLE],
+                "actors": [PLUG, GATE],
+                "input_was_on": False,
+                "pending": {PLUG: NOW.isoformat()},
+                "probe": True,
+                "probe_context": context.id,
+                "soc_refresh": True,
+            }
+        },
+    }
+    await rig.grid.store.async_save(journal)
+    rig.c.grid_charge = gc.GridCharge(rig.c)
+    if phase == "early":
+        rig.c._control_ready = False
+        before_close = hass_storage[rig.grid.store.key]["data"]
+    else:
+        await rig.grid.prepare_soc_refresh_startup(None)
+        if phase == "late_on":
+            hass.states.async_set(PLUG, "on", context=context)
+
+    hass.set_state(CoreState.stopping)
+    try:
+        assert await rig.grid.close()
+        hass.set_state(CoreState.final_write)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+        persisted = hass_storage[rig.grid.store.key]["data"]
+        assert persisted["orders"] == journal["orders"]
+        if phase == "late_on":
+            assert persisted["storage"] == {}
+            assert (PLUG, False) in rig.calls
+            assert (GATE, False) not in rig.calls
+        else:
+            assert persisted["storage"][PORTABLE]["pending"] == {PLUG: NOW.isoformat()}
+            assert (PLUG, False) not in rig.calls
+        assert (PLUG, True) not in rig.calls
+        if phase == "early":
+            assert persisted == before_close
+            assert rig.calls == []
+    finally:
+        hass.set_state(CoreState.running)

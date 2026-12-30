@@ -123,6 +123,17 @@ test("an inactive missing meter is information, a running loss or a measured dev
     protectionNotices(hass, [request]),
     /switch.plug → Ein · HA prüft/,
   );
+  request.execution.actor_requests["switch.plug"].state = "coordinate_changed";
+  const notice = protectionNotices(hass, [request]);
+  assert.match(
+    notice,
+    /switch.plug · Frühere Anforderung „Ein“ ist nicht mehr gültig/,
+  );
+  assert.doesNotMatch(notice, /→ Ein/);
+  assert.match(
+    protectionNotices({ ...hass, language: "en" }, [request]),
+    /Previous request “On” is no longer valid/,
+  );
   assert.match(summary("loads", [device], {}, [measured]).warning, /Unit/);
 });
 

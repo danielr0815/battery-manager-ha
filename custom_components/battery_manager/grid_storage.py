@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import ATTR_ASSUMED_STATE, ATTR_RESTORED
 from homeassistant.core import State
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -37,6 +39,7 @@ from .const import (
 )
 from .elapsed_time import elapsed
 from .load_actuation import (
+    ActorRequest,
     LoadAction,
     confirmed_load_actor_on,
     coordinate_cleanup_pending,
@@ -79,8 +82,11 @@ class GridPath:
     soc_refresh: bool = False
     soc_refresh_binding: tuple[str | None, ...] | None = None
     probe_context: str | None = None
+    probe_requested_at: datetime | None = None
     probe_confirmed_at: datetime | None = None
     probe_released: bool = False
+    # One read per unresolved wake on this loaded entry, never a new ON.
+    interview_requested: bool = False
     probe_actor_contexts: dict[str, str] = field(default_factory=dict)
     probe_actor_confirmed_at: dict[str, datetime] = field(default_factory=dict)
 
@@ -95,6 +101,32 @@ class GridPath:
             ):
                 del self.pending[actor]
         return bool(self.pending)
+
+    def matches_soc_refresh_start(
+        self, key: str, plug: str, request: ActorRequest
+    ) -> bool:
+        """Correlate the runtime request with this single, journaled wake."""
+        stamp = (
+            self.probe_requested_at
+            or _past_timestamp(self.pending.get(plug))
+            or self.probe_confirmed_at
+        )
+        return (
+            self.soc_refresh
+            and self.probe
+            and self.members == (key,)
+            and len(self.actors) == 2
+            and self.actors[0] == plug
+            and self.probe_context is not None
+            and request.context_id == self.probe_context
+            and request.owner == "load:" + key
+            and request.desired
+            and (
+                request.requested_at == self.probe_requested_at
+                if self.probe_requested_at is not None
+                else stamp is None or request.requested_at <= stamp
+            )
+        )
 
 
 class StorageControl:
@@ -139,6 +171,11 @@ class StorageControl:
                     else {}
                 ),
                 **({"probe_context": path.probe_context} if path.probe_context else {}),
+                **(
+                    {"probe_requested_at": path.probe_requested_at.isoformat()}
+                    if path.probe_requested_at is not None
+                    else {}
+                ),
                 **(
                     {"probe_confirmed_at": path.probe_confirmed_at.isoformat()}
                     if path.probe_confirmed_at is not None
@@ -189,6 +226,7 @@ class StorageControl:
                     probe_context=item["probe_context"]
                     if isinstance(item.get("probe_context"), str)
                     else None,
+                    probe_requested_at=_past_timestamp(item.get("probe_requested_at")),
                     probe_confirmed_at=_past_timestamp(item.get("probe_confirmed_at")),
                     probe_released=item.get("probe_released") is True,
                     probe_actor_contexts={
@@ -242,6 +280,26 @@ class StorageControl:
                 return self.release_probe_input(key)
         return changed
 
+    def observe_soc_refresh_input_on(self, state: State) -> bool:
+        """Retain the linked edge before a neutral attribute report replaces it."""
+        for path in self.paths.values():
+            if (
+                path.soc_refresh
+                and not path.probe_released
+                and not path.input_was_on
+                and path.actors[0] == state.entity_id
+                and path.probe_context is not None
+                and path.probe_confirmed_at is None
+                and state.state == "on"
+                and not state.attributes.get(ATTR_ASSUMED_STATE)
+                and not state.attributes.get(ATTR_RESTORED)
+                and state.context.user_id is None
+                and path.probe_context in (state.context.id, state.context.parent_id)
+            ):
+                path.probe_confirmed_at = state.last_changed
+                return True
+        return False
+
     def observe_retired_probe_input(self, state: State) -> None:
         if state.state == "off":
             self.observe_probe_input_off(state)
@@ -252,6 +310,7 @@ class StorageControl:
             or state.attributes.get(ATTR_RESTORED)
         ):
             return
+        self.observe_soc_refresh_input_on(state)
         for key, path in self.paths.items():
             if (
                 path.actors[0] == state.entity_id
@@ -559,6 +618,8 @@ async def prepare_start(
     stamp = before.last_reported if before else None
     if path.probe and (request := c._load_actor_requests.get(actor)) is not None:
         path.probe_context = request.context_id
+        if path.soc_refresh:
+            path.probe_requested_at = dt_util.as_utc(request.requested_at)
     if path.probe and context_id is not None:
         path.probe_actor_contexts[actor] = context_id
     path.pending[actor] = dt_util.utcnow().isoformat()
@@ -731,6 +792,59 @@ def _probe_actor_taken(
     return False
 
 
+def _discard_refresh_start(
+    c: BatteryManagerCoordinator, key: str, path: GridPath, plug: str
+) -> None:
+    request = c._load_actor_requests.get(plug)
+    if request is not None and path.matches_soc_refresh_start(key, plug, request):
+        c.discard_soc_refresh_start(key, plug, request)
+
+
+def _check_quiet_input(
+    c: BatteryManagerCoordinator, path: GridPath, plug: str, data: Mapping[str, Any]
+) -> None:
+    """Request a device report when a failed wake left only the old OFF."""
+    if not path.soc_refresh or path.interview_requested or not path.probe_context:
+        return
+    sent = _past_timestamp(path.pending.get(plug))
+    timeout = min(int(data.get(CONF_LOAD_WAKE_TIMEOUT_S, 60)), 120)
+    if sent is None or dt_util.utcnow() - sent < timedelta(seconds=timeout):
+        return
+    entry = er.async_get(c.hass).async_get(plug)
+    if not entry or entry.platform != "matter" or not entry.device_id:
+        return
+    if "matter" not in c.hass.config.components or c.grid_charge.retired:
+        return
+    path.interview_requested = True
+    c.entry.async_create_background_task(
+        c.hass, _read_matter_input(c, entry.device_id), "battery_manager_read_input"
+    )
+
+
+async def _read_matter_input(c: BatteryManagerCoordinator, device_id: str) -> None:
+    """Like HA's Matter interview, read the node without toggling its relay."""
+    try:
+        # Optional integration, imported only once HA has loaded Matter.
+        # update_entity alone can just republish the cached switch value.
+        from homeassistant.components.matter.helpers import (
+            get_matter,
+            node_from_ha_device_id,
+        )
+
+        node = node_from_ha_device_id(c.hass, device_id)
+        if node is not None:
+            async with asyncio.timeout(30):
+                await get_matter(c.hass).matter_client.interview_node(
+                    node_id=node.node_id
+                )
+    except Exception:
+        # Optional device API and transport errors must never resolve the
+        # journal. The normal tick still waits for qualified switch feedback.
+        logging.getLogger(__name__).warning(
+            "Could not read the Matter input after a storage wake", exc_info=True
+        )
+
+
 async def _single(
     c: BatteryManagerCoordinator,
     key: str,
@@ -747,10 +861,25 @@ async def _single(
     plug = data.get(CONF_LOAD_CONTROL_SWITCH)
     gate = data.get(CONF_LOAD_CHARGE_ENABLE)
     actors = tuple(a for a in (plug, gate) if a)
+    if path and path.soc_refresh:
+        old_plug = path.actors[0]
+        state = c.hass.states.get(old_plug)
+        stamp = _past_timestamp(path.pending.get(old_plug)) or path.probe_confirmed_at
+        if (
+            state is not None
+            and reported(c, old_plug) is False
+            and stamp is not None
+            and state.last_reported > stamp
+        ):
+            _discard_refresh_start(c, key, path, old_plug)
+            path.pending.pop(old_plug, None)
+        if state is not None and c.grid_storage.observe_soc_refresh_input_on(state):
+            await c.grid_charge.save(require_write=False)
     if path and path.soc_refresh and path.probe_released:
+        _discard_refresh_start(c, key, path, path.actors[0])
         paths.pop(key)
         return
-    if path:
+    if path and (not path.soc_refresh or reported(c, plug) is True):
         path.awaiting_feedback(c)
     if (
         not plug
@@ -762,13 +891,16 @@ async def _single(
         # A reconfigured or released actor must never be driven using old intent.
         if (
             path
-            and not path.pending
+            and not path.awaiting_feedback(c)
             and all(reported(c, actor) is False for actor in path.actors)
         ):
             paths.pop(key)
         return
-    if path and _probe_actor_taken(c, key, path, plug, gate):
-        return
+    if path:
+        if path.soc_refresh and _foreign_probe_input(c, path, plug):
+            _discard_refresh_start(c, key, path, plug)
+        if _probe_actor_taken(c, key, path, plug, gate):
+            return
     if path is not None and probe and reported(c, plug) is not True:
         path.stopping = True
     if path is None:
@@ -831,6 +963,7 @@ async def _single(
         output = data.get(CONF_LOAD_OUTPUT_SWITCH)
         policy = data.get(CONF_LOAD_INPUT_OFF_POLICY, INPUT_OFF_POLICY_AUTO)
         current = c.entry.subentries.get(key)
+        input_request = c._load_actor_requests.get(plug)
         return (
             paths.get(key) is path
             and path.stopping
@@ -841,6 +974,11 @@ async def _single(
             and dict(current.data) == data
             and c.load_bm_enabled(key)
             and c._load_control_generation.get(key, 0) == generation
+            and (
+                input_request is None
+                or not input_request.desired
+                or path.matches_soc_refresh_start(key, plug, input_request)
+            )
             and not _actor_request_pending(c, gate)
             and _previous_soc_refresh_binding_clear(c, path, data)
             and (
@@ -902,6 +1040,7 @@ async def _single(
                         grid_permission=permitted,
                         grid_wake=waking,
                         grid_probe_stop_allowed=probe_stop_allowed if probe else None,
+                        soc_refresh_start=path.soc_refresh,
                     )
                 ]
             )
@@ -938,6 +1077,8 @@ async def _single(
     if path.probe or path.probe_context:
         plug_state = reported(c, plug)
         if plug_state is not True:
+            if plug_state is False and plug in path.pending:
+                _check_quiet_input(c, path, plug, data)
             if (
                 plug_state is False
                 and reported(c, gate) is False
@@ -951,6 +1092,7 @@ async def _single(
         if state is None:
             # A neutral ON alone cannot acquire ownership after an unresolved
             # command. Even the unconditional input policy needs a proven edge.
+            _discard_refresh_start(c, key, path, plug)
             paths.pop(key)
             return
         # A restart or withdrawn permission can precede normal ownership

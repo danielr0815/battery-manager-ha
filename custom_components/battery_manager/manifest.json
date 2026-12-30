@@ -19,5 +19,5 @@
   "issue_tracker": "https://github.com/danielr0815/battery-manager-ha/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.90.2"
+  "version": "0.90.3"
 }

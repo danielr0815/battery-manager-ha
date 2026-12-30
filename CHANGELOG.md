@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.90.3] - 2026-12-30
+
+### Fixed
+
+- Bei einer manuellen SoC-Abfrage fragt der Battery Manager eine ausbleibende
+  Rückmeldung der Matter-Eingangssteckdose nach Ablauf der Weckfrist einmal
+  nach. Ein erneut gemeldetes Aus erledigt auch den zugehörigen alten
+  Einschaltwunsch. Die Anzeige kennzeichnet überholte Schaltanforderungen.
+
 ## [0.90.2] - 2026-12-30
 
 ### Fixed

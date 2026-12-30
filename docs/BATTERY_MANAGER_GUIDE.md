@@ -221,8 +221,15 @@ neuen Messung oder nach der eingestellten Weckzeit von höchstens
 120 Sekunden. Danach stellt der Battery Manager seinen Eingang zurück,
 sobald Besitz und die erforderlichen Rückmeldungen zur sicheren Abschaltung
 bestätigt sind. Die Einstellung **Mindest-Einschaltdauer (min)** schützt
-reguläre Last- und Ladezyklen. Bei anhaltender Rückstellung prüfen Sie
-Ausgang und Schalterrückmeldung.
+reguläre Last- und Ladezyklen.
+
+Zeigt eine Matter-Steckdose noch das **Aus** von vor dem Einschaltversuch,
+fragt der Battery Manager das Gerät nach Ablauf der Weckzeit einmal neu ab.
+Dabei schaltet er die Steckdose nicht. Meldet sie erneut **Aus**, kann die
+Rückstellung auch ohne Zustandswechsel enden. Bleibt die Meldung aus,
+prüfen Sie die Erreichbarkeit der Steckdose sowie den Ein- und Ausgang
+des Speichers. Eine als ungültig gekennzeichnete Anforderung beschreibt
+den früheren Schaltversuch. Sie müssen den Speicher dafür nicht einschalten.
 
 Bei einer **Leistungswarnung** vergleichen Sie die Nennleistung mit der
 Messung zum Prüfzeitpunkt. Eine frühere Warnung bleibt auch im ausgeschalteten

@@ -5505,6 +5505,12 @@ function requestGuidance(hass, events) {
       if (!request || request.state === "confirmed" || typeof request.desired !== "boolean")
         continue;
       const state2 = request.desired ? de ? "Ein" : "On" : de ? "Aus" : "Off";
+      if (request.state === "coordinate_changed") {
+        messages.add(
+          de ? `${id} \xB7 Fr\xFChere Anforderung \u201E${state2}\u201C ist nicht mehr g\xFCltig` : `${id} \xB7 Previous request \u201C${state2}\u201D is no longer valid`
+        );
+        continue;
+      }
       messages.add(`${id} \u2192 ${state2}`);
     }
   messages.add(

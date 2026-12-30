@@ -175,6 +175,7 @@ class LoadAction:
     grid_wake: bool = False
     grid_probe_stop_allowed: Callable[[], bool] | None = None
     soc_refresh_input_return: Callable[[], bool] | None = None
+    soc_refresh_start: bool = False
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -1547,6 +1548,10 @@ def reconcile_feedback(
         and (event_old is None or event_old.state != "off")
         else None
     )
+    if on_edge is not None and coordinator.grid_storage.observe_soc_refresh_input_on(
+        on_edge
+    ):
+        coordinator.grid_charge.schedule_tick()
     if off_edge is not None and coordinator.grid_storage.observe_probe_input_off(
         off_edge
     ):

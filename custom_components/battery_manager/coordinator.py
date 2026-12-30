@@ -917,6 +917,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             runtime_restore.supply(self, data)
             runtime_restore.pending_actions(self, data)
             runtime_restore.meter_balances(self, data)
+        await self.grid_charge.prepare_soc_refresh_startup(data)
 
         await self._restore_feedin_state(data or {})
         if (
@@ -2868,6 +2869,27 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._load_released_actors.pop(load_id, None)
         self._save_persistent_state()
 
+    def discard_soc_refresh_start(
+        self, load_id: str, plug: str, request: ActorRequest
+    ) -> None:
+        if self._load_actor_requests.get(plug) is not request:
+            return
+        self._load_actor_requests.pop(plug)
+        self._save_persistent_state()
+        execution = (
+            (self.data or {}).get("load_plans", {}).get(load_id, {}).get("execution")
+        )
+        if (
+            execution
+            and (requests := execution.get("actor_requests", {}))
+            .get(plug, {})
+            .get("requested_at")
+            == request.requested_at.isoformat()
+        ):
+            requests.pop(plug)
+            self.async_update_listeners()
+        self.hass.async_create_task(self.async_request_refresh())
+
     async def _switch_load_entity(
         self,
         entity_id: str,
@@ -2911,6 +2933,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return False
         request = ActorRequest(desired, now, owner=actor_owner)
         bind_coordinate_request(self, request)
+        manual_wake = request.command is not None and request.command.soc_refresh_start
         context = Context() if desired and request.command is not None else None
         if context is not None:
             request.context_id = context.id
@@ -2926,6 +2949,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             request.state = "coordinate_changed"
             coordinate_request_revoked(self, entity_id, request)
+            if manual_wake and request.command is not None:
+                self.discard_soc_refresh_start(
+                    request.command.load_id, entity_id, request
+                )
             return False
         calibration = (
             request.command.calibration_confirmation if request.command else None
@@ -2964,18 +2991,33 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             desired
             and request.command is not None
             and request.command.grid_permission is not None
-            and not await grid_storage.prepare_start(
-                self,
-                request.command.load_id,
-                entity_id,
-                lambda: (
-                    self._load_actor_requests.get(entity_id) is request
-                    and coordinate_request_current(self)
-                ),
-            )
         ):
-            request.state = "service_failed"
-            return False
+            load_id = request.command.load_id
+            try:
+                prepared = await grid_storage.prepare_start(
+                    self,
+                    load_id,
+                    entity_id,
+                    lambda: (
+                        self._load_actor_requests.get(entity_id) is request
+                        and coordinate_request_current(self)
+                        # The journal write can outlive our actor ownership.
+                        # Reject here while the unsent edge can still be removed.
+                        and (
+                            not manual_wake
+                            or self._switch_entity_owned(entity_id, True, actor_owner)
+                        )
+                    ),
+                )
+            except BaseException:
+                if manual_wake:
+                    self.discard_soc_refresh_start(load_id, entity_id, request)
+                raise
+            if not prepared:
+                request.state = "service_failed"
+                if manual_wake:
+                    self.discard_soc_refresh_start(load_id, entity_id, request)
+                return False
         request.sent = True
         if not desired and request.command is not None:
             command = request.command
