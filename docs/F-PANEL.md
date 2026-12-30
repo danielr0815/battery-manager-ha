@@ -91,12 +91,34 @@ erklären die Messgrenzen und die optionale Zuordnung der Sensoren.
 
 | Prüfpunkt | Erwartung |
 |---|---|
-| AC-Verteilung | Eine direkte Hausmessung hat Vorrang. Die ersatzweise aus Netz und Wechselrichter berechnete AC-Restlast enthält die AC-Aufnahme der Netzteile. Bei 218 W und belegten Eingängen von 47 W und 51 W verbleiben 120 W für weitere AC-Verbraucher. Eine Messlücke lässt diesen Anteil offen. |
+| AC-Verteilung | Eine direkte Messung aller AC-Verbraucher hat Vorrang. Ersatzweise werden Netzsaldo, AC-Out, AC-In und vollständig erfasste AC-Erzeugung derselben Anlage bilanziert. Bei 178 W Netzbezug, 108 W AC-Erzeugung und 20 W AC-Nettoaufnahme des Wechselrichters ergibt das 266 W AC-Last gesamt. Bei gemessenen AC-Eingängen von 34 W und 0 W beträgt der AC-Hausverbrauch 232 W. Eine Messlücke lässt diesen Anteil offen. |
 | Netzteile und Wandler | Die beiden Netzteile speisen jeweils nur ihre 24-V- bzw. 48-V-Schiene. Der DC/DC-Wandler führt von 48 V zu 24 V. Jede Seite zeigt nur ihre eigene belegte Leistung. Eine bestätigte Schalterstellung allein begründet keinen Leistungswert. |
 | Batterieanschluss | Positive DC-Systemleistung fließt vom Anschluss in den 48-V-Kreis. Bei −15 W fließen 15 W in Gegenrichtung. Gleichzeitig können an der Hausbatterie 0 W gemessen sein. Es entsteht kein Ladepfeil an der Batterie. |
 | Lasten der DC-Kreise | Bei vollständigen Messungen gilt für 24 V die Summe der Ausgänge von Netzteil und Wandler. Für 48 V gilt DC-Abgabe des 48-V-Netzteils plus vorzeichenbehafteter Austausch minus Wandlereingang. Negative Ergebnisse bleiben als Widerspruch erkennbar. |
+| Geschätzte DC-Last | Vorhandene DC-Messungen haben Vorrang. Bei fehlender Messung ist ein DC-Beitrag aus der Gegenseite und einem hinterlegten Wirkungsgrad zwischen 0,5 und unter 1,0 oder aus bestätigt fehlender Versorgung (Aus) schätzbar. Geschätzte Lasten tragen ≈ und erzeugen keinen Lastpfeil. Die AC-Leistungsaufnahme bleibt unabhängig davon gemessen oder unbekannt. |
+| Spannung | Die Anzeige ordnet die Batteriespannung dem 48-V-Kreis und einen separat konfigurierten Sensor dem 24-V-Kreis zu. Lesen, Zeitnachweis und Einheiten werden wie bei den übrigen Messrollen geprüft. Die 24-V-Bindung ist im laufenden Eintrag änderbar. Es entstehen keine Pfade aus Spannungsmessungen. |
 | Bewegung | Feste Pfeile und bewegte Punkte folgen der belegten Richtung. Mit der Leistung ändert sich die Geschwindigkeit. Fehlende, veraltete und widersprüchliche Werte sowie 0 W erzeugen am betroffenen Pfad keine Bewegung. Reduzierte Bewegung erhält die Pfeile ohne laufende Punkte. |
 | Speicherübersicht | Das Aktualisieren-Symbol eines freigegebenen Einzelspeichers hat ein eigenes Tippziel neben dem Gerätelink. Mauszeiger und Tastaturfokus zeigen die lokalisierte Aktion. Erst die ausdrückliche Bestätigung durch einen Administrator löst die einmalige Abfrage aus. |
+
+## Ganzer heutiger Tag
+
+„Heute“ legt Ist-Verlauf und Restprognose auf dieselbe HA-Ortszeitachse.
+„Rest heute“ zeigt die begrenzte Prognose. Der Tagesverlauf beginnt an der
+ersten tatsächlichen Ortsmitternacht und endet an der nächsten. Der
+HA-Recorder liefert beim Öffnen die Zustände für die zugelassenen Messrollen.
+Solange die Ansicht offen ist, folgt einmal pro Minute ein kurzer
+Ergänzungsabruf. Ein Tag-, Ansichts-, Sitzungs- oder Rechtewechsel verwirft
+vorherige Daten und ausstehende Antworten.
+
+Historie und Prognose bleiben getrennte Spuren. Der Verlauf zeigt Werte in
+der Auflösung der aufgezeichneten Zustände. Leichte Glättung bei raschen
+Änderungen und Verdichtung sehr dichter Linien betreffen nur die Zeichnung.
+Der Cursor verwendet den ursprünglichen Wert. Messlücken bleiben offen.
+Planungsslots werden am Abfrageende abgeschnitten. Die Diagramme verwenden
+für gemessene Batterieleistung den Batterieanschluss. Die Planung zeigt
+die Änderung der gespeicherten Energie. Die integrierte Tagesbilanz behält
+ihre eigenen Energienachweise und ersetzt eine fehlende Zählerbilanz nicht
+durch Leistungswerte aus dem Verlauf.
 
 ## Entwurf
 
@@ -166,17 +188,22 @@ des Exports durch die Aufnahmeprognose. Ein positiver `grid_baseline_w`
 kennzeichnet den Grundsollwert der Regelung. Weder der Sollwert noch
 eine Leistungsdifferenz werden als gemessene Ladung dargestellt.
 
-Für die AC-Restlast gilt dieselbe Vorzeichenkonvention wie in der
-Live-AC-Regelung. Ohne drei unterschiedliche, aktuelle und zugängliche
-Messstellen bleibt die Restlast unbekannt. Die zusätzliche PV-Quelle
-belegt keine AC-Kopplung. Der Gerätestatus veröffentlicht
+Für die AC-Gesamtlast verwendet das Panel die signierte Bilanz vor der
+Begrenzung der Restlastregelung. Der Ladestrom der Batterie und DC-Abgaben
+sind keine AC-Verbrauchswerte. Ein allgemeiner PV-Sensor begründet keine
+AC-Kopplung. Eine reine Anzeigebindung oder der konfigurierte ESS-Ladepfad mit
+zugehöriger AC-PV-Messung kann die Quelle qualifizieren. Der getrennte
+Wohnungsverbrauch für den Tagesvergleich liefert keinen Gesamtlastnachweis.
+Der Gerätestatus veröffentlicht
 `observation_block` unabhängig von der Startempfehlung. Die Anzeige
 verwendet `input_control.meter_w` als Messung am Planzeitpunkt,
 getrennt vom geglätteten Planungswert und der Abweichungsdiagnose.
 
 Die optionalen Zuordnungen `dc_exchange_power_entity`,
 `dcdc_input_power_entity` und `dcdc_output_power_entity` gelten nur für die
-Anzeige. Ohne explizite Austauschmessung kommt ausschließlich der in der
+Anzeige. `rail24_voltage_entity` ergänzt eine reine Anzeigeoption in V oder
+mV. `battery_voltage_entity` bleibt der vorhandene Anschluss der
+Batteriespannung. Das Panel ändert dessen fachliche Verwendung nicht. Ohne explizite Austauschmessung kommt ausschließlich der in der
 HA-Registry eindeutig zugeordnete Victron-DC-Systemsensor der vorhandenen
 DC-Lastrolle infrage. Verbrauchslernen, Plan und Aktorführung bleiben
 unverändert.
@@ -187,7 +214,8 @@ Zweige, auch bei leerer Liste. `main.supply_feedback` begrenzt die
 Verwendung der bestätigten Zustände aus dem Qualitätssensor. Angaben zur
 Vollständigkeit verhindern eine Aufteilung aus nur teilweise sichtbaren
 Messungen. Die Leistungswerte von Netzteilen, Austausch und Wandler sind
-höchstens 30 Sekunden gültig. Für eine bestätigte Schaltstellung gelten
+höchstens 30 Sekunden gültig. Dieselbe Frist gilt im Panel für beide
+Spannungsmessungen. Für eine bestätigte Schaltstellung gelten
 die Rückmeldefristen des jeweiligen Geräts, 65 Minuten für das 24-V-Netzteil
 und den Wandler sowie 15 Minuten für das 48-V-Netzteil. Ein bestätigtes AUS
 bei positiver Leistung oder eine höhere Ausgangs- als Eingangsleistung

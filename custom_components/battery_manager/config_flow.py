@@ -137,6 +137,7 @@ from .const import (
     CONF_PV_FORECAST_TODAY,
     CONF_PV_FORECAST_TOMORROW,
     CONF_PV_WINDOW_END_HOUR,
+    CONF_RAIL24_VOLTAGE_ENTITY,
     CONF_RESERVE_GRID_ENTITY,
     CONF_RESERVE_MODE,
     CONF_RESERVE_TRANSFER_VERIFIED,
@@ -160,7 +161,7 @@ from .const import (
     DEFAULT_APPLIANCE_CONFIG,
     DEFAULT_CONFIG,
     DEFAULT_LOAD_CONFIG,
-    DISPLAY_POWER_SOURCES,
+    DISPLAY_SENSOR_SOURCES,
     DOMAIN,
     INPUT_OFF_POLICIES,
     INPUT_OFF_POLICY_AUTO,
@@ -267,32 +268,41 @@ def _energy_sensor():
 
 
 def _support_sensor(key: str):
-    energy = key.endswith("_energy_entity")
+    if key == CONF_RAIL24_VOLTAGE_ENTITY:
+        units = ["V", "mV"]
+    else:
+        units = ["Wh", "kWh"] if key.endswith("_energy_entity") else ["W", "kW"]
     return selector.EntitySelector(
         selector.EntitySelectorConfig(
-            filter={
-                "domain": "sensor",
-                "unit_of_measurement": ["Wh", "kWh"] if energy else ["W", "kW"],
-            }
+            filter={"domain": "sensor", "unit_of_measurement": units}
         )
     )
 
 
-def _display_meter_valid(hass: HomeAssistant, entity: str) -> bool:
+def _display_meter_valid(hass: HomeAssistant, entity: str, *, voltage: bool) -> bool:
     """The picker filters the UI only. Reject counters even if currently offline."""
     if not entity.startswith("sensor."):
         return False
+    units = ("V", "mV") if voltage else ("W", "kW")
+    kind = "voltage" if voltage else "power"
     state = hass.states.get(entity)
     if state is not None:
+        attrs = state.attributes
         return (
-            state.attributes.get("unit_of_measurement") in ("W", "kW")
-            and compatible_meter(state.attributes)
-            and state.attributes.get("state_class") in (None, "measurement")
+            attrs.get("unit_of_measurement") in units
+            and all(
+                attrs.get(key) in (None, kind) for key in ("unit_class", "device_class")
+            )
+            and attrs.get(
+                "statistics_unit_of_measurement", attrs.get("unit_of_measurement")
+            )
+            in units
+            and attrs.get("state_class") in (None, "measurement")
         )
     row = er.async_get(hass).async_get(entity)
     return row is None or (
-        row.unit_of_measurement in (None, "W", "kW")
-        and (row.device_class or row.original_device_class) in (None, "power")
+        row.unit_of_measurement in (None, *units)
+        and (row.device_class or row.original_device_class) in (None, kind)
         and (row.capabilities or {}).get("state_class") in (None, "measurement")
     )
 
@@ -309,11 +319,14 @@ def _support_meter_errors(hass: HomeAssistant, data: dict[str, Any]) -> dict[str
         ):
             errors[key] = "invalid_support_meter"
     conflicts = panel.display_conflicts(hass, data)
-    for key, role in DISPLAY_POWER_SOURCES.items():
+    for key, role in DISPLAY_SENSOR_SOURCES.items():
         if not (entity := data.get(key)):
             continue
-        if not _display_meter_valid(hass, entity):
-            errors[key] = "invalid_display_meter"
+        voltage = key == CONF_RAIL24_VOLTAGE_ENTITY
+        if not _display_meter_valid(hass, entity, voltage=voltage):
+            errors[key] = (
+                "invalid_display_voltage" if voltage else "invalid_display_meter"
+            )
         elif role in conflicts:
             errors[key] = "display_meter_conflict"
     return errors
@@ -1389,7 +1402,7 @@ class BatteryManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(
                     key, description={"suggested_value": d.get(key)}
                 ): _support_sensor(key)
-                for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_POWER_SOURCES)
+                for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_SENSOR_SOURCES)
             }
         )
         return self.async_show_form(
@@ -1523,7 +1536,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
                 *_SUPPORT_SWITCH_KEYS,
                 *RAIL_FEEDBACK_KEYS.values(),
                 *SUPPORT_POWER_ENTITY_KEYS,
-                *DISPLAY_POWER_SOURCES,
+                *DISPLAY_SENSOR_SOURCES,
                 CONF_BATTERY_VOLTAGE_ENTITY,
                 # F-FEEDIN: cleared = feature unwired (the executor writes
                 # the setpoint 0 once before going idle).
@@ -1624,7 +1637,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             support[
                 vol.Optional(key, description={"suggested_value": current.get(key)})
             ] = _entity("number" if key == CONF_INVERTER_LIMIT_ENTITY else "switch")
-        for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_POWER_SOURCES):
+        for key in (*SUPPORT_POWER_ENTITY_KEYS, *DISPLAY_SENSOR_SOURCES):
             support[
                 vol.Optional(key, description={"suggested_value": current.get(key)})
             ] = _support_sensor(key)

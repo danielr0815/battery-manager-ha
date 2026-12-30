@@ -33,12 +33,25 @@ export function dateTimeFormat(hass, options) {
     ...options,
   });
 }
+/** Find the end of the current local day without assuming a 24-hour day. */
+export function nextDayBoundary(format, time, limit = time + 27 * 3600000) {
+  const date = format.format(time);
+  let low = Math.floor(time);
+  let high = Math.ceil(limit);
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (format.format(middle) === date) low = middle;
+    else high = middle;
+  }
+  return Math.min(limit, high);
+}
 /** Add an offset only where two real instants share the same local hour. */
-export function selectionTime(hass, time) {
+export function selectionTime(hass, time, seconds = false) {
   return dateTimeFormat(hass, {
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
+    ...(seconds ? { second: "2-digit" } : {}),
     ...(repeatedTime(hass, time) ? { timeZoneName: "shortOffset" } : {}),
   }).format(time);
 }

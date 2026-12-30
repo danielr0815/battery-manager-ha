@@ -202,7 +202,9 @@ uses the physical default 40 % instead of the former neutral/open default:
 | `dc24_share_percent` | 100 | estimate | 2 |
 
 `rail24_voltage_entity` (optional): `sensor.victron_dcsystem_starter_voltage_229`
-(×10 fix done) → dead-rail verification.
+(×10 scaling corrected) supplies the optional 24 V indication in the panel.
+The panel identifies the existing 48 V reading as battery-terminal voltage.
+The 24 V binding is display-only.
 
 ## 9. Learning (Cleaning Rules Rev. 4)
 
@@ -245,8 +247,7 @@ reviewed, live-verifiable. Whole-plugin review (v0.7.8) + Rev. 4/card
    15s profile). This also resolves Q12 — see below.
 2. **24 V rail voltage: fixed** — the ×10 scaling error was corrected
    locally, `sensor.victron_dcsystem_starter_voltage_229` now delivers
-   the real ~24.3 V. Planned as the optional `rail24_voltage_entity`
-   for dead-rail verification (plausibility ~20–29 V). Still only
+   the real ~24.3 V. Used for display via the optional `rail24_voltage_entity`. Still only
    VOLTAGE measured (no current) → `dc24_share` stays a configured
    estimate.
 3. **DC/DC converter:** max **20 A**, η **> 0.93** → `dcdc_max_current_a =

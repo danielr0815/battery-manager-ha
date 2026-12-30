@@ -21,6 +21,7 @@ const paths = ["psu24", "psu48", "dcdc"];
 function site() {
   const states = {
     grid: reading(201),
+    ac_pv: reading(0),
     ac_input: reading(12),
     ac_output: reading(29),
     power: reading(0),
@@ -75,7 +76,7 @@ function site() {
 test("supply balances separate the signed shunt from battery power and split both PSU inputs once", () => {
   const { states, main, powers, flow, reports } = site();
   const values = powers();
-  assert.equal(values.residual, 218);
+  assert.equal(values.acTotal, 218);
   assert.equal(values.power, 0);
   assert.equal(values.dc_exchange, -15);
   assert.deepEqual(flow(), {
@@ -93,9 +94,9 @@ test("supply balances separate the signed shunt from battery power and split bot
   states.dcdc_output = reading(0.045, "kW");
   states.dc_exchange = reading(26);
   states.power = reading(-120);
-  main.entities.house = "house";
+  main.entities.ac_house = "house";
   states.house = reading(98);
-  assert.equal(powers().residual, undefined);
+  assert.equal(powers().acTotal, 98);
   assert.deepEqual(flow(), {
     psu24: { on: true, input: 47, output: 41 },
     psu48: { on: true, input: 51, output: 46 },
@@ -110,7 +111,8 @@ test("partial paths never use a switch or an hourly estimate as a missing meter"
   const { states, flow, reports } = site();
   delete states.dcdc_output;
   assert.deepEqual(flow().dcdc, { on: false, input: 0 });
-  assert.equal(flow().load24, undefined);
+  assert.equal(flow().load24, 41);
+  assert.equal(flow().load24Estimated, true);
   assert.equal(flow().load48, 31);
   delete states.dcdc_input;
   reports.dcdc = confirmed(true);
@@ -299,25 +301,25 @@ test("AC readings and balances reject reused meters except for grid and PV alias
   entities.pv = entities.pv_generation = "sun";
   assert.equal(powers().pv, 86);
   assert.equal(powers().grid, 218);
-  assert.equal(powers().residual, 218);
+  assert.equal(powers().acTotal, 218);
   assert.equal(flow().otherAc, 120);
 
   for (const port of ["ac_input", "ac_output"]) {
     for (const id of ["power", "sun", "dc24", "dcdc_input"]) {
       entities[port] = id;
       assert.equal(powers()[port], undefined);
-      assert.equal(powers().residual, undefined);
+      assert.equal(powers().acTotal, undefined);
       assert.equal(flow().otherAc, undefined);
       assert.equal(powers().power, 33);
     }
     entities[port] = port;
   }
-  entities.house = "grid";
-  assert.equal(powers().house, undefined);
+  entities.ac_house = "grid";
+  assert.equal(powers().ac_house, undefined);
   assert.equal(powers().grid, undefined);
-  assert.equal(powers().residual, undefined);
+  assert.equal(powers().acTotal, undefined);
   assert.equal(flow().otherAc, undefined);
-  entities.house = "sun";
+  entities.ac_house = "sun";
   assert.equal(powers().pv, undefined);
   assert.equal(powers().pv_generation, undefined);
   assert.equal(flow().otherAc, undefined);
@@ -432,7 +434,7 @@ test("unchanged HA readings require a recent report for the same role, entity an
 
 test("decimal balance roundoff cannot create a fictitious flow or conceal a real deficit", () => {
   const { states, main, reports, powers, flow } = site();
-  main.entities.house = "house";
+  main.entities.ac_house = "house";
   states.house = reading(98.3);
   states.psu24 = reading(47.1);
   states.psu48 = reading(51.2);
@@ -454,11 +456,118 @@ test("decimal balance roundoff cannot create a fictitious flow or conceal a real
   assert.equal(flow().psu24.conflict, undefined);
   states.dc24 = reading(0.010200001, "kW");
   assert.equal(flow().psu24.conflict, true);
-  delete main.entities.house;
+  delete main.entities.ac_house;
   states.grid = reading(0.1);
   states.ac_output = reading(0.2);
   states.ac_input = reading(0.3);
-  assert.equal(powers().residual, 0);
+  assert.equal(powers().acTotal, 0);
   states.ac_input = reading(0.299999);
-  assert.ok(powers().residual > 0);
+  assert.ok(powers().acTotal > 0);
+});
+
+test("DC load estimates respect independent inputs, confirmed off paths and measured zero", () => {
+  const { states, main, reports, flow } = site();
+  states.grid = reading(178);
+  states.ac_output = reading(-108);
+  states.ac_input = reading(-88);
+  states.ac_pv = reading(108);
+  states.power = reading(-44);
+  states.dc_exchange = reading(30);
+  states.psu24 = reading(34);
+  delete states.dc24;
+  delete states.psu48;
+  delete states.dc48;
+  delete states.dcdc_input;
+  delete states.dcdc_output;
+  reports.psu48 = confirmed(false);
+  main.supply_efficiency = { psu24: 0.9, dcdc: 0.9 };
+
+  assert.deepEqual(flow(), {
+    psu24: { on: true, input: 34 },
+    psu48: { on: false },
+    dcdc: { on: false },
+    load48: 30,
+    load48Estimated: true,
+    load24: 30.6,
+    load24Estimated: true,
+  });
+  assert.equal(flow().otherAc, undefined);
+  states.psu48 = reading(0);
+  assert.equal(flow().otherAc, 232);
+
+  states.dc24 = reading(0);
+  states.dcdc_output = reading(0);
+  assert.equal(flow().load24, 0);
+  assert.equal(flow().load24Estimated, undefined);
+  states.dc24 = reading(31);
+  states.dcdc_output = reading(18);
+  reports.dcdc = confirmed(true);
+  assert.equal(flow().load24, 49);
+  assert.equal(flow().load48, 10);
+  assert.equal(flow().load48Estimated, true);
+
+  main.supply_efficiency.dcdc = 1;
+  assert.equal(flow().load48, undefined);
+  main.supply_feedback = ["psu24", "dcdc"];
+  main.supply_efficiency.dcdc = 0.9;
+  assert.equal(flow().load48, undefined);
+  reports.dcdc = confirmed(false);
+  assert.equal(flow().load24, undefined);
+  assert.equal(flow().conflict, true);
+});
+
+test("rail voltage uses fresh independent measurements and converts millivolts", () => {
+  const { states, main, powers, flow } = site();
+  main.entities.voltage24 = "rail";
+  main.entities.voltage48 = "battery";
+  states.rail = reading(24300, "mV", 0, { device_class: "voltage" });
+  states.battery = reading(49.9, "V");
+
+  assert.equal(powers().voltage24, 24.3);
+  assert.equal(powers().voltage48, 49.9);
+  assert.equal(powers({}, now + 30000).voltage48, 49.9);
+  assert.equal(powers({}, now + 30001).voltage48, undefined);
+  assert.equal(flow().load48, 31);
+  states.rail = reading(0, "V");
+  assert.equal(powers().voltage24, 0);
+  for (const invalid of [
+    reading(-1, "V"),
+    reading(24, "W"),
+    reading(24, "V", 0, { restored: true }),
+    reading(24, "V", 0, { device_class: "power" }),
+    reading(24, "V", 0, { unit_class: "power" }),
+    reading(24, "V", 0, { statistics_unit_of_measurement: "W" }),
+    reading("unavailable", "V"),
+  ]) {
+    states.rail = invalid;
+    assert.equal(powers().voltage24, undefined);
+  }
+  main.entities.voltage24 = "psu24";
+  assert.equal(powers().voltage24, undefined);
+  assert.equal(powers().psu24, 47);
+
+  main.entities.voltage24 = "rail";
+  states.rail = reading(24, "V", 31000);
+  const power_reports = {
+    voltage24: {
+      entity_id: "rail",
+      last_updated: at(31000),
+      last_reported: at(0),
+    },
+  };
+  assert.equal(powers().voltage24, undefined);
+  assert.equal(powers({ power_reports }).voltage24, 24);
+  assert.equal(
+    powers({
+      source_health: [
+        { entity_id: "rail", status: "available", reported_at: at(0) },
+      ],
+      power_reports: {
+        voltage24: { ...power_reports.voltage24, last_updated: at(100) },
+      },
+    }).voltage24,
+    undefined,
+  );
+  delete main.entities.voltage24;
+  assert.equal(powers({ power_reports }).voltage24, undefined);
 });

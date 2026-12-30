@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.90.0] - 2026-12-30
+
+### Changed
+
+- **Energiefluss jetzt** zeigt die gesamte AC-Last einschließlich der
+  Netzteile und weist den AC-Hausverbrauch separat aus. In der Einrichtung
+  können dafür die direkte AC-Gesamtlast oder die AC-Erzeugung zugeordnet werden.
+- Die 24- und 48-V-Lasten zeigen berechnete Wattwerte, sofern die Messungen
+  ausreichen. Schätzungen aus Wirkungsgraden und bestätigten Abschaltungen
+  tragen ein ≈.
+- Der Energiefluss zeigt die Batteriespannung am 48-V-Kreis und unterstützt
+  einen separat zugeordneten Spannungssensor am 24-V-Kreis.
+- **Planung → Heute** verbindet den hochaufgelösten HA-Verlauf seit
+  Mitternacht mit der Restprognose. Der Cursor zeigt die gespeicherten Werte,
+  auch bei leicht geglätteter Ist-Linie. **Rest heute** zeigt den Plan separat.
+
 ## [0.89.0] - 2026-12-30
 
 ### Added

@@ -18,7 +18,7 @@ from homeassistant.helpers.dispatcher import (
 from homeassistant.util.hass_dict import HassKey
 
 from . import panel_inventory
-from .const import DISPLAY_POWER_SOURCES, DOMAIN, INTEGRATION_NAME
+from .const import DISPLAY_SENSOR_SOURCES, DOMAIN, INTEGRATION_NAME
 from .schema_compat import vol
 
 if TYPE_CHECKING:
@@ -67,12 +67,16 @@ def update_display(c: BatteryManagerCoordinator, changed: set[str]) -> None:
     main = current.devices[0]
     registry = er.async_get(c.hass)
     for key in changed:
-        role = DISPLAY_POWER_SOURCES[key]
+        role = DISPLAY_SENSOR_SOURCES[key]
         source = c.raw_config.get(key)
-        main.sources[role] = source
         main.registry_ids.pop(role, None)
-        if source and (row := registry.async_get(source)):
+        if role == "ac_pv" and not source:
+            source = panel_inventory.ac_pv_source(c.raw_config)
+            if source and (identity := main.registry_ids.get("pv_generation")):
+                main.registry_ids[role] = identity
+        elif source and (row := registry.async_get(source)):
             main.registry_ids[role] = row.id
+        main.sources[role] = source
     current.refresh_sources()
     async_dispatcher_send(c.hass, _CHANGED)
 

@@ -16,9 +16,11 @@ from .appliance_runtime import SOURCE_KEYS
 from .appliance_sensor import APPLIANCE_SENSORS
 from .const import (
     CONF_AC_LOAD_ENTITY,
+    CONF_BATTERY_VOLTAGE_ENTITY,
     CONF_CASCADE_MEMBER_IDS,
     CONF_CASCADE_TERMINAL_LOAD_ID,
     CONF_DC_LOAD_ENTITY,
+    CONF_DCDC_EFFICIENCY,
     CONF_DCDC_SWITCH,
     CONF_EXPORT_METER_ENTITY,
     CONF_FEEDIN_BATTERY_POWER_ENTITY,
@@ -32,6 +34,9 @@ from .const import (
     CONF_LOAD_OUTPUT_SWITCH,
     CONF_LOAD_POWER_ENTITY,
     CONF_LOAD_SOC_ENTITY,
+    CONF_PSU24_EFFICIENCY,
+    CONF_PSU48_EFFICIENCY,
+    CONF_RAIL24_VOLTAGE_ENTITY,
     CONF_SOC_ENTITY,
     CONF_SOC_EXPECTATION_GRID_POWER_ENTITY,
     CONF_SUPPORT_DC24_ENERGY_ENTITY,
@@ -43,6 +48,7 @@ from .const import (
     CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_SWITCH,
     DISPLAY_POWER_SOURCES,
+    DISPLAY_SENSOR_SOURCES,
     DOMAIN,
     ENTITY_FEEDIN_MODE,
     ENTITY_FEEDIN_SWITCH,
@@ -72,16 +78,24 @@ _SUPPLY_PATHS = {
     "psu48": (CONF_SUPPORT_DC48_SWITCH, ("psu48", "dc48")),
     "dcdc": (CONF_DCDC_SWITCH, ("dcdc_input", "dcdc_output")),
 }
+_SUPPLY_EFFICIENCY = {
+    "psu24": CONF_PSU24_EFFICIENCY,
+    "psu48": CONF_PSU48_EFFICIENCY,
+    "dcdc": CONF_DCDC_EFFICIENCY,
+}
 _DISPLAY_BOUNDARIES = (
     *SUPPORT_POWER_ENTITY_KEYS,
     *OPERATION_POWER_SOURCES,
     *LIVE_AC_POWER_KEYS,
     *dc24_stability.POWER_KEYS,
+    # ESS_SETPOINT uses the existing SOC-expectation setpoint setting.
+    dc24_stability.ESS_SETPOINT,
+    dc24_stability.ESS_OVERRIDE,
     CONF_SOC_EXPECTATION_GRID_POWER_ENTITY,
     CONF_FEEDIN_BATTERY_POWER_ENTITY,
     CONF_AC_LOAD_ENTITY,
 )
-_POWER_ROLES = {
+_METER_ROLES = {
     "grid",
     "grid_import",
     "grid_export",
@@ -92,7 +106,8 @@ _POWER_ROLES = {
     "pv_generation",
     "house",
     "power",
-    "dc_exchange",
+    "voltage48",
+    *DISPLAY_SENSOR_SOURCES.values(),
     *(role for _, meters in _SUPPLY_PATHS.values() for role in meters),
 }
 
@@ -150,25 +165,46 @@ def display_conflicts(
         source = cfg.get(key)
         return aliases.get(source, source) if aliases and source else source
 
+    generation_keys = {"operation_pv_power_entity", dc24_stability.PV_ENTITY}
     reserved = {meter(key) for key in _DISPLAY_BOUNDARIES}
+    non_pv = {meter(key) for key in _DISPLAY_BOUNDARIES if key not in generation_keys}
     shunt = meter(CONF_DC_LOAD_ENTITY)
     selected = {role: meter(key) for key, role in DISPLAY_POWER_SOURCES.items()}
+    if source := ac_pv_source(cfg):
+        selected["ac_pv"] = aliases.get(source, source) if aliases else source
     # A misbound converter must not displace a valid automatic DC-system meter.
     selected["dc_exchange"] = selected["dc_exchange"] or shunt
-    return {
+    conflicts = {
         role
         for role, source in selected.items()
         if source
         and (
-            source in reserved
+            source in (non_pv if role == "ac_pv" else reserved)
             or (role != "dc_exchange" and source == shunt)
             or (source != shunt and list(selected.values()).count(source) > 1)
         )
     }
+    if (voltage24 := meter(CONF_RAIL24_VOLTAGE_ENTITY)) and (
+        voltage24 in reserved
+        or voltage24 in selected.values()
+        or voltage24 == shunt
+        or voltage24 == meter(CONF_BATTERY_VOLTAGE_ENTITY)
+    ):
+        conflicts.add("voltage24")
+    return conflicts
+
+
+def ac_pv_source(cfg: Mapping[str, Any]) -> str | None:
+    """Prefer a dedicated AC meter, otherwise use the declared ESS topology."""
+    if source := cfg.get("display_ac_pv_power_entity"):
+        return source
+    if cfg.get(dc24_stability.ESS_MODE) is True:
+        return cfg.get(dc24_stability.PV_ENTITY)
+    return None
 
 
 def _supply_paths(
-    device: Device, roles: dict[str, str], readable: set[str]
+    device: Device, roles: dict[str, str], readable: set[str], cfg: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Expose authorized branches without leaking actuator or witness IDs."""
     supply = []
@@ -191,12 +227,21 @@ def _supply_paths(
             complete = False
         if "quality" in roles and actor in readable and f"{path}_feedback" in readable:
             feedback.append(path)
-    return {
+    result: dict[str, Any] = {
         "supply": supply,
         "supply_feedback": feedback,
         "supply_complete": complete,
         "psu_inputs_complete": inputs_complete,
     }
+    efficiency = {
+        path: value
+        for path in supply
+        if isinstance(value := cfg.get(_SUPPLY_EFFICIENCY[path]), (float, int))
+        and 0.5 <= value < 1
+    }
+    if efficiency:
+        result["supply_efficiency"] = efficiency
+    return result
 
 
 def devices(c: BatteryManagerCoordinator) -> list[Device]:
@@ -230,7 +275,8 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
             "ac_output": cfg.get("live_ac_output_power_entity"),
             "dc24": cfg.get(CONF_SUPPORT_DC24_OUTPUT_POWER_ENTITY),
             "dc48": cfg.get(CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY),
-            **{role: cfg.get(key) for key, role in DISPLAY_POWER_SOURCES.items()},
+            "voltage48": cfg.get(CONF_BATTERY_VOLTAGE_ENTITY),
+            **{role: cfg.get(key) for key, role in DISPLAY_SENSOR_SOURCES.items()},
         },
         guards={
             "dc_load": cfg.get(CONF_DC_LOAD_ENTITY),
@@ -238,12 +284,13 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
             "psu48_counter": cfg.get(CONF_SUPPORT_DC48_ENERGY_ENTITY),
         },
     )
+    main.sources["ac_pv"] = ac_pv_source(cfg)
     # Some boundaries (e.g. the live 24 V controller's battery meter)
     # are not panel roles. Their identity still rules out reusing the meter.
     tracked = {
         value
         for role, value in main.tracked_sources().items()
-        if role not in DISPLAY_POWER_SOURCES.values()
+        if role not in DISPLAY_SENSOR_SOURCES.values()
     }
     for key in _DISPLAY_BOUNDARIES:
         if (meter := cfg.get(key)) and meter not in tracked:
@@ -428,7 +475,7 @@ def view(
             # An actuator must never become a meter or a report-time source.
             if (
                 device.kind == "main"
-                and role in _POWER_ROLES
+                and role in _METER_ROLES
                 and not current.startswith("sensor.")
             ):
                 continue
@@ -444,7 +491,7 @@ def view(
         if device.kind == "main":
             for role in display_conflicts(c.raw_config, device.aliases(registry)):
                 roles.pop(role, None)
-            item.update(_supply_paths(device, roles, readable))
+            item.update(_supply_paths(device, roles, readable, c.raw_config))
         if device.managed:
             item["cascade_managed"] = True
         if renamed:
@@ -492,7 +539,7 @@ def view(
 def power_reports(
     c: BatteryManagerCoordinator, inventory: dict[str, Any]
 ) -> dict[str, Any]:
-    """Provide report times only for the caller's current main power roles."""
+    """Provide report times only for the caller's current main meter roles."""
     main: dict[str, str] = next(
         (row["entities"] for row in inventory["devices"] if row["kind"] == "main"),
         {},
@@ -508,6 +555,6 @@ def power_reports(
                 "last_reported": state.last_reported.isoformat(),
             }
             for role, entity_id in main.items()
-            if role in _POWER_ROLES and (state := c.hass.states.get(entity_id))
+            if role in _METER_ROLES and (state := c.hass.states.get(entity_id))
         },
     }

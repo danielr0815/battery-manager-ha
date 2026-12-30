@@ -162,6 +162,13 @@ DISPLAY_POWER_SOURCES = {
     CONF_DC_EXCHANGE_POWER_ENTITY: "dc_exchange",
     "dcdc_input_power_entity": "dcdc_input",
     "dcdc_output_power_entity": "dcdc_output",
+    "display_ac_house_power_entity": "ac_house",
+    "display_ac_pv_power_entity": "ac_pv",
+}
+CONF_RAIL24_VOLTAGE_ENTITY = "rail24_voltage_entity"
+DISPLAY_SENSOR_SOURCES = {
+    **DISPLAY_POWER_SOURCES,
+    CONF_RAIL24_VOLTAGE_ENTITY: "voltage24",
 }
 CONF_DCDC_SWITCH = "dcdc_switch_entity"
 CONF_SUPPORT_SWITCH_DELAY_S = "support_switch_delay_s"

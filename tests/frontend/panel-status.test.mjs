@@ -197,7 +197,7 @@ test("two explicitly offline appliance sources differ from lost running telemetr
     assert.match(compact(extra).warning, /Unit/);
 });
 
-test("AC residual requires distinct fresh signed sources and never adds PV or either supply rail", () => {
+test("AC load requires distinct fresh signed sources and explicitly metered AC generation", () => {
   const now = Date.parse("2030-01-01T12:00:00Z");
   const reading = (state, unit = "W", age = 0) => ({
     state: String(state),
@@ -229,22 +229,53 @@ test("AC residual requires distinct fresh signed sources and never adds PV or ei
       now,
     );
   const live = flow();
-  assert.equal(live.residual, 285);
+  assert.equal(live.acTotal, undefined);
   assert.equal(live.house, undefined);
   assert.equal(live.pv, 100);
   assert.equal(live.psu24, 55);
   assert.equal(live.dc24, 48);
-  assert.equal(flow({ ac_input: "out" }).residual, undefined);
-  assert.equal(flow({ ac_grid: undefined }).residual, undefined);
-  assert.equal(flow({ house: "direct" }, { direct: reading(275) }).house, 275);
-  assert.equal(flow({ house: "direct" }).residual, undefined);
-  assert.equal(flow({}, { out: reading(30, "W", 30001) }).residual, undefined);
-  assert.equal(flow({}, { in: reading(25, "Wh") }).residual, undefined);
-  assert.equal(flow({}, { sun: reading(6, "W", 60001) }).pv, undefined);
+  const confirmed = { ac_pv: "sun" };
+  assert.equal(flow(confirmed).acTotal, 385);
   assert.equal(
-    flow({}, {}, { source_health: [{ entity_id: "out", status: "stale" }] })
-      .residual,
+    flow(confirmed, { g: reading(-50), in: reading(0), out: reading(0) })
+      .acTotal,
+    50,
+  );
+  assert.equal(
+    flow(confirmed, { g: reading(-130), in: reading(0), out: reading(0) })
+      .acTotal,
     undefined,
   );
-  assert.equal(flow({ pv: "plant" }, { plant: reading(350) }).pv, 350);
+  assert.equal(flow({ ...confirmed, ac_input: "out" }).acTotal, undefined);
+  assert.equal(flow({ ...confirmed, ac_grid: undefined }).acTotal, undefined);
+  assert.equal(
+    flow({ ...confirmed, ac_house: "direct" }, { direct: reading(275) })
+      .acTotal,
+    275,
+  );
+  assert.equal(flow({ ...confirmed, ac_house: "direct" }).acTotal, undefined);
+  assert.equal(
+    flow(confirmed, { out: reading(30, "W", 30001) }).acTotal,
+    undefined,
+  );
+  assert.equal(flow(confirmed, { in: reading(25, "Wh") }).acTotal, undefined);
+  assert.equal(flow({}, { sun: reading(6, "W", 60001) }).pv, undefined);
+  assert.equal(
+    flow(
+      confirmed,
+      {},
+      { source_health: [{ entity_id: "out", status: "stale" }] },
+    ).acTotal,
+    undefined,
+  );
+  const twoSolarMeters = flow(
+    { ...confirmed, pv: "plant" },
+    { plant: reading(350) },
+  );
+  assert.equal(twoSolarMeters.pv, 350);
+  assert.equal(twoSolarMeters.acTotal, 385);
+  assert.equal(
+    flow(confirmed, { sun: reading(6, "W", 30001) }).acTotal,
+    undefined,
+  );
 });

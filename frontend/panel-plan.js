@@ -16,12 +16,15 @@ import { switchingLanes } from "./switching.js";
 import { dateTimeFormat, instantMs, rangeTime, selectionTime } from "./time.js";
 import { localize } from "./translations.js";
 import { planCharts } from "./panel-plan-charts.js";
+import { PlanHistory, recordedAt, todayWindow } from "./plan-history.js";
 import { dayBalance } from "./day-balance.js";
 import { chargePath, devicePath } from "./panel-model.js";
 import {
   BALANCE_FLOWS,
   balanceTotals,
   chargingPlans,
+  forecastAt,
+  forecastCurve,
   inSlot,
   intervals,
   planQuery,
@@ -40,7 +43,8 @@ const words = {
   balance: ["Bilanz", "Balance"],
   plan: ["Planung", "Planning"],
   open: ["Planung öffnen", "Open plan"],
-  today: ["Heute", "Today"],
+  "today-full": ["Heute", "Today"],
+  today: ["Rest heute", "Rest of today"],
   tomorrow: ["Morgen", "Tomorrow"],
   24: ["24 h", "24 h"],
   48: ["48 h", "48 h"],
@@ -144,6 +148,27 @@ const words = {
     "Derzeit liegt kein gültiger Plan vor.",
     "No valid plan is available.",
   ],
+  actual: ["Ist (HA-Verlauf)", "Actual (HA history)"],
+  expectation: ["Prognose", "Forecast"],
+  transitionTime: ["Verlauf abgefragt bis", "History queried until"],
+  forecastFrom: ["Prognose ab", "Forecast from"],
+  historyLoading: ["Tagesverlauf wird geladen …", "Loading today’s history…"],
+  historyMissing: [
+    "Für den bisherigen Tag liegt kein lesbarer HA-Verlauf vor.",
+    "No readable HA history is available for the elapsed part of today.",
+  ],
+  historyGap: [
+    "Lücken zeigen fehlende Messwerte. Die Ist-Linie ist leicht geglättet, die Auswahl zeigt den gespeicherten Wert.",
+    "Gaps indicate missing readings. The actual line is lightly smoothed and the cursor shows the recorded value.",
+  ],
+  actualBattery: [
+    "Ist: Leistung am Batterieanschluss. Prognose: Änderung der gespeicherten Energie.",
+    "Actual: power at the battery terminals. Forecast: change in stored energy.",
+  ],
+  measuredSlot: [
+    "Gemessene Werte am gewählten Zeitpunkt",
+    "Recorded values at the selected time",
+  ],
 };
 const route = (section) =>
   "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
@@ -158,6 +183,7 @@ export class PanelPlan {
   constructor(hostElement, navigate) {
     this.host = hostElement;
     this.navigate = navigate;
+    this.history = new PlanHistory();
     this.filters = new Map();
     this.onClick = (event) => {
       const a = event.target.closest("a[data-plan-path]");
@@ -179,12 +205,37 @@ export class PanelPlan {
   }
 
   destroy() {
+    this.history.stop();
     this.host.removeEventListener("click", this.onClick);
     this.host.replaceChildren();
   }
 
-  update(hass, inventory, section, at, plan, interval = null) {
+  invalidateHistory() {
+    this.history.stop();
+    this.historyInvalidated = true;
+    if (this.range?.id === "today-full") this.render();
+  }
+
+  update(
+    hass,
+    inventory,
+    section,
+    at,
+    plan,
+    interval = null,
+    historyInvalidated = false,
+  ) {
     const overview = section === "overview";
+    const now = Date.now();
+    const zone = hass.config?.time_zone;
+    if (
+      !overview &&
+      (!(now >= this.day?.start && now < this.day?.end) || zone !== this.zone)
+    ) {
+      this.day = todayWindow(hass, now);
+      this.tomorrow = todayWindow(hass, this.day.end);
+      this.zone = zone;
+    }
     const main = inventory.devices.find((d) => d.kind === "main");
     const support = ["support24", "support48"].map(
       (key) => hass.states?.[main?.entities?.[key]]?.state,
@@ -193,12 +244,11 @@ export class PanelPlan {
     const context = JSON.stringify([
       hass.language,
       hass.config?.time_zone,
-      section === "balance"
-        ? dateTimeFormat(hass, { dateStyle: "short" }).format(Date.now())
-        : null,
+      overview ? null : this.day.start,
       section,
       at,
       interval,
+      historyInvalidated,
       support,
       charges,
     ]);
@@ -222,6 +272,7 @@ export class PanelPlan {
     this.section = section;
     this.plan = plan;
     this.inventory = inventory;
+    this.historyInvalidated = historyInvalidated;
     this.hass = hass;
     this.overview = overview;
     this.charges = charges;
@@ -236,19 +287,49 @@ export class PanelPlan {
       this.followStart = true;
     }
     if (intervalChanged) this.interval = interval;
-    this.model = planSeries(plan);
-    if (!this.model) {
+    const forecast = planSeries(plan);
+    this.hasPlan = Boolean(forecast);
+    if (!forecast && (overview || interval !== "today-full")) {
+      this.range = undefined;
+      this.history.stop();
       updateDisclosure(
         this.host,
-        `<style>${css}</style><section class="bm-plan">${this.navigation()}<p role="status">${this.t("noPlan")}</p></section>`,
+        `<style>${css}</style><section class="bm-plan">${this.navigation()}<p role="status">${this.t("noPlan")}</p>${overview ? "" : pageLink(route(section), this.t("today-full"), false, planQuery(null, "today-full"))}</section>`,
       );
       return;
     }
-    const a = plan.attributes;
+    this.model = forecast ?? {
+      start: this.day.start,
+      end: this.day.end,
+      curve: [],
+      slots: [],
+      prices: [],
+      feedin: [],
+      batteryPower: [],
+    };
+    const a = plan?.attributes ?? {};
     this.model.floor = a.battery_min_soc_percent;
     if (a.reserve?.mode !== "active")
       this.model.threshold = a.soc_threshold_percent;
-    this.windows = planWindows(hass, this.model, overview, interval);
+    this.windows = forecast
+      ? planWindows(hass, this.model, overview, interval)
+      : [];
+    if (!overview) {
+      const local = [this.day];
+      if (forecast) {
+        for (const [id, day] of [
+          ["today", this.day],
+          ["tomorrow", this.tomorrow],
+        ]) {
+          const start = Math.max(day.start, forecast.start, now);
+          const end = Math.min(day.end, forecast.end);
+          if (start < end) local.push({ id, start, end });
+        }
+      }
+      this.windows = local.concat(
+        this.windows.filter(({ id }) => id !== "today" && id !== "tomorrow"),
+      );
+    }
     // Let an untouched view follow the rolling horizon. Only an explicit
     // selection should warn when its absolute instant expires.
     const covers = (r) =>
@@ -280,8 +361,8 @@ export class PanelPlan {
       : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
   }
 
-  tracks() {
-    const { hass, inventory, t, model, range } = this;
+  tracks(range) {
+    const { hass, inventory, t, model } = this;
     const a = this.plan.attributes;
     const pinned = switchingLanes(a, range.start, range.end, true, t, instantMs)
       .filter(
@@ -370,7 +451,20 @@ export class PanelPlan {
 
   render() {
     const { hass, t, model, range, overview, section } = this;
-    const a = this.plan.attributes;
+    const fullDay = range.id === "today-full";
+    const history = this.history.watch(
+      hass,
+      this.inventory,
+      fullDay && !this.historyInvalidated ? range : null,
+      () => this.render(),
+    );
+    this.observed = fullDay
+      ? (history ?? { until: Math.min(Date.now(), range.end), series: {} })
+      : null;
+    if (fullDay && this.followStart) this.at = this.observed.until;
+    const series = this.observed?.series;
+    const hasHistory = Object.values(series ?? {}).some((s) => s.length);
+    const a = this.plan?.attributes ?? {};
     const baseline = a.grid_baseline_w;
     const nav = this.navigation();
     const filters = this.windows
@@ -379,13 +473,23 @@ export class PanelPlan {
           `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`,
       )
       .join("");
-    const graph = planCharts(hass, t, model, range);
-    const min = model.curve
-      .filter((p) => p.time >= range.start && p.time <= range.end)
-      .reduce((m, p) => (!m || p.soc < m.soc ? p : m), null);
+    const graph = planCharts(hass, t, model, range, this.observed);
+    const plannedRange = fullDay
+      ? { ...range, start: this.observed.until }
+      : range;
+    const forecastPoints =
+      fullDay || range.id === "today"
+        ? forecastCurve(model.curve, plannedRange.start, plannedRange.end)
+        : model.curve.filter(
+            (p) => p.time >= range.start && p.time <= range.end,
+          );
+    const min = forecastPoints.reduce(
+      (m, p) => (!m || p.soc < m.soc ? p : m),
+      null,
+    );
     const summary = [
       min &&
-        `${t("minimum")} ${quantity(hass, min.soc, "%")} · ${selectionTime(hass, min.time)}`,
+        `${t("minimum")}${fullDay ? " · " + t("expectation") : ""} ${quantity(hass, min.soc, "%")} · ${selectionTime(hass, min.time)}`,
       !overview &&
         Number.isFinite(model.floor) &&
         `${t("floor")} ${quantity(hass, model.floor, "%")}`,
@@ -396,13 +500,15 @@ export class PanelPlan {
       .filter(Boolean)
       .map((s) => `<span>${esc(s)}</span>`)
       .join("");
-    const group = !overview && this.tracks();
+    const group = !overview && this.hasPlan && this.tracks(plannedRange);
     this.lanes = group ? [...group.pinned, ...group.shown] : [];
     const showPrices = this.inventory.features.market;
     const showPower =
       !overview &&
       section === "soc" &&
-      model.batteryPower.some(visibleIn(range));
+      (model.batteryPower.some(visibleIn(range)) ||
+        series?.batteryCharge?.length ||
+        series?.batteryDischarge?.length);
     const primary = overview
       ? ["soc"]
       : {
@@ -443,7 +549,7 @@ export class PanelPlan {
       <p>${t("switchHint")}</p>
       ${group.notices}${group.pinned.map(graph.lanes).join("")}
       ${group.controls}${group.shown.map((lane, i) => graph.lanes(lane, group.pinned.length + i)).join("")}
-      ${graph.axis()}${this.schedule()}</section>`
+      ${graph.axis()}${this.schedule(plannedRange)}</section>`
       : "";
     this.stops = selectionStops(
       {
@@ -455,6 +561,22 @@ export class PanelPlan {
       range,
       this.lanes,
     );
+    if (fullDay) {
+      const times = new Set(this.stops);
+      times.add(this.observed.until);
+      for (const id of primary)
+        for (const { start, end } of series[
+          id === "charge_w"
+            ? "batteryCharge"
+            : id === "discharge_w"
+              ? "batteryDischarge"
+              : id
+        ] ?? []) {
+          times.add(start);
+          times.add(end);
+        }
+      this.stops = [...times].sort((a, b) => a - b);
+    }
     const arrow = (direction, name, icon) =>
       `<button type="button" data-direction="${direction}" aria-label="${t(name)}" data-focus-key="step-${direction}">${icon}</button>`;
     updateDisclosure(
@@ -468,7 +590,15 @@ export class PanelPlan {
         </div>
         <p data-plan-range>${t("range")} · ${esc(rangeTime(hass, range))}</p>
         <div class="bp-summary">${summary}</div>
-        ${showPower ? `<p>${t("storageBasis")}</p>` : ""}
+        ${
+          fullDay
+            ? `<div class="bp-history">
+          <div class="bp-key"><span class="bp-key-actual">${t("actual")}</span><span class="bp-key-plan">${t("expectation")}</span><span>${t(history?.status === "ready" ? "transitionTime" : "forecastFrom")} ${esc(selectionTime(hass, this.observed.until))}</span></div>
+          <small>${t(history?.status === "loading" ? "historyLoading" : hasHistory ? "historyGap" : "historyMissing")}</small></div>`
+            : ""
+        }
+        ${!this.hasPlan ? `<p role="status">${t("noPlan")}</p>` : ""}
+        ${fullDay && (showPower || section === "balance") ? `<p>${t("actualBattery")}</p>` : showPower ? `<p>${t("storageBasis")}</p>` : ""}
         ${showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
         ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
         ${section === "balance" && Number.isFinite(baseline) && baseline > 0 ? `<p>${t("gridBaseline")} +${quantity(hass, baseline, "W")} · ${t("gridBaselineHint")}</p>` : ""}
@@ -485,7 +615,7 @@ export class PanelPlan {
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
           ${!showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
-          ${section === "balance" ? this.balance() + this.daily() : ""}
+          ${section === "balance" && this.hasPlan ? this.balance() + this.daily() : ""}
           ${lanes}
           ${feedinDecisions(hass, a.feedin_decisions)}
         `
@@ -497,8 +627,8 @@ export class PanelPlan {
     this.select(this.at, false);
   }
 
-  schedule() {
-    const { t, range, hass } = this;
+  schedule(range) {
+    const { t, hass } = this;
     const fmt = dateTimeFormat(hass, {
       weekday: "short",
       hour: "2-digit",
@@ -555,8 +685,15 @@ export class PanelPlan {
 
   balance() {
     const { hass, t, model, range } = this;
-    const totals = balanceTotals(model.slots, range);
+    const expected = this.observed
+      ? {
+          start: Math.max(this.observed.until, model.start),
+          end: Math.min(range.end, model.end),
+        }
+      : range;
+    const totals = balanceTotals(model.slots, expected);
     return `<section class="bp-balance"><h3>${t("balanceRange")}</h3>
+      ${this.observed && expected.start < expected.end ? `<p>${esc(rangeTime(hass, expected))}</p>` : ""}
       ${facts(Object.entries(totals).map(([key, kwh]) => [t(key), quantity(hass, kwh, "kWh", 3)]))}
       <p>${t("batteryBalanceHint")}</p></section>`;
   }
@@ -603,9 +740,11 @@ export class PanelPlan {
       host.querySelector(".bp-summary + [role=status]")?.remove();
     }
     this.at = at;
+    const actual = this.observed && at < this.observed.until;
     const point = model.curve.find((p) => p.time === at);
-    const slot = at < range.end ? inSlot(model.slots, at) : undefined;
-    const stamp = selectionTime(hass, at);
+    const slot =
+      !actual && at < range.end ? inSlot(model.slots, at) : undefined;
+    const stamp = selectionTime(hass, at, actual);
     const time = host.querySelector("time");
     time.textContent = stamp;
     time.dateTime = new Date(at).toISOString();
@@ -618,7 +757,27 @@ export class PanelPlan {
     for (const row of root.querySelectorAll("[data-track]")) {
       const name = row.dataset.track;
       let text;
-      if (name === "soc") text = quantity(hass, point?.soc, "%");
+      if (actual && name !== "price" && !name.startsWith("lane-")) {
+        const key =
+          name === "charge_w"
+            ? "batteryCharge"
+            : name === "discharge_w"
+              ? "batteryDischarge"
+              : name;
+        text = quantity(
+          hass,
+          recordedAt(this.observed.series[key] ?? [], at),
+          name === "soc" ? "%" : "W",
+          2,
+        );
+      } else if (name === "soc")
+        text = quantity(
+          hass,
+          this.observed || range.id === "today"
+            ? forecastAt(model.curve, at)
+            : point?.soc,
+          "%",
+        );
       else if (name === "charge_w" || name === "discharge_w")
         text = quantity(
           hass,
@@ -636,9 +795,9 @@ export class PanelPlan {
       else if (name.startsWith("lane-")) {
         const lane = this.lanes[Number(name.slice(5))];
         text = this.blockText(
-          at < range.end ? inSlot(lane.schedule, at) : undefined,
+          !actual && at < range.end ? inSlot(lane.schedule, at) : undefined,
         );
-        if (["on", "off"].includes(lane.report))
+        if (!actual && ["on", "off"].includes(lane.report))
           text += ` · ${t("measured")} ${t("card_" + lane.report)}`;
       } else {
         text = quantity(hass, slot?.[name], "W", 1);
@@ -653,7 +812,16 @@ export class PanelPlan {
     }
     const slider = root.querySelector('[role="slider"]');
     slider.setAttribute("aria-valuenow", String(at));
-    slider.setAttribute("aria-valuetext", [stamp, ...labels].join(" · "));
+    slider.setAttribute(
+      "aria-valuetext",
+      [
+        stamp,
+        ...(this.observed ? [t(actual ? "actual" : "expectation")] : []),
+        ...labels,
+      ].join(" · "),
+    );
+    if (this.observed)
+      time.textContent = stamp + " · " + t(actual ? "actual" : "expectation");
     for (const button of root.querySelectorAll("[data-direction]")) {
       button.setAttribute(
         "aria-disabled",
@@ -672,26 +840,36 @@ export class PanelPlan {
       );
     }
     const info = root.querySelector("[data-slot]");
-    if (info) info.innerHTML = this.slotDetails(slot);
+    if (info)
+      info.innerHTML = actual
+        ? `<h3>${t("measuredSlot")}</h3><p>${esc(stamp)}</p>`
+        : this.slotDetails(slot);
   }
 
   slotDetails(slot) {
-    const { hass, t, section } = this;
+    const { hass, t, section, range } = this;
     if (!slot) return `<p>${t("noSlot")}</p>`;
-    const period = [slot.start, slot.end]
+    const clipped = this.observed || range.id === "today";
+    const start = clipped
+      ? Math.max(slot.start, this.observed?.until ?? range.start)
+      : slot.start;
+    const end = clipped ? Math.min(slot.end, range.end) : slot.end;
+    if (start >= end) return `<p>${t("noSlot")}</p>`;
+    const fraction = (end - start) / (slot.end - slot.start);
+    const period = [start, end]
       .map((time) => selectionTime(hass, time))
       .join(" – ");
     if (section === "balance") {
       const fields = { pv: "pv_wh", ...BALANCE_FLOWS };
-      const adjustment = slot.grid_export_adjustment_wh;
+      const adjustment = slot.grid_export_adjustment_wh * fraction;
       const corrected = Number.isFinite(adjustment) && adjustment <= -0.05;
-      const advance = slot.feedin_wh;
+      const advance = slot.feedin_wh * fraction;
       return `<h3>${t("selectedEnergy")}</h3><p>${esc(period)}</p>
         ${facts(
           Object.entries(fields).map(([key, energy]) => [
             t(key),
             Number.isFinite(slot[key])
-              ? `${quantity(hass, slot[key], "W", 1)} · ${quantity(hass, slot[key] === 0 ? 0 : slot[energy], "Wh", 1)}`
+              ? `${quantity(hass, slot[key], "W", 1)} · ${quantity(hass, slot[key] === 0 ? 0 : slot[energy] * fraction, "Wh", 1)}`
               : "—",
           ]),
         )}
@@ -764,9 +942,17 @@ export class PanelPlan {
           this.range.start +
           ((event.clientX - box.left) / box.width) *
             (this.range.end - this.range.start);
-        const nearest = stops.reduce((best, n) =>
-          Math.abs(time - n) < Math.abs(time - best) ? n : best,
-        );
+        let low = 0;
+        let high = stops.length - 1;
+        while (high - low > 1) {
+          const middle = (low + high) >>> 1;
+          if (stops[middle] <= time) low = middle;
+          else high = middle;
+        }
+        const nearest =
+          Math.abs(time - stops[high]) < Math.abs(time - stops[low])
+            ? stops[high]
+            : stops[low];
         if (nearest !== this.at) this.select(nearest);
       };
       plot.onpointerdown = (event) => {

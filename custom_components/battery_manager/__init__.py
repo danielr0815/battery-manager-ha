@@ -41,7 +41,7 @@ from .const import (
     CONF_WARNING_NOTIFY_ON_RESOLVE,
     CONF_WARNING_NOTIFY_TARGETS,
     DEFAULT_CONFIG,
-    DISPLAY_POWER_SOURCES,
+    DISPLAY_SENSOR_SOURCES,
     DOMAIN,
     FEEDIN_BOOKING_STORE_KEY,
     LEARNED_STORE_KEY,
@@ -498,7 +498,7 @@ async def _async_setup_coordinator(
     live_options = {
         CONF_WARNING_NOTIFY_TARGETS,
         CONF_WARNING_NOTIFY_ON_RESOLVE,
-        *DISPLAY_POWER_SOURCES,
+        *DISPLAY_SENSOR_SOURCES,
     }
 
     async def updated(
@@ -520,7 +520,7 @@ async def _async_setup_coordinator(
             and not coordinator.actuation_stopped()
         ):
             coordinator.raw_config.update({key: effective.get(key) for key in changed})
-            if display := changed.intersection(DISPLAY_POWER_SOURCES):
+            if display := changed.intersection(DISPLAY_SENSOR_SOURCES):
                 panel.update_display(coordinator, display)
             return
         # Entry subentries already contain the new bindings. Never transfer an

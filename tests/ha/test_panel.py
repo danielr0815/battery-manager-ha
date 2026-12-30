@@ -390,6 +390,102 @@ async def _flow_entry(hass, **settings):
     return entry
 
 
+async def test_inventory_live_load_sources_and_efficiencies_follow_permissions(
+    hass, hass_ws_client, hass_admin_user
+):
+    entry = await _flow_entry(
+        hass,
+        dc24_live_ess_path=True,
+        dc24_live_pv_entity="sensor.ess_solar",
+        operation_house_power_entity="sensor.house_profile",
+        display_ac_house_power_entity="sensor.total_ac",
+        dcdc_switch_entity="switch.converter",
+        support_dc24_power_entity="sensor.psu_input",
+        psu24_efficiency=0.9,
+        dcdc_efficiency=1.0,
+    )
+    ws = await hass_ws_client(hass)
+    original_coordinator = entry.runtime_data
+
+    async def current():
+        return _index(await _read(ws))["main"]
+
+    main = await current()
+    assert main["entities"]["ac_house"] == "sensor.total_ac"
+    assert main["entities"]["ac_pv"] == "sensor.ess_solar"
+    assert main["entities"]["house"] == "sensor.house_profile"
+    assert main["supply_efficiency"] == {"psu24": 0.9}
+
+    hass.config_entries.async_update_entry(
+        entry, options={"display_ac_pv_power_entity": "sensor.ac_solar"}
+    )
+    await hass.async_block_till_done()
+    assert (await current())["entities"]["ac_pv"] == "sensor.ac_solar"
+    hass.config_entries.async_update_entry(entry, options={})
+    await hass.async_block_till_done()
+    assert entry.runtime_data is original_coordinator
+    assert (await current())["entities"]["ac_pv"] == "sensor.ess_solar"
+
+    _restricted(hass_admin_user, [main["entities"]["quality"]])
+    filtered = await current()
+    assert "ac_house" not in filtered["entities"]
+    assert "ac_pv" not in filtered["entities"]
+    assert "supply_efficiency" not in filtered
+
+
+async def test_inventory_rail_voltages_follow_permissions_and_live_binding(
+    hass, hass_ws_client, hass_admin_user
+):
+    registry = er.async_get(hass)
+    battery = "sensor.battery_voltage"
+    rail = registry.async_get_or_create("sensor", "example", "rail_voltage")
+    entry = await _flow_entry(
+        hass,
+        battery_voltage_entity=battery,
+        dc_load_entity="sensor.dc_profile",
+        dc_exchange_power_entity="sensor.dc_exchange",
+    )
+    coordinator = entry.runtime_data
+    topology = coordinator.build_system_config()
+    fingerprint = coordinator.learner._cleaning_fingerprint(coordinator.raw_config)
+    ws = await hass_ws_client(hass)
+
+    async def current():
+        return _index(await _read(ws))["main"]["entities"]
+
+    async def configure(source):
+        hass.config_entries.async_update_entry(
+            entry, options={"rail24_voltage_entity": source}
+        )
+        await hass.async_block_till_done()
+        assert entry.runtime_data is coordinator
+        assert coordinator.build_system_config() == topology
+        assert (
+            coordinator.learner._cleaning_fingerprint(coordinator.raw_config)
+            == fingerprint
+        )
+        return await current()
+
+    before = await current()
+    assert before["voltage48"] == battery and "voltage24" not in before
+    assert "voltage24" not in await configure(battery)
+    assert "voltage24" not in await configure("sensor.dc_profile")
+    assert (await configure(rail.entity_id))["voltage24"] == rail.entity_id
+    renamed = "sensor.rail_renamed"
+    registry.async_update_entity(rail.entity_id, new_entity_id=renamed)
+    await hass.async_block_till_done()
+    assert (await current())["voltage24"] == renamed
+    for source in (battery, renamed):
+        hass.states.async_set(source, "24", {"unit_of_measurement": "V"})
+    _restricted(hass_admin_user, [before["quality"], renamed])
+    visible = await current()
+    assert visible["voltage24"] == renamed and "voltage48" not in visible
+    reports = (await _request(ws, power_reports=True))["result"]["power_reports"]
+    assert reports["voltage24"]["entity_id"] == renamed
+    assert "voltage48" not in reports
+    assert "voltage24" not in await configure(None)
+
+
 async def test_inventory_dc_exchange_requires_victron_system_power(
     hass, hass_ws_client, hass_admin_user
 ):
@@ -524,7 +620,9 @@ async def test_inventory_preserves_dc_boundaries_on_conflicting_bindings(
     entry = await _flow_entry(
         hass,
         dc_load_entity=shunt.entity_id,
+        dc24_live_ess_path=True,
         dc24_live_pv_entity="sensor.pv_generation",
+        dc24_live_battery_entity="sensor.pv_generation",
         soc_expectation_grid_power_entity="sensor.grid",
         dcdc_input_power_entity=shunt.entity_id,
         dcdc_output_power_entity="sensor.pv_generation",
@@ -550,6 +648,8 @@ async def test_inventory_preserves_dc_boundaries_on_conflicting_bindings(
     main = _index(await _read(ws))["main"]
     assert main["entities"]["dc_exchange"] == "sensor.moved_shunt"
     assert main["entities"]["grid"] == "sensor.grid"
+    assert main["entities"]["pv_generation"] == "sensor.pv_generation"
+    assert "ac_pv" not in main["entities"]
     assert (
         "dcdc_input" not in main["entities"] and "dcdc_output" not in main["entities"]
     )

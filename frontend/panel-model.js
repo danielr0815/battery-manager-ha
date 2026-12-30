@@ -8,7 +8,7 @@ import { esc, num } from "./shared.js";
 import { quantity } from "./presentation.js";
 import { selectionTime } from "./time.js";
 import { gridChargeText } from "./grid-charge-translations.js";
-import { balanceWatts, supplyPaths } from "./supply-flow.js";
+import { balanceWatts, hasAcBalance, supplyPaths } from "./supply-flow.js";
 
 export const base = "/battery-manager";
 export const devicePath = (id) =>
@@ -38,14 +38,19 @@ function measured(entity) {
     return;
   return num(entity.state);
 }
-export function watts(entity) {
+function measuredIn(entity, unitFactors) {
   const unit = entity?.attributes?.unit_of_measurement;
-  if (!["kW", "W"].includes(unit)) return;
+  if (!Object.hasOwn(unitFactors, unit)) return;
   const raw = entity.state;
   if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim()))
     return;
-  const value = measured(entity) * (unit === "kW" ? 1000 : 1);
+  const value = measured(entity) * unitFactors[unit];
   if (Number.isFinite(value)) return value;
+}
+const wattUnits = { kW: 1000, W: 1 };
+const voltUnits = { V: 1, mV: 0.001 };
+export function watts(entity) {
+  return measuredIn(entity, wattUnits);
 }
 // A missing plan must never rehabilitate a meter rejected by its last report.
 // Retain only provenance of still-authorized sources, not their old readings.
@@ -72,12 +77,14 @@ export function meterHealth(hass, main, source, previous) {
 }
 
 const signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
+const voltageRoles = ["voltage24", "voltage48"];
 
 function sharedMeters(ids) {
-  const aliases = { ac_grid: "grid", pv_generation: "pv" };
+  const aliases = { ac_grid: "grid", pv_generation: "pv", ac_pv: "pv" };
   const seen = new Map();
   const shared = new Set();
   for (const [role, id] of Object.entries(ids)) {
+    if (voltageRoles.includes(role)) continue;
     const boundary = aliases[role] ?? role;
     if (seen.has(id) && seen.get(id) !== boundary) shared.add(id);
     seen.set(id, boundary);
@@ -123,16 +130,27 @@ export function powerFlow(
     "grid_export",
     "pv",
     "house",
+    "ac_house",
+    "ac_pv",
     "power",
     "dc_exchange",
     "pv_generation",
     "ac_input",
     "ac_output",
+    ...voltageRoles,
     ...branches.keys(),
   ]) {
     const id = ids[role];
     if (!id) continue;
     const branch = branches.get(role);
+    const voltage = voltageRoles.includes(role);
+    if (
+      voltage &&
+      Object.entries(ids).some(
+        ([other, source]) => other !== role && source === id,
+      )
+    )
+      continue;
     // Keep the primary battery reading at its terminal. A second assignment
     // cannot turn that meter into an AC port or the separate DC shunt.
     if (role !== "power" && shared.has(id)) {
@@ -140,13 +158,20 @@ export function powerFlow(
       continue;
     }
     const source = state(hass, main, role);
-    const value = watts(source);
+    const value = voltage ? measuredIn(source, voltUnits) : watts(source);
     const attrs = source?.attributes;
     if (
       value == null ||
       (source.entity_id != null && source.entity_id !== id) ||
       attrs.stale ||
-      (attrs.device_class != null && attrs.device_class !== "power") ||
+      (attrs.device_class != null &&
+        attrs.device_class !== (voltage ? "voltage" : "power")) ||
+      (voltage &&
+        ((attrs.unit_class != null && attrs.unit_class !== "voltage") ||
+          !Object.hasOwn(
+            voltUnits,
+            attrs.statistics_unit_of_measurement ?? attrs.unit_of_measurement,
+          ))) ||
       (attrs.state_class != null && attrs.state_class !== "measurement")
     )
       continue;
@@ -169,12 +194,20 @@ export function powerFlow(
       continue;
     // HA can omit last_reported from state subscriptions. A newer healthy
     // publication of the same value still proves the source is reporting.
-    const reported = Math.max(
-      publication || 0,
-      ...health.map((row) => Date.parse(row.reported_at) || 0),
-    );
+    // A health snapshot may describe a different voltage sample. Only the
+    // meter report for this exact state version can renew its expiry.
+    const reported = voltage
+      ? publication
+      : Math.max(
+          publication || 0,
+          ...health.map((row) => Date.parse(row.reported_at) || 0),
+        );
     const maxAge =
-      branch || signed.includes(role)
+      voltage ||
+      branch ||
+      signed.includes(role) ||
+      role === "ac_pv" ||
+      role === "ac_house"
         ? 30000
         : role === "pv_generation"
           ? 60000
@@ -188,22 +221,19 @@ export function powerFlow(
     result[role] = value;
   }
   if (conflicts.size) result.supplyConflicts = [...conflicts];
-  if (!ids.pv && result.pv_generation != null) result.pv = result.pv_generation;
-  // Same signed AC boundary as LiveAC.measured_demand. PV generation is
-  // not proof of AC coupling. Do not invent gross house demand by adding it.
-  if (
-    !ids.house &&
-    ids.ac_grid &&
-    ids.ac_grid === ids.grid &&
-    new Set([ids.grid, ids.ac_input, ids.ac_output]).size === 3 &&
-    [result.grid, result.ac_output, result.ac_input].every(Number.isFinite)
-  ) {
-    const residual = balanceWatts(
+  const solar = result.pv_generation ?? result.ac_pv;
+  if (!ids.pv && solar != null) result.pv = solar;
+  if (result.ac_house != null) result.acTotal = result.ac_house;
+  // Keep the signed intermediate balance. During export it can be negative
+  // even when a separately metered AC generator supplies real AC loads.
+  if (!ids.ac_house && hasAcBalance(ids)) {
+    const total = balanceWatts(
       result.grid,
       result.ac_output,
       -result.ac_input,
+      result.ac_pv,
     );
-    if (Number.isFinite(residual)) result.residual = Math.max(0, residual);
+    if (total >= 0) result.acTotal = total;
   }
   if (
     result.grid == null &&

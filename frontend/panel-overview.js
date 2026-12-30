@@ -128,5 +128,5 @@ export function overviewBottom({ hass, rows, attributes }) {
     .join("");
   const balance = dayBalance(hass, attributes);
   return `<section class="surface"><h2>${t("Als Nächstes", "Up next")}</h2>${next || `<p class="muted">${t("Keine weiteren Zeiten gemeldet", "No upcoming times reported")}</p>`}</section>
-  ${balance ? `<section class="surface"><h2>${t("Bilanz heute", "Today’s balance")}</h2>${balance}<a class="jump" href="${base}/plan/balance">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
+  ${balance ? `<section class="surface"><h2>${t("Bilanz heute", "Today’s balance")}</h2>${balance}<a class="jump" href="${base}/plan/balance?window=today-full">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
 }

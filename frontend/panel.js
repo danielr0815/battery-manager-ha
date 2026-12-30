@@ -173,6 +173,7 @@ class BatteryManagerPanel extends HTMLElement {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.inventory = null;
+    this.historyInvalidated = false;
     this.inputs = null;
     this.error = null;
     this.query = "";
@@ -217,23 +218,31 @@ class BatteryManagerPanel extends HTMLElement {
     if (!this.isConnected || !this._hass) return;
     const hass = this._hass;
     if (!this.unsubscribe) {
-      this.unsubscribe = subscribeInventory(hass, (inventory, error) => {
-        if (!inventory || inventory.entry_id !== this.inventory?.entry_id) {
-          this.clearPage();
-          for (const event of this.pending?.values() ?? [])
-            clearTimeout(event.timer);
-          this.pending = new Map();
-          this.health = null;
-          clearTimeout(this.expiry);
-          this.grid.storages.clear();
-          this.grid.views.clear();
-          this.quality = new QualityDisplay();
-        }
-        this.inventory = inventory;
-        this.inputs = null;
-        this.error = error;
-        this.render();
-      });
+      this.unsubscribe = subscribeInventory(
+        hass,
+        (inventory, error) => {
+          if (!inventory || inventory.entry_id !== this.inventory?.entry_id) {
+            this.clearPage();
+            for (const event of this.pending?.values() ?? [])
+              clearTimeout(event.timer);
+            this.pending = new Map();
+            this.health = null;
+            clearTimeout(this.expiry);
+            this.grid.storages.clear();
+            this.grid.views.clear();
+            this.quality = new QualityDisplay();
+          }
+          this.inventory = inventory;
+          this.historyInvalidated = false;
+          this.inputs = null;
+          this.error = error;
+          this.render();
+        },
+        () => {
+          this.historyInvalidated = true;
+          this.plan?.invalidateHistory();
+        },
+      );
     }
     const inputs = [
       hass.language,
@@ -331,7 +340,7 @@ class BatteryManagerPanel extends HTMLElement {
       this.health,
     );
     let expires = Infinity;
-    if (attributes?.daily?.length && (!page || page === "plan")) {
+    if (page === "plan" || (attributes?.daily?.length && !page)) {
       // Reuse the HA-day boundary until it changes. Avoid a date search
       // on every meter event, including nights when no events arrive.
       const zone = hass.config?.time_zone;
@@ -427,7 +436,15 @@ class BatteryManagerPanel extends HTMLElement {
     let full;
     const chart = (view) => {
       this.plan ??= new PanelPlan(this.element("chart"), navigate);
-      this.plan.update(hass, inventory, view, at, plan, interval);
+      this.plan.update(
+        hass,
+        inventory,
+        view,
+        at,
+        plan,
+        interval,
+        this.historyInvalidated,
+      );
     };
     if (page === "plan") {
       chart(

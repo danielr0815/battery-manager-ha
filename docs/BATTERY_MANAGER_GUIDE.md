@@ -45,18 +45,27 @@ Bei reduzierter Bewegung bleiben die Pfeile stehen. Auch ohne Hausmessung
 können Sie so Bezug oder Einspeisung am Netzanschluss ablesen. Wie viel
 Solarstrom in ein bestimmtes Gerät fließt, lässt sich daraus nicht bestimmen.
 
-**Haus und Netzteile.** Ohne zugeordneten Hauslastsensor berechnet die
-Übersicht die **AC-Restlast** aus Netzsaldo plus AC-Ausgang minus AC-Eingang
-des Wechselrichters, mindestens 0 W. Dazu müssen alle drei Messungen aktuell
-sein. Eine separat gemessene Solarleistung wird nicht hinzugerechnet.
+**Haus und Netzteile.** Die **AC-Last gesamt** umfasst alle AC-Verbraucher
+einschließlich der beiden Netzteile. Ohne direkten Gesamtlastsensor wird sie
+aus Netzsaldo plus AC-Out minus AC-In plus gemessener AC-Erzeugung berechnet.
+Dazu müssen die Messwerte aktuell sein. Bei 178 W Netzbezug, 108 W AC-Solar und
+20 W Nettoaufnahme am AC-Port des Wechselrichters ergibt sich 266 W Gesamtlast.
+Für eine AC-PV-Anlage muss der AC-Sensor die gesamte AC-Erzeugung erfassen.
+Bei entsprechend eingerichtetem Victron-ESS kann dessen PV-Messung am AC-Out
+verwendet werden.
 
-Die AC-Restlast enthält bereits die Aufnahme beider Netzteile. Bei 218 W
-insgesamt und 47 W sowie 51 W an den beiden Eingängen bleiben **120 W für
-die übrigen AC-Verbraucher**. Auch eine direkte Hausmessung muss für diese
-Aufteilung die Netzteile mit erfassen. Fehlt eine der benötigten Messungen
-oder passen die Werte nicht zusammen, bleibt der übrige Anteil offen.
+Der **AC-Hausverbrauch** zieht davon die gemessene AC-Aufnahme beider Netzteile
+ab. Fehlt ein Eingangsmesswert, bleibt der Wert offen. Der Tagesvergleich mit
+eigenem Wohnungsverbrauchssensor hat einen separaten Messumfang.
 
-**24 V und 48 V.** Jedes Netzteil speist seinen eigenen Kreis. Der
+**24 V und 48 V.** Am 48-V-Kreis erscheint die gemessene Batteriespannung
+aus **DC-Topologie → Batteriespannungs-Sensor**. Für den 24-V-Kreis kann unter
+**Stützpfade (Schalter und Messungen) → Spannung im 24-V-Kreis** ein eigener
+Sensor ausgewählt werden. 0 V ist ein Messwert. Bei fehlender oder veralteter
+Messung zeigt die Übersicht einen Strich. Spannung allein belegt keinen
+Stromfluss.
+
+Jedes Netzteil speist seinen eigenen Kreis. Der
 DC/DC-Wandler bezieht Leistung aus dem 48-V-Kreis und gibt sie an den
 24-V-Kreis ab. Eingang und Ausgang sind zwei Messstellen desselben Geräts.
 Addieren Sie die Werte nicht. Ein bestätigtes EIN zeigt die Schaltstellung.
@@ -81,7 +90,15 @@ DC-Abgabe des 48-V-Netzteils der vorzeichenbehaftete DC-Austausch addiert
 und die Eingangsleistung des Wandlers abgezogen. So zählt die Versorgung
 der 24-V-Geräte nur einmal.
 
-Unter **Stützpfade (Schalter und Messungen)** können Sie drei Sensoren
+Wo eine direkte Messung fehlt, kann die Anzeige die Last mit dem unter
+**DC-Topologie** eingestellten Wirkungsgrad schätzen. Aus 34 W Aufnahme bei
+90 % Wirkungsgrad folgen beispielsweise rund 31 W Abgabe. Bei bestätigtem Aus
+geht der DC-Pfad mit geschätzten 0 W ein. Das Symbol ≈ kennzeichnet eine
+Schätzung der Last am Ende der Leitung. Die gezeichneten Pfeile zeigen
+weiterhin nur belegte Flüsse. Der verlustfreie Vorgabewert 1,0 wird nicht als
+reale Wirkungsgradmessung verwendet.
+
+Unter **Stützpfade (Schalter und Messungen)** können Sie optionale Sensoren
 für die Anzeige auswählen. Verwenden Sie Leistung in W oder kW.
 
 | Feld | Passende Messstelle |
@@ -89,6 +106,8 @@ für die Anzeige auswählen. Verwenden Sie Leistung in W oder kW.
 | **DC-Austausch am Batterieanschluss** | Vorzeichenbehaftete Leistung zwischen Batterieanschluss und 48-V-Kreis |
 | **DC/DC-Eingangsleistung** | Aufnahme des Wandlers auf der 48-V-Seite |
 | **DC/DC-Ausgangsleistung** | Abgabe des Wandlers auf der 24-V-Seite |
+| AC-Gesamtlastsensor | Gesamte AC-Verbraucherleistung einschließlich der Netzteile |
+| AC-Solarleistung für die Lastanzeige | Gesamte AC-Erzeugungsleistung innerhalb derselben Netzbilanz |
 
 Wenn der zugeordnete DC-Lastsensor in Home Assistant eindeutig als
 Victron-DC-Systemleistung registriert ist, erkennt die Übersicht den
@@ -114,7 +133,17 @@ vom Momentanwert am Batterieanschluss abweichen. Bei bestätigter
 Netzteilstützung kann die Prognose mit geringer Restentladung rechnen.
 Entfällt der Nachweis, wird wieder vorsichtiger gerechnet.
 
-Öffnen Sie **Planung → Bilanz**. Unter **Geplante Energie im Zeitraum**
+Öffnen Sie **Planung → Bilanz → Heute**, um den bisherigen HA-Verlauf und
+die Restprognose auf derselben Achse von Mitternacht bis Mitternacht zu
+sehen. Die durchgezogene Ist-Linie verwendet die im HA-Recorder gespeicherten
+Zeitpunkte. Sie ist bei schnellen Änderungen leicht geglättet. Die
+Zeitpunktauswahl zeigt den gespeicherten Wert unverändert. Dahinter steht
+die gestrichelte Prognose mit ihren jeweiligen Zeitintervallen. Je nach
+Messquellen umfasst der Verlauf Netzbezug, Einspeisung, SoC, Batterieleistung
+und PV-Erzeugung. Bei fehlenden Recorder-Daten bleiben die entsprechenden
+Zeitabschnitte leer. **Rest heute** zeigt ausschließlich den Plan.
+
+Unter **Planung → Bilanz** finden Sie die Energiewerte. Unter **Geplante Energie im Zeitraum**
 stehen die Summen in kWh. Wählen Sie eine Uhrzeit, um die mittlere Leistung
 in W und die Energie des Abschnitts in Wh zu vergleichen.
 

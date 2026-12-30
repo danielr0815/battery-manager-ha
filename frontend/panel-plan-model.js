@@ -1,4 +1,10 @@
-import { coveredSegments, endMs, instantMs, instantUs } from "./time.js";
+import {
+  coveredSegments,
+  endMs,
+  instantMs,
+  instantUs,
+  nextDayBoundary,
+} from "./time.js";
 
 // Plan slots, price intervals and switch edges have different clocks. Keep
 // their original instants, including both occurrences of a repeated hour.
@@ -28,6 +34,33 @@ export function intervals(items) {
 
 export const inSlot = (slots, time) =>
   slots.find((s) => s.start <= time && time < s.end);
+
+export function forecastAt(curve, time) {
+  const i = curve.findIndex((point) => point.time >= time);
+  if (i < 0) return;
+  const point = curve[i];
+  if (point.time === time) return point.soc;
+  if (i) {
+    const previous = curve[i - 1];
+    return (
+      previous.soc +
+      ((time - previous.time) * (point.soc - previous.soc)) /
+        (point.time - previous.time)
+    );
+  }
+}
+
+export function forecastCurve(curve, start, end) {
+  if (!curve.length) return [];
+  const first = Math.max(start, curve[0].time);
+  const last = Math.min(end, curve.at(-1).time);
+  if (last <= first) return [];
+  return [
+    { time: first, soc: forecastAt(curve, first) },
+    ...curve.filter((point) => point.time > first && point.time < last),
+    { time: last, soc: forecastAt(curve, last) },
+  ];
+}
 
 export function planSeries(state) {
   if (!state || ["unavailable", "unknown"].includes(state.state)) return;
@@ -143,7 +176,8 @@ export function balanceTotals(slots, { start, end }) {
 }
 
 export function planInterval(value) {
-  if (["today", "tomorrow", "entire"].includes(value)) return value;
+  if (["today", "today-full", "tomorrow", "entire"].includes(value))
+    return value;
   const hours = Number(value);
   return Number.isFinite(hours) && hours > 0 ? String(hours) : null;
 }
@@ -174,17 +208,11 @@ export function planWindows(hass, { start, end }, overview, requested) {
     let day = start;
     for (const id of ["today", "tomorrow"]) {
       if (day >= end) break;
-      const label = fmt.format(day);
-      // Keep the search on integer milliseconds so each midpoint progresses.
-      // Rounding the start down keeps a sub-millisecond instant before midnight.
-      let low = Math.floor(day);
-      let high = Math.ceil(Math.min(end, day + 27 * HOUR));
-      while (high - low > 1) {
-        const mid = low + Math.floor((high - low) / 2);
-        if (fmt.format(mid) === label) low = mid;
-        else high = mid;
-      }
-      const boundary = Math.min(end, high);
+      const boundary = nextDayBoundary(
+        fmt,
+        day,
+        Math.min(end, day + 27 * HOUR),
+      );
       ranges.push({ id, start: day, end: boundary });
       day = boundary;
     }

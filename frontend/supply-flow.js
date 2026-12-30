@@ -18,6 +18,16 @@ export function balanceWatts(...terms) {
   return Math.abs(total) <= roundoff ? 0 : total;
 }
 
+export function hasAcBalance(ids) {
+  return Boolean(
+    ids.ac_grid &&
+    ids.ac_grid === ids.grid &&
+    ids.ac_input &&
+    ids.ac_output &&
+    ids.ac_pv,
+  );
+}
+
 export function supplyPaths(main) {
   const ids = main?.entities ?? {};
   return paths.filter(([name, input, output, status]) =>
@@ -76,6 +86,34 @@ function readStatus(path, name, row, now, expire) {
     path.on = row.state;
 }
 
+function dcSide(path, side, efficiency) {
+  const measured = path?.[side];
+  if (Number.isFinite(measured)) return { watts: measured };
+  // An off device may consume standby power on AC. Only its contribution
+  // to the DC circuit is assumed zero, and only for the estimated total.
+  if (path?.on === false) return { watts: 0, estimated: true };
+  if (!Number.isFinite(efficiency) || efficiency < 0.5 || efficiency >= 1)
+    return {};
+  const opposite = path?.[side === "output" ? "input" : "output"];
+  if (!Number.isFinite(opposite)) return {};
+  return {
+    watts: side === "output" ? opposite * efficiency : opposite / efficiency,
+    estimated: true,
+  };
+}
+
+function dcLoad(result, name, terms) {
+  const total = balanceWatts(...terms.map(({ watts }) => watts));
+  if (!Number.isFinite(total)) return;
+  const estimated = terms.some((term) => term.estimated);
+  if (total >= 0) {
+    result[name] = total;
+    if (estimated) result[name + "Estimated"] = true;
+  } else if (!estimated) {
+    result.dcConflict = result.conflict = true;
+  }
+}
+
 export function supplyFlow(
   hass,
   main,
@@ -112,11 +150,7 @@ export function supplyFlow(
   }
 
   const { psu24, psu48, dcdc } = result;
-  const ac = ids.house
-    ? powers.house
-    : ids.ac_grid && ids.grid === ids.ac_grid && ids.ac_input && ids.ac_output
-      ? powers.residual
-      : undefined;
+  const ac = ids.ac_house || hasAcBalance(ids) ? powers.acTotal : undefined;
   const supplies = [psu24, psu48].filter(Boolean);
   // An old inventory cannot prove whether another PSU is hidden. Seeing both
   // input meters is sufficient in that case, seeing just one is not.
@@ -134,16 +168,19 @@ export function supplyFlow(
   // The shunt sees the entire 48 V circuit, including the converter input.
   // Leave native demand open unless all constituent readings are known.
   if (main?.supply_complete === false || dcdc?.conflict) return result;
+  const eta = main?.supply_efficiency;
   if (!psu48?.conflict && ids.dc_exchange) {
-    const load = balanceWatts(powers.dc_exchange, psu48?.output, -dcdc?.input);
-    if (Number.isFinite(load)) {
-      if (load >= 0) result.load48 = load;
-      else result.dcConflict = result.conflict = true;
-    }
+    const converter = dcSide(dcdc, "input", eta?.dcdc);
+    dcLoad(result, "load48", [
+      { watts: powers.dc_exchange },
+      dcSide(psu48, "output", eta?.psu48),
+      { ...converter, watts: -converter.watts },
+    ]);
   }
-  if (!psu24?.conflict) {
-    const load = balanceWatts(psu24?.output, dcdc?.output);
-    if (Number.isFinite(load)) result.load24 = load;
-  }
+  if (!psu24?.conflict)
+    dcLoad(result, "load24", [
+      dcSide(psu24, "output", eta?.psu24),
+      dcSide(dcdc, "output", eta?.dcdc),
+    ]);
   return result;
 }

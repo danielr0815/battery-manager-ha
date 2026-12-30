@@ -205,6 +205,48 @@
   stroke-linejoin: round;
   fill: none;
 }
+.bm-plan .bp-observed {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.bm-plan .bp-stroke.bp-projected {
+  stroke-dasharray: 6 4;
+  opacity: 0.8;
+}
+.bm-plan .bp-area.bp-projected {
+  opacity: 0.08;
+}
+.bm-plan .bp-history-boundary {
+  stroke: var(--bm-muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.bm-plan .bp-history {
+  margin-block: 0.75rem;
+  color: var(--bm-muted);
+}
+.bm-plan .bp-key {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.25rem;
+}
+.bm-plan .bp-key :is(.bp-key-actual, .bp-key-plan) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.bm-plan .bp-key :is(.bp-key-actual, .bp-key-plan)::before {
+  content: "";
+  width: 1.5rem;
+  border-top: 2px solid currentColor;
+}
+.bm-plan .bp-key .bp-key-plan::before {
+  border-top-style: dashed;
+}
 .bm-plan .bp-threshold {
   stroke: var(--bp-gold);
   stroke-dasharray: 6 4;

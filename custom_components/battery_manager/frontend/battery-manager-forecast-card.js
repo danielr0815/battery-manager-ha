@@ -2033,17 +2033,17 @@ var instantMs = (value2) => instantUs(value2) / 1e3;
 var endMs = (startUs, hours) => (startUs + Math.round(hours * 36e8)) / 1e3;
 function coveredSegments(points, start, end) {
   if (start >= end) return [];
-  const segments = [];
+  const segments2 = [];
   let cursor = start;
   for (const [index, point] of points.entries()) {
     const from = Math.max(start, point.start);
     const to = Math.min(end, point.end);
     if (to <= from) continue;
     if (from !== cursor) return [];
-    segments.push([index, (to - from) / 36e5]);
+    segments2.push([index, (to - from) / 36e5]);
     cursor = to;
   }
-  return cursor === end ? segments : [];
+  return cursor === end ? segments2 : [];
 }
 function dateTimeFormat(hass, options) {
   return new Intl.DateTimeFormat(hass?.language || "en", {
@@ -2051,11 +2051,23 @@ function dateTimeFormat(hass, options) {
     ...options
   });
 }
-function selectionTime(hass, time) {
+function nextDayBoundary(format, time, limit = time + 27 * 36e5) {
+  const date = format.format(time);
+  let low = Math.floor(time);
+  let high = Math.ceil(limit);
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (format.format(middle) === date) low = middle;
+    else high = middle;
+  }
+  return Math.min(limit, high);
+}
+function selectionTime(hass, time, seconds = false) {
   return dateTimeFormat(hass, {
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
+    ...seconds ? { second: "2-digit" } : {},
     ...repeatedTime(hass, time) ? { timeZoneName: "shortOffset" } : {}
   }).format(time);
 }
@@ -2985,13 +2997,13 @@ function confirmationPending(execution, load) {
 }
 function powerIssue(load, warning = false) {
   if (!load?.power_warning && !warning) return;
-  const reading2 = load?.input_control?.meter_w;
-  if (reading2 === null) {
+  const reading3 = load?.input_control?.meter_w;
+  if (reading3 === null) {
     if (load.expected_power_w === null && load.measured_power_w === null && idle(load.execution, load))
       return "offline";
     return load.measured_power_w != null ? "card_power_missing_latched" : "card_power_missing";
   }
-  if (Number.isFinite(reading2) && (!load.active || reading2 !== load.measured_power_w))
+  if (Number.isFinite(reading3) && (!load.active || reading3 !== load.measured_power_w))
     return "card_power_latched";
   return "card_power_draw_differs_from_expectation";
 }
@@ -3340,6 +3352,27 @@ function intervals(items) {
   })).filter((item) => item.end > item.start);
 }
 var inSlot = (slots, time) => slots.find((s) => s.start <= time && time < s.end);
+function forecastAt(curve, time) {
+  const i = curve.findIndex((point2) => point2.time >= time);
+  if (i < 0) return;
+  const point = curve[i];
+  if (point.time === time) return point.soc;
+  if (i) {
+    const previous = curve[i - 1];
+    return previous.soc + (time - previous.time) * (point.soc - previous.soc) / (point.time - previous.time);
+  }
+}
+function forecastCurve(curve, start, end) {
+  if (!curve.length) return [];
+  const first = Math.max(start, curve[0].time);
+  const last = Math.min(end, curve.at(-1).time);
+  if (last <= first) return [];
+  return [
+    { time: first, soc: forecastAt(curve, first) },
+    ...curve.filter((point) => point.time > first && point.time < last),
+    { time: last, soc: forecastAt(curve, last) }
+  ];
+}
 function planSeries(state2) {
   if (!state2 || ["unavailable", "unknown"].includes(state2.state)) return;
   const a = state2.attributes;
@@ -3401,16 +3434,17 @@ function planSeries(state2) {
   return { start, end, curve, slots, prices, feedin, estimated, batteryPower };
 }
 function balanceTotals(slots, { start, end }) {
-  const segments = coveredSegments(slots, start, end);
+  const segments2 = coveredSegments(slots, start, end);
   return Object.fromEntries(
     flowKeys.map((key) => [
       key,
-      segments.length && segments.every(([i]) => Number.isFinite(slots[i][key])) ? segments.reduce((sum, [i, hours]) => sum + slots[i][key] * hours, 0) / 1e3 : void 0
+      segments2.length && segments2.every(([i]) => Number.isFinite(slots[i][key])) ? segments2.reduce((sum, [i, hours]) => sum + slots[i][key] * hours, 0) / 1e3 : void 0
     ])
   );
 }
 function planInterval(value2) {
-  if (["today", "tomorrow", "entire"].includes(value2)) return value2;
+  if (["today", "today-full", "tomorrow", "entire"].includes(value2))
+    return value2;
   const hours = Number(value2);
   return Number.isFinite(hours) && hours > 0 ? String(hours) : null;
 }
@@ -3434,15 +3468,11 @@ function planWindows(hass, { start, end }, overview, requested) {
     let day = start;
     for (const id of ["today", "tomorrow"]) {
       if (day >= end) break;
-      const label = fmt.format(day);
-      let low = Math.floor(day);
-      let high = Math.ceil(Math.min(end, day + 27 * HOUR));
-      while (high - low > 1) {
-        const mid = low + Math.floor((high - low) / 2);
-        if (fmt.format(mid) === label) low = mid;
-        else high = mid;
-      }
-      const boundary = Math.min(end, high);
+      const boundary = nextDayBoundary(
+        fmt,
+        day,
+        Math.min(end, day + 27 * HOUR)
+      );
       ranges.push({ id, start: day, end: boundary });
       day = boundary;
     }
@@ -3686,6 +3716,11 @@ function balanceWatts(...terms) {
   const roundoff = 4 * Number.EPSILON * Math.max(...terms.map(Math.abs));
   return Math.abs(total) <= roundoff ? 0 : total;
 }
+function hasAcBalance(ids) {
+  return Boolean(
+    ids.ac_grid && ids.ac_grid === ids.grid && ids.ac_input && ids.ac_output && ids.ac_pv
+  );
+}
 function supplyPaths(main) {
   const ids = main?.entities ?? {};
   return paths.filter(
@@ -3717,6 +3752,30 @@ function readStatus(path2, name, row, now, expire) {
   if (row.status === "confirmed" && !row.reason && typeof row.state === "boolean" && !row.assumed_state && !row.restored && (row.age_seconds == null || Number.isFinite(row.age_seconds) && row.age_seconds >= 0 && row.age_seconds * 1e3 <= maxAge))
     path2.on = row.state;
 }
+function dcSide(path2, side, efficiency) {
+  const measured2 = path2?.[side];
+  if (Number.isFinite(measured2)) return { watts: measured2 };
+  if (path2?.on === false) return { watts: 0, estimated: true };
+  if (!Number.isFinite(efficiency) || efficiency < 0.5 || efficiency >= 1)
+    return {};
+  const opposite = path2?.[side === "output" ? "input" : "output"];
+  if (!Number.isFinite(opposite)) return {};
+  return {
+    watts: side === "output" ? opposite * efficiency : opposite / efficiency,
+    estimated: true
+  };
+}
+function dcLoad(result, name, terms) {
+  const total = balanceWatts(...terms.map(({ watts: watts2 }) => watts2));
+  if (!Number.isFinite(total)) return;
+  const estimated = terms.some((term) => term.estimated);
+  if (total >= 0) {
+    result[name] = total;
+    if (estimated) result[name + "Estimated"] = true;
+  } else if (!estimated) {
+    result.dcConflict = result.conflict = true;
+  }
+}
 function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
 }) {
   const result = {};
@@ -3741,7 +3800,7 @@ function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
     result[name] = path2;
   }
   const { psu24, psu48, dcdc } = result;
-  const ac = ids.house ? powers.house : ids.ac_grid && ids.grid === ids.ac_grid && ids.ac_input && ids.ac_output ? powers.residual : void 0;
+  const ac = ids.ac_house || hasAcBalance(ids) ? powers.acTotal : void 0;
   const supplies = [psu24, psu48].filter(Boolean);
   if (supplies.length && (main.psu_inputs_complete ?? supplies.length === 2) === true && Number.isFinite(ac) && supplies.every((path2) => !path2.conflict && Number.isFinite(path2.input))) {
     const other = balanceWatts(ac, ...supplies.map((path2) => -path2.input));
@@ -3749,17 +3808,20 @@ function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
     else result.acConflict = result.conflict = true;
   }
   if (main?.supply_complete === false || dcdc?.conflict) return result;
+  const eta = main?.supply_efficiency;
   if (!psu48?.conflict && ids.dc_exchange) {
-    const load = balanceWatts(powers.dc_exchange, psu48?.output, -dcdc?.input);
-    if (Number.isFinite(load)) {
-      if (load >= 0) result.load48 = load;
-      else result.dcConflict = result.conflict = true;
-    }
+    const converter = dcSide(dcdc, "input", eta?.dcdc);
+    dcLoad(result, "load48", [
+      { watts: powers.dc_exchange },
+      dcSide(psu48, "output", eta?.psu48),
+      { ...converter, watts: -converter.watts }
+    ]);
   }
-  if (!psu24?.conflict) {
-    const load = balanceWatts(psu24?.output, dcdc?.output);
-    if (Number.isFinite(load)) result.load24 = load;
-  }
+  if (!psu24?.conflict)
+    dcLoad(result, "load24", [
+      dcSide(psu24, "output", eta?.psu24),
+      dcSide(dcdc, "output", eta?.dcdc)
+    ]);
   return result;
 }
 
@@ -3781,14 +3843,19 @@ function measured(entity) {
     return;
   return num(entity.state);
 }
-function watts(entity) {
+function measuredIn(entity, unitFactors) {
   const unit = entity?.attributes?.unit_of_measurement;
-  if (!["kW", "W"].includes(unit)) return;
+  if (!Object.hasOwn(unitFactors, unit)) return;
   const raw = entity.state;
   if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim()))
     return;
-  const value2 = measured(entity) * (unit === "kW" ? 1e3 : 1);
+  const value2 = measured(entity) * unitFactors[unit];
   if (Number.isFinite(value2)) return value2;
+}
+var wattUnits = { kW: 1e3, W: 1 };
+var voltUnits = { V: 1, mV: 1e-3 };
+function watts(entity) {
+  return measuredIn(entity, wattUnits);
 }
 function meterHealth(hass, main, source, previous) {
   const ids = new Set(Object.values(main?.entities ?? {}));
@@ -3811,11 +3878,13 @@ function meterHealth(hass, main, source, previous) {
   return health;
 }
 var signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
+var voltageRoles = ["voltage24", "voltage48"];
 function sharedMeters(ids) {
-  const aliases = { ac_grid: "grid", pv_generation: "pv" };
+  const aliases = { ac_grid: "grid", pv_generation: "pv", ac_pv: "pv" };
   const seen = /* @__PURE__ */ new Map();
   const shared = /* @__PURE__ */ new Set();
   for (const [role, id] of Object.entries(ids)) {
+    if (voltageRoles.includes(role)) continue;
     const boundary = aliases[role] ?? role;
     if (seen.has(id) && seen.get(id) !== boundary) shared.add(id);
     seen.set(id, boundary);
@@ -3848,24 +3917,35 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
     "grid_export",
     "pv",
     "house",
+    "ac_house",
+    "ac_pv",
     "power",
     "dc_exchange",
     "pv_generation",
     "ac_input",
     "ac_output",
+    ...voltageRoles,
     ...branches.keys()
   ]) {
     const id = ids[role];
     if (!id) continue;
     const branch = branches.get(role);
+    const voltage = voltageRoles.includes(role);
+    if (voltage && Object.entries(ids).some(
+      ([other, source2]) => other !== role && source2 === id
+    ))
+      continue;
     if (role !== "power" && shared.has(id)) {
       if (branch) conflicts.add(branch);
       continue;
     }
     const source = state(hass, main, role);
-    const value2 = watts(source);
+    const value2 = voltage ? measuredIn(source, voltUnits) : watts(source);
     const attrs2 = source?.attributes;
-    if (value2 == null || source.entity_id != null && source.entity_id !== id || attrs2.stale || attrs2.device_class != null && attrs2.device_class !== "power" || attrs2.state_class != null && attrs2.state_class !== "measurement")
+    if (value2 == null || source.entity_id != null && source.entity_id !== id || attrs2.stale || attrs2.device_class != null && attrs2.device_class !== (voltage ? "voltage" : "power") || voltage && (attrs2.unit_class != null && attrs2.unit_class !== "voltage" || !Object.hasOwn(
+      voltUnits,
+      attrs2.statistics_unit_of_measurement ?? attrs2.unit_of_measurement
+    )) || attrs2.state_class != null && attrs2.state_class !== "measurement")
       continue;
     const publication2 = publishedAt(
       source,
@@ -3880,11 +3960,11 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
       (row) => row.status !== "available" && !(publication2 > Date.parse(row.reported_at))
     ))
       continue;
-    const reported = Math.max(
+    const reported = voltage ? publication2 : Math.max(
       publication2 || 0,
       ...health.map((row) => Date.parse(row.reported_at) || 0)
     );
-    const maxAge = branch || signed.includes(role) ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
+    const maxAge = voltage || branch || signed.includes(role) || role === "ac_pv" || role === "ac_house" ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
     if (!reported || reported > now || now - reported > maxAge) continue;
     expire(reported + maxAge + 1);
     if (value2 < 0 && !signed.includes(role)) {
@@ -3894,14 +3974,17 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
     result[role] = value2;
   }
   if (conflicts.size) result.supplyConflicts = [...conflicts];
-  if (!ids.pv && result.pv_generation != null) result.pv = result.pv_generation;
-  if (!ids.house && ids.ac_grid && ids.ac_grid === ids.grid && (/* @__PURE__ */ new Set([ids.grid, ids.ac_input, ids.ac_output])).size === 3 && [result.grid, result.ac_output, result.ac_input].every(Number.isFinite)) {
-    const residual = balanceWatts(
+  const solar = result.pv_generation ?? result.ac_pv;
+  if (!ids.pv && solar != null) result.pv = solar;
+  if (result.ac_house != null) result.acTotal = result.ac_house;
+  if (!ids.ac_house && hasAcBalance(ids)) {
+    const total = balanceWatts(
       result.grid,
       result.ac_output,
-      -result.ac_input
+      -result.ac_input,
+      result.ac_pv
     );
-    if (Number.isFinite(residual)) result.residual = Math.max(0, residual);
+    if (total >= 0) result.acTotal = total;
   }
   if (result.grid == null && ids.grid_import !== ids.grid_export && result.grid_import != null && result.grid_export != null)
     result.grid = balanceWatts(result.grid_import, -result.grid_export);
@@ -3927,8 +4010,8 @@ function deviceRows(hass, inventory, attributes, powers) {
     const { id, kind, entities: entities2 } = device;
     const parent = parents.get(id);
     const get = (role) => state(hass, device, role);
-    const reading2 = get("grid_charge");
-    const job = available(reading2) ? reading2.attributes?.grid_charge : null;
+    const reading3 = get("grid_charge");
+    const job = available(reading3) ? reading3.attributes?.grid_charge : null;
     const charge = job?.entry_id === inventory.entry_id && job.storage_id === id ? job : void 0;
     const load = loads2.get(id) ?? list(cascades.get(parent?.id)?.member_details).find(
       (member) => member.load_id === id
@@ -5514,10 +5597,10 @@ function gridGuardMeasurement(hass, snapshot, freshLabel) {
   const watts2 = (value2) => reportNumber(hass, value2, { maximumSignificantDigits: 21 });
   const statusKey = snapshot.status === "fresh" ? freshLabel : `load_grid_guard_${snapshot.status}`;
   const status = t(statusKey);
-  const reading2 = watts2(snapshot.measured_w ?? snapshot.grid_import_w);
+  const reading3 = watts2(snapshot.measured_w ?? snapshot.grid_import_w);
   const details = [
     status === statusKey ? t("load_grid_guard_unknown") : status,
-    reading2 === "\u2014" ? "" : `${reading2} W`,
+    reading3 === "\u2014" ? "" : `${reading3} W`,
     typeof snapshot.entity_id === "string" ? `(${snapshot.entity_id})` : ""
   ].filter(Boolean);
   const age = reportNumber(hass, snapshot.age_seconds);
@@ -5797,11 +5880,11 @@ function coverageRows(hass, row, legacyTime) {
 function sourceHealthReport(hass, health) {
   if (!Array.isArray(health) || !health.length) return "";
   const t = (key) => localize(hass, key);
-  const sources = health.filter((row) => row && typeof row === "object");
-  const visible = sources.slice(0, 100);
-  const marketIndex = sources.findIndex((row) => row.role === "market");
+  const sources2 = health.filter((row) => row && typeof row === "object");
+  const visible = sources2.slice(0, 100);
+  const marketIndex = sources2.findIndex((row) => row.role === "market");
   if (marketIndex >= visible.length)
-    visible[visible.length - 1] = sources[marketIndex];
+    visible[visible.length - 1] = sources2[marketIndex];
   const rows2 = visible.map((row) => {
     const roleKey = `source_role_${row.role}`, role = t(roleKey);
     const statusKey = `source_status_${row.status}`, status = t(statusKey);
@@ -7589,10 +7672,10 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const dailySegments = localDaySegments(points, t0, t1, timeZone);
     const perDay = (powerAt) => dailyEnergy(
       this._hass,
-      ...dailySegments.map((segments) => {
-        if (!segments.length) return void 0;
+      ...dailySegments.map((segments2) => {
+        if (!segments2.length) return void 0;
         let energy3 = 0;
-        for (const [index, duration] of segments) {
+        for (const [index, duration] of segments2) {
           const power = powerAt(index);
           if (power == null) return void 0;
           energy3 += power * duration / 1e3;
@@ -7659,7 +7742,7 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       const translated = t(key);
       return translated === key ? value2 : translated;
     };
-    const sources = (ids) => (Array.isArray(ids) ? ids.filter((id) => typeof id === "string").join(", ") : "") || "\u2014";
+    const sources2 = (ids) => (Array.isArray(ids) ? ids.filter((id) => typeof id === "string").join(", ") : "") || "\u2014";
     const clock = dateTimeFormat(this._hass, {
       year: "numeric",
       month: "2-digit",
@@ -7677,8 +7760,8 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
       ["since", since],
       ["duration", quantity(this._hass, presence.duration, "min")],
       ["reason", label("reason", presence.reason)],
-      ["active", sources(presence.active)],
-      ["ignored", sources(presence.ignored)]
+      ["active", sources2(presence.active)],
+      ["ignored", sources2(presence.ignored)]
     ];
     const profile = presence.profile === "regular" ? "regular" : ["manual", "automatic"].includes(presence.source) ? presence.source : void 0;
     const context = [
@@ -9889,19 +9972,20 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     if (value2 > 0 && value2 < 0.01) return "< " + quantity(hass, 0.01, "W", 2);
     return quantity(hass, value2, "W", value2 < 1 ? 2 : 0);
   };
+  const voltage = (n) => quantity(hass, n, "V", 1);
   const nodes = [];
   const paths2 = [];
   const notes = [];
-  const residual = !ids.house && ids.ac_grid && ids.ac_input && ids.ac_output;
-  const hasAc = ids.house || residual;
+  const hasAcBalance2 = ids.ac_grid && ids.ac_input && ids.ac_output;
+  const hasAc = ids.ac_house || hasAcBalance2 || ids.house;
   const hasPSU = s.psu48 || s.psu24;
   const rail48 = s.psu48 || s.dcdc || ids.dc_exchange;
   const rail24 = s.psu24 || s.dcdc;
   const split = rail48 || rail24;
   let missing = false;
-  function reading2(value2) {
+  function reading3(value2, format = watt) {
     if (value2 == null) missing = true;
-    return watt(value2);
+    return value2 == null ? "\u2014" : format(value2);
   }
   function node(id, col, row, label, value2 = "", icon2 = "", note = "") {
     nodes.push({ id, col, row, label, value: value2, icon: icon2, note });
@@ -9909,8 +9993,8 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
   function path2(id, from, to, watts2, blocked = false) {
     paths2.push({ id, from, to, watts: blocked ? void 0 : watts2 });
   }
-  if (ids.pv || ids.pv_generation) {
-    node("pv", 2, 1, "Solar", reading2(p.pv), "pv");
+  if (ids.pv || ids.pv_generation || ids.ac_pv) {
+    node("pv", 2, 1, "Solar", reading3(p.pv), "pv");
     path2("pv", "pv", "hub", p.pv);
   }
   if (ids.grid || ids.grid_import && ids.grid_export) {
@@ -9919,7 +10003,7 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       1,
       2,
       p.grid < 0 ? t("Einspeisung", "Export") : p.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
-      reading2(p.grid),
+      reading3(p.grid),
       "grid"
     );
     path2("grid", "grid", "hub", p.grid);
@@ -9929,17 +10013,24 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       "house",
       3,
       2,
-      residual ? t("AC-Restlast*", "AC demand*") : t("Haus", "House"),
-      reading2(p.house ?? p.residual),
+      t("AC-Last gesamt", "Total AC load"),
+      reading3(p.acTotal),
       "house"
     );
-    path2("house", "house", "hub", -(p.house ?? p.residual), s.acConflict);
-    if (residual)
+    path2("house", "house", "hub", -p.acTotal, s.acConflict);
+    if (!ids.ac_house && (!hasAcBalance2 || !ids.ac_pv))
       notes.push(
         t(
-          "* Aus Netz und Wechselrichter berechnet",
-          "* Calculated from grid and inverter readings"
+          "AC-Last anzeigen: Gesamtlastsensor oder Netz, AC-In, AC-Out und AC-Solarleistung zuordnen.",
+          "To show total AC load, configure a total load meter or grid, AC-in, AC-out and AC solar power."
         )
+      );
+    if (!ids.ac_house && p.ac_pv != null && ids.ac_pv !== (ids.pv || ids.pv_generation || ids.ac_pv))
+      notes.push(
+        t(
+          "AC-Solarleistung in der AC-Bilanz",
+          "AC solar production in the AC balance"
+        ) + " \xB7 " + watt(p.ac_pv)
       );
   }
   if (ids.power) {
@@ -9949,14 +10040,14 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       split ? 1 : 2,
       3,
       p.power > 0 ? t("Laden", "Charging") : p.power < 0 ? t("Entladen", "Discharging") : t("Batterie", "Battery"),
-      reading2(p.power),
+      reading3(p.power),
       "power",
       soc2 == null ? "" : quantity(hass, soc2, "%")
     );
     path2("power", "power", split ? "dc" : "hub", -p.power);
   }
-  if (!nodes.length && !split) return;
-  node("hub", 2, 2, "", "", "hub");
+  if (!nodes.length && !split && !ids.voltage24 && !ids.voltage48) return;
+  if (nodes.length || split) node("hub", 2, 2, "", "", "hub");
   if (split) {
     node("dc", 2, 3, "DC");
     path2("junction", "hub", "dc");
@@ -9968,14 +10059,14 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         "otherAc",
         3,
         3,
-        t("\xDCbrige AC-Last", "Other AC loads"),
+        t("AC-Hausverbrauch", "Household AC load"),
         watt(s.otherAc)
       );
       path2("otherAc", "house", "otherAc", s.otherAc);
       notes.push(
         t(
-          "Netzteile in der AC-Last enthalten",
-          "AC demand includes power supplies"
+          "AC-Last gesamt inklusive Netzteile. AC-Hausverbrauch ohne Netzteile.",
+          "Total AC load includes the PSUs. Household AC load excludes them."
         )
       );
     }
@@ -9984,16 +10075,32 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     if (branch.conflict) return t("Widerspruch", "Conflict");
     return branch.on == null ? t("Unbest\xE4tigt", "Unconfirmed") : branch.on ? t("Ein", "On") : t("Aus", "Off");
   }
-  function rail(volts, row, psu, load) {
+  function rail(volts, row, psu, load, estimated) {
     const bus = "rail" + volts;
     const name = "psu" + volts;
-    node(bus, 2, row, volts + " V");
-    node("load" + volts, 1, row, t("Verbraucher", "Loads"), watt(load), "load");
-    path2("load" + volts, bus, "load" + volts, load);
+    const role = "voltage" + volts;
+    node(
+      bus,
+      2,
+      row,
+      ids[role] ? t(volts + "-V-Kreis", volts + " V rail") : volts + " V",
+      ids[role] ? reading3(p[role], voltage) : "",
+      "",
+      ids[role] && volts === 48 ? t("Batterie", "Battery") : ""
+    );
+    node(
+      "load" + volts,
+      1,
+      row,
+      t(volts + "-V-Last", volts + " V load"),
+      estimated ? "\u2248 " + watt(load) : watt(load),
+      "load"
+    );
+    path2("load" + volts, bus, "load" + volts, load, estimated);
     if (!psu) return;
     const values = [];
-    if (ids[name]) values.push("AC " + reading2(psu.input));
-    if (ids["dc" + volts]) values.push("DC " + reading2(psu.output));
+    if (ids[name]) values.push("AC " + reading3(psu.input));
+    if (ids["dc" + volts]) values.push("DC " + reading3(psu.output));
     node(
       name,
       3,
@@ -10019,7 +10126,7 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     );
   }
   if (rail48) {
-    rail(48, 4, s.psu48, s.load48);
+    rail(48, 4, s.psu48, s.load48, s.load48Estimated);
     path2("exchange", "dc", "rail48", p.dc_exchange, s.dcConflict);
     if (ids.dc_exchange) {
       const direction = p.dc_exchange < 0 ? t("Zum Batterieanschluss", "To battery junction") : p.dc_exchange > 0 ? t("Zum 48-V-Kreis", "To 48 V circuit") : "";
@@ -10038,13 +10145,28 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         2,
         4,
         t("Austausch", "Exchange"),
-        reading2(p.dc_exchange),
+        reading3(p.dc_exchange),
         "",
         s.dcConflict ? "" : direction
       );
     }
   }
-  if (rail24) rail(24, 6, s.psu24, s.load24);
+  if (rail24) rail(24, 6, s.psu24, s.load24, s.load24Estimated);
+  if (!rail48 && ids.voltage48)
+    notes.push(
+      t("Batteriespannung", "Battery voltage") + " \xB7 " + reading3(p.voltage48, voltage)
+    );
+  if (!rail24 && ids.voltage24)
+    notes.push(
+      t("24-V-Spannung", "24 V circuit voltage") + " \xB7 " + reading3(p.voltage24, voltage)
+    );
+  if (s.load24Estimated || s.load48Estimated)
+    notes.push(
+      t(
+        "\u2248 Gesch\xE4tzte DC-Last aus Messwerten, Wirkungsgrad oder best\xE4tigtem Aus.",
+        "\u2248 Estimated DC load using readings, efficiency or a confirmed off state."
+      )
+    );
   if (s.dcdc) {
     const { input, output, conflict } = s.dcdc;
     node(
@@ -10059,9 +10181,9 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     path2("dcdc_input", "rail48", "dcdc", input, conflict || s.dcConflict);
     path2("dcdc_output", "dcdc", "rail24", output, conflict);
     if (ids.dcdc_input)
-      node("dcdc_input", 1, 5, t("Eingang", "Input"), reading2(input));
+      node("dcdc_input", 1, 5, t("Eingang", "Input"), reading3(input));
     if (ids.dcdc_output)
-      node("dcdc_output", 3, 5, t("Ausgang", "Output"), reading2(output));
+      node("dcdc_output", 3, 5, t("Ausgang", "Output"), reading3(output));
   }
   if (s.conflict)
     notes.push(
@@ -10228,33 +10350,287 @@ var EnergyFlow = class {
   }
 };
 
+// frontend/plan-history.js
+var refreshMs = 6e4;
+function todayWindow(hass, now) {
+  const format = dateTimeFormat(hass, { dateStyle: "short" });
+  const date = format.format(now);
+  let before = Math.floor(now) - 27 * 36e5;
+  let start = Math.floor(now);
+  while (start - before > 1) {
+    const middle = Math.floor((start + before) / 2);
+    if (format.format(middle) === date) start = middle;
+    else before = middle;
+  }
+  return { id: "today-full", start, end: nextDayBoundary(format, now) };
+}
+function sources(inventory) {
+  const ids = inventory.devices.find((device) => device.kind === "main")?.entities ?? {};
+  const roles = {
+    soc: ids.soc,
+    power: ids.power,
+    pv: ids.pv || ids.pv_generation || ids.ac_pv,
+    ...ids.grid ? { grid: ids.grid } : { imported: ids.grid_import, exported: ids.grid_export }
+  };
+  return Object.fromEntries(
+    Object.entries(roles).filter(
+      ([, id]) => id && Object.values(roles).filter((value2) => value2 === id).length === 1
+    )
+  );
+}
+function reading2(state2, role) {
+  const attrs2 = state2.a ?? state2.attributes;
+  if (attrs2?.restored || attrs2?.assumed_state || attrs2?.stale) return;
+  const raw = state2.s ?? state2.state;
+  if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim()))
+    return;
+  const value2 = num(raw);
+  if (value2 == null) return;
+  const unit = attrs2?.unit_of_measurement;
+  if (role === "soc") {
+    if (unit === "%" && value2 >= 0 && value2 <= 100) return value2;
+    return;
+  }
+  if (attrs2?.device_class && attrs2.device_class !== "power") return;
+  if (value2 < 0 && role !== "grid" && role !== "power") return;
+  if (unit === "W") return value2;
+  if (unit === "kW" && Number.isFinite(value2 * 1e3)) return value2 * 1e3;
+}
+function segments(states, role, start, end) {
+  const points = /* @__PURE__ */ new Map();
+  for (const state2 of Array.isArray(states) ? states : []) {
+    if (!state2 || typeof state2 !== "object") continue;
+    const time = typeof state2.lu === "number" ? state2.lu * 1e3 : Date.parse(state2.last_updated);
+    if (Number.isFinite(time) && time < end)
+      points.set(time, reading2(state2, role));
+  }
+  const times = Array.from(points.keys()).sort((a, b) => a - b);
+  const result = [];
+  for (const [i, time] of times.entries()) {
+    const value2 = points.get(time);
+    const from = Math.max(start, time);
+    const to = times[i + 1] ?? end;
+    if (from < to && value2 != null)
+      append(result, { start: from, end: to, value: value2 });
+  }
+  return result;
+}
+function append(series, sample) {
+  const last = series.at(-1);
+  if (last?.end === sample.start && last.value === sample.value)
+    series[series.length - 1] = { ...last, end: sample.end };
+  else series.push(sample);
+}
+function recordedSeries(response, roles, start, end) {
+  const result = {};
+  const split = (data, positive, negative) => {
+    result[positive] = data.map((s) => ({ ...s, value: Math.max(s.value, 0) }));
+    result[negative] = data.map((s) => ({
+      ...s,
+      value: Math.max(-s.value, 0)
+    }));
+  };
+  for (const [role, id] of Object.entries(roles)) {
+    if (!Object.hasOwn(response, id)) continue;
+    const data = segments(response[id], role, start, end);
+    if (role === "grid") split(data, "imported", "exported");
+    else if (role === "power") split(data, "batteryCharge", "batteryDischarge");
+    else result[role] = data;
+  }
+  return result;
+}
+function recordedAt(series, time) {
+  let lo = 0;
+  let hi = series.length;
+  while (lo < hi) {
+    const mid = lo + hi >>> 1;
+    if (series[mid].start <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  const point = series[lo - 1];
+  return point && time < point.end ? point.value : void 0;
+}
+function merge(old, fresh, start) {
+  const result = {};
+  for (const [key, samples] of Object.entries(fresh)) {
+    const before = (old[key] ?? []).filter((s) => s.start < start).map((s) => s.end > start ? { ...s, end: start } : s);
+    for (const sample of samples) append(before, sample);
+    result[key] = before;
+  }
+  return result;
+}
+var PlanHistory = class {
+  watch(hass, inventory, range, changed) {
+    if (!range) {
+      this.stop();
+      return;
+    }
+    if (this.inventory !== inventory || this.day !== range.start) {
+      this.stop();
+      this.inventory = inventory;
+      this.day = range.start;
+      const roles = sources(inventory);
+      const entity_ids = Object.values(roles);
+      this.data = {
+        status: entity_ids.length ? "loading" : "missing",
+        until: Math.min(Date.now(), range.end),
+        series: {}
+      };
+      const read = async () => {
+        const end = Math.min(Date.now(), range.end);
+        if (end <= range.start) {
+          this.timer = setTimeout(read, refreshMs);
+          return;
+        }
+        if (!entity_ids.length) {
+          this.data = { status: "missing", until: end, series: {} };
+          this.timer = setTimeout(read, refreshMs);
+          changed();
+          return;
+        }
+        const previous = this.data;
+        const start = previous.status === "ready" ? Math.max(range.start, Math.min(end, previous.until) - refreshMs) : range.start;
+        let series;
+        try {
+          const result = await hass.callWS({
+            type: "history/history_during_period",
+            entity_ids,
+            start_time: new Date(start).toISOString(),
+            end_time: new Date(end).toISOString(),
+            include_start_time_state: true,
+            significant_changes_only: false,
+            minimal_response: false,
+            no_attributes: false
+          });
+          if (read !== this.read) return;
+          if (result && typeof result === "object" && !Array.isArray(result))
+            series = merge(
+              previous.series,
+              recordedSeries(result, roles, start, end),
+              start
+            );
+        } catch {
+        }
+        if (read !== this.read) return;
+        this.data = {
+          status: series ? "ready" : "error",
+          until: end,
+          series: series ?? {}
+        };
+        this.timer = setTimeout(read, refreshMs);
+        changed();
+      };
+      this.read = read;
+      if (entity_ids.length) void read();
+      else this.timer = setTimeout(read, refreshMs);
+    }
+    return this.data;
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.inventory = void 0;
+    this.day = void 0;
+    this.read = void 0;
+    this.data = void 0;
+  }
+};
+function displayedHistory(series, { start, end }) {
+  const runs = [];
+  let previous;
+  for (const sample of series) {
+    if (!previous || previous.end !== sample.start) runs.push([]);
+    runs.at(-1).push(sample);
+    previous = sample;
+  }
+  return runs.map((run) => {
+    const filtered = run.map((sample, i) => {
+      const earlier = run[i - 1];
+      const later = run[i + 1];
+      if (!earlier || !later || sample.value === 0 || sample.start - earlier.start > 2e4 || later.start - sample.start > 2e4)
+        return sample;
+      return {
+        ...sample,
+        value: 0.9 * sample.value + 0.05 * (earlier.value + later.value)
+      };
+    });
+    if (filtered.length <= 4e3) return filtered;
+    const reduced = [];
+    let first = 0;
+    const column = (sample) => Math.floor((sample.start - start) * 1e3 / (end - start));
+    while (first < filtered.length) {
+      let last = first;
+      let min = first;
+      let max = first;
+      while (last + 1 < filtered.length && column(filtered[last + 1]) === column(filtered[first])) {
+        last++;
+        if (run[last].value < run[min].value) min = last;
+        if (run[last].value > run[max].value) max = last;
+      }
+      for (const i of [.../* @__PURE__ */ new Set([first, min, max, last])].sort(
+        (a, b) => a - b
+      ))
+        reduced.push(filtered[i]);
+      first = last + 1;
+    }
+    return reduced;
+  });
+}
+
 // frontend/panel-plan-charts.js
-function planCharts(hass, t, model, range) {
+function planCharts(hass, t, model, range, history2) {
   const { start, end } = range;
   const x = (time) => (time - start) * 1e3 / (end - start);
   const position = (time) => x(Math.max(start, Math.min(end, time)));
   const visible = (s) => s.start < end && s.end > start;
   const q = (n) => quantity(hass, n, "", 1);
   const line = (y) => `<path class="bp-grid" d="M0 ${y}H1000"/>`;
+  const marker = history2 && history2.until > start && history2.until < end ? `<path class="bp-history-boundary" d="M${x(history2.until)} 0V100"/>` : "";
+  const forecast2 = history2 ? " bp-projected" : "";
   const frame = (id, name, color, high, low, chart2, unit, slim = false, path2) => `<div class="bp-row ${slim ? "bp-slim" : ""}" data-track="${esc(id)}" style="--ink:${color}">
       <div class="bp-legend"><span>${path2 ? `<a href="${esc(path2)}" data-plan-path="${esc(path2)}" data-focus-key="${esc(path2)}">${esc(name)} \u2197</a>` : esc(name)}</span><strong data-readout></strong></div>
       <div class="bp-chart">
         <div class="bp-scale">${slim ? "" : `<span>${q(high)}</span><span>${unit}</span><span>${q(low)}</span>`}</div>
         <div class="bp-plot">
           <svg aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
-            ${slim ? "" : line(0) + line(50) + line(100)}${chart2}
+            ${slim ? "" : line(0) + line(50) + line(100)}${chart2}${marker}
           </svg>
           <i class="bp-cursor"></i>
         </div>
       </div>
     </div>`;
   const bar = (s, top, bottom, kind = "") => `<rect class="${kind}" x="${position(s.start)}" width="${position(s.end) - position(s.start)}" y="${top}" height="${bottom - top}"/>`;
+  const readings = (id) => history2?.series[id === "charge_w" ? "batteryCharge" : id === "discharge_w" ? "batteryDischarge" : id] ?? [];
+  const measured2 = (data, y) => {
+    const path2 = displayedHistory(data, range).map((run) => {
+      const first = run[0];
+      let trace = `M${position(first.start)} ${y(first.value)}`;
+      for (const [i, sample] of run.entries()) {
+        const next = run[i + 1];
+        const stop = next?.start ?? sample.end;
+        if (next) {
+          const ramp = Math.min(1500, (stop - sample.start) / 2);
+          trace += `H${position(stop - ramp)}L${position(stop)} ${y(next.value)}`;
+        } else trace += `H${position(stop)}`;
+      }
+      return trace;
+    }).join("");
+    return path2 ? `<path class="bp-observed" d="${path2}"/>` : "";
+  };
+  const planned = (data, keepPast = false) => history2 && !keepPast ? data.filter((s) => s.end > history2.until).map((s) => ({ ...s, start: Math.max(s.start, history2.until) })) : data;
   const chart = (id, name, color, series, field, unit, { showBand = false, peak = 0 } = {}) => {
-    const slots = series.filter((s) => visible(s) && Number.isFinite(s[field]));
+    const slots = planned(series, id === "price").filter(
+      (s) => visible(s) && Number.isFinite(s[field])
+    );
+    const actual = readings(id);
+    const actualPeak = actual.reduce(
+      (max, point) => Math.max(max, point.value),
+      0
+    );
     const values = slots.map((s) => s[field]);
     const high = Math.max(
       values.every((v) => v === 0) ? 1 : 0,
       peak,
+      actualPeak,
       ...values,
       ...showBand ? slots.map((s) => s.high ?? 0) : []
     );
@@ -10264,21 +10640,22 @@ function planCharts(hass, t, model, range) {
       const level = y(s[field]);
       const zero = y(0);
       const band = showBand && s.low !== void 0 ? bar(s, y(s.high), y(s.low), "bp-band") : "";
-      return `${band}${bar(s, Math.min(level, zero), Math.max(level, zero), "bp-area")}
-        <path class="bp-stroke" d="M${position(s.start)} ${level} H${position(s.end)}"/>`;
+      return `${band}${bar(s, Math.min(level, zero), Math.max(level, zero), "bp-area" + (id === "price" ? "" : forecast2))}
+        <path class="bp-stroke${id === "price" ? "" : forecast2}" d="M${position(s.start)} ${level} H${position(s.end)}"/>`;
     }).join("");
     return frame(
       id,
       name,
       color,
-      slots.length ? high : void 0,
-      slots.length ? low : void 0,
-      (low < 0 ? line(y(0)) : "") + bars,
+      slots.length || actual.length ? high : void 0,
+      slots.length || actual.length ? low : void 0,
+      (low < 0 ? line(y(0)) : "") + bars + measured2(actual, y),
       unit
     );
   };
   const soc2 = () => {
-    const points = model.curve.map((point) => `${x(point.time)},${100 - point.soc}`).join(" ");
+    const curve = history2 ? forecastCurve(model.curve, Math.max(start, history2.until), end) : model.curve;
+    const points = curve.map((point) => `${x(point.time)},${100 - point.soc}`).join(" ");
     const floor = model.floor;
     const reserve = Number.isFinite(floor) && floor > 0 && floor <= 100 ? `<rect class="bp-reserve" x="0" y="${100 - floor}" width="1000" height="${floor}"/>` : "";
     const threshold = Number.isFinite(model.threshold) && model.threshold >= 0 && model.threshold <= 100 ? `<path class="bp-threshold" d="M0 ${100 - model.threshold}H1000"/>` : "";
@@ -10289,8 +10666,8 @@ function planCharts(hass, t, model, range) {
       "var(--bm-accent)",
       100,
       0,
-      `${reserve}${threshold}${fade}<polygon points="${x(model.start)},100 ${points} ${x(model.end)},100" class="bp-area"/>
-       <polyline class="bp-stroke" ${model.estimated ? 'style="stroke:url(#bp-forecast-fade)"' : ""} points="${points}"/>`,
+      reserve + threshold + fade + (curve.length > 1 ? `<polygon points="${x(curve[0].time)},100 ${points} ${x(curve.at(-1).time)},100" class="bp-area${forecast2}"/>
+       <polyline class="bp-stroke${forecast2}" ${model.estimated ? 'style="stroke:url(#bp-forecast-fade)"' : ""} points="${points}"/>` : "") + measured2(readings("soc"), (value2) => 100 - value2),
       "%"
     );
   };
@@ -10300,7 +10677,7 @@ function planCharts(hass, t, model, range) {
     lane.color,
     null,
     null,
-    lane.schedule.filter(visible).map((s) => bar(s, 0, 100, s.on === false ? "bp-off" : "bp-on")).join(""),
+    planned(lane.schedule).filter(visible).map((s) => bar(s, 0, 100, s.on === false ? "bp-off" : "bp-on")).join(""),
     "",
     true,
     lane.path
@@ -10317,7 +10694,13 @@ function planCharts(hass, t, model, range) {
       (time) => `<span>${esc(fmt.format(time))}${transition ? " " + esc(offsetAt(hass, time)) : ""}</span>`
     ).join("")}</div>`;
   };
-  const pairedPeak = (a, b, series = model.slots) => series.filter(visible).reduce((max, slot) => Math.max(max, slot[a] ?? 0, slot[b] ?? 0), 1);
+  const pairedPeak = (a, b, series = model.slots) => planned(series).filter(visible).reduce(
+    (max, slot) => Math.max(max, slot[a] ?? 0, slot[b] ?? 0),
+    [...readings(a), ...readings(b)].reduce(
+      (max, point) => Math.max(max, point.value),
+      1
+    )
+  );
   const gridPeak = pairedPeak("imported", "exported");
   const batteryPeak = pairedPeak("batteryCharge", "batteryDischarge");
   const storagePeak = pairedPeak("charge_w", "discharge_w", model.batteryPower);
@@ -10426,8 +10809,8 @@ function remaining(a, start, end) {
   }).filter(
     (row) => Number.isFinite(row.start) && Number.isFinite(row.end) && row.start < row.end
   );
-  const segments = coveredSegments(slots, start, end);
-  const rest = (key) => segments.length && segments.every(([i]) => energy2(slots[i][key]) != null) ? segments.reduce((wh, [i, h]) => wh + slots[i][key] * h, 0) / 1e3 : void 0;
+  const segments2 = coveredSegments(slots, start, end);
+  const rest = (key) => segments2.length && segments2.every(([i]) => energy2(slots[i][key]) != null) ? segments2.reduce((wh, [i, h]) => wh + slots[i][key] * h, 0) / 1e3 : void 0;
   return { grid: rest("grid"), loads: rest("loads") };
 }
 function dayValues(hass, a, now = Date.now()) {
@@ -10538,7 +10921,7 @@ function dayBalance(hass, attributes, now = Date.now()) {
 }
 
 // frontend/styles/panel-plan.css
-var panel_plan_default = '.bm-plan {\n  --bp-blue: var(--info-color, #2979c3);\n  --bp-green: var(--success-color, #29876a);\n  --bp-plum: var(--deep-purple-color, #9562be);\n  --bp-gold: var(--amber-color, #bf811d);\n  --bp-gutter: 3.75rem;\n  container-type: inline-size;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  color: var(--bm-text);\n  padding: clamp(12px, 2vw, 24px);\n  min-width: 0;\n  overflow-wrap: anywhere;\n  font-variant-numeric: tabular-nums;\n}\n.bm-plan :is(a, button, summary, input) {\n  font: inherit;\n  color: inherit;\n  cursor: pointer;\n  box-sizing: border-box;\n  min-height: 42px;\n  max-width: 100%;\n}\n.bm-plan button,\n.bm-plan input {\n  border-radius: 9px;\n  border: 1px solid var(--bm-divider);\n  color: var(--bm-text);\n  background: var(--bm-surface);\n  padding: 6px 12px;\n}\n.bm-plan a {\n  display: inline-flex;\n  align-items: center;\n  text-decoration: none;\n  color: var(--bm-accent);\n  font-weight: 550;\n}\n.bm-plan a:hover {\n  text-decoration: underline;\n}\n.bm-plan :focus-visible {\n  outline: 2px solid var(--bm-accent);\n  outline-offset: 3px;\n}\n.bm-plan nav,\n.bm-plan .bp-windows,\n.bm-plan .bp-heading,\n.bm-plan .bp-summary,\n.bm-plan .collection {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n}\n.bm-plan nav {\n  border-bottom: 1px solid var(--bm-divider);\n  margin: 0 0 16px;\n  gap: 0 20px;\n}\n.bm-plan nav a {\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n.bm-plan nav a[aria-current] {\n  color: var(--bm-text);\n  border-color: var(--bm-accent);\n}\n.bm-plan .bp-heading {\n  justify-content: space-between;\n}\n.bm-plan .bp-windows {\n  padding: 3px;\n  border-radius: 12px;\n  background: var(--bm-control);\n  gap: 3px;\n}\n.bm-plan .bp-windows button {\n  flex-grow: 1;\n  border: none;\n  background: transparent;\n}\n.bm-plan .bp-windows button[aria-pressed="true"] {\n  background: var(--bm-surface);\n  color: var(--bm-text);\n  box-shadow: 0 1px 4px #0002;\n  font-weight: 600;\n}\n.bm-plan :is(button:disabled, button[aria-disabled="true"]) {\n  opacity: 0.55;\n  cursor: default;\n}\n.bm-plan h3,\n.bm-plan h4,\n.bm-plan p {\n  margin: 0;\n  line-height: 1.45;\n}\n.bm-plan h3 {\n  font-size: 1.08rem;\n  font-weight: 600;\n}\n.bm-plan h4 {\n  margin-top: 16px;\n}\n.bm-plan p,\n.bm-plan .bp-summary {\n  font-size: 0.92rem;\n  color: var(--bm-muted);\n  margin: 8px 0;\n}\n.bm-plan .bp-summary span:first-child {\n  color: var(--bm-text);\n  font-weight: 550;\n}\n.bm-plan .bp-time {\n  display: flex;\n  gap: 8px;\n  justify-content: center;\n  align-items: center;\n  text-align: center;\n  margin: 4px auto 12px;\n}\n.bm-plan .bp-time button {\n  padding: 0;\n  min-width: 42px;\n  font-size: 1.6rem;\n  line-height: 1;\n}\n.bm-plan .bp-time time {\n  min-width: min(8.5rem, 40cqi);\n  font-weight: 600;\n}\n.bm-plan .bp-row {\n  margin-top: 12px;\n}\n.bm-plan .bp-legend {\n  display: flex;\n  gap: 4px 12px;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  margin-bottom: 6px;\n  font-size: 0.94rem;\n}\n.bm-plan .bp-legend span:before {\n  content: "";\n  display: inline-block;\n  vertical-align: middle;\n  width: 0.68rem;\n  height: 0.68rem;\n  border-radius: 50%;\n  margin-inline-end: 0.42rem;\n  background: var(--ink);\n}\n.bm-plan .bp-chart {\n  display: grid;\n  grid-template-columns: var(--bp-gutter) minmax(0, 1fr);\n}\n.bm-plan .bp-scale {\n  font-size: 0.77rem;\n  text-align: right;\n  padding-inline-end: 8px;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  line-height: 1;\n  color: var(--bm-muted);\n}\n.bm-plan .bp-plot {\n  position: relative;\n  cursor: crosshair;\n  touch-action: pan-y;\n  height: clamp(68px, 11cqi, 105px);\n  color: var(--ink);\n}\n.bm-plan [data-track="soc"] .bp-plot {\n  height: clamp(120px, 20cqi, 185px);\n}\n.bm-plan .bp-plot svg {\n  width: 100%;\n  height: 100%;\n  display: block;\n  overflow: hidden;\n}\n.bm-plan .bp-plot svg * {\n  vector-effect: non-scaling-stroke;\n}\n.bm-plan .bp-grid {\n  stroke: var(--bm-divider);\n  stroke-width: 1;\n}\n.bm-plan .bp-area {\n  fill: currentColor;\n  opacity: 0.14;\n}\n.bm-plan .bp-band {\n  fill: currentColor;\n  opacity: 0.35;\n}\n.bm-plan .bp-stroke {\n  stroke: currentColor;\n  stroke-width: 2.5;\n  stroke-linejoin: round;\n  fill: none;\n}\n.bm-plan .bp-threshold {\n  stroke: var(--bp-gold);\n  stroke-dasharray: 6 4;\n  stroke-width: 1.5;\n}\n.bm-plan .bp-reserve {\n  fill: var(--bm-error);\n  opacity: 0.11;\n}\n.bm-plan .bp-cursor {\n  position: absolute;\n  pointer-events: none;\n  left: var(--bp-position);\n  top: 0;\n  bottom: 0;\n  border-inline-start: 2px solid var(--bm-text);\n  transform: translateX(-1px);\n}\n.bm-plan .bp-cursor:before {\n  position: absolute;\n  content: "";\n  border: 4px solid transparent;\n  border-top: 6px solid var(--bm-text);\n  top: 0;\n  left: -5px;\n}\n.bm-plan .bp-axis {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  margin: 6px 0 12px var(--bp-gutter);\n  color: var(--bm-muted);\n  font-size: 0.8rem;\n}\n.bm-plan .bp-axis span:last-child {\n  text-align: right;\n}\n.bm-plan .bp-slim .bp-plot {\n  height: 16px;\n  background: var(--bm-control);\n}\n.bm-plan .bp-on {\n  fill: currentColor;\n}\n.bm-plan .bp-off {\n  fill: var(--bm-muted);\n  opacity: 0.13;\n}\n.bm-plan :is(.bp-lanes, .bp-days, .bp-balance, [data-slot]) {\n  border-top: 1px solid var(--bm-divider);\n  padding-top: 16px;\n  margin-top: 18px;\n}\n.bm-plan dl {\n  margin: 8px 0 0;\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));\n  gap: 12px;\n}\n.bm-plan dt {\n  color: var(--bm-muted);\n  font-size: 0.86rem;\n}\n.bm-plan dd {\n  margin: 3px 0 0;\n  font-weight: 600;\n}\n.bm-plan details {\n  margin-top: 14px;\n}\n.bm-plan summary {\n  line-height: 1.5;\n  padding-block: 10px;\n  font-weight: 550;\n}\n.bm-plan ul {\n  padding-inline-start: 18px;\n  margin: 6px 0;\n}\n.bm-plan li {\n  line-height: 1.5;\n  margin: 6px 0;\n}\n.bm-plan li button {\n  color: var(--bm-accent);\n  background: none;\n  border: none;\n  padding: 0;\n  text-align: start;\n}\n.bm-plan .collection {\n  margin: 18px 0 10px;\n}\n.bm-plan .collection label {\n  display: grid;\n  gap: 4px;\n  max-width: 100%;\n}\n.bm-plan .fault,\n.bm-plan .forecast-note {\n  border-inline-start: 3px solid var(--bp-gold);\n  padding: 6px 12px;\n  color: var(--bm-text);\n}\n@container (max-width: 420px) {\n  .bm-plan .bp-axis span:nth-child(2) {\n    display: none;\n  }\n  .bm-plan nav {\n    gap: 0 14px;\n  }\n  .bm-plan .bp-windows {\n    width: 100%;\n  }\n  .bm-plan .bp-windows button {\n    padding: 4px 8px;\n  }\n  .bm-plan .bp-time time {\n    font-size: 0.94rem;\n  }\n}\n\n.today-balance {\n  container-type: inline-size;\n  font-variant-numeric: tabular-nums;\n}\n.today-balance table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  margin: 8px 0 12px;\n  font-size: 0.9rem;\n}\n.today-balance caption {\n  color: var(--bm-muted);\n  text-align: left;\n  padding-bottom: 10px;\n}\n.today-balance tr {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.today-balance tr > :is(th, td) {\n  text-align: right;\n  vertical-align: middle;\n  padding: 10px 0 10px 6px;\n  font-weight: 400;\n}\n.today-balance th:first-child {\n  text-align: left;\n  width: 35%;\n  padding-left: 0;\n}\n.today-balance thead th {\n  color: var(--bm-muted);\n  font-size: 0.84rem;\n}\n.today-balance tr > :last-child {\n  font-weight: 600;\n}\n.today-balance small {\n  display: block;\n  color: var(--bm-muted);\n}\n@container (max-width:510px) {\n  .today-balance :is(table, thead, tbody, caption) {\n    display: block;\n  }\n  .today-balance tr {\n    display: grid;\n    grid-template-columns: repeat(3, minmax(0, 1fr));\n    align-items: center;\n  }\n  .today-balance thead th:first-child {\n    display: none;\n  }\n  .today-balance tr :nth-child(2) {\n    text-align: left;\n    padding-left: 0;\n  }\n  .today-balance tr :nth-child(3) {\n    text-align: center;\n  }\n  .today-balance tr > :is(th, td) {\n    padding: 5px 0;\n    font-size: clamp(0.75rem, 4cqi, 0.9rem);\n  }\n  .today-balance tbody th:first-child {\n    grid-column: 1/-1;\n    width: auto;\n    padding-top: 10px;\n    color: var(--bm-muted);\n  }\n  .today-balance td {\n    padding-bottom: 10px;\n  }\n}\n';
+var panel_plan_default = '.bm-plan {\n  --bp-blue: var(--info-color, #2979c3);\n  --bp-green: var(--success-color, #29876a);\n  --bp-plum: var(--deep-purple-color, #9562be);\n  --bp-gold: var(--amber-color, #bf811d);\n  --bp-gutter: 3.75rem;\n  container-type: inline-size;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  color: var(--bm-text);\n  padding: clamp(12px, 2vw, 24px);\n  min-width: 0;\n  overflow-wrap: anywhere;\n  font-variant-numeric: tabular-nums;\n}\n.bm-plan :is(a, button, summary, input) {\n  font: inherit;\n  color: inherit;\n  cursor: pointer;\n  box-sizing: border-box;\n  min-height: 42px;\n  max-width: 100%;\n}\n.bm-plan button,\n.bm-plan input {\n  border-radius: 9px;\n  border: 1px solid var(--bm-divider);\n  color: var(--bm-text);\n  background: var(--bm-surface);\n  padding: 6px 12px;\n}\n.bm-plan a {\n  display: inline-flex;\n  align-items: center;\n  text-decoration: none;\n  color: var(--bm-accent);\n  font-weight: 550;\n}\n.bm-plan a:hover {\n  text-decoration: underline;\n}\n.bm-plan :focus-visible {\n  outline: 2px solid var(--bm-accent);\n  outline-offset: 3px;\n}\n.bm-plan nav,\n.bm-plan .bp-windows,\n.bm-plan .bp-heading,\n.bm-plan .bp-summary,\n.bm-plan .collection {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n}\n.bm-plan nav {\n  border-bottom: 1px solid var(--bm-divider);\n  margin: 0 0 16px;\n  gap: 0 20px;\n}\n.bm-plan nav a {\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n.bm-plan nav a[aria-current] {\n  color: var(--bm-text);\n  border-color: var(--bm-accent);\n}\n.bm-plan .bp-heading {\n  justify-content: space-between;\n}\n.bm-plan .bp-windows {\n  padding: 3px;\n  border-radius: 12px;\n  background: var(--bm-control);\n  gap: 3px;\n}\n.bm-plan .bp-windows button {\n  flex-grow: 1;\n  border: none;\n  background: transparent;\n}\n.bm-plan .bp-windows button[aria-pressed="true"] {\n  background: var(--bm-surface);\n  color: var(--bm-text);\n  box-shadow: 0 1px 4px #0002;\n  font-weight: 600;\n}\n.bm-plan :is(button:disabled, button[aria-disabled="true"]) {\n  opacity: 0.55;\n  cursor: default;\n}\n.bm-plan h3,\n.bm-plan h4,\n.bm-plan p {\n  margin: 0;\n  line-height: 1.45;\n}\n.bm-plan h3 {\n  font-size: 1.08rem;\n  font-weight: 600;\n}\n.bm-plan h4 {\n  margin-top: 16px;\n}\n.bm-plan p,\n.bm-plan .bp-summary {\n  font-size: 0.92rem;\n  color: var(--bm-muted);\n  margin: 8px 0;\n}\n.bm-plan .bp-summary span:first-child {\n  color: var(--bm-text);\n  font-weight: 550;\n}\n.bm-plan .bp-time {\n  display: flex;\n  gap: 8px;\n  justify-content: center;\n  align-items: center;\n  text-align: center;\n  margin: 4px auto 12px;\n}\n.bm-plan .bp-time button {\n  padding: 0;\n  min-width: 42px;\n  font-size: 1.6rem;\n  line-height: 1;\n}\n.bm-plan .bp-time time {\n  min-width: min(8.5rem, 40cqi);\n  font-weight: 600;\n}\n.bm-plan .bp-row {\n  margin-top: 12px;\n}\n.bm-plan .bp-legend {\n  display: flex;\n  gap: 4px 12px;\n  flex-wrap: wrap;\n  align-items: baseline;\n  justify-content: space-between;\n  margin-bottom: 6px;\n  font-size: 0.94rem;\n}\n.bm-plan .bp-legend span:before {\n  content: "";\n  display: inline-block;\n  vertical-align: middle;\n  width: 0.68rem;\n  height: 0.68rem;\n  border-radius: 50%;\n  margin-inline-end: 0.42rem;\n  background: var(--ink);\n}\n.bm-plan .bp-chart {\n  display: grid;\n  grid-template-columns: var(--bp-gutter) minmax(0, 1fr);\n}\n.bm-plan .bp-scale {\n  font-size: 0.77rem;\n  text-align: right;\n  padding-inline-end: 8px;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  line-height: 1;\n  color: var(--bm-muted);\n}\n.bm-plan .bp-plot {\n  position: relative;\n  cursor: crosshair;\n  touch-action: pan-y;\n  height: clamp(68px, 11cqi, 105px);\n  color: var(--ink);\n}\n.bm-plan [data-track="soc"] .bp-plot {\n  height: clamp(120px, 20cqi, 185px);\n}\n.bm-plan .bp-plot svg {\n  width: 100%;\n  height: 100%;\n  display: block;\n  overflow: hidden;\n}\n.bm-plan .bp-plot svg * {\n  vector-effect: non-scaling-stroke;\n}\n.bm-plan .bp-grid {\n  stroke: var(--bm-divider);\n  stroke-width: 1;\n}\n.bm-plan .bp-area {\n  fill: currentColor;\n  opacity: 0.14;\n}\n.bm-plan .bp-band {\n  fill: currentColor;\n  opacity: 0.35;\n}\n.bm-plan .bp-stroke {\n  stroke: currentColor;\n  stroke-width: 2.5;\n  stroke-linejoin: round;\n  fill: none;\n}\n.bm-plan .bp-observed {\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 2;\n  stroke-linejoin: round;\n}\n.bm-plan .bp-stroke.bp-projected {\n  stroke-dasharray: 6 4;\n  opacity: 0.8;\n}\n.bm-plan .bp-area.bp-projected {\n  opacity: 0.08;\n}\n.bm-plan .bp-history-boundary {\n  stroke: var(--bm-muted);\n  stroke-width: 1;\n  stroke-dasharray: 3 3;\n}\n.bm-plan .bp-history {\n  margin-block: 0.75rem;\n  color: var(--bm-muted);\n}\n.bm-plan .bp-key {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 0.5rem 1rem;\n  margin-bottom: 0.25rem;\n}\n.bm-plan .bp-key :is(.bp-key-actual, .bp-key-plan) {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.45rem;\n}\n.bm-plan .bp-key :is(.bp-key-actual, .bp-key-plan)::before {\n  content: "";\n  width: 1.5rem;\n  border-top: 2px solid currentColor;\n}\n.bm-plan .bp-key .bp-key-plan::before {\n  border-top-style: dashed;\n}\n.bm-plan .bp-threshold {\n  stroke: var(--bp-gold);\n  stroke-dasharray: 6 4;\n  stroke-width: 1.5;\n}\n.bm-plan .bp-reserve {\n  fill: var(--bm-error);\n  opacity: 0.11;\n}\n.bm-plan .bp-cursor {\n  position: absolute;\n  pointer-events: none;\n  left: var(--bp-position);\n  top: 0;\n  bottom: 0;\n  border-inline-start: 2px solid var(--bm-text);\n  transform: translateX(-1px);\n}\n.bm-plan .bp-cursor:before {\n  position: absolute;\n  content: "";\n  border: 4px solid transparent;\n  border-top: 6px solid var(--bm-text);\n  top: 0;\n  left: -5px;\n}\n.bm-plan .bp-axis {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  margin: 6px 0 12px var(--bp-gutter);\n  color: var(--bm-muted);\n  font-size: 0.8rem;\n}\n.bm-plan .bp-axis span:last-child {\n  text-align: right;\n}\n.bm-plan .bp-slim .bp-plot {\n  height: 16px;\n  background: var(--bm-control);\n}\n.bm-plan .bp-on {\n  fill: currentColor;\n}\n.bm-plan .bp-off {\n  fill: var(--bm-muted);\n  opacity: 0.13;\n}\n.bm-plan :is(.bp-lanes, .bp-days, .bp-balance, [data-slot]) {\n  border-top: 1px solid var(--bm-divider);\n  padding-top: 16px;\n  margin-top: 18px;\n}\n.bm-plan dl {\n  margin: 8px 0 0;\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr));\n  gap: 12px;\n}\n.bm-plan dt {\n  color: var(--bm-muted);\n  font-size: 0.86rem;\n}\n.bm-plan dd {\n  margin: 3px 0 0;\n  font-weight: 600;\n}\n.bm-plan details {\n  margin-top: 14px;\n}\n.bm-plan summary {\n  line-height: 1.5;\n  padding-block: 10px;\n  font-weight: 550;\n}\n.bm-plan ul {\n  padding-inline-start: 18px;\n  margin: 6px 0;\n}\n.bm-plan li {\n  line-height: 1.5;\n  margin: 6px 0;\n}\n.bm-plan li button {\n  color: var(--bm-accent);\n  background: none;\n  border: none;\n  padding: 0;\n  text-align: start;\n}\n.bm-plan .collection {\n  margin: 18px 0 10px;\n}\n.bm-plan .collection label {\n  display: grid;\n  gap: 4px;\n  max-width: 100%;\n}\n.bm-plan .fault,\n.bm-plan .forecast-note {\n  border-inline-start: 3px solid var(--bp-gold);\n  padding: 6px 12px;\n  color: var(--bm-text);\n}\n@container (max-width: 420px) {\n  .bm-plan .bp-axis span:nth-child(2) {\n    display: none;\n  }\n  .bm-plan nav {\n    gap: 0 14px;\n  }\n  .bm-plan .bp-windows {\n    width: 100%;\n  }\n  .bm-plan .bp-windows button {\n    padding: 4px 8px;\n  }\n  .bm-plan .bp-time time {\n    font-size: 0.94rem;\n  }\n}\n\n.today-balance {\n  container-type: inline-size;\n  font-variant-numeric: tabular-nums;\n}\n.today-balance table {\n  width: 100%;\n  border-collapse: collapse;\n  table-layout: fixed;\n  margin: 8px 0 12px;\n  font-size: 0.9rem;\n}\n.today-balance caption {\n  color: var(--bm-muted);\n  text-align: left;\n  padding-bottom: 10px;\n}\n.today-balance tr {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.today-balance tr > :is(th, td) {\n  text-align: right;\n  vertical-align: middle;\n  padding: 10px 0 10px 6px;\n  font-weight: 400;\n}\n.today-balance th:first-child {\n  text-align: left;\n  width: 35%;\n  padding-left: 0;\n}\n.today-balance thead th {\n  color: var(--bm-muted);\n  font-size: 0.84rem;\n}\n.today-balance tr > :last-child {\n  font-weight: 600;\n}\n.today-balance small {\n  display: block;\n  color: var(--bm-muted);\n}\n@container (max-width:510px) {\n  .today-balance :is(table, thead, tbody, caption) {\n    display: block;\n  }\n  .today-balance tr {\n    display: grid;\n    grid-template-columns: repeat(3, minmax(0, 1fr));\n    align-items: center;\n  }\n  .today-balance thead th:first-child {\n    display: none;\n  }\n  .today-balance tr :nth-child(2) {\n    text-align: left;\n    padding-left: 0;\n  }\n  .today-balance tr :nth-child(3) {\n    text-align: center;\n  }\n  .today-balance tr > :is(th, td) {\n    padding: 5px 0;\n    font-size: clamp(0.75rem, 4cqi, 0.9rem);\n  }\n  .today-balance tbody th:first-child {\n    grid-column: 1/-1;\n    width: auto;\n    padding-top: 10px;\n    color: var(--bm-muted);\n  }\n  .today-balance td {\n    padding-bottom: 10px;\n  }\n}\n';
 
 // frontend/panel-plan.js
 var words = {
@@ -10549,7 +10932,8 @@ var words = {
   balance: ["Bilanz", "Balance"],
   plan: ["Planung", "Planning"],
   open: ["Planung \xF6ffnen", "Open plan"],
-  today: ["Heute", "Today"],
+  "today-full": ["Heute", "Today"],
+  today: ["Rest heute", "Rest of today"],
   tomorrow: ["Morgen", "Tomorrow"],
   24: ["24 h", "24 h"],
   48: ["48 h", "48 h"],
@@ -10652,6 +11036,27 @@ var words = {
   noPlan: [
     "Derzeit liegt kein g\xFCltiger Plan vor.",
     "No valid plan is available."
+  ],
+  actual: ["Ist (HA-Verlauf)", "Actual (HA history)"],
+  expectation: ["Prognose", "Forecast"],
+  transitionTime: ["Verlauf abgefragt bis", "History queried until"],
+  forecastFrom: ["Prognose ab", "Forecast from"],
+  historyLoading: ["Tagesverlauf wird geladen \u2026", "Loading today\u2019s history\u2026"],
+  historyMissing: [
+    "F\xFCr den bisherigen Tag liegt kein lesbarer HA-Verlauf vor.",
+    "No readable HA history is available for the elapsed part of today."
+  ],
+  historyGap: [
+    "L\xFCcken zeigen fehlende Messwerte. Die Ist-Linie ist leicht gegl\xE4ttet, die Auswahl zeigt den gespeicherten Wert.",
+    "Gaps indicate missing readings. The actual line is lightly smoothed and the cursor shows the recorded value."
+  ],
+  actualBattery: [
+    "Ist: Leistung am Batterieanschluss. Prognose: \xC4nderung der gespeicherten Energie.",
+    "Actual: power at the battery terminals. Forecast: change in stored energy."
+  ],
+  measuredSlot: [
+    "Gemessene Werte am gew\xE4hlten Zeitpunkt",
+    "Recorded values at the selected time"
   ]
 };
 var route2 = (section) => "/battery-manager/plan" + (section === "soc" ? "" : "/" + section);
@@ -10663,6 +11068,7 @@ var PanelPlan = class {
   constructor(hostElement, navigate2) {
     this.host = hostElement;
     this.navigate = navigate2;
+    this.history = new PlanHistory();
     this.filters = /* @__PURE__ */ new Map();
     this.onClick = (event) => {
       const a = event.target.closest("a[data-plan-path]");
@@ -10675,11 +11081,24 @@ var PanelPlan = class {
     this.host.addEventListener("click", this.onClick);
   }
   destroy() {
+    this.history.stop();
     this.host.removeEventListener("click", this.onClick);
     this.host.replaceChildren();
   }
-  update(hass, inventory, section, at, plan, interval = null) {
+  invalidateHistory() {
+    this.history.stop();
+    this.historyInvalidated = true;
+    if (this.range?.id === "today-full") this.render();
+  }
+  update(hass, inventory, section, at, plan, interval = null, historyInvalidated = false) {
     const overview = section === "overview";
+    const now = Date.now();
+    const zone2 = hass.config?.time_zone;
+    if (!overview && (!(now >= this.day?.start && now < this.day?.end) || zone2 !== this.zone)) {
+      this.day = todayWindow(hass, now);
+      this.tomorrow = todayWindow(hass, this.day.end);
+      this.zone = zone2;
+    }
     const main = inventory.devices.find((d) => d.kind === "main");
     const support = ["support24", "support48"].map(
       (key) => hass.states?.[main?.entities?.[key]]?.state
@@ -10688,10 +11107,11 @@ var PanelPlan = class {
     const context = JSON.stringify([
       hass.language,
       hass.config?.time_zone,
-      section === "balance" ? dateTimeFormat(hass, { dateStyle: "short" }).format(Date.now()) : null,
+      overview ? null : this.day.start,
       section,
       at,
       interval,
+      historyInvalidated,
       support,
       charges
     ]);
@@ -10711,6 +11131,7 @@ var PanelPlan = class {
     this.section = section;
     this.plan = plan;
     this.inventory = inventory;
+    this.historyInvalidated = historyInvalidated;
     this.hass = hass;
     this.overview = overview;
     this.charges = charges;
@@ -10723,19 +11144,47 @@ var PanelPlan = class {
       this.followStart = true;
     }
     if (intervalChanged) this.interval = interval;
-    this.model = planSeries(plan);
-    if (!this.model) {
+    const forecast2 = planSeries(plan);
+    this.hasPlan = Boolean(forecast2);
+    if (!forecast2 && (overview || interval !== "today-full")) {
+      this.range = void 0;
+      this.history.stop();
       updateDisclosure(
         this.host,
-        `<style>${panel_plan_default}</style><section class="bm-plan">${this.navigation()}<p role="status">${this.t("noPlan")}</p></section>`
+        `<style>${panel_plan_default}</style><section class="bm-plan">${this.navigation()}<p role="status">${this.t("noPlan")}</p>${overview ? "" : pageLink(route2(section), this.t("today-full"), false, planQuery(null, "today-full"))}</section>`
       );
       return;
     }
-    const a = plan.attributes;
+    this.model = forecast2 ?? {
+      start: this.day.start,
+      end: this.day.end,
+      curve: [],
+      slots: [],
+      prices: [],
+      feedin: [],
+      batteryPower: []
+    };
+    const a = plan?.attributes ?? {};
     this.model.floor = a.battery_min_soc_percent;
     if (a.reserve?.mode !== "active")
       this.model.threshold = a.soc_threshold_percent;
-    this.windows = planWindows(hass, this.model, overview, interval);
+    this.windows = forecast2 ? planWindows(hass, this.model, overview, interval) : [];
+    if (!overview) {
+      const local = [this.day];
+      if (forecast2) {
+        for (const [id, day] of [
+          ["today", this.day],
+          ["tomorrow", this.tomorrow]
+        ]) {
+          const start = Math.max(day.start, forecast2.start, now);
+          const end = Math.min(day.end, forecast2.end);
+          if (start < end) local.push({ id, start, end });
+        }
+      }
+      this.windows = local.concat(
+        this.windows.filter(({ id }) => id !== "today" && id !== "tomorrow")
+      );
+    }
     const covers = (r) => this.followStart || this.at >= r.start && this.at <= r.end;
     this.range = this.windows.find(
       (r) => r.id === this.interval && (interval != null || covers(r))
@@ -10757,8 +11206,8 @@ var PanelPlan = class {
     ];
     return this.overview ? "" : `<nav aria-label="${this.t("plan")}">${pages.map((id) => pageLink(route2(id), this.t(id), this.section === id, planQuery(this.routeAt, this.routeInterval))).join("")}</nav>`;
   }
-  tracks() {
-    const { hass, inventory, t, model, range } = this;
+  tracks(range) {
+    const { hass, inventory, t, model } = this;
     const a = this.plan.attributes;
     const pinned = switchingLanes(a, range.start, range.end, true, t, instantMs).filter(
       (lane, i) => !i || inventory.features[i === 1 ? "support24" : "support48"]
@@ -10834,23 +11283,41 @@ var PanelPlan = class {
   }
   render() {
     const { hass, t, model, range, overview, section } = this;
-    const a = this.plan.attributes;
+    const fullDay = range.id === "today-full";
+    const history2 = this.history.watch(
+      hass,
+      this.inventory,
+      fullDay && !this.historyInvalidated ? range : null,
+      () => this.render()
+    );
+    this.observed = fullDay ? history2 ?? { until: Math.min(Date.now(), range.end), series: {} } : null;
+    if (fullDay && this.followStart) this.at = this.observed.until;
+    const series = this.observed?.series;
+    const hasHistory = Object.values(series ?? {}).some((s) => s.length);
+    const a = this.plan?.attributes ?? {};
     const baseline = a.grid_baseline_w;
     const nav = this.navigation();
     const filters = this.windows.map(
       ({ id }) => `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`
     ).join("");
-    const graph2 = planCharts(hass, t, model, range);
-    const min = model.curve.filter((p) => p.time >= range.start && p.time <= range.end).reduce((m, p) => !m || p.soc < m.soc ? p : m, null);
+    const graph2 = planCharts(hass, t, model, range, this.observed);
+    const plannedRange = fullDay ? { ...range, start: this.observed.until } : range;
+    const forecastPoints = fullDay || range.id === "today" ? forecastCurve(model.curve, plannedRange.start, plannedRange.end) : model.curve.filter(
+      (p) => p.time >= range.start && p.time <= range.end
+    );
+    const min = forecastPoints.reduce(
+      (m, p) => !m || p.soc < m.soc ? p : m,
+      null
+    );
     const summary = [
-      min && `${t("minimum")} ${quantity(hass, min.soc, "%")} \xB7 ${selectionTime(hass, min.time)}`,
+      min && `${t("minimum")}${fullDay ? " \xB7 " + t("expectation") : ""} ${quantity(hass, min.soc, "%")} \xB7 ${selectionTime(hass, min.time)}`,
       !overview && Number.isFinite(model.floor) && `${t("floor")} ${quantity(hass, model.floor, "%")}`,
       !overview && Number.isFinite(model.threshold) && `${t("threshold")} ${quantity(hass, model.threshold, "%")}`
     ].filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join("");
-    const group = !overview && this.tracks();
+    const group = !overview && this.hasPlan && this.tracks(plannedRange);
     this.lanes = group ? [...group.pinned, ...group.shown] : [];
     const showPrices = this.inventory.features.market;
-    const showPower = !overview && section === "soc" && model.batteryPower.some(visibleIn(range));
+    const showPower = !overview && section === "soc" && (model.batteryPower.some(visibleIn(range)) || series?.batteryCharge?.length || series?.batteryDischarge?.length);
     const primary = overview ? ["soc"] : {
       soc: [
         "soc",
@@ -10879,7 +11346,7 @@ var PanelPlan = class {
       <p>${t("switchHint")}</p>
       ${group.notices}${group.pinned.map(graph2.lanes).join("")}
       ${group.controls}${group.shown.map((lane, i) => graph2.lanes(lane, group.pinned.length + i)).join("")}
-      ${graph2.axis()}${this.schedule()}</section>` : "";
+      ${graph2.axis()}${this.schedule(plannedRange)}</section>` : "";
     this.stops = selectionStops(
       {
         ...model,
@@ -10890,6 +11357,16 @@ var PanelPlan = class {
       range,
       this.lanes
     );
+    if (fullDay) {
+      const times = new Set(this.stops);
+      times.add(this.observed.until);
+      for (const id of primary)
+        for (const { start, end } of series[id === "charge_w" ? "batteryCharge" : id === "discharge_w" ? "batteryDischarge" : id] ?? []) {
+          times.add(start);
+          times.add(end);
+        }
+      this.stops = [...times].sort((a2, b) => a2 - b);
+    }
     const arrow = (direction, name, icon2) => `<button type="button" data-direction="${direction}" aria-label="${t(name)}" data-focus-key="step-${direction}">${icon2}</button>`;
     updateDisclosure(
       this.host,
@@ -10902,7 +11379,11 @@ var PanelPlan = class {
         </div>
         <p data-plan-range>${t("range")} \xB7 ${esc(rangeTime(hass, range))}</p>
         <div class="bp-summary">${summary}</div>
-        ${showPower ? `<p>${t("storageBasis")}</p>` : ""}
+        ${fullDay ? `<div class="bp-history">
+          <div class="bp-key"><span class="bp-key-actual">${t("actual")}</span><span class="bp-key-plan">${t("expectation")}</span><span>${t(history2?.status === "ready" ? "transitionTime" : "forecastFrom")} ${esc(selectionTime(hass, this.observed.until))}</span></div>
+          <small>${t(history2?.status === "loading" ? "historyLoading" : hasHistory ? "historyGap" : "historyMissing")}</small></div>` : ""}
+        ${!this.hasPlan ? `<p role="status">${t("noPlan")}</p>` : ""}
+        ${fullDay && (showPower || section === "balance") ? `<p>${t("actualBattery")}</p>` : showPower ? `<p>${t("storageBasis")}</p>` : ""}
         ${showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
         ${this.removed ? `<p role="status">${t("nextDay")}</p>` : ""}
         ${section === "balance" && Number.isFinite(baseline) && baseline > 0 ? `<p>${t("gridBaseline")} +${quantity(hass, baseline, "W")} \xB7 ${t("gridBaselineHint")}</p>` : ""}
@@ -10916,7 +11397,7 @@ var PanelPlan = class {
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
           ${!showPower && explanation ? `<p>${esc(explanation)}</p>` : ""}
           <div data-slot></div>
-          ${section === "balance" ? this.balance() + this.daily() : ""}
+          ${section === "balance" && this.hasPlan ? this.balance() + this.daily() : ""}
           ${lanes}
           ${feedinDecisions(hass, a.feedin_decisions)}
         `}
@@ -10926,8 +11407,8 @@ var PanelPlan = class {
     this.bind();
     this.select(this.at, false);
   }
-  schedule() {
-    const { t, range, hass } = this;
+  schedule(range) {
+    const { t, hass } = this;
     const fmt = dateTimeFormat(hass, {
       weekday: "short",
       hour: "2-digit",
@@ -10972,8 +11453,13 @@ var PanelPlan = class {
   }
   balance() {
     const { hass, t, model, range } = this;
-    const totals = balanceTotals(model.slots, range);
+    const expected = this.observed ? {
+      start: Math.max(this.observed.until, model.start),
+      end: Math.min(range.end, model.end)
+    } : range;
+    const totals = balanceTotals(model.slots, expected);
     return `<section class="bp-balance"><h3>${t("balanceRange")}</h3>
+      ${this.observed && expected.start < expected.end ? `<p>${esc(rangeTime(hass, expected))}</p>` : ""}
       ${facts(Object.entries(totals).map(([key, kwh]) => [t(key), quantity(hass, kwh, "kWh", 3)]))}
       <p>${t("batteryBalanceHint")}</p></section>`;
   }
@@ -11004,9 +11490,10 @@ var PanelPlan = class {
       host.querySelector(".bp-summary + [role=status]")?.remove();
     }
     this.at = at;
+    const actual = this.observed && at < this.observed.until;
     const point = model.curve.find((p) => p.time === at);
-    const slot = at < range.end ? inSlot(model.slots, at) : void 0;
-    const stamp = selectionTime(hass, at);
+    const slot = !actual && at < range.end ? inSlot(model.slots, at) : void 0;
+    const stamp = selectionTime(hass, at, actual);
     const time = host.querySelector("time");
     time.textContent = stamp;
     time.dateTime = new Date(at).toISOString();
@@ -11019,7 +11506,20 @@ var PanelPlan = class {
     for (const row of root.querySelectorAll("[data-track]")) {
       const name = row.dataset.track;
       let text3;
-      if (name === "soc") text3 = quantity(hass, point?.soc, "%");
+      if (actual && name !== "price" && !name.startsWith("lane-")) {
+        const key = name === "charge_w" ? "batteryCharge" : name === "discharge_w" ? "batteryDischarge" : name;
+        text3 = quantity(
+          hass,
+          recordedAt(this.observed.series[key] ?? [], at),
+          name === "soc" ? "%" : "W",
+          2
+        );
+      } else if (name === "soc")
+        text3 = quantity(
+          hass,
+          this.observed || range.id === "today" ? forecastAt(model.curve, at) : point?.soc,
+          "%"
+        );
       else if (name === "charge_w" || name === "discharge_w")
         text3 = quantity(
           hass,
@@ -11037,9 +11537,9 @@ var PanelPlan = class {
       else if (name.startsWith("lane-")) {
         const lane = this.lanes[Number(name.slice(5))];
         text3 = this.blockText(
-          at < range.end ? inSlot(lane.schedule, at) : void 0
+          !actual && at < range.end ? inSlot(lane.schedule, at) : void 0
         );
-        if (["on", "off"].includes(lane.report))
+        if (!actual && ["on", "off"].includes(lane.report))
           text3 += ` \xB7 ${t("measured")} ${t("card_" + lane.report)}`;
       } else {
         text3 = quantity(hass, slot?.[name], "W", 1);
@@ -11054,7 +11554,16 @@ var PanelPlan = class {
     }
     const slider = root.querySelector('[role="slider"]');
     slider.setAttribute("aria-valuenow", String(at));
-    slider.setAttribute("aria-valuetext", [stamp, ...labels2].join(" \xB7 "));
+    slider.setAttribute(
+      "aria-valuetext",
+      [
+        stamp,
+        ...this.observed ? [t(actual ? "actual" : "expectation")] : [],
+        ...labels2
+      ].join(" \xB7 ")
+    );
+    if (this.observed)
+      time.textContent = stamp + " \xB7 " + t(actual ? "actual" : "expectation");
     for (const button of root.querySelectorAll("[data-direction]")) {
       button.setAttribute(
         "aria-disabled",
@@ -11071,22 +11580,28 @@ var PanelPlan = class {
       );
     }
     const info = root.querySelector("[data-slot]");
-    if (info) info.innerHTML = this.slotDetails(slot);
+    if (info)
+      info.innerHTML = actual ? `<h3>${t("measuredSlot")}</h3><p>${esc(stamp)}</p>` : this.slotDetails(slot);
   }
   slotDetails(slot) {
-    const { hass, t, section } = this;
+    const { hass, t, section, range } = this;
     if (!slot) return `<p>${t("noSlot")}</p>`;
-    const period = [slot.start, slot.end].map((time) => selectionTime(hass, time)).join(" \u2013 ");
+    const clipped = this.observed || range.id === "today";
+    const start = clipped ? Math.max(slot.start, this.observed?.until ?? range.start) : slot.start;
+    const end = clipped ? Math.min(slot.end, range.end) : slot.end;
+    if (start >= end) return `<p>${t("noSlot")}</p>`;
+    const fraction = (end - start) / (slot.end - slot.start);
+    const period = [start, end].map((time) => selectionTime(hass, time)).join(" \u2013 ");
     if (section === "balance") {
       const fields2 = { pv: "pv_wh", ...BALANCE_FLOWS };
-      const adjustment = slot.grid_export_adjustment_wh;
+      const adjustment = slot.grid_export_adjustment_wh * fraction;
       const corrected = Number.isFinite(adjustment) && adjustment <= -0.05;
-      const advance = slot.feedin_wh;
+      const advance = slot.feedin_wh * fraction;
       return `<h3>${t("selectedEnergy")}</h3><p>${esc(period)}</p>
         ${facts(
         Object.entries(fields2).map(([key, energy3]) => [
           t(key),
-          Number.isFinite(slot[key]) ? `${quantity(hass, slot[key], "W", 1)} \xB7 ${quantity(hass, slot[key] === 0 ? 0 : slot[energy3], "Wh", 1)}` : "\u2014"
+          Number.isFinite(slot[key]) ? `${quantity(hass, slot[key], "W", 1)} \xB7 ${quantity(hass, slot[key] === 0 ? 0 : slot[energy3] * fraction, "Wh", 1)}` : "\u2014"
         ])
       )}
         ${corrected ? `<p>${t("exportAdjustment")} ${quantity(hass, -adjustment, "Wh", 1)}.${advance === 0 ? " " + t("noExportOrder") : ""}</p>` : ""}
@@ -11146,9 +11661,14 @@ var PanelPlan = class {
       const pick = (event) => {
         const box = plot.getBoundingClientRect();
         const time = this.range.start + (event.clientX - box.left) / box.width * (this.range.end - this.range.start);
-        const nearest = stops.reduce(
-          (best, n) => Math.abs(time - n) < Math.abs(time - best) ? n : best
-        );
+        let low = 0;
+        let high = stops.length - 1;
+        while (high - low > 1) {
+          const middle = low + high >>> 1;
+          if (stops[middle] <= time) low = middle;
+          else high = middle;
+        }
+        const nearest = Math.abs(time - stops[high]) < Math.abs(time - stops[low]) ? stops[high] : stops[low];
         if (nearest !== this.at) this.select(nearest);
       };
       plot.onpointerdown = (event) => {
@@ -11535,7 +12055,7 @@ function overviewBottom({ hass, rows: rows2, attributes }) {
   ).join("");
   const balance = dayBalance(hass, attributes);
   return `<section class="surface"><h2>${t("Als N\xE4chstes", "Up next")}</h2>${next || `<p class="muted">${t("Keine weiteren Zeiten gemeldet", "No upcoming times reported")}</p>`}</section>
-  ${balance ? `<section class="surface"><h2>${t("Bilanz heute", "Today\u2019s balance")}</h2>${balance}<a class="jump" href="${base}/plan/balance">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
+  ${balance ? `<section class="surface"><h2>${t("Bilanz heute", "Today\u2019s balance")}</h2>${balance}<a class="jump" href="${base}/plan/balance?window=today-full">${t("Zur Bilanz", "View balance")}${icon("chevron-right")}</a></section>` : ""}`;
 }
 
 // frontend/panel-devices.js
@@ -11768,6 +12288,7 @@ var BatteryManagerPanel = class extends HTMLElement {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.inventory = null;
+    this.historyInvalidated = false;
     this.inputs = null;
     this.error = null;
     this.query = "";
@@ -11812,23 +12333,31 @@ var BatteryManagerPanel = class extends HTMLElement {
     if (!this.isConnected || !this._hass) return;
     const hass = this._hass;
     if (!this.unsubscribe) {
-      this.unsubscribe = subscribeInventory(hass, (inventory, error) => {
-        if (!inventory || inventory.entry_id !== this.inventory?.entry_id) {
-          this.clearPage();
-          for (const event of this.pending?.values() ?? [])
-            clearTimeout(event.timer);
-          this.pending = /* @__PURE__ */ new Map();
-          this.health = null;
-          clearTimeout(this.expiry);
-          this.grid.storages.clear();
-          this.grid.views.clear();
-          this.quality = new QualityDisplay();
+      this.unsubscribe = subscribeInventory(
+        hass,
+        (inventory, error) => {
+          if (!inventory || inventory.entry_id !== this.inventory?.entry_id) {
+            this.clearPage();
+            for (const event of this.pending?.values() ?? [])
+              clearTimeout(event.timer);
+            this.pending = /* @__PURE__ */ new Map();
+            this.health = null;
+            clearTimeout(this.expiry);
+            this.grid.storages.clear();
+            this.grid.views.clear();
+            this.quality = new QualityDisplay();
+          }
+          this.inventory = inventory;
+          this.historyInvalidated = false;
+          this.inputs = null;
+          this.error = error;
+          this.render();
+        },
+        () => {
+          this.historyInvalidated = true;
+          this.plan?.invalidateHistory();
         }
-        this.inventory = inventory;
-        this.inputs = null;
-        this.error = error;
-        this.render();
-      });
+      );
     }
     const inputs = [
       hass.language,
@@ -11909,7 +12438,7 @@ var BatteryManagerPanel = class extends HTMLElement {
       this.health
     );
     let expires = Infinity;
-    if (attributes?.daily?.length && (!page || page === "plan")) {
+    if (page === "plan" || attributes?.daily?.length && !page) {
       const zone2 = hass.config?.time_zone;
       if (!(now < this.midnight) || zone2 !== this.midnightZone) {
         this.midnight = planWindows(
@@ -11991,7 +12520,15 @@ var BatteryManagerPanel = class extends HTMLElement {
     let full;
     const chart = (view) => {
       this.plan ??= new PanelPlan(this.element("chart"), navigate);
-      this.plan.update(hass, inventory, view, at, plan, interval);
+      this.plan.update(
+        hass,
+        inventory,
+        view,
+        at,
+        plan,
+        interval,
+        this.historyInvalidated
+      );
     };
     if (page === "plan") {
       chart(

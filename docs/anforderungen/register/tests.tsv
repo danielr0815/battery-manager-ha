@@ -3597,11 +3597,11 @@ TEST-03595	tests/browser/panel.spec.mjs	late auxiliary cascade intervals remain 
 TEST-03596	tests/browser/compact.spec.mjs	compact forecast opens the same custom period and keeps it through planning navigation
 TEST-03597	tests/browser/grid-charge.spec.mjs	inactive grid charge keeps the last reported SOC and time apart from live readings
 TEST-03598	tests/browser/panel-plan.spec.mjs	balance distinguishes paired grid flows, simultaneous main battery directions and export correction
-TEST-03599	tests/browser/panel.spec.mjs	overview shows net AC demand and separate PSU input without duplicate idle warnings
+TEST-03599	tests/browser/panel.spec.mjs	overview shows total AC load and separate PSU input without duplicate idle warnings
 TEST-03600	tests/frontend/device-labels.test.mjs	all entity control roles have distinct localized labels
 TEST-03601	tests/frontend/device-labels.test.mjs	appliance program is formatted in current status, history and profiles
 TEST-03602	tests/frontend/device-labels.test.mjs	program labels recognize known codes and preserve raw unknown or empty values
-TEST-03603	tests/frontend/panel-status.test.mjs	AC residual requires distinct fresh signed sources and never adds PV or either supply rail
+TEST-03603	tests/frontend/panel-status.test.mjs	AC load requires distinct fresh signed sources and explicitly metered AC generation
 TEST-03604	tests/frontend/panel-status.test.mjs	an inactive missing meter is information, a running loss or a measured deviation remains a warning
 TEST-03605	tests/frontend/panel-status.test.mjs	idle off storage is quiet without clearing genuine protection or changing feed-in readiness
 TEST-03606	tests/frontend/panel-status.test.mjs	two explicitly offline appliance sources differ from lost running telemetry and a device error
@@ -3669,3 +3669,14 @@ TEST-03667	tests/ha/test_panel.py	test_inventory_preserves_dc_boundaries_on_conf
 TEST-03668	tests/ha/test_panel.py	test_inventory_reserved_meter_rename_survives_display_edit
 TEST-03669	tests/ha/test_panel.py	test_inventory_supply_read_permissions
 TEST-03670	tests/ha/test_panel.py	test_panel_display_changes_keep_running_controller
+TEST-03671	tests/frontend/supply-flow.test.mjs	DC load estimates respect independent inputs, confirmed off paths and measured zero
+TEST-03672	tests/ha/test_panel.py	test_inventory_live_load_sources_and_efficiencies_follow_permissions
+TEST-03673	tests/frontend/supply-flow.test.mjs	rail voltage uses fresh independent measurements and converts millivolts
+TEST-03674	tests/ha/test_panel.py	test_inventory_rail_voltages_follow_permissions_and_live_binding
+TEST-03675	tests/browser/panel.spec.mjs	today joins native resolution HA readings with the remaining forecast
+TEST-03676	tests/browser/panel.spec.mjs	today waits for new inventory rights even when the planning tab changes
+TEST-03677	tests/frontend/plan-history.test.mjs	historical signals keep original intervals and gaps with independent signs and units
+TEST-03678	tests/frontend/plan-history.test.mjs	smoothing changes only closely spaced chart values and preserves gaps and dense extrema
+TEST-03679	tests/frontend/plan-history.test.mjs	today fetch discards outdated grants and extends history only while active
+TEST-03680	tests/frontend/plan-history.test.mjs	today plots measured and forecast geometry on the same axis without joining gaps
+TEST-03681	tests/frontend/plan-history.test.mjs	whole today uses both Berlin midnights independently from forecast bounds

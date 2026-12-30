@@ -2425,17 +2425,28 @@ async def test_display_power_sensors_setup_and_clear(hass):
         "dc_exchange_power_entity": "sensor.shunt",
         "dcdc_input_power_entity": "sensor.converter_in",
         "dcdc_output_power_entity": "sensor.converter_out",
+        "display_ac_house_power_entity": "sensor.total_ac",
+        "display_ac_pv_power_entity": "sensor.solar",
     }
-    for entity, unit in zip(settings.values(), ("W", "kW", "W"), strict=True):
+    units = ("W", "kW", "W", "kW", "W")
+    for entity, unit in zip(settings.values(), units, strict=True):
         hass.states.async_set(
             entity,
             "-15" if entity == "sensor.shunt" else "0",
             {"device_class": "power", "unit_of_measurement": unit},
         )
+    settings["rail24_voltage_entity"] = "sensor.rail_voltage"
+    hass.states.async_set(
+        "sensor.rail_voltage",
+        "24300",
+        {"device_class": "voltage", "unit_of_measurement": "mV"},
+    )
     flow = hass.config_entries.flow
     result = await flow.async_init(DOMAIN, context={"source": "user"})
     *steps, control = _setup_steps()
-    steps[3]["consumption_learning"]["dc_load_entity"] = "sensor.shunt"
+    steps[3]["consumption_learning"].update(
+        dc_load_entity="sensor.shunt", operation_pv_power_entity="sensor.solar"
+    )
     for payload in steps:
         result = await flow.async_configure(result["flow_id"], payload)
     control["support_paths"].update(settings)
@@ -2454,6 +2465,10 @@ async def test_display_power_sensors_setup_and_clear(hass):
         "dcdc_output_power_entity": "display_meter_conflict",
     }
     control["support_paths"].update(settings)
+    control["support_paths"]["rail24_voltage_entity"] = "sensor.total_ac"
+    error = await flow.async_configure(result["flow_id"], control)
+    assert error["errors"]["rail24_voltage_entity"] == "invalid_display_voltage"
+    control["support_paths"].update(settings)
     result = await flow.async_configure(result["flow_id"], control)
     assert result["type"] == "create_entry"
     assert settings.items() <= result["data"].items()
@@ -2466,7 +2481,10 @@ async def test_display_power_sensors_setup_and_clear(hass):
         marker = next(marker for marker in fields if str(marker) == key)
         assert _marker_default(marker) is vol.UNDEFINED
         assert marker.description["suggested_value"] == entity
-        assert fields[marker].config["filter"][0]["unit_of_measurement"] == ["W", "kW"]
+        expected_units = ["V", "mV"] if key == "rail24_voltage_entity" else ["W", "kW"]
+        assert (
+            fields[marker].config["filter"][0]["unit_of_measurement"] == expected_units
+        )
     payload = _no_change_options_payload(form["data_schema"].schema)
     payload["consumption_learning"]["dc_load_entity"] = "sensor.shunt"
     result = await options.async_configure(form["flow_id"], payload)
@@ -2522,12 +2540,16 @@ async def test_display_power_sensor_validation(hass):
     payload["consumption_learning"].update(
         dc_load_entity="sensor.shunt",
         soc_expectation_grid_power_entity="sensor.grid",
+        soc_expectation_grid_setpoint_entity="sensor.setpoint",
     )
     payload["planner_tuning"]["dc24_live_pv_entity"] = "sensor.pv"
+    payload["planner_tuning"]["dc24_live_ess_override_entity"] = "sensor.override"
     support.update(
         dc_exchange_power_entity="sensor.grid",
         dcdc_input_power_entity="sensor.shunt",
         dcdc_output_power_entity="sensor.pv",
+        display_ac_house_power_entity="sensor.setpoint",
+        display_ac_pv_power_entity="sensor.override",
     )
     result = await options.async_configure(form["flow_id"], payload)
     assert result["errors"] == {
@@ -2535,6 +2557,8 @@ async def test_display_power_sensor_validation(hass):
         "dc_exchange_power_entity": "display_meter_conflict",
         "dcdc_input_power_entity": "display_meter_conflict",
         "dcdc_output_power_entity": "display_meter_conflict",
+        "display_ac_house_power_entity": "display_meter_conflict",
+        "display_ac_pv_power_entity": "display_meter_conflict",
     }
     options.async_abort(form["flow_id"])
 

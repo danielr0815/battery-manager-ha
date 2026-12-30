@@ -82,7 +82,7 @@ async def start(hass: HomeAssistant, port: int, password: str) -> None:
     data = {"soc_entity": "sensor.house_soc"}
     for role, watts in (
         ("operation_pv_power", 420),
-        ("operation_house_power", 740),
+        ("display_ac_house_power", 740),
         ("live_ac_grid_power", 20),
         ("feedin_battery_power", -300),
     ):

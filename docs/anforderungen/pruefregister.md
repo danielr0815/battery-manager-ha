@@ -544,17 +544,17 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-155 · Netzladespur in der SOC-Prognose](06-betrieb.md#bm-bet-155) | Browser | 1 |
 | [BM-BET-156 · Eigener Menüeintrag](06-betrieb.md#bm-bet-156) | HA und Browser | 4 |
 | [BM-BET-157 · Anlage ohne gültigen Plan](06-betrieb.md#bm-bet-157) | HA | 7 |
-| [BM-BET-158 · Rechte für Geräte und Quellen](06-betrieb.md#bm-bet-158) | HA und Node | 8 |
+| [BM-BET-158 · Rechte für Geräte und Quellen](06-betrieb.md#bm-bet-158) | HA und Node | 10 |
 | [BM-BET-159 · Kompakte Karten und Vollansicht](06-betrieb.md#bm-bet-159) | Browser | 3 |
 | [BM-BET-160 · Kennwerte und Gültigkeit](06-betrieb.md#bm-bet-160) | Browser und Node | 11 |
 | [BM-BET-161 · Leistung, Energie und Preise je Intervall](06-betrieb.md#bm-bet-161) | Kern und HA und Browser und Node | 12 |
-| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 9 |
+| [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 14 |
 | [BM-BET-163 · Gefilterte Planung und Schutzmeldungen](06-betrieb.md#bm-bet-163) | HA und Browser und Node | 8 |
-| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 25 |
+| [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 29 |
 | [BM-BET-165 · Navigation und stabile Geräteauswahl](06-betrieb.md#bm-bet-165) | Browser | 5 |
 | [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 4 |
 | [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser und Node | 4 |
-| [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | HA und Browser und Node | 9 |
+| [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | HA und Browser und Node | 11 |
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |

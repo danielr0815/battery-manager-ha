@@ -24,19 +24,20 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
     if (value > 0 && value < 0.01) return "< " + quantity(hass, 0.01, "W", 2);
     return quantity(hass, value, "W", value < 1 ? 2 : 0);
   };
+  const voltage = (n) => quantity(hass, n, "V", 1);
   const nodes = [];
   const paths = [];
   const notes = [];
-  const residual = !ids.house && ids.ac_grid && ids.ac_input && ids.ac_output;
-  const hasAc = ids.house || residual;
+  const hasAcBalance = ids.ac_grid && ids.ac_input && ids.ac_output;
+  const hasAc = ids.ac_house || hasAcBalance || ids.house;
   const hasPSU = s.psu48 || s.psu24;
   const rail48 = s.psu48 || s.dcdc || ids.dc_exchange;
   const rail24 = s.psu24 || s.dcdc;
   const split = rail48 || rail24;
   let missing = false;
-  function reading(value) {
+  function reading(value, format = watt) {
     if (value == null) missing = true;
-    return watt(value);
+    return value == null ? "—" : format(value);
   }
   function node(id, col, row, label, value = "", icon = "", note = "") {
     nodes.push({ id, col, row, label, value, icon, note });
@@ -46,7 +47,7 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
   function path(id, from, to, watts, blocked = false) {
     paths.push({ id, from, to, watts: blocked ? undefined : watts });
   }
-  if (ids.pv || ids.pv_generation) {
+  if (ids.pv || ids.pv_generation || ids.ac_pv) {
     node("pv", 2, 1, "Solar", reading(p.pv), "pv");
     path("pv", "pv", "hub", p.pv);
   }
@@ -70,17 +71,30 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       "house",
       3,
       2,
-      residual ? t("AC-Restlast*", "AC demand*") : t("Haus", "House"),
-      reading(p.house ?? p.residual),
+      t("AC-Last gesamt", "Total AC load"),
+      reading(p.acTotal),
       "house",
     );
-    path("house", "house", "hub", -(p.house ?? p.residual), s.acConflict);
-    if (residual)
+    path("house", "house", "hub", -p.acTotal, s.acConflict);
+    if (!ids.ac_house && (!hasAcBalance || !ids.ac_pv))
       notes.push(
         t(
-          "* Aus Netz und Wechselrichter berechnet",
-          "* Calculated from grid and inverter readings",
+          "AC-Last anzeigen: Gesamtlastsensor oder Netz, AC-In, AC-Out und AC-Solarleistung zuordnen.",
+          "To show total AC load, configure a total load meter or grid, AC-in, AC-out and AC solar power.",
         ),
+      );
+    if (
+      !ids.ac_house &&
+      p.ac_pv != null &&
+      ids.ac_pv !== (ids.pv || ids.pv_generation || ids.ac_pv)
+    )
+      notes.push(
+        t(
+          "AC-Solarleistung in der AC-Bilanz",
+          "AC solar production in the AC balance",
+        ) +
+          " · " +
+          watt(p.ac_pv),
       );
   }
   if (ids.power) {
@@ -100,8 +114,8 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
     );
     path("power", "power", split ? "dc" : "hub", -p.power);
   }
-  if (!nodes.length && !split) return;
-  node("hub", 2, 2, "", "", "hub");
+  if (!nodes.length && !split && !ids.voltage24 && !ids.voltage48) return;
+  if (nodes.length || split) node("hub", 2, 2, "", "", "hub");
   if (split) {
     node("dc", 2, 3, "DC");
     path("junction", "hub", "dc");
@@ -113,14 +127,14 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         "otherAc",
         3,
         3,
-        t("Übrige AC-Last", "Other AC loads"),
+        t("AC-Hausverbrauch", "Household AC load"),
         watt(s.otherAc),
       );
       path("otherAc", "house", "otherAc", s.otherAc);
       notes.push(
         t(
-          "Netzteile in der AC-Last enthalten",
-          "AC demand includes power supplies",
+          "AC-Last gesamt inklusive Netzteile. AC-Hausverbrauch ohne Netzteile.",
+          "Total AC load includes the PSUs. Household AC load excludes them.",
         ),
       );
     }
@@ -133,12 +147,28 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         ? t("Ein", "On")
         : t("Aus", "Off");
   }
-  function rail(volts, row, psu, load) {
+  function rail(volts, row, psu, load, estimated) {
     const bus = "rail" + volts;
     const name = "psu" + volts;
-    node(bus, 2, row, volts + " V");
-    node("load" + volts, 1, row, t("Verbraucher", "Loads"), watt(load), "load");
-    path("load" + volts, bus, "load" + volts, load);
+    const role = "voltage" + volts;
+    node(
+      bus,
+      2,
+      row,
+      ids[role] ? t(volts + "-V-Kreis", volts + " V rail") : volts + " V",
+      ids[role] ? reading(p[role], voltage) : "",
+      "",
+      ids[role] && volts === 48 ? t("Batterie", "Battery") : "",
+    );
+    node(
+      "load" + volts,
+      1,
+      row,
+      t(volts + "-V-Last", volts + " V load"),
+      estimated ? "≈ " + watt(load) : watt(load),
+      "load",
+    );
+    path("load" + volts, bus, "load" + volts, load, estimated);
     if (!psu) return;
     const values = [];
     if (ids[name]) values.push("AC " + reading(psu.input));
@@ -168,7 +198,7 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
     );
   }
   if (rail48) {
-    rail(48, 4, s.psu48, s.load48);
+    rail(48, 4, s.psu48, s.load48, s.load48Estimated);
     path("exchange", "dc", "rail48", p.dc_exchange, s.dcConflict);
     if (ids.dc_exchange) {
       const direction =
@@ -200,7 +230,26 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       );
     }
   }
-  if (rail24) rail(24, 6, s.psu24, s.load24);
+  if (rail24) rail(24, 6, s.psu24, s.load24, s.load24Estimated);
+  if (!rail48 && ids.voltage48)
+    notes.push(
+      t("Batteriespannung", "Battery voltage") +
+        " · " +
+        reading(p.voltage48, voltage),
+    );
+  if (!rail24 && ids.voltage24)
+    notes.push(
+      t("24-V-Spannung", "24 V circuit voltage") +
+        " · " +
+        reading(p.voltage24, voltage),
+    );
+  if (s.load24Estimated || s.load48Estimated)
+    notes.push(
+      t(
+        "≈ Geschätzte DC-Last aus Messwerten, Wirkungsgrad oder bestätigtem Aus.",
+        "≈ Estimated DC load using readings, efficiency or a confirmed off state.",
+      ),
+    );
   if (s.dcdc) {
     const { input, output, conflict } = s.dcdc;
     node(

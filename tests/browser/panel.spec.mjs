@@ -19,7 +19,7 @@ async function open(page, path = "", minimal = false) {
           forecast: "sensor.plan",
           power: "sensor.power",
           grid: "sensor.net",
-          house: "sensor.house",
+          ac_house: "sensor.house",
           pv: "sensor.pv",
           vacation: "switch.vacation",
           inverter: "binary_sensor.inverter",
@@ -550,16 +550,17 @@ test("late auxiliary cascade intervals remain linked and a removed last charging
   await expect(page.locator(".device")).toHaveCount(5);
 });
 
-test("overview shows net AC demand and separate PSU input without duplicate idle warnings", async ({
+test("overview shows total AC load and separate PSU input without duplicate idle warnings", async ({
   page,
 }) => {
   await open(page, "", true);
   await page.evaluate(async () => {
     const roles = window.inventory.devices[0].entities;
-    delete roles.house;
+    delete roles.ac_house;
     delete roles.pv;
     Object.assign(roles, {
       pv_generation: "sensor.pv",
+      ac_pv: "sensor.pv",
       ac_grid: "sensor.net",
       ac_input: "sensor.in",
       ac_output: "sensor.out",
@@ -606,9 +607,11 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
   });
   const diagram = page.locator(".energy");
   await expect(diagram).toContainText("420 W");
-  await expect(diagram).toContainText("Aus Netz und Wechselrichter berechnet");
-  await expect(diagram.locator(".meter.house strong")).toHaveText("190 W");
-  await expect(diagram.locator(".meter.house")).toContainText("AC-Restlast");
+  await expect(diagram.locator(".meter.house strong")).toHaveText("610 W");
+  await expect(diagram.locator(".meter.house")).toContainText("AC-Last gesamt");
+  await expect(diagram.locator(".meter.otherAc")).toContainText(
+    "AC-Hausverbrauch",
+  );
   await expect(diagram.locator(".wire.house[marker-start]")).toHaveCount(1);
   await expect(diagram.locator(".meter.psu24 strong")).toHaveText("AC 38 W");
   await expect(diagram.locator(".wire.dc24")).toHaveCount(0);
@@ -635,6 +638,16 @@ test("overview shows net AC demand and separate PSU input without duplicate idle
     "href",
     "/battery-manager/devices/item/one",
   );
+  await page.evaluate(async () => {
+    const roles = window.inventory.devices[0].entities;
+    delete roles.ac_pv;
+    delete roles.ac_output;
+    roles.house = "sensor.house";
+    await window.refresh();
+  });
+  await expect(diagram.locator(".meter.house strong")).toHaveText("—");
+  await expect(diagram).toContainText("Gesamtlastsensor");
+  await expect(diagram.locator(".wire.house")).toHaveCount(0);
 });
 
 async function openCircuit(page) {
@@ -642,7 +655,7 @@ async function openCircuit(page) {
   await page.evaluate(async () => {
     const main = window.inventory.devices[0];
     const ids = main.entities;
-    delete ids.house;
+    delete ids.ac_house;
     Object.assign(ids, { ac_grid: ids.grid, quality: "sensor.quality" });
     main.supply = main.supply_feedback = ["psu24", "psu48", "dcdc"];
     main.psu_inputs_complete = main.supply_complete = true;
@@ -669,16 +682,22 @@ async function openCircuit(page) {
       ac_input: 10,
       ac_output: 0,
       pv: 76,
+      ac_pv: 0,
       power: 0,
       psu24: 47,
       psu48: 51,
       dc_exchange: -15,
+      voltage48: 49.9,
+      voltage24: 24.3,
     })) {
       const entity_id = (ids[role] ??= "sensor." + role);
       window.publish(entity_id, {
         ...window.site.states[ids.grid],
         entity_id,
         state: String(value),
+        attributes: {
+          unit_of_measurement: role.startsWith("voltage") ? "V" : "W",
+        },
       });
     }
     await window.refresh();
@@ -709,6 +728,12 @@ test("circuit arrows distinguish AC branches, the shunt, and individually metere
     ),
   ).toHaveCount(0);
   await expect(watts("load48")).toHaveText("—");
+  await page.evaluate(async () => {
+    window.inventory.devices[0].supply_efficiency = { psu24: 0.9 };
+    await window.refresh();
+  });
+  await expect(watts("load24")).toHaveText("≈ 42 W");
+  await expect(flow.locator(".wire.load24")).toHaveCount(0);
   await page.evaluate(async () => {
     const quality = window.site.states["sensor.quality"];
     quality.attributes.supply.feedback.dcdc.state = true;
@@ -846,6 +871,12 @@ test("circuit labels and arrowheads fit narrow and wide layouts in either langua
     }, language);
     await expect(page.locator(".energy h2")).toHaveText(
       language === "en" ? "Power now" : "Energiefluss jetzt",
+    );
+    await expect(page.locator(".meter.rail48 strong")).toHaveText(
+      language === "en" ? "49.9 V" : "49,9 V",
+    );
+    await expect(page.locator(".meter.rail24 strong")).toHaveText(
+      language === "en" ? "24.3 V" : "24,3 V",
     );
     for (const width of [320, 390, 768, 1200, 1920]) {
       await page.setViewportSize({ width, height: 940 });
@@ -1049,4 +1080,179 @@ test("an open balance expires at HA midnight without waiting for another plan or
   await page.clock.runFor(121000);
   await expect(page.locator(".today-balance")).toHaveCount(0);
   await expect(page.locator(".bp-days")).toContainText("0,72 kWh");
+});
+
+test("today joins native resolution HA readings with the remaining forecast", async ({
+  page,
+}) => {
+  const now = new Date("2026-12-30T14:38:00Z");
+  await page.clock.setFixedTime(now);
+  await open(page, "/plan/balance", true);
+  await page.evaluate(() => {
+    const start = Date.parse("2026-12-29T23:00:00Z");
+    const previous = window.site.callWS;
+    window.historyCalls = [];
+    window.site.callWS = async (message) => {
+      if (message.type !== "history/history_during_period")
+        return previous(message);
+      window.historyCalls.push(message);
+      const sample = (ms, s, unit_of_measurement) => ({
+        lu: (start + ms) / 1000,
+        s,
+        a: { unit_of_measurement },
+      });
+      return {
+        "sensor.net": [
+          sample(0, "35", "W"),
+          sample(5050, "-15", "W"),
+          sample(8300, "unavailable", "W"),
+          sample(11200, "85", "W"),
+        ],
+        "sensor.soc": [sample(0, "76", "%")],
+      };
+    };
+    const plan = window.site.states["sensor.plan"];
+    const t = plan.attributes.forecast[0].t;
+    window.publish("sensor.plan", {
+      attributes: {
+        ...plan.attributes,
+        consumption_forecast: [
+          {
+            t,
+            duration_h: 1,
+            grid_import_wh: 210,
+            grid_export_wh: 0,
+            battery_charge_wh: 0,
+            battery_discharge_wh: 36.1,
+            ac_w: 200,
+            dc24_w: 20,
+            dc48_w: 10,
+            loads_w: 0,
+            pv_wh: 61,
+          },
+        ],
+      },
+    });
+  });
+  const fullDay = page.getByRole("button", { name: "Heute", exact: true });
+  await fullDay.click();
+  await expect(page).toHaveURL(/window=today-full/);
+  const measured = page.locator('[data-track="imported"] .bp-observed');
+  await expect(measured).toHaveCount(1);
+  await expect(measured).toHaveAttribute("d", /M.*M/);
+  await expect(
+    page.locator('[data-track="imported"] .bp-stroke.bp-projected'),
+  ).toHaveCount(1);
+  await expect(page.locator("[data-plan-range]")).toContainText(
+    "30. Dez., 00:00",
+  );
+  const slider = page.getByRole("slider");
+  const imported = page.locator('[data-track="imported"] [data-readout]');
+  const exported = page.locator('[data-track="exported"] [data-readout]');
+  await slider.press("Home");
+  await expect(imported).toHaveText("35 W");
+  await expect(slider).toHaveAttribute("aria-valuetext", /Ist \(HA-Verlauf\)/);
+  await slider.press("ArrowRight");
+  await expect(exported).toHaveText("15 W");
+  await expect(slider).toHaveAttribute(
+    "aria-valuenow",
+    String(Date.parse("2026-12-29T23:00:05.050Z")),
+  );
+  await slider.press("ArrowRight");
+  await expect(imported).toHaveText("—");
+  const calls = await page.evaluate(() => window.historyCalls);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].start_time).toBe("2026-12-29T23:00:00.000Z");
+  expect(calls[0].entity_ids).not.toContain("sensor.plan");
+
+  await page.getByRole("button", { name: "Rest heute", exact: true }).click();
+  await expect(measured).toHaveCount(0);
+  await expect(page.locator("[data-plan-range]")).toContainText("15:38");
+  await page.evaluate(() => {
+    const plan = window.site.states["sensor.plan"];
+    const start = new Date(Date.now() - 1800000).toISOString();
+    window.publish("sensor.plan", {
+      attributes: {
+        ...plan.attributes,
+        forecast: [
+          { t: start, soc: 20 },
+          { t: new Date(Date.now() + 1800000).toISOString(), soc: 80 },
+        ],
+        consumption_forecast: [
+          { t: start, duration_h: 1, grid_import_wh: 200 },
+        ],
+      },
+    });
+  });
+  await expect(page.locator(".bp-summary")).toContainText("Minimum 50 %");
+  await expect(page.locator('[data-track="soc"] [data-readout]')).toHaveText(
+    "50 %",
+  );
+  await expect(page.locator("[data-slot]")).toContainText("200 W · 100 Wh");
+  await fullDay.click();
+  await expect(measured).toHaveCount(1);
+  await page.evaluate(() =>
+    window.publish("sensor.plan", { state: "unavailable" }),
+  );
+  await expect(page.locator(".bm-plan")).toContainText(
+    "Derzeit liegt kein gültiger Plan vor.",
+  );
+  await expect(measured).toHaveCount(1);
+});
+
+test("today waits for new inventory rights even when the planning tab changes", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-12-30T14:38:00Z") });
+  await open(page, "/plan/balance", true);
+  await page.evaluate(() => {
+    const previous = window.site.callWS;
+    window.dayCalls = [];
+    window.lateHistory = [];
+    window.site.callWS = (message) => {
+      if (message.type === "battery_manager/inventory" && window.refreshPending)
+        return new Promise((resolve) => (window.finishInventory = resolve));
+      if (message.type !== "history/history_during_period")
+        return previous(message);
+      window.dayCalls.push(message.entity_ids);
+      return new Promise((resolve) => window.lateHistory.push(resolve));
+    };
+  });
+  await page.getByRole("button", { name: "Heute", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.dayCalls.length)).toBe(1);
+  await page.evaluate(() => {
+    window.refreshPending = true;
+    void window.refresh();
+  });
+  await page.getByRole("link", { name: "Verbrauch & Solar" }).click();
+  await expect(page).toHaveURL(/\/plan\/consumption.*window=today-full/);
+  await expect.poll(() => page.evaluate(() => window.dayCalls.length)).toBe(1);
+
+  await page.evaluate(() => {
+    const roles = window.inventory.devices[0].entities;
+    delete roles.grid;
+    delete roles.pv;
+    window.finishInventory(structuredClone(window.inventory));
+    window.lateHistory[0]({
+      "sensor.net": [
+        {
+          lu: Date.now() / 1000 - 20,
+          s: "320",
+          a: { unit_of_measurement: "W" },
+        },
+      ],
+      "sensor.pv": [
+        {
+          lu: Date.now() / 1000 - 20,
+          s: "500",
+          a: { unit_of_measurement: "W" },
+        },
+      ],
+    });
+  });
+  await expect.poll(() => page.evaluate(() => window.dayCalls.length)).toBe(2);
+  const requested = await page.evaluate(() => window.dayCalls[1]);
+  expect(requested).not.toContain("sensor.net");
+  expect(requested).not.toContain("sensor.pv");
+  await expect(page.locator('[data-track="pv"] .bp-observed')).toHaveCount(0);
 });
