@@ -7843,7 +7843,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TM · [test_disabled_device_is_untouched_by_guards_cleanup_and_all_owners](../../tests/ha/test_load_control_release.py#L26), [test_restart_revokes_legacy_requests_and_preserves_old_wiring](../../tests/ha/test_load_control_release.py#L71) · [test_handover_is_durable_before_delayed_save](../../tests/ha/test_load_control_release.py#L729)
+**Prüfhinweis** TM · [test_disabled_device_is_untouched_by_guards_cleanup_and_all_owners](../../tests/ha/test_load_control_release.py#L27), [test_restart_revokes_legacy_requests_and_preserves_old_wiring](../../tests/ha/test_load_control_release.py#L72) · [test_handover_is_durable_before_delayed_save](../../tests/ha/test_load_control_release.py#L737)
 
 **Anwendungsfälle** [UC-0039](#uc-0039)
 
@@ -7862,7 +7862,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TM · [test_off_on_during_confirmation_cannot_restore_old_input_ownership](../../tests/ha/test_load_control_release.py#L108), TB · [test_release_cancels_deadline_and_resume_does_not_adopt_manual_input](../../tests/ha/test_load_confirmation.py#L145)
+**Prüfhinweis** TM · [test_off_on_during_confirmation_cannot_restore_old_input_ownership](../../tests/ha/test_load_control_release.py#L116), TB · [test_release_cancels_deadline_and_resume_does_not_adopt_manual_input](../../tests/ha/test_load_confirmation.py#L145)
 
 **Anwendungsfälle** [UC-0039](#uc-0039)
 
@@ -8035,7 +8035,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** TB · [test_only_our_on_edge_can_acquire_load_input](../../tests/ha/test_load_confirmation.py#L822), [test_runtime_wiring_change_revokes_old_input_without_claiming_new_on](../../tests/ha/test_load_confirmation.py#L635) · [test_handover_is_durable_before_delayed_save](../../tests/ha/test_load_control_release.py#L729)
+**Prüfhinweis** TB · [test_only_our_on_edge_can_acquire_load_input](../../tests/ha/test_load_confirmation.py#L822), [test_runtime_wiring_change_revokes_old_input_without_claiming_new_on](../../tests/ha/test_load_confirmation.py#L635) · [test_handover_is_durable_before_delayed_save](../../tests/ha/test_load_control_release.py#L737)
 
 **Anwendungsfälle** [UC-0039](#uc-0039)
 

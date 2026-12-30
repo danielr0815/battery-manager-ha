@@ -6,6 +6,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.util import dt as dt_util
 
 from custom_components.battery_manager.actor_ownership import (
@@ -103,6 +104,13 @@ async def test_restart_revokes_legacy_requests_and_preserves_old_wiring(hass):
     )
     assert calls == []
     assert PLUG in c._persistent_payload()["load_released_actors"][lid]
+
+    # Updating the binding schedules an HA config-entry reload. Finish it
+    # while HA is still running so the shutdown fixture can stop the new entry.
+    await hass.async_block_till_done()
+    assert c.entry.state is ConfigEntryState.LOADED
+    assert c.entry.runtime_data is not c
+    assert c.live_ac._cancel is None
 
 
 async def test_off_on_during_confirmation_cannot_restore_old_input_ownership(hass):
