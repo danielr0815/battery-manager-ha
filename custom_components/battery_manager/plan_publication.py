@@ -108,7 +108,9 @@ def _load_plans(
     for load_plan, load in zip(result.load_plans, config.loads, strict=True):
         load_state = load_states_by_id[load_plan.load_id]
         planning_power_w = load_state.planning_power_w(load)
-        if load_state.saturated_power_w is not None:
+        if load_state.power_unavailable_estimate:
+            planning_power_source = "sensor_absence"
+        elif load_state.saturated_power_w is not None:
             planning_power_source = "saturated"
         elif load_state.measured_power_w is not None and (
             load_state.measured_power_w > 0
@@ -161,7 +163,7 @@ def _load_plans(
                 config.feedin.enabled
                 and config.feedin.automatic_enabled
                 and not load.energy_limited
-                and not load_state.feedin_ready
+                and execution_by_id[load_plan.load_id]["confirmation_pending"]
             ),
             # Effective active: whole-slot active_now capped by the frozen
             # sub-hour deadline (F-SUBHOUR R8/R12), so the binary sensor an

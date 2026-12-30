@@ -45,6 +45,20 @@ Bei reduzierter Bewegung bleiben die Pfeile stehen. Auch ohne Hausmessung
 können Sie so Bezug oder Einspeisung am Netzanschluss ablesen. Wie viel
 Solarstrom in ein bestimmtes Gerät fließt, lässt sich daraus nicht bestimmen.
 
+**Wechselrichter.** Der obere AC-Anschluss verbindet den Wechselrichter
+mit dem AC-Verteiler. **AC-Aufnahme** bedeutet Nettoleistung zum
+Wechselrichter. Bei **AC-Abgabe** zeigt der Pfeil zurück zum Verteiler.
+Der Wert ergibt sich aus der Differenz zwischen AC-In und AC-Out. Dadurch
+hebt sich die Durchleitung durch das Gerät in der Bilanz auf. Zwei
+aktuelle, getrennte Portmessungen sind für die Anzeige erforderlich.
+Bei 0 W bleibt die Verbindung ruhig. Ein Strich kennzeichnet eine offene
+Messung.
+
+Am unteren DC-Anschluss zeigen Batterie und 48-V-Kreis die Leistung an
+ihren jeweiligen Messgrenzen. Die Batterie hat eine eigene Anzeige für
+Laden, Entladen und Ladestand. Der AC-Saldo allein sagt nichts über die
+tatsächlich in der Batterie gespeicherte Leistung aus.
+
 **Haus und Netzteile.** Die **AC-Last gesamt** umfasst alle AC-Verbraucher
 einschließlich der beiden Netzteile. Ohne direkten Gesamtlastsensor wird sie
 aus Netzsaldo plus AC-Out minus AC-In plus gemessener AC-Erzeugung berechnet.
@@ -113,6 +127,28 @@ Wenn der zugeordnete DC-Lastsensor in Home Assistant eindeutig als
 Victron-DC-Systemleistung registriert ist, erkennt die Übersicht den
 Austausch automatisch. Eine eigene Auswahl hat Vorrang. Die drei Felder
 ändern weder die Steuerung noch das Verbrauchslernen.
+
+### Ersatzwerte bei fehlender Leistungsmessung
+
+Meldet ein zugeordneter Leistungssensor mindestens drei Minuten
+`unknown` oder `unavailable`, kann die Live-Anzeige **≈ 0 W** als Ersatzwert
+zeigen. So bleibt die nächtliche Solarpause in der Bilanz sichtbar. Ein
+ursprünglich gemessener Nullwert kann nach seiner Gültigkeitsfrist und
+mindestens drei Minuten ohne neue Meldung ebenfalls als Ersatzwert dienen.
+Eine neue gültige Messung hat sofort Vorrang. Ein Strich bleibt bei einer
+nicht belegbaren Messlücke stehen.
+
+Aus solchen Ersatzwerten abgeleitete Lasten tragen ebenfalls **≈**. Ein
+Pfeil erfordert einen belegten Leistungsfluss. Die Betriebsdiagnose führt
+belegte Ersatzzeiten getrennt von tatsächlichen Messstunden. Die Planung
+weist eine nachweislich inaktive Überschusslast bei längerem Sensorausfall
+mit 0 W und der Herkunft **Ersatzwert bei Sensorausfall** aus. Laufende und
+noch unbestätigte Lasten behalten ihre Leistungsreserve. Ein schlafender Speicher behält für geplante
+Aufwach- und Ladevorgänge seine eingeplante Leistungsaufnahme.
+
+Schaltfreigaben und Schutz prüfen ihre tatsächlichen Messwerte. Für
+Spannungen, Ladestände und kumulative Zählerstände gilt der Ersatzwert
+nicht.
 
 ### Was die Bilanz zeigt
 

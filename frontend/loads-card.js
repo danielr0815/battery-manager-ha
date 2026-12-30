@@ -138,6 +138,7 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
         learned: localize(this._hass, "card_learned"),
         live: localize(this._hass, "card_from_measurements"),
         saturated: localize(this._hass, "card_power_draw_saturated"),
+        sensor_absence: localize(this._hass, "card_power_reporting_gap"),
       }[load.planning_power_source] || "—";
     const metrics = [
       [
@@ -154,7 +155,7 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
       ],
       [
         localize(this._hass, "card_planning_power"),
-        `${this._number(num(load.planning_power_w), 0)} W · ${source}`,
+        `${load.planning_power_source === "sensor_absence" ? "≈ " : ""}${this._number(num(load.planning_power_w), 0)} W · ${source}`,
       ],
     ];
     const state =

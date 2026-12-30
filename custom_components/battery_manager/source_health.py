@@ -8,11 +8,12 @@ expiry; callers opt into a power hold bound for their particular role.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
-from datetime import datetime
+from collections.abc import Callable, Collection, Mapping
+from datetime import datetime, timedelta
 from typing import Any
 
 POWER_SOURCE_MAX_AGE_S = 600
+POWER_ABSENCE_DELAY = timedelta(minutes=3)
 _UNITS = {
     "power": {"mW": 0.001, "W": 1.0, "kW": 1000.0, "MW": 1e6, "GW": 1e9},
     "energy": {"Wh": 1.0, "kWh": 1000.0, "MWh": 1e6},
@@ -71,6 +72,34 @@ def publication_age_s(state, now: datetime) -> float | None:
     return now.timestamp() - reported.timestamp()
 
 
+def power_unit_valid(unit: object) -> bool:
+    """A configured power role may lose its unit while it is unavailable."""
+    return unit is None or (
+        isinstance(unit, str) and (unit == "" or unit in _UNITS["power"])
+    )
+
+
+def power_zero_after(state) -> datetime | None:
+    """Return the estimate's earliest time for a configured power source."""
+    if state is None or state.state not in ("unknown", "unavailable"):
+        return None
+    attrs = state.attributes
+    unit = attrs.get("unit_of_measurement")
+    if (
+        attrs.get("restored")
+        or attrs.get("assumed_state")
+        or attrs.get("stale")
+        or attrs.get("device_class") not in (None, "power")
+        or attrs.get("state_class") not in (None, "measurement")
+        or not power_unit_valid(unit)
+    ):
+        return None
+    changed = getattr(state, "last_changed", None)
+    if not isinstance(changed, datetime) or changed.utcoffset() is None:
+        return None
+    return changed + POWER_ABSENCE_DELAY
+
+
 def source_health(
     hass,
     bindings: Mapping[str, str | None],
@@ -81,6 +110,7 @@ def source_health(
     max_ages_s: Mapping[str, float | None] | None = None,
     boundaries: Mapping[str, str | None] | None = None,
     normalizers: Mapping[str, Callable[[Any], float | None]] | None = None,
+    setpoint_roles: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """Describe explicitly wired roles without changing sources or HA state.
 
@@ -117,6 +147,11 @@ def source_health(
             if maximum is not None and (age is None or age < 0 or age > maximum)
             else "available"
         )
+        zero_after = (
+            power_zero_after(state)
+            if kind == "power" and role not in setpoint_roles
+            else None
+        )
         result.append(
             {
                 "role": role,
@@ -136,6 +171,11 @@ def source_health(
                 "coverage_start": None,
                 "coverage_end": None,
                 "fallback": (fallbacks or {}).get(role),
+                **(
+                    {"power_estimate": {"watts": 0.0, "source": "sensor_absence"}}
+                    if zero_after is not None and zero_after <= now
+                    else {}
+                ),
                 "boundary": (boundaries or {}).get(role),
                 "error": status
                 if status not in {"available", "not_configured"}

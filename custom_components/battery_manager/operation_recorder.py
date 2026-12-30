@@ -32,6 +32,7 @@ from .const import (
     SUBENTRY_TYPE_LOAD,
 )
 from .operation_archive import OperationArchive, _RecorderSnapshot
+from .source_health import power_zero_after
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -347,12 +348,20 @@ class OperationRecorder:
         measurements = {}
         for metric, entity in self._sources().items():
             state = c.hass.states.get(entity) if entity else None
-            measurements[metric] = {
+            sample = measurements[metric] = {
                 "entity_id": entity,
                 "state": state.state if state else None,
                 "unit": state.attributes.get("unit_of_measurement") if state else None,
                 "reported_at": state.last_reported.isoformat() if state else None,
             }
+            if (
+                entity
+                and entity.startswith("sensor.")
+                and metric != "soc"
+                and not metric.startswith("soc:")
+                and (replacement_at := power_zero_after(state)) is not None
+            ):
+                sample["power_zero_after"] = replacement_at.isoformat()
         actors = {}
         for lid, entry in c.entry.subentries.items():
             if entry.subentry_type != SUBENTRY_TYPE_LOAD:
@@ -444,11 +453,16 @@ class OperationRecorder:
             "legacy_unexplained_missing": self.history.legacy_unexplained_missing,
         }
 
-    def summary(self):
+    def summary(self, *, include_power_zero_fallback: bool = False):
+        days = deepcopy(self.history.reports())
+        if not include_power_zero_fallback:
+            for day in days:
+                # The forecast sensor has no per-user input permission context.
+                day.pop("power_zero_fallback", None)
         return {
             **self.restore_diagnostics(),
             "schema_version": 1,
-            "days": deepcopy(self.history.reports()),
+            "days": days,
             "measured_until": self.history.measured_until,
             "dropped_events": self.history.dropped_events,
             "sources": self._sources(),

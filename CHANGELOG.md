@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.90.1] - 2026-12-30
+
+### Added
+
+- **Energiefluss jetzt** zeigt den Wechselrichter mit eigenem AC- und
+  DC-Anschluss. Richtungspfeile und bewegte Punkte folgen seinem gemessenen
+  AC-Saldo. Die Batterieleistung und der Austausch mit dem 48-V-Kreis
+  behalten ihre eigenen Anzeigen.
+
+### Fixed
+
+- Leistungssensoren können nach drei Minuten belegter Abwesenheit mit
+  **≈ 0 W** in der Live-Anzeige erscheinen. Daraus berechnete Lasten tragen
+  ebenfalls die Kennzeichnung. Die Betriebsdiagnose weist belegte
+  Ersatzintervalle separat aus. Die Planung kann eine betroffene inaktive
+  Überschusslast mit 0 W ausweisen. Laufende Lasten behalten ihre
+  Leistungsreserve.
+
 ## [0.90.0] - 2026-12-30
 
 ### Changed

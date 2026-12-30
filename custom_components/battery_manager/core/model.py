@@ -256,6 +256,9 @@ class SurplusLoadState:
     # Reported active charge-input path (plug/gate), never inferred battery
     # charging or output passthrough. Missing old replay evidence stays False.
     on: bool = False
+    # A missing meter can describe zero current demand for an offline
+    # surplus load. It cannot describe the power needed to wake a storage unit.
+    power_unavailable_estimate: bool = False
 
     def can_start_at(self, when: datetime) -> bool:
         return self.not_before is None or physical_time(when) >= physical_time(
@@ -292,6 +295,8 @@ class SurplusLoadState:
         return max(0.0, remaining)
 
     def planning_power_w(self, load: SurplusLoad) -> float:
+        if self.power_unavailable_estimate:
+            return 0.0
         # F5: a latched power warning (full tank) overrides everything — plan
         # the load at its measured saturated draw (~0 W) so it books no phantom
         # energy. The learned/measured values are preserved for the release.

@@ -88,14 +88,19 @@ function readStatus(path, name, row, now, expire) {
 
 function dcSide(path, side, efficiency) {
   const measured = path?.[side];
-  if (Number.isFinite(measured)) return { watts: measured };
+  if (Number.isFinite(measured)) {
+    if (path[side + "Fallback"])
+      return { watts: measured, estimated: true, fallback: true };
+    return { watts: measured };
+  }
   // An off device may consume standby power on AC. Only its contribution
   // to the DC circuit is assumed zero, and only for the estimated total.
   if (path?.on === false) return { watts: 0, estimated: true };
   if (!Number.isFinite(efficiency) || efficiency < 0.5 || efficiency >= 1)
     return {};
-  const opposite = path?.[side === "output" ? "input" : "output"];
-  if (!Number.isFinite(opposite)) return {};
+  const oppositeSide = side === "output" ? "input" : "output";
+  const opposite = path?.[oppositeSide];
+  if (!Number.isFinite(opposite) || path[oppositeSide + "Fallback"]) return {};
   return {
     watts: side === "output" ? opposite * efficiency : opposite / efficiency,
     estimated: true,
@@ -109,6 +114,7 @@ function dcLoad(result, name, terms) {
   if (total >= 0) {
     result[name] = total;
     if (estimated) result[name + "Estimated"] = true;
+    if (terms.some((term) => term.fallback)) result[name + "Fallback"] = true;
   } else if (!estimated) {
     result.dcConflict = result.conflict = true;
   }
@@ -136,13 +142,16 @@ export function supplyFlow(
       if (!ids[role] || !Number.isFinite(powers[role])) continue;
       if (powers[role] < 0) path.conflict = true;
       else path[side] = powers[role];
+      if (powers.estimated?.has(role)) path[side + "Fallback"] = true;
     }
     if (allowed.includes(name))
       readStatus(path, name, reports?.[name], now, expire);
+    const observedInput = path.inputFallback ? undefined : path.input;
+    const observedOutput = path.outputFallback ? undefined : path.output;
     if (
       powers.supplyConflicts?.includes(name) ||
-      (path.on === false && (path.input > 0 || path.output > 0)) ||
-      balanceWatts(path.output, -path.input) > 0
+      (path.on === false && (observedInput > 0 || observedOutput > 0)) ||
+      balanceWatts(observedOutput, -observedInput) > 0
     )
       path.conflict = true;
     if (path.conflict) result.conflict = true;
@@ -161,8 +170,15 @@ export function supplyFlow(
     supplies.every((path) => !path.conflict && Number.isFinite(path.input))
   ) {
     const other = balanceWatts(ac, ...supplies.map((path) => -path.input));
-    if (other >= 0) result.otherAc = other;
-    else result.acConflict = result.conflict = true;
+    const estimated =
+      powers.estimated?.has("acTotal") ||
+      supplies.some((path) => path.inputFallback);
+    if (other >= 0) {
+      result.otherAc = other;
+      if (estimated) result.otherAcEstimated = true;
+    } else if (!estimated) {
+      result.acConflict = result.conflict = true;
+    }
   }
 
   // The shunt sees the entire 48 V circuit, including the converter input.
@@ -172,7 +188,11 @@ export function supplyFlow(
   if (!psu48?.conflict && ids.dc_exchange) {
     const converter = dcSide(dcdc, "input", eta?.dcdc);
     dcLoad(result, "load48", [
-      { watts: powers.dc_exchange },
+      {
+        watts: powers.dc_exchange,
+        estimated: powers.estimated?.has("dc_exchange"),
+        fallback: powers.estimated?.has("dc_exchange"),
+      },
       dcSide(psu48, "output", eta?.psu48),
       { ...converter, watts: -converter.watts },
     ]);

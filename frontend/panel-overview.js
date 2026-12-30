@@ -4,6 +4,7 @@ import { selectionTime } from "./time.js";
 import {
   base,
   devicePath,
+  devicePowerValue,
   deviceValue,
   deviceLabel,
   icon,
@@ -67,7 +68,7 @@ export function overviewTop(context) {
     <div><b>${deviceLabel(row)}</b><strong>${deviceValue(hass, row)}</strong></div>
     ${row.level == null ? "" : `<meter min="0" max="100" aria-label="${deviceLabel(row)}" value="${row.level}"></meter>`}
     <div class="muted"><span>${esc(row.storedText || row.label)}</span>
-    <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? quantity(hass, Math.abs(row.power), "W", 0) : ""}</span></div>
+    <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? devicePowerValue(hass, Math.abs(row.power), row.powerFallback) : ""}</span></div>
   </a>${refreshSoc(context, row)}</div>`;
   const singles = stores.filter((row) => !row.parent);
   const groups = rows

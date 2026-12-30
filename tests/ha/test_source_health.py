@@ -10,6 +10,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.source_health import (
     normalized_measurement,
+    power_zero_after,
     publication_age_s,
     source_health,
 )
@@ -59,6 +60,36 @@ def test_publication_timestamp_is_required_only_when_age_is_requested():
         )
         == 600
     )
+
+
+def test_power_outage_estimate_keeps_raw_state_and_rejects_other_quantities():
+    attrs = {"unit_of_measurement": "W", "device_class": "power"}
+    for metadata in (
+        {"unit_of_measurement": "kWh"},
+        {"device_class": "voltage"},
+        {"state_class": "total"},
+        {"restored": True},
+        {"assumed_state": True},
+        {"stale": True},
+    ):
+        state = State("sensor.meter", "unavailable", attrs | metadata, NOW)
+        assert power_zero_after(state) is None
+    assert power_zero_after(State("sensor.meter", "broken", attrs, NOW)) is None
+    assert power_zero_after(State("sensor.meter", "0", attrs, NOW)) is None
+    assert power_zero_after(None) is None
+    absent = State("sensor.meter", "unavailable", attrs, NOW)
+    hass = SimpleNamespace(states={absent.entity_id: absent})
+    bindings = {"pv": absent.entity_id, "total": absent.entity_id}
+    kinds = {"pv": "power", "total": "energy"}
+    ready = NOW + timedelta(minutes=3)
+    assert power_zero_after(absent) == ready
+    pv, total = source_health(hass, bindings, ready, kinds=kinds)
+    assert pv["status"] == "unavailable"
+    assert pv["value"] is None
+    assert pv["power_estimate"] == {"watts": 0.0, "source": "sensor_absence"}
+    assert "power_estimate" not in total
+    earlier = source_health(hass, bindings, ready - timedelta(seconds=1), kinds=kinds)
+    assert "power_estimate" not in earlier[0]
 
 
 async def test_role_statuses_and_counters_without_generic_expiry(hass, freezer):
@@ -172,6 +203,13 @@ async def test_grid_expectation_source_health_matches_measurement_roles(hass, fr
     assert grid_rows()[1]["status"] == "available"
     freezer.tick(1)
     assert grid_rows()[1]["status"] == "stale"
+    hass.states.async_set("sensor.site", "unavailable", {"unit_of_measurement": "W"})
+    hass.states.async_set("number.regulation_target", "unavailable")
+    freezer.tick(180)
+    power, setpoint = grid_rows()
+    assert power["power_estimate"] == {"watts": 0.0, "source": "sensor_absence"}
+    assert setpoint["status"] == "unavailable"
+    assert "power_estimate" not in setpoint
 
     cfg["soc_expectation_grid_power_entity"] = "sensor.explicit_grid"
     cfg["soc_expectation_grid_setpoint_entity"] = "sensor.unitless_target"

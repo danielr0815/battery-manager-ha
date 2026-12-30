@@ -94,7 +94,7 @@ function navigation({ hass, inventory, main }, { page, interval, at }) {
 }
 function budget({ hass, rows, powers }, id) {
   const t = translate(hass);
-  const net = powers.grid;
+  const net = powers.estimated?.has("grid") ? undefined : powers.grid;
   const limit = rows.find((row) => Number.isFinite(row.charge?.limit_w))?.charge
     .limit_w;
   const missing = rows.filter((row) => row.entities.grid_charge && !row.charge);
@@ -372,10 +372,13 @@ class BatteryManagerPanel extends HTMLElement {
       expire,
     );
     const supply = supplyFlow(hass, main, powers, now, expire);
+    const rows = deviceRows(hass, inventory, attributes, powers, {
+      now,
+      expire,
+    });
     clearTimeout(this.expiry);
     if (Number.isFinite(expires))
       this.expiry = setTimeout(this.go, expires - now);
-    const rows = deviceRows(hass, inventory, attributes, powers);
     const context = {
       hass,
       inventory,

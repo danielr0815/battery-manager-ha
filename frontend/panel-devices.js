@@ -5,12 +5,12 @@ import {
   chargePath,
   deviceLabel,
   devicePath,
+  devicePowerValue,
   deviceValue,
   icon,
   moment,
   state,
   translate,
-  watts,
 } from "./panel-model.js";
 import {
   executionLines,
@@ -111,7 +111,6 @@ function path({ rows, hass }, parent) {
     const pass =
       !target && chain.slice(index + 1).some((r) => r.charge?.active);
     const input = state(hass, row, "input");
-    const measured = watts(state(hass, row, "input_power"));
     const label = target
       ? t("Ladeziel", "Target") +
         " " +
@@ -121,7 +120,7 @@ function path({ rows, hass }, parent) {
         : row.label;
     return `<a href="${devicePath(row.id)}"><b>${deviceLabel(row)}</b><small>${esc(label)}</small>
         ${input ? `<small>${t("Eingang", "Input")} · ${esc(hass.formatEntityState?.(input) ?? input.state)}</small>` : ""}
-        ${measured != null ? `<small>${quantity(hass, measured, "W", 0)}</small>` : ""}</a>`;
+        ${row.inputPower != null ? `<small>${devicePowerValue(hass, row.inputPower, row.inputPowerFallback)}</small>` : ""}</a>`;
   });
   return `<section class="surface"><h2>${deviceLabel(parent)}</h2>
     ${parent.path_complete ? "" : `<p>${t("Pfad nur teilweise verfügbar", "Only part of this path is available")}</p>`}
@@ -156,7 +155,8 @@ export function deviceDetail(context, row) {
     ${row.storedText ? `<p>${esc(row.storedText)}</p>` : ""}
     ${refreshSoc(context, row, true)}
     ${advice ? `<p>${esc(advice)}</p>` : ""}
-    ${row.power != null ? `<p>${t("Leistung", "Power")} · ${quantity(hass, row.power, "W", 0)}</p>` : ""}
+    ${row.power != null ? `<p>${t("Leistung", "Power")} · ${devicePowerValue(hass, row.power, row.powerFallback)}</p>` : ""}
+    ${row.load?.planning_power_source === "sensor_absence" && Number.isFinite(row.load.planning_power_w) ? `<p>${t("Planungsleistung", "Planning power")} · ${devicePowerValue(hass, row.load.planning_power_w, true)}</p>` : ""}
     ${row.entities.grid_charge ? `<a class="jump" href="${chargePath(row.id)}">${t("Netzladung", "Grid charging")}${icon("chevron-right")}</a>` : ""}
     ${lines.map((line) => `<p>${line}</p>`).join("")}${status}</section>
     ${parent ? path(context, parent) : ""}${entities(context, row)}`;

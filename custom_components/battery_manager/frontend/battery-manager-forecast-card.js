@@ -328,6 +328,7 @@ var STRINGS = {
     card_power_draw_saturated: "power draw saturated",
     card_today_from_plan_start: "Today from plan start",
     card_planning_power: "Planning power",
+    card_power_reporting_gap: "Fallback for a reporting gap",
     card_recommendation_on: "Recommendation: on",
     card_recommendation_off: "Recommendation: off",
     card_recommendation_unknown: "Recommendation unknown",
@@ -917,6 +918,7 @@ var STRINGS = {
     card_power_draw_saturated: "Leistungsaufnahme ges\xE4ttigt",
     card_today_from_plan_start: "Heute ab Planstart",
     card_planning_power: "Planungsleistung",
+    card_power_reporting_gap: "Ersatzwert bei Meldel\xFCcke",
     card_recommendation_on: "Empfehlung: ein",
     card_recommendation_off: "Empfehlung: aus",
     card_recommendation_unknown: "Empfehlung unbekannt",
@@ -3754,12 +3756,17 @@ function readStatus(path2, name, row, now, expire) {
 }
 function dcSide(path2, side, efficiency) {
   const measured2 = path2?.[side];
-  if (Number.isFinite(measured2)) return { watts: measured2 };
+  if (Number.isFinite(measured2)) {
+    if (path2[side + "Fallback"])
+      return { watts: measured2, estimated: true, fallback: true };
+    return { watts: measured2 };
+  }
   if (path2?.on === false) return { watts: 0, estimated: true };
   if (!Number.isFinite(efficiency) || efficiency < 0.5 || efficiency >= 1)
     return {};
-  const opposite = path2?.[side === "output" ? "input" : "output"];
-  if (!Number.isFinite(opposite)) return {};
+  const oppositeSide = side === "output" ? "input" : "output";
+  const opposite = path2?.[oppositeSide];
+  if (!Number.isFinite(opposite) || path2[oppositeSide + "Fallback"]) return {};
   return {
     watts: side === "output" ? opposite * efficiency : opposite / efficiency,
     estimated: true
@@ -3772,6 +3779,7 @@ function dcLoad(result, name, terms) {
   if (total >= 0) {
     result[name] = total;
     if (estimated) result[name + "Estimated"] = true;
+    if (terms.some((term) => term.fallback)) result[name + "Fallback"] = true;
   } else if (!estimated) {
     result.dcConflict = result.conflict = true;
   }
@@ -3791,10 +3799,13 @@ function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
       if (!ids[role] || !Number.isFinite(powers[role])) continue;
       if (powers[role] < 0) path2.conflict = true;
       else path2[side] = powers[role];
+      if (powers.estimated?.has(role)) path2[side + "Fallback"] = true;
     }
     if (allowed.includes(name))
       readStatus(path2, name, reports?.[name], now, expire);
-    if (powers.supplyConflicts?.includes(name) || path2.on === false && (path2.input > 0 || path2.output > 0) || balanceWatts(path2.output, -path2.input) > 0)
+    const observedInput = path2.inputFallback ? void 0 : path2.input;
+    const observedOutput = path2.outputFallback ? void 0 : path2.output;
+    if (powers.supplyConflicts?.includes(name) || path2.on === false && (observedInput > 0 || observedOutput > 0) || balanceWatts(observedOutput, -observedInput) > 0)
       path2.conflict = true;
     if (path2.conflict) result.conflict = true;
     result[name] = path2;
@@ -3804,15 +3815,24 @@ function supplyFlow(hass, main, powers, now = Date.now(), expire = () => {
   const supplies = [psu24, psu48].filter(Boolean);
   if (supplies.length && (main.psu_inputs_complete ?? supplies.length === 2) === true && Number.isFinite(ac) && supplies.every((path2) => !path2.conflict && Number.isFinite(path2.input))) {
     const other = balanceWatts(ac, ...supplies.map((path2) => -path2.input));
-    if (other >= 0) result.otherAc = other;
-    else result.acConflict = result.conflict = true;
+    const estimated = powers.estimated?.has("acTotal") || supplies.some((path2) => path2.inputFallback);
+    if (other >= 0) {
+      result.otherAc = other;
+      if (estimated) result.otherAcEstimated = true;
+    } else if (!estimated) {
+      result.acConflict = result.conflict = true;
+    }
   }
   if (main?.supply_complete === false || dcdc?.conflict) return result;
   const eta = main?.supply_efficiency;
   if (!psu48?.conflict && ids.dc_exchange) {
     const converter = dcSide(dcdc, "input", eta?.dcdc);
     dcLoad(result, "load48", [
-      { watts: powers.dc_exchange },
+      {
+        watts: powers.dc_exchange,
+        estimated: powers.estimated?.has("dc_exchange"),
+        fallback: powers.estimated?.has("dc_exchange")
+      },
       dcSide(psu48, "output", eta?.psu48),
       { ...converter, watts: -converter.watts }
     ]);
@@ -3879,6 +3899,14 @@ function meterHealth(hass, main, source, previous) {
 }
 var signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
 var voltageRoles = ["voltage24", "voltage48"];
+var powerGapMs = 18e4;
+function powerFallbackReady(since, now, expire) {
+  if (!(since > 0 && since <= now)) return false;
+  const deadline = since + powerGapMs;
+  if (now >= deadline) return true;
+  expire(deadline);
+  return false;
+}
 function sharedMeters(ids) {
   const aliases = { ac_grid: "grid", pv_generation: "pv", ac_pv: "pv" };
   const seen = /* @__PURE__ */ new Map();
@@ -3892,19 +3920,73 @@ function sharedMeters(ids) {
   return shared;
 }
 function publishedAt(source, id, report, now) {
-  const published = Date.parse(source.last_reported ?? source.last_updated);
-  if (report?.entity_id !== id) return published;
   const updated = Date.parse(source.last_updated);
-  const reported = Date.parse(report.last_reported);
-  if (updated === Date.parse(report.last_updated) && updated <= reported && reported <= now)
-    return Math.max(published, reported);
-  return published;
+  const native = Date.parse(source.last_reported);
+  const published = Number.isFinite(native) ? native : updated;
+  const reported = Date.parse(report?.last_reported);
+  if (report?.entity_id === id && updated === Date.parse(report.last_updated) && updated <= reported && reported <= now)
+    return { publication: Math.max(published, reported), tracked: true };
+  return { publication: published, tracked: Number.isFinite(native) };
+}
+function liveReading(source, id, report, healthRows, {
+  now,
+  expire,
+  maxAge,
+  voltage = false,
+  allowFallback = true,
+  appliance = false,
+  retainWithoutReport = false
+}) {
+  const value2 = measuredIn(source, voltage ? voltUnits : wattUnits);
+  const attrs2 = source?.attributes;
+  const missingPower = allowFallback && source && !available(source) && Object.hasOwn(wattUnits, attrs2?.unit_of_measurement) && !attrs2.assumed_state && !attrs2.restored;
+  if (value2 == null && !missingPower || source.entity_id != null && source.entity_id !== id || attrs2.stale || attrs2.device_class != null && attrs2.device_class !== (voltage ? "voltage" : "power") || voltage && (attrs2.unit_class != null && attrs2.unit_class !== "voltage" || !Object.hasOwn(
+    voltUnits,
+    attrs2.statistics_unit_of_measurement ?? attrs2.unit_of_measurement
+  )) || attrs2.state_class != null && attrs2.state_class !== "measurement")
+    return;
+  const { publication: publication2, tracked } = publishedAt(source, id, report, now);
+  const health = healthRows.filter((row) => row.entity_id === id);
+  if (missingPower) {
+    const changed = Date.parse(source.last_changed);
+    if (changed <= publication2 && publication2 <= now && !health.some(
+      (row) => row.status !== source.state && !(appliance && row.status === "expected_offline") && !(changed > Date.parse(row.reported_at))
+    ) && powerFallbackReady(changed, now, expire))
+      return { value: 0, fallback: true };
+    return;
+  }
+  const rejected = health.filter(
+    (row) => row.status !== "available" && !(publication2 > Date.parse(row.reported_at))
+  );
+  if (rejected.some(
+    (row) => !(allowFallback && value2 === 0 && (row.status === "stale" || appliance && row.status === "expected_offline") && publication2 === Date.parse(row.reported_at))
+  ))
+    return;
+  const reported = voltage ? publication2 : Math.max(
+    publication2 || 0,
+    ...health.map((row) => Date.parse(row.reported_at) || 0)
+  );
+  if (!reported || reported > now) return;
+  const reportVerified = tracked || health.some(
+    (row) => ["available", "stale"].includes(row.status) && Date.parse(row.reported_at) === reported && (reported === publication2 || row.value === value2)
+  );
+  if (retainWithoutReport && !reportVerified && !rejected.length)
+    return { value: value2 };
+  if (rejected.length || now - reported > maxAge) {
+    if (allowFallback && value2 === 0 && reportVerified && now - reported > maxAge && powerFallbackReady(reported, now, expire))
+      return { value: 0, fallback: true };
+    return;
+  }
+  expire(reported + maxAge + 1);
+  return { value: value2 };
 }
 function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
 }) {
   const result = {};
   const ids = main?.entities ?? {};
   const shared = sharedMeters(ids);
+  const estimated = /* @__PURE__ */ new Set();
+  const health = list(attributes?.source_health);
   const branches = /* @__PURE__ */ new Map();
   for (const [name, input, output] of supplyPaths(main)) {
     branches.set(input, name);
@@ -3931,67 +4013,72 @@ function powerFlow(hass, main, attributes, now = Date.now(), expire = () => {
     if (!id) continue;
     const branch = branches.get(role);
     const voltage = voltageRoles.includes(role);
+    const allowFallback = !voltage && !shared.has(id) && !voltageRoles.some((name) => ids[name] === id);
     if (voltage && Object.entries(ids).some(
-      ([other, source2]) => other !== role && source2 === id
+      ([other, source]) => other !== role && source === id
     ))
       continue;
     if (role !== "power" && shared.has(id)) {
       if (branch) conflicts.add(branch);
       continue;
     }
-    const source = state(hass, main, role);
-    const value2 = voltage ? measuredIn(source, voltUnits) : watts(source);
-    const attrs2 = source?.attributes;
-    if (value2 == null || source.entity_id != null && source.entity_id !== id || attrs2.stale || attrs2.device_class != null && attrs2.device_class !== (voltage ? "voltage" : "power") || voltage && (attrs2.unit_class != null && attrs2.unit_class !== "voltage" || !Object.hasOwn(
-      voltUnits,
-      attrs2.statistics_unit_of_measurement ?? attrs2.unit_of_measurement
-    )) || attrs2.state_class != null && attrs2.state_class !== "measurement")
-      continue;
-    const publication2 = publishedAt(
-      source,
+    const maxAge = voltage || branch || signed.includes(role) || role === "ac_pv" || role === "ac_house" ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
+    const reading3 = liveReading(
+      state(hass, main, role),
       id,
       attributes?.power_reports?.[role],
-      now
+      health,
+      { now, expire, maxAge, voltage, allowFallback }
     );
-    const health = list(attributes?.source_health).filter(
-      (row) => row.entity_id === id
-    );
-    if (health.some(
-      (row) => row.status !== "available" && !(publication2 > Date.parse(row.reported_at))
-    ))
-      continue;
-    const reported = voltage ? publication2 : Math.max(
-      publication2 || 0,
-      ...health.map((row) => Date.parse(row.reported_at) || 0)
-    );
-    const maxAge = voltage || branch || signed.includes(role) || role === "ac_pv" || role === "ac_house" ? 3e4 : role === "pv_generation" ? 6e4 : 3e5;
-    if (!reported || reported > now || now - reported > maxAge) continue;
-    expire(reported + maxAge + 1);
-    if (value2 < 0 && !signed.includes(role)) {
+    if (!reading3) continue;
+    if (reading3.value < 0 && !signed.includes(role)) {
       if (branch) conflicts.add(branch);
       continue;
     }
-    result[role] = value2;
+    result[role] = reading3.value;
+    if (reading3.fallback) estimated.add(role);
   }
   if (conflicts.size) result.supplyConflicts = [...conflicts];
-  const solar = result.pv_generation ?? result.ac_pv;
-  if (!ids.pv && solar != null) result.pv = solar;
-  if (result.ac_house != null) result.acTotal = result.ac_house;
-  if (!ids.ac_house && hasAcBalance(ids)) {
+  if (!ids.pv) {
+    const candidates = ["pv_generation", "ac_pv"];
+    const solar = candidates.find((role) => result[role] != null && !estimated.has(role)) ?? candidates.find((role) => estimated.has(role));
+    if (solar) {
+      result.pv = result[solar];
+      if (estimated.has(solar)) estimated.add("pv");
+    }
+  }
+  if (ids.ac_house && result.ac_house != null) {
+    result.acTotal = result.ac_house;
+    if (estimated.has("ac_house")) estimated.add("acTotal");
+  } else if (!ids.ac_house && hasAcBalance(ids)) {
     const total = balanceWatts(
       result.grid,
       result.ac_output,
       -result.ac_input,
       result.ac_pv
     );
-    if (total >= 0) result.acTotal = total;
+    if (total >= 0) {
+      result.acTotal = total;
+      if (["grid", "ac_output", "ac_input", "ac_pv"].some(
+        (role) => estimated.has(role)
+      ))
+        estimated.add("acTotal");
+    }
   }
-  if (result.grid == null && ids.grid_import !== ids.grid_export && result.grid_import != null && result.grid_export != null)
-    result.grid = balanceWatts(result.grid_import, -result.grid_export);
+  if ((result.grid == null || estimated.has("grid")) && ids.grid_import !== ids.grid_export && result.grid_import != null && result.grid_export != null) {
+    const splitEstimated = estimated.has("grid_import") || estimated.has("grid_export");
+    if (!splitEstimated || result.grid == null) {
+      result.grid = balanceWatts(result.grid_import, -result.grid_export);
+      if (splitEstimated) estimated.add("grid");
+      else estimated.delete("grid");
+    }
+  }
+  if (estimated.size) result.estimated = estimated;
   return result;
 }
-function deviceRows(hass, inventory, attributes, powers) {
+function deviceRows(hass, inventory, attributes, powers, live) {
   const t = translate(hass);
+  const health = list(attributes?.source_health);
   const loads2 = new Map(
     list(attributes?.loads).map((item) => [item.load_id, item])
   );
@@ -4039,7 +4126,24 @@ function deviceRows(hass, inventory, attributes, powers) {
     const noReading = t("Keine Leistungsmessung", "No power reading");
     const inactive = issue === "offline";
     const problem = fault ? t("St\xF6rung", "Fault") : pending ? t("Best\xE4tigung ausstehend", "Awaiting confirmation") : issue && !inactive ? issue === "card_power_draw_differs_from_expectation" ? t("Abweichende Leistung", "Unexpected power") : localize(hass, issue) : ["fault", "blocked", "expired"].includes(charge?.status) ? gridChargeText(hass, charge.status) : status?.state === "unavailable" || kind === "appliance" && status?.state === "unknown" && !offlineAppliance(hass, device) ? t("Nicht erreichbar", "Unavailable") : "";
-    const power = kind === "main" && powers ? powers.power : watts(get("power")) ?? num(charge?.power_w);
+    function deviceReading(role) {
+      const source = get(role);
+      if (!live || !entities2[role]) return { value: watts(source) };
+      return liveReading(source, entities2[role], null, health, {
+        ...live,
+        maxAge: kind === "appliance" ? 6e5 : 3e5,
+        appliance: kind === "appliance",
+        retainWithoutReport: true,
+        allowFallback: !Object.entries(entities2).some(
+          ([other, id2]) => other !== role && id2 === entities2[role]
+        )
+      });
+    }
+    const powerReading = kind === "main" && powers ? { value: powers.power, fallback: powers.estimated?.has("power") } : live && entities2.power ? deviceReading("power") : { value: watts(get("power")) ?? num(charge?.power_w) };
+    const inputReading = deviceReading("input_power");
+    const power = powerReading?.value;
+    const powerFallback = powerReading?.fallback;
+    const measuredPower = powerFallback ? void 0 : power;
     const active = ["charging", "starting"].includes(charge?.status) || [
       "running",
       "waking",
@@ -4049,14 +4153,14 @@ function deviceRows(hass, inventory, attributes, powers) {
       "recovering",
       "proving",
       "testing_terminal"
-    ].includes(status?.state) || get("charging")?.state === "on" || ["storage", "load"].includes(kind) && power > 0 || kind === "main" && Boolean(power);
+    ].includes(status?.state) || get("charging")?.state === "on" || ["storage", "load"].includes(kind) && measuredPower > 0 || kind === "main" && Boolean(measuredPower);
     const planned = Boolean(
       charge?.active || load?.planned_energy_kwh > 0 || cascade2?.planned_root_energy_kwh > 0 || cascade2?.planned_aux_energy_kwh > 0
     );
     const label = problem || (inactive ? noReading : offlineAppliance(hass, device) ? t(
       "Offline \xB7 kein aktueller Programmstatus",
       "Offline \xB7 no current program status"
-    ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && power ? power > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : power === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
+    ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && measuredPower ? measuredPower > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : measuredPower === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
       "Keine aktuelle R\xFCckmeldung",
       "No current feedback"
     ));
@@ -4078,7 +4182,10 @@ function deviceRows(hass, inventory, attributes, powers) {
       label,
       level: level >= 0 && level <= 100 ? level : void 0,
       storedText,
-      power
+      power,
+      powerFallback,
+      inputPower: inputReading?.value,
+      inputPowerFallback: inputReading?.fallback
     };
   });
 }
@@ -4087,9 +4194,15 @@ function deviceLabel(row) {
 }
 function deviceValue(hass, row) {
   if (row.level != null) return quantity(hass, row.level, "%");
-  if (row.power != null) return quantity(hass, row.power, "W", 0);
+  if (row.power != null)
+    return devicePowerValue(hass, row.power, row.powerFallback);
   const remaining2 = state(hass, row, "remaining");
   return available(remaining2) ? quantity(hass, remaining2.state, "min", 0) : "";
+}
+function devicePowerValue(hass, value2, fallback) {
+  const formatted = quantity(hass, value2, "W", 0);
+  if (!fallback) return formatted;
+  return `<span title="${esc(localize(hass, "card_power_reporting_gap"))}">\u2248 ${formatted}</span>`;
 }
 function upcoming(hass, rows2, attributes, now) {
   const t = translate(hass);
@@ -4353,7 +4466,7 @@ function loads({ hass, plan, devices, t }) {
     );
   else if (active.length && active.every((item) => num(item.planning_power_w) != null))
     lines.push(
-      `${t("forecastPower")} \xB7 ${quantity(
+      `${t("forecastPower")} \xB7 ${active.some((item) => item.planning_power_source === "sensor_absence") ? "\u2248 " : ""}${quantity(
         hass,
         active.reduce((a, b) => a + num(b.planning_power_w), 0),
         "W",
@@ -6959,7 +7072,8 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       const hasPerDay = typeof today === "number" && typeof tomorrow === "number" && (today > 0 || tomorrow > 0);
       const detail = hasPerDay ? dailyEnergy(this._hass, today, tomorrow) : planned === 0 ? t("nothing_planned") : quantity(this._hass, planned, "kWh", 1, true);
       const planningPower = num(load.planning_power_w);
-      const powerDetail = planningPower !== void 0 ? ` \xB7 ${Math.round(planningPower)} W` : "";
+      const fallback = load.planning_power_source === "sensor_absence";
+      const powerDetail = planningPower !== void 0 ? ` \xB7 ${fallback ? "\u2248 " : ""}${Math.round(planningPower)} W${fallback ? " \xB7 " + esc(t("card_power_reporting_gap")) : ""}` : "";
       const active = load.active ? activityLabel : "";
       const sched = load.schedule;
       const firstMs = sched.length ? new Date(sched[0].start).getTime() : NaN;
@@ -9269,7 +9383,8 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
       configured: localize(this._hass, "card_configured"),
       learned: localize(this._hass, "card_learned"),
       live: localize(this._hass, "card_from_measurements"),
-      saturated: localize(this._hass, "card_power_draw_saturated")
+      saturated: localize(this._hass, "card_power_draw_saturated"),
+      sensor_absence: localize(this._hass, "card_power_reporting_gap")
     }[load.planning_power_source] || "\u2014";
     const metrics = [
       [
@@ -9286,7 +9401,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
       ],
       [
         localize(this._hass, "card_planning_power"),
-        `${this._number(num(load.planning_power_w), 0)} W \xB7 ${source}`
+        `${load.planning_power_source === "sensor_absence" ? "\u2248 " : ""}${this._number(num(load.planning_power_w), 0)} W \xB7 ${source}`
       ]
     ];
     const state2 = load.active === true ? localize(this._hass, "card_recommendation_on") : load.active === false ? localize(this._hass, "card_recommendation_off") : localize(this._hass, "card_recommendation_unknown");
@@ -9951,7 +10066,7 @@ if (!customElements.get("battery-manager-download")) {
 var panel_default = ':host {\n  --bm-accent: color-mix(\n    in srgb,\n    var(--primary-color, #008784) 73%,\n    var(--bm-text)\n  );\n  --bm-divider: var(\n    --ha-card-border-color,\n    color-mix(in srgb, var(--bm-text) 14%, var(--bm-surface))\n  );\n  --gap: clamp(12px, 2vw, 22px);\n  --pad: clamp(15px, 2.1vw, 26px);\n  --battery: color-mix(in srgb, #19a287 80%, var(--bm-text));\n  background: var(\n    --primary-background-color,\n    color-mix(in srgb, var(--bm-text) 4%, var(--bm-surface))\n  );\n  block-size: 100%;\n  overflow: auto;\n  container-type: inline-size;\n  font: 1rem/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n* {\n  box-sizing: border-box;\n  min-width: 0;\n}\na,\nbutton,\ninput,\nselect,\nsummary {\n  font: inherit;\n  color: inherit;\n}\na {\n  text-decoration: none;\n}\nbutton,\nsummary {\n  cursor: pointer;\n}\nbutton,\ninput,\nselect {\n  background: var(--bm-control);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  padding: 8px 14px;\n  min-height: 44px;\n  max-width: 100%;\n}\nbutton:disabled {\n  opacity: 0.68;\n  cursor: default;\n}\na:hover,\nbutton:enabled:hover,\nsummary:hover {\n  color: var(--bm-accent);\n}\n:focus-visible {\n  outline: 2px solid currentColor;\n  outline-offset: 2px;\n}\nha-icon {\n  --mdc-icon-size: 22px;\n  display: inline-flex;\n  flex: none;\n  vertical-align: middle;\n}\n.toolbar {\n  background: var(--bm-surface);\n  position: sticky;\n  top: 0;\n  z-index: 5;\n  border-bottom: 1px solid var(--bm-divider);\n}\n.brand,\n#nav,\nmain {\n  max-width: 1210px;\n  margin: auto;\n  padding-inline: var(--gap);\n}\n.brand,\n#nav,\n#config a,\n.jump,\n.filters,\n.chain,\n.spread,\n.store div,\n.action,\n.budget,\n.reading,\n#alerts a,\n.more summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.brand {\n  height: 58px;\n}\nha-menu-button {\n  margin-inline-start: -8px;\n}\nh1,\nh2,\nh3 {\n  line-height: 1.28;\n  margin: 0;\n  font-weight: 600;\n}\nh1 {\n  font-size: 1.28rem;\n  flex: 1;\n}\nh2 {\n  font-size: 1.13rem;\n  letter-spacing: -0.01em;\n}\n#config a {\n  justify-content: center;\n  min-width: 44px;\n  min-height: 44px;\n}\n#nav {\n  gap: clamp(16px, 3vw, 40px);\n  position: relative;\n}\n#nav a,\n.more summary,\n.filters a {\n  padding: 10px 0;\n  min-height: 44px;\n  font-weight: 500;\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n#nav [aria-current],\n.filters [aria-current],\n.more:has([aria-current]) summary {\n  color: var(--bm-accent);\n  border-color: currentColor;\n}\n.more {\n  display: none;\n}\n.more summary {\n  list-style: none;\n  padding-inline: 0;\n  justify-content: center;\n  gap: 0;\n}\n.more summary::-webkit-details-marker {\n  display: none;\n}\n.more div {\n  position: absolute;\n  inset-inline-end: var(--gap);\n  top: 100%;\n  padding: 6px 16px;\n  box-shadow: 0 6px 16px #0002;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  display: grid;\n}\nmain {\n  padding-block: var(--gap) calc(2 * var(--gap) + env(safe-area-inset-bottom));\n  outline: none;\n}\nmain:focus {\n  outline: none;\n}\n#content {\n  display: grid;\n  gap: var(--gap);\n}\n#content > div:empty,\n#toolbar:empty,\n#nav:empty {\n  display: none;\n}\n#top,\n#bottom {\n  display: grid;\n  gap: var(--gap);\n}\n:is(#top, #bottom):has(.energy, .store, .event) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n:is(#top, #bottom) > :only-child {\n  grid-column: 1/-1;\n}\n.surface,\n#editor {\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  padding: var(--pad);\n}\n.surface > h2 {\n  margin-bottom: 14px;\n}\n.surface > p:last-child {\n  margin-bottom: 0;\n}\n.surface > details {\n  border-top: 1px solid var(--bm-divider);\n}\n.surface > summary,\n.surface details > summary {\n  font-weight: 600;\n  padding-block: 12px;\n  min-height: 44px;\n}\ndetails.surface {\n  padding-block: 6px;\n}\ndetails.surface[open] {\n  padding-bottom: var(--pad);\n}\ndetails.surface > summary {\n  font-size: 1.05rem;\n}\n.muted,\nsmall {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\nsmall {\n  display: block;\n}\n.spread,\n.store div,\n.action,\n.reading {\n  justify-content: space-between;\n}\n.spread strong,\n.store strong,\n.budget strong {\n  font-size: 1.25rem;\n  font-weight: 600;\n}\n.store strong,\n.device strong,\n.action button {\n  flex: none;\n}\n.store,\n.event,\n.device,\n.action,\n.reading {\n  padding-block: 13px;\n  border-bottom: 1px solid var(--bm-divider);\n}\n:is(.store, .event, .device, .action, .reading):last-child {\n  border-bottom: 0;\n}\n.store {\n  display: grid;\n  gap: 6px;\n}\n.store b,\n.device b {\n  font-weight: 500;\n}\n.store meter {\n  display: block;\n  width: 100%;\n  height: 8px;\n  border: none;\n  border-radius: 4px;\n  background: var(--bm-control);\n  appearance: none;\n}\n.store meter::-webkit-meter-bar {\n  height: 8px;\n  border: 0;\n  background: var(--bm-control);\n}\n.store meter::-webkit-meter-optimum-value {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.store meter::-moz-meter-bar {\n  background: var(--battery);\n  border-radius: 4px;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .action [role="switch"] span::before {\n    transition: translate 150ms ease-out;\n  }\n}\n.jump,\n.action button,\n.event time {\n  color: var(--bm-accent);\n  font-weight: 500;\n}\n.jump {\n  min-height: 44px;\n  width: fit-content;\n}\n.device,\n.event {\n  display: grid;\n  align-items: center;\n  gap: 12px;\n  grid-template-columns: auto 1fr auto auto;\n}\n.event {\n  grid-template-columns: auto 1fr auto;\n}\n.event time {\n  max-width: 9em;\n}\n.device ha-icon:first-child,\n.chain ha-icon {\n  color: var(--bm-muted);\n}\n.child {\n  margin-inline-start: 24px;\n  padding-inline-start: 14px;\n  border-inline-start: 2px solid var(--bm-divider);\n}\n.filters,\n.chain,\n.budget,\n.action {\n  flex-wrap: wrap;\n}\n.filters {\n  gap: 4px 20px;\n}\n#search input {\n  width: 100%;\n  background: var(--bm-surface);\n}\n.chain a {\n  padding-block: 10px;\n}\n.chain {\n  gap: 12px;\n  margin-top: 12px;\n}\n.action > span {\n  flex: 1 1 55%;\n}\n.action [role="switch"] {\n  width: 54px;\n  min-height: 48px;\n  border: 0;\n  background: transparent;\n  padding: 3px;\n}\n.action [role="switch"] span {\n  display: block;\n  border-radius: 20px;\n  border: 2px solid var(--bm-muted);\n  padding: 3px;\n}\n.action [role="switch"] span::before {\n  content: "";\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: var(--bm-muted);\n  border-radius: 50%;\n}\n.action [aria-checked="true"] span {\n  background: var(--bm-accent);\n  border-color: var(--bm-accent);\n}\n.action [aria-checked="true"] span::before {\n  translate: 20px;\n  background: var(--bm-surface);\n}\n.soc-refresh {\n  display: grid;\n  justify-items: start;\n  gap: 8px;\n  padding-block: 10px;\n}\n.soc-refresh button {\n  color: var(--bm-accent);\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.budget {\n  justify-content: space-around;\n  gap: 20px;\n}\n.budget strong {\n  display: block;\n}\n.reading {\n  text-align: start;\n  background: none;\n  border: 0;\n  border-bottom: 1px solid var(--bm-divider);\n  border-radius: 0;\n  width: 100%;\n  padding-inline: 0;\n}\n.reading span:last-child {\n  text-align: end;\n}\n.surface dl {\n  display: grid;\n  grid-template-columns: minmax(0, auto) minmax(0, 1fr);\n  gap: 10px;\n}\n.surface dd {\n  margin: 0;\n  text-align: end;\n  font-weight: 500;\n}\n.surface table {\n  width: 100%;\n  font-size: 0.86rem;\n}\n.surface :is(th, td) {\n  text-align: start;\n  vertical-align: top;\n}\n.surface :is(.error, .fault, .warning),\n.fault {\n  color: var(--bm-error);\n}\n#alerts a,\n#alerts .fault,\n#version button {\n  padding: 10px 16px;\n  margin: 0 0 var(--gap);\n  min-height: 44px;\n  color: var(--bm-error);\n  background: color-mix(in srgb, var(--bm-error) 8%, var(--bm-surface));\n  border-radius: 9px;\n}\n#alerts a ha-icon:last-child {\n  margin-inline-start: auto;\n}\n#editor {\n  scroll-margin-block-start: 118px;\n}\n#editor .grid-charge {\n  margin: 0;\n  color: var(--bm-text);\n  --grid-charge-surface: var(--bm-control);\n  --grid-charge-border: var(--bm-divider);\n  --grid-charge-muted: var(--bm-muted);\n}\n.grid-charge-storage {\n  scroll-margin-block-start: 122px;\n}\n@container (max-width:700px) {\n  :is(#top, #bottom):has(.energy, .store, .event) {\n    grid-template-columns: 1fr;\n  }\n  #nav > a:nth-child(n + 4) {\n    display: none;\n  }\n  .more {\n    display: block;\n  }\n  #nav {\n    justify-content: space-between;\n    gap: 6px;\n    font-size: 0.88rem;\n  }\n  .device {\n    gap: 8px;\n  }\n  .child {\n    margin-inline-start: 10px;\n  }\n  .surface table {\n    table-layout: fixed;\n  }\n  .brand {\n    height: 52px;\n  }\n}\n@container (max-width:420px) {\n  #nav {\n    font-size: 0.8rem;\n    gap: 4px;\n  }\n  .more summary ha-icon {\n    --mdc-icon-size: 16px;\n  }\n  .store .muted {\n    font-size: 0.8rem;\n  }\n  .device strong {\n    max-width: 65px;\n  }\n  .filters {\n    gap: 0 14px;\n    font-size: 0.9rem;\n  }\n  .surface dl {\n    grid-template-columns: 1.35fr 1fr;\n  }\n}\n@container (max-width:300px) {\n  #nav {\n    flex-wrap: wrap;\n  }\n  .device {\n    grid-template-columns: 1fr auto;\n  }\n  .device ha-icon {\n    display: none;\n  }\n}\n.store-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 44px;\n}\n.store-row:not(:last-child) {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.store-row .store {\n  grid-row: 1;\n  grid-column: 1/-1;\n  border: none;\n}\n.store-row:has(button) .muted {\n  padding-inline-end: 40px;\n}\n.store-row .soc-refresh {\n  display: contents;\n}\n.store-row .soc-refresh button {\n  position: relative;\n  grid-area: 1/2;\n  align-self: end;\n  justify-self: end;\n  margin-right: -9px;\n  margin-bottom: 1px;\n  width: 44px;\n  padding: 0;\n  justify-content: center;\n  border: 0;\n  background: transparent;\n  border-radius: 50%;\n}\n.store-row .soc-refresh button:enabled:is(:hover, :focus-visible) {\n  background: var(--bm-control);\n}\n.soc-refresh svg {\n  width: 20px;\n  height: 20px;\n  vertical-align: middle;\n}\n.soc-refresh small svg {\n  margin-inline-end: 6px;\n}\n.store-row .soc-refresh small {\n  grid-column: 1/-1;\n  margin-block-end: 12px;\n}\n.wake-tip {\n  display: none;\n  position: absolute;\n  right: 64px;\n  bottom: 100%;\n  background: var(--bm-text);\n  color: var(--bm-surface);\n  border-radius: 6px;\n  padding: 6px 10px;\n  font-size: 0.82rem;\n  width: max-content;\n  max-width: min(220px, 55vw);\n  z-index: 1;\n  pointer-events: none;\n}\n.soc-refresh button:is(:hover, :focus-visible) .wake-tip:not([hidden]) {\n  display: block;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .soc-refresh[data-pending="true"] svg {\n    animation: wake-pending 1.4s linear infinite;\n  }\n}\n@keyframes wake-pending {\n  to {\n    transform: rotate(1turn);\n  }\n}\n';
 
 // frontend/styles/energy-flow.css
-var energy_flow_default = "#top:has(.energy) {\n  align-items: start;\n}\n#top:has(.energy[hidden]) .store-area,\n#top:has(.store-area:empty) .energy {\n  grid-column: 1/-1;\n}\n.store-area:empty {\n  display: none;\n}\n.energy {\n  container: energy / inline-size;\n}\n.flow {\n  --side: 0px;\n  --diameter: clamp(88px, 21cqi, 106px);\n  --step: clamp(8px, 2.4cqi, 14px);\n  position: relative;\n  max-width: 540px;\n  margin: auto;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  justify-items: center;\n  align-items: center;\n  padding-right: var(--side);\n  line-height: 1.2;\n  font-size: clamp(0.75rem, 3cqi, 0.89rem);\n  text-align: center;\n}\n.flow.with-ac {\n  --side: clamp(22px, 6cqi, 34px);\n}\n.flow .bus {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.flow :is(.pv, .psu24, .psu48, .dc24, .dc48) {\n  --wire: color-mix(in srgb, #e99918 88%, var(--bm-text));\n}\n.flow .grid {\n  --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));\n}\n.flow :is(.house, .ac, .psu24, .psu48, .otherAc) {\n  --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));\n}\n.flow :is(.power, .dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {\n  --wire: var(--battery);\n}\n.flow :is(.dc24, .rail24, .dcdc_output, .load24) {\n  --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));\n}\n.flow :is(.junction, .hub, .dcdc) {\n  --wire: var(--bm-muted);\n}\n.bus .link {\n  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));\n  stroke-width: 2;\n  fill: none;\n}\n.bus .wire {\n  stroke: color-mix(in srgb, var(--wire) 70%, var(--bm-surface));\n  stroke-width: 2.5;\n}\n.bus marker path {\n  fill: var(--wire);\n}\n.bus .particle {\n  display: none;\n  fill: none;\n  stroke: var(--wire);\n  stroke-linecap: round;\n  stroke-width: 8;\n  stroke-dasharray: 0.01 99.99;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .wire + .particle {\n    display: inline;\n    animation: transfer 1s linear infinite;\n  }\n  .reverse .particle {\n    animation-direction: reverse;\n  }\n}\n@keyframes transfer {\n  to {\n    stroke-dashoffset: -100;\n  }\n}\n.flow .meter {\n  position: relative;\n  padding-block: var(--step);\n  width: 100%;\n  display: grid;\n  justify-items: center;\n}\n.flow .port {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-direction: column;\n  gap: 2px;\n  border-radius: 12px;\n  background: var(--bm-surface);\n  color: var(--bm-muted);\n}\n.flow .port > :empty:not(svg) {\n  display: none;\n}\n.flow .port svg {\n  color: var(--wire);\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.8;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n  width: clamp(19px, 5.8cqi, 28px);\n}\n.flow .port strong {\n  font-size: clamp(0.86rem, 3.8cqi, 1.1rem);\n  font-weight: 600;\n  color: var(--bm-text);\n  white-space: pre-line;\n}\n.flow .meter:is(.grid, .pv, .power, .house) .port {\n  width: var(--diameter);\n  min-height: var(--diameter);\n  border-radius: 50%;\n  border: 2px solid var(--wire);\n  background: color-mix(in srgb, var(--wire) 6%, var(--bm-surface));\n  padding-block: 6px;\n}\n.flow .meter[data-missing] {\n  --wire: var(--bm-muted);\n}\n.flow .meter:is(.hub, .dc, .rail24, .rail48, .ac, .dcdc) .port {\n  background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));\n  border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n  font-weight: 600;\n  padding: 6px 10px;\n  color: var(--bm-text);\n}\n.flow .meter.hub .port {\n  border-radius: 50%;\n  padding: clamp(8px, 2.4cqi, 13px);\n}\n.flow .hub svg {\n  fill: currentColor;\n  stroke-width: 1;\n}\n.flow .meter:is(.psu48, .psu24) .port {\n  padding: 4px;\n}\n.flow .meter:is(.psu48, .psu24) strong {\n  font-size: 1em;\n}\n.flow .port small {\n  font-size: 0.87em;\n}\n.flow .power small {\n  color: var(--bm-text);\n}\n.flow:has(.meter.exchange) .meter:is(.psu48, .rail48, .load48) {\n  margin-top: 24px;\n}\n.flow .meter.exchange {\n  position: absolute;\n  top: var(--shunt-y);\n  left: calc(50% - var(--side) / 2 + 10px);\n  transform: translateY(-50%);\n  padding: 0;\n  width: max-content;\n}\n.flow .exchange small {\n  position: absolute;\n  clip-path: inset(50%);\n}\n.flow .meter.dcdc .port {\n  padding: 6px;\n  width: clamp(68px, 21cqi, 106px);\n}\n.flow .meter.dcdc {\n  padding-block: 0;\n}\n.flow .meter:is(.rail48, .rail24) {\n  padding-block: 34px;\n}\n.flow .meter:is(.dcdc_input, .dcdc_output) {\n  font-size: 0.94em;\n  padding-block: 0;\n}\n.flow-notes:not(:empty) {\n  margin-top: 12px;\n  padding-top: 12px;\n  border-top: 1px solid var(--bm-divider);\n  color: var(--bm-muted);\n  font-size: 0.97rem;\n}\n@container energy (max-width:365px) {\n  .flow {\n    font-size: 0.7rem;\n    --diameter: clamp(72px, 26.5cqi, 88px);\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) .port {\n    gap: 0;\n    padding-block: 4px;\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) span {\n    font-size: clamp(0.65rem, 3.8cqi, 0.75rem);\n  }\n  .flow .port strong {\n    font-size: 0.8rem;\n  }\n  .flow .meter:is(.psu48, .psu24) .port {\n    padding-inline: 0;\n  }\n  .flow .meter:is(.rail24, .rail48, .dc) .port {\n    padding-inline: 6px;\n  }\n  .bus .particle {\n    stroke-width: 6;\n  }\n  .flow .power small {\n    font-size: 0.7rem;\n  }\n}\n\n/* Put the near-term decisions and day totals beside the extended circuit\n   when a second column fits. Keep the forecast at its full width. */\n@container (min-width:701px) {\n  #content:has(.extended):has(.store) {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    grid-template-rows: min-content auto;\n    align-items: start;\n  }\n  #content:has(.extended):has(.store) #top {\n    display: contents;\n  }\n  #content:has(.extended):has(.store) .energy {\n    grid-area: 1/1/3/2;\n  }\n  #content:has(.extended):has(.store) .store-area {\n    grid-area: 1/2;\n  }\n  #content:has(.extended):has(.store) #bottom {\n    grid-area: 2/2;\n    grid-template-columns: 1fr;\n  }\n  #content:has(.extended):has(.store) #chart {\n    grid-column: 1/-1;\n  }\n}\n";
+var energy_flow_default = "#top:has(.energy) {\n  align-items: start;\n}\n#top:has(.energy[hidden]) .store-area,\n#top:has(.store-area:empty) .energy {\n  grid-column: 1/-1;\n}\n.store-area:empty {\n  display: none;\n}\n.energy {\n  container: energy / inline-size;\n}\n.flow {\n  --side: 0px;\n  --diameter: clamp(88px, 21cqi, 106px);\n  --step: clamp(8px, 2.4cqi, 14px);\n  position: relative;\n  max-width: 540px;\n  margin: auto;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  justify-items: center;\n  align-items: center;\n  padding-right: var(--side);\n  line-height: 1.2;\n  font-size: clamp(0.75rem, 3cqi, 0.89rem);\n  text-align: center;\n}\n.flow.with-ac {\n  --side: clamp(22px, 6cqi, 34px);\n}\n.flow .bus {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.flow :is(.pv, .psu24, .psu48, .dc24, .dc48) {\n  --wire: color-mix(in srgb, #e99918 88%, var(--bm-text));\n}\n.flow .grid {\n  --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));\n}\n.flow :is(.house, .ac, .psu24, .psu48, .otherAc, .inverter, .inverterAc) {\n  --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));\n}\n.flow\n  :is(.power, .inverter-dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {\n  --wire: var(--battery);\n}\n.flow :is(.dc24, .rail24, .dcdc_output, .load24) {\n  --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));\n}\n.flow :is(.hub, .dcdc) {\n  --wire: var(--bm-muted);\n}\n.bus .link {\n  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));\n  stroke-width: 2;\n  fill: none;\n}\n.bus .wire {\n  stroke: color-mix(in srgb, var(--wire) 70%, var(--bm-surface));\n  stroke-width: 2.5;\n}\n.bus marker path {\n  fill: var(--wire);\n}\n.bus .particle {\n  display: none;\n  fill: none;\n  stroke: var(--wire);\n  stroke-linecap: round;\n  stroke-width: 8;\n  stroke-dasharray: 0.01 99.99;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .wire + .particle {\n    display: inline;\n    animation: transfer 1s linear infinite;\n  }\n  .reverse .particle {\n    animation-direction: reverse;\n  }\n}\n@keyframes transfer {\n  to {\n    stroke-dashoffset: -100;\n  }\n}\n.flow .meter {\n  position: relative;\n  padding-block: var(--step);\n  width: 100%;\n  display: grid;\n  justify-items: center;\n}\n.flow .port {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-direction: column;\n  gap: 2px;\n  border-radius: 12px;\n  background: var(--bm-surface);\n  color: var(--bm-muted);\n}\n.flow .port > :empty:not(svg) {\n  display: none;\n}\n.flow .port svg {\n  color: var(--wire);\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.8;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n  width: clamp(19px, 5.8cqi, 28px);\n}\n.flow .port strong {\n  font-size: clamp(0.86rem, 3.8cqi, 1.1rem);\n  font-weight: 600;\n  color: var(--bm-text);\n  white-space: pre-line;\n}\n.flow .meter:is(.grid, .pv, .power, .house) .port {\n  width: var(--diameter);\n  min-height: var(--diameter);\n  border-radius: 50%;\n  border: 2px solid var(--wire);\n  background: color-mix(in srgb, var(--wire) 6%, var(--bm-surface));\n  padding-block: 6px;\n}\n.flow .meter[data-missing] {\n  --wire: var(--bm-muted);\n}\n.flow .meter:is(.hub, .rail24, .rail48, .ac, .dcdc, .inverter) .port {\n  background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));\n  border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n  font-weight: 600;\n  padding: 6px 10px;\n  color: var(--bm-text);\n}\n.flow .meter.inverter .port {\n  box-sizing: border-box;\n  min-width: min(94px, calc(100% - 6px));\n  max-width: calc(100% - 6px);\n  padding: 3px 4px;\n  overflow-wrap: anywhere;\n}\n.flow .inverter .port > span {\n  overflow-wrap: normal;\n}\n.flow .inverter-ac,\n.flow .inverter-dc {\n  align-self: stretch;\n  font-size: 0.85em;\n}\n.flow .inverter-ac {\n  border-bottom: 1px solid\n    color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n}\n.flow .inverter-dc {\n  border-top: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n}\n.flow .meter.hub .port {\n  border-radius: 50%;\n  padding: clamp(8px, 2.4cqi, 13px);\n}\n.flow .hub svg {\n  fill: currentColor;\n  stroke-width: 1;\n}\n.flow .meter:is(.psu48, .psu24) .port {\n  padding: 4px;\n}\n.flow .meter:is(.psu48, .psu24) strong {\n  font-size: 1em;\n}\n.flow .port small {\n  font-size: 0.87em;\n}\n.flow .power small {\n  color: var(--bm-text);\n}\n.flow:has(.meter.exchange) .meter:is(.psu48, .rail48, .load48) {\n  margin-top: 24px;\n}\n.flow .meter.exchange {\n  position: absolute;\n  top: var(--shunt-y);\n  left: calc(50% - var(--side) / 2 + 10px);\n  transform: translateY(-50%);\n  padding: 0;\n  width: max-content;\n}\n.flow .exchange small {\n  position: absolute;\n  clip-path: inset(50%);\n}\n.flow .meter.dcdc .port {\n  padding: 6px;\n  width: clamp(68px, 21cqi, 106px);\n}\n.flow .meter.dcdc {\n  padding-block: 0;\n}\n.flow .meter:is(.rail48, .rail24) {\n  padding-block: 34px;\n}\n.flow .meter:is(.dcdc_input, .dcdc_output) {\n  font-size: 0.94em;\n  padding-block: 0;\n}\n.flow-notes:not(:empty) {\n  margin-top: 12px;\n  padding-top: 12px;\n  border-top: 1px solid var(--bm-divider);\n  color: var(--bm-muted);\n  font-size: 0.97rem;\n}\n@container energy (max-width:365px) {\n  .flow {\n    font-size: 0.7rem;\n    --diameter: clamp(72px, 26.5cqi, 88px);\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) .port {\n    gap: 0;\n    padding-block: 4px;\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) span {\n    font-size: clamp(0.65rem, 3.8cqi, 0.75rem);\n  }\n  .flow .port strong {\n    font-size: 0.8rem;\n  }\n  .flow .meter:is(.psu48, .psu24) .port {\n    padding-inline: 0;\n  }\n  .flow .meter:is(.rail24, .rail48) .port {\n    padding-inline: 6px;\n  }\n  .bus .particle {\n    stroke-width: 6;\n  }\n  .flow .power small {\n    font-size: 0.7rem;\n  }\n}\n\n/* Put the near-term decisions and day totals beside the extended circuit\n   when a second column fits. Keep the forecast at its full width. */\n@container (min-width:701px) {\n  #content:has(.extended):has(.store) {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    grid-template-rows: min-content auto;\n    align-items: start;\n  }\n  #content:has(.extended):has(.store) #top {\n    display: contents;\n  }\n  #content:has(.extended):has(.store) .energy {\n    grid-area: 1/1/3/2;\n  }\n  #content:has(.extended):has(.store) .store-area {\n    grid-area: 1/2;\n  }\n  #content:has(.extended):has(.store) #bottom {\n    grid-area: 2/2;\n    grid-template-columns: 1fr;\n  }\n  #content:has(.extended):has(.store) #chart {\n    grid-column: 1/-1;\n  }\n}\n";
 
 // frontend/energy-flow.js
 var symbols = {
@@ -9963,7 +10078,7 @@ var symbols = {
   load: '<path d="M8 3v5m8-5v5M5 8h14v4a7 7 0 0 1-14 0zM12 19v3"/>',
   supply: '<rect x="2" y="2" width="20" height="20" rx="4"/><path d="m4 20 16-16M5 9c2-7 4 3 6-4m2 12h6"/>'
 };
-function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
+function energyFlowGraph({ hass, main, powers: p, rows: rows2, supply: s }) {
   const t = translate(hass);
   const ids = main?.entities ?? {};
   const watt = (n) => {
@@ -9982,10 +10097,18 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
   const rail48 = s.psu48 || s.dcdc || ids.dc_exchange;
   const rail24 = s.psu24 || s.dcdc;
   const split = rail48 || rail24;
+  const hasInverter = split || ids.ac_input || ids.ac_output;
   let missing = false;
+  let usesFallback = false;
+  const estimated = (role) => p.estimated?.has(role);
   function reading3(value2, format = watt) {
     if (value2 == null) missing = true;
     return value2 == null ? "\u2014" : format(value2);
+  }
+  function powerReading(value2, fallback) {
+    if (!fallback) return reading3(value2);
+    usesFallback = true;
+    return "\u2248 " + watt(value2);
   }
   function node(id, col, row, label, value2 = "", icon2 = "", note = "") {
     nodes.push({ id, col, row, label, value: value2, icon: icon2, note });
@@ -9994,19 +10117,19 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     paths2.push({ id, from, to, watts: blocked ? void 0 : watts2 });
   }
   if (ids.pv || ids.pv_generation || ids.ac_pv) {
-    node("pv", 2, 1, "Solar", reading3(p.pv), "pv");
-    path2("pv", "pv", "hub", p.pv);
+    node("pv", 2, 1, "Solar", powerReading(p.pv, estimated("pv")), "pv");
+    path2("pv", "pv", "hub", p.pv, estimated("pv"));
   }
   if (ids.grid || ids.grid_import && ids.grid_export) {
     node(
       "grid",
       1,
       2,
-      p.grid < 0 ? t("Einspeisung", "Export") : p.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
-      reading3(p.grid),
+      !estimated("grid") && p.grid < 0 ? t("Einspeisung", "Export") : !estimated("grid") && p.grid > 0 ? t("Netzbezug", "Import") : t("Netz", "Grid"),
+      powerReading(p.grid, estimated("grid")),
       "grid"
     );
-    path2("grid", "grid", "hub", p.grid);
+    path2("grid", "grid", "hub", p.grid, estimated("grid"));
   }
   if (hasAc) {
     node(
@@ -10014,10 +10137,16 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       3,
       2,
       t("AC-Last gesamt", "Total AC load"),
-      reading3(p.acTotal),
+      powerReading(p.acTotal, estimated("acTotal")),
       "house"
     );
-    path2("house", "house", "hub", -p.acTotal, s.acConflict);
+    path2(
+      "house",
+      "house",
+      "hub",
+      -p.acTotal,
+      s.acConflict || estimated("acTotal")
+    );
     if (!ids.ac_house && (!hasAcBalance2 || !ids.ac_pv))
       notes.push(
         t(
@@ -10030,27 +10159,42 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         t(
           "AC-Solarleistung in der AC-Bilanz",
           "AC solar production in the AC balance"
-        ) + " \xB7 " + watt(p.ac_pv)
+        ) + " \xB7 " + powerReading(p.ac_pv, estimated("ac_pv"))
       );
   }
   if (ids.power) {
     const soc2 = rows2.find((row) => row.kind === "main")?.level;
     node(
       "power",
-      split ? 1 : 2,
+      hasInverter ? 1 : 2,
       3,
       p.power > 0 ? t("Laden", "Charging") : p.power < 0 ? t("Entladen", "Discharging") : t("Batterie", "Battery"),
-      reading3(p.power),
+      powerReading(p.power, estimated("power")),
       "power",
       soc2 == null ? "" : quantity(hass, soc2, "%")
     );
-    path2("power", "power", split ? "dc" : "hub", -p.power);
+    path2(
+      "power",
+      "power",
+      hasInverter ? "inverterDc" : "hub",
+      -p.power,
+      estimated("power")
+    );
   }
-  if (!nodes.length && !split && !ids.voltage24 && !ids.voltage48) return;
-  if (nodes.length || split) node("hub", 2, 2, "", "", "hub");
-  if (split) {
-    node("dc", 2, 3, "DC");
-    path2("junction", "hub", "dc");
+  if (!nodes.length && !hasInverter && !ids.voltage24 && !ids.voltage48) return;
+  if (nodes.length || hasInverter) node("hub", 2, 2, "", "", "hub");
+  if (hasInverter) {
+    const watts2 = ids.ac_input && ids.ac_output && ids.ac_input !== ids.ac_output && !estimated("ac_input") && !estimated("ac_output") && Number.isFinite(p.ac_output) ? balanceWatts(p.ac_input, -p.ac_output) : void 0;
+    node(
+      "inverter",
+      2,
+      3,
+      t("Wechselrichter", "Inverter"),
+      reading3(watts2),
+      "",
+      watts2 > 0 ? t("AC-Aufnahme", "AC draw") : watts2 < 0 ? t("AC-Abgabe", "AC output") : ""
+    );
+    path2("inverterAc", "hub", "inverter", watts2);
   }
   if (hasPSU) {
     if (!hasAc) node("ac", 3, 2, "AC");
@@ -10060,9 +10204,9 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         3,
         3,
         t("AC-Hausverbrauch", "Household AC load"),
-        watt(s.otherAc)
+        s.otherAcEstimated ? powerReading(s.otherAc, true) : watt(s.otherAc)
       );
-      path2("otherAc", "house", "otherAc", s.otherAc);
+      path2("otherAc", "house", "otherAc", s.otherAc, s.otherAcEstimated);
       notes.push(
         t(
           "AC-Last gesamt inklusive Netzteile. AC-Hausverbrauch ohne Netzteile.",
@@ -10075,10 +10219,13 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     if (branch.conflict) return t("Widerspruch", "Conflict");
     return branch.on == null ? t("Unbest\xE4tigt", "Unconfirmed") : branch.on ? t("Ein", "On") : t("Aus", "Off");
   }
-  function rail(volts, row, psu, load, estimated) {
+  function rail(volts, row, psu) {
     const bus = "rail" + volts;
     const name = "psu" + volts;
     const role = "voltage" + volts;
+    const loadRole = "load" + volts;
+    const load = s[loadRole];
+    const loadEstimated = s[loadRole + "Estimated"];
     node(
       bus,
       2,
@@ -10093,14 +10240,16 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       1,
       row,
       t(volts + "-V-Last", volts + " V load"),
-      estimated ? "\u2248 " + watt(load) : watt(load),
+      s[loadRole + "Fallback"] ? powerReading(load, true) : loadEstimated ? "\u2248 " + watt(load) : watt(load),
       "load"
     );
-    path2("load" + volts, bus, "load" + volts, load, estimated);
+    path2(loadRole, bus, loadRole, load, loadEstimated);
     if (!psu) return;
     const values = [];
-    if (ids[name]) values.push("AC " + reading3(psu.input));
-    if (ids["dc" + volts]) values.push("DC " + reading3(psu.output));
+    if (ids[name])
+      values.push("AC " + powerReading(psu.input, psu.inputFallback));
+    if (ids["dc" + volts])
+      values.push("DC " + powerReading(psu.output, psu.outputFallback));
     node(
       name,
       3,
@@ -10115,19 +10264,25 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       hasAc ? "house" : "ac",
       name,
       psu.input,
-      psu.conflict || s.acConflict
+      psu.conflict || s.acConflict || psu.inputFallback
     );
     path2(
       "dc" + volts,
       name,
       bus,
       psu.output,
-      psu.conflict || volts === 48 && s.dcConflict
+      psu.conflict || volts === 48 && s.dcConflict || psu.outputFallback
     );
   }
   if (rail48) {
-    rail(48, 4, s.psu48, s.load48, s.load48Estimated);
-    path2("exchange", "dc", "rail48", p.dc_exchange, s.dcConflict);
+    rail(48, 4, s.psu48);
+    path2(
+      "exchange",
+      "inverterDc",
+      "rail48",
+      p.dc_exchange,
+      s.dcConflict || estimated("dc_exchange")
+    );
     if (ids.dc_exchange) {
       const direction = p.dc_exchange < 0 ? t("Zum Batterieanschluss", "To battery junction") : p.dc_exchange > 0 ? t("Zum 48-V-Kreis", "To 48 V circuit") : "";
       if (direction && !s.dcConflict)
@@ -10145,13 +10300,13 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         2,
         4,
         t("Austausch", "Exchange"),
-        reading3(p.dc_exchange),
+        powerReading(p.dc_exchange, estimated("dc_exchange")),
         "",
         s.dcConflict ? "" : direction
       );
     }
   }
-  if (rail24) rail(24, 6, s.psu24, s.load24, s.load24Estimated);
+  if (rail24) rail(24, 6, s.psu24);
   if (!rail48 && ids.voltage48)
     notes.push(
       t("Batteriespannung", "Battery voltage") + " \xB7 " + reading3(p.voltage48, voltage)
@@ -10160,7 +10315,7 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
     notes.push(
       t("24-V-Spannung", "24 V circuit voltage") + " \xB7 " + reading3(p.voltage24, voltage)
     );
-  if (s.load24Estimated || s.load48Estimated)
+  if (s.load24Estimated && !s.load24Fallback || s.load48Estimated && !s.load48Fallback)
     notes.push(
       t(
         "\u2248 Gesch\xE4tzte DC-Last aus Messwerten, Wirkungsgrad oder best\xE4tigtem Aus.",
@@ -10168,7 +10323,7 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       )
     );
   if (s.dcdc) {
-    const { input, output, conflict } = s.dcdc;
+    const { input, output, conflict, inputFallback, outputFallback } = s.dcdc;
     node(
       "dcdc",
       2,
@@ -10178,12 +10333,30 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
       "",
       t("48 auf 24 V", "48 to 24 V")
     );
-    path2("dcdc_input", "rail48", "dcdc", input, conflict || s.dcConflict);
-    path2("dcdc_output", "dcdc", "rail24", output, conflict);
+    path2(
+      "dcdc_input",
+      "rail48",
+      "dcdc",
+      input,
+      conflict || s.dcConflict || inputFallback
+    );
+    path2("dcdc_output", "dcdc", "rail24", output, conflict || outputFallback);
     if (ids.dcdc_input)
-      node("dcdc_input", 1, 5, t("Eingang", "Input"), reading3(input));
+      node(
+        "dcdc_input",
+        1,
+        5,
+        t("Eingang", "Input"),
+        powerReading(input, inputFallback)
+      );
     if (ids.dcdc_output)
-      node("dcdc_output", 3, 5, t("Ausgang", "Output"), reading3(output));
+      node(
+        "dcdc_output",
+        3,
+        5,
+        t("Ausgang", "Output"),
+        powerReading(output, outputFallback)
+      );
   }
   if (s.conflict)
     notes.push(
@@ -10192,15 +10365,25 @@ function graph({ hass, main, powers: p, rows: rows2, supply: s }) {
         "Conflicting readings. Affected arrows are hidden."
       )
     );
+  if (usesFallback)
+    notes.push(
+      t(
+        "\u2248 Ersatzwert. Bei einer belegten Meldel\xFCcke rechnen wir ab 3 Minuten mit 0 W.",
+        "\u2248 Fallback value. A confirmed reporting gap counts as 0 W after 3 minutes."
+      )
+    );
   if (missing)
     notes.push(
       t("\u2014 Messwert fehlt oder ist veraltet", "\u2014 Reading missing or stale")
     );
   return { nodes, paths: paths2, notes, hasPSU, split };
 }
-function meter({ id, col, row, icon: icon2 }) {
+function meter({ id, col, row, icon: icon2, label }) {
   const symbol = icon2 ? `<svg viewBox="0 0 24 24" aria-hidden="true">${symbols[icon2]}</svg>` : "";
-  return `<div class="meter ${id}" ${id === "exchange" ? "" : `style="grid-area:${row}/${col}"`}><div class="port">${symbol}<span></span><strong></strong><small></small></div></div>`;
+  const ac = id === "inverter" ? '<b class="inverter-ac">AC</b>' : "";
+  const dc = id === "inverter" ? '<b class="inverter-dc">DC</b>' : "";
+  const name = id === "inverter" && label === "Wechselrichter" ? "Wechsel<wbr>richter" : "";
+  return `<div class="meter ${id}" ${id === "exchange" ? "" : `style="grid-area:${row}/${col}"`}><div class="port">${ac}${symbol}<span>${name}</span><strong></strong><small></small>${dc}</div></div>`;
 }
 function wire({ id }) {
   return `<g class="${id}" data-path="${id}">
@@ -10220,6 +10403,13 @@ function route(a, b, backbone) {
     return a.y < b.y ? `M${a.x} ${a.bottom} V${b.top}` : `M${a.x} ${a.top} V${b.bottom}`;
   }
   return a.x < b.x ? `M${a.right} ${a.y} H${b.left}` : `M${a.left} ${a.y} H${b.right}`;
+}
+function batteryRoute(a, dc) {
+  const dx = dc.left - a.x;
+  const dy = dc.y - a.y;
+  const distance = Math.hypot(dx / (a.right - a.x), dy / (a.bottom - a.y));
+  if (!Number.isFinite(distance) || distance <= 1) return `M${dc.left} ${dc.y}`;
+  return `M${a.x + dx / distance} ${a.y + dy / distance} L${dc.left} ${dc.y}`;
 }
 function updatePath(group, { id, watts: watts2 }) {
   const line = group.querySelector(".link");
@@ -10263,7 +10453,7 @@ var EnergyFlow = class {
     this.resize.disconnect();
   }
   update(context) {
-    const data = graph(context);
+    const data = energyFlowGraph(context);
     const root = this.root;
     root.hidden = !data;
     if (!data) {
@@ -10325,10 +10515,17 @@ var EnergyFlow = class {
         left: r.left - frame.left - 3,
         right: r.right - frame.left + 3
       });
+      if (id === "inverter") {
+        const dc = port.querySelector(".inverter-dc").getBoundingClientRect();
+        points.set("inverterDc", {
+          ...points.get(id),
+          y: (dc.top + dc.bottom) / 2 - frame.top
+        });
+      }
     }
     for (const { id, from, to, group } of this.paths) {
       const a = points.get(from), b = points.get(to);
-      const d = route(a, b, id.startsWith("psu") ? frame.width - 3 : 0);
+      const d = to === "inverterDc" ? batteryRoute(a, b) : route(a, b, id.startsWith("psu") ? frame.width - 3 : 0);
       for (const line of group.querySelectorAll(".link,.particle"))
         line.setAttribute("d", d);
       if (id === "exchange" && points.has(id)) {
@@ -11300,7 +11497,7 @@ var PanelPlan = class {
     const filters = this.windows.map(
       ({ id }) => `<button type="button" data-window="${id}" data-focus-key="win-${id}" aria-pressed="${range.id === id}">${Number.isFinite(Number(id)) && !Object.hasOwn(words, id) ? quantity(hass, Number(id), "h", 6) : t(id)}</button>`
     ).join("");
-    const graph2 = planCharts(hass, t, model, range, this.observed);
+    const graph = planCharts(hass, t, model, range, this.observed);
     const plannedRange = fullDay ? { ...range, start: this.observed.until } : range;
     const forecastPoints = fullDay || range.id === "today" ? forecastCurve(model.curve, plannedRange.start, plannedRange.end) : model.curve.filter(
       (p) => p.time >= range.start && p.time <= range.end
@@ -11336,7 +11533,7 @@ var PanelPlan = class {
         "price"
       ]
     }[section];
-    const charts = primary.filter((id) => id !== "price" || showPrices).map((id) => graph2[id]()).join("");
+    const charts = primary.filter((id) => id !== "price" || showPrices).map((id) => graph[id]()).join("");
     const missingPrices = showPrices && !model.prices.some(visibleIn(range));
     const explanation = model.estimated ? outlookExplanation(hass, a.soc_outlook) : [
       socExpectationExplanation(hass, a.soc_expectation),
@@ -11344,9 +11541,9 @@ var PanelPlan = class {
     ].filter(Boolean).join(" \xB7 ");
     const lanes = group ? `<section class="bp-lanes"><h3>${t("switching")}</h3>
       <p>${t("switchHint")}</p>
-      ${group.notices}${group.pinned.map(graph2.lanes).join("")}
-      ${group.controls}${group.shown.map((lane, i) => graph2.lanes(lane, group.pinned.length + i)).join("")}
-      ${graph2.axis()}${this.schedule(plannedRange)}</section>` : "";
+      ${group.notices}${group.pinned.map(graph.lanes).join("")}
+      ${group.controls}${group.shown.map((lane, i) => graph.lanes(lane, group.pinned.length + i)).join("")}
+      ${graph.axis()}${this.schedule(plannedRange)}</section>` : "";
     this.stops = selectionStops(
       {
         ...model,
@@ -11391,7 +11588,7 @@ var PanelPlan = class {
           ${arrow(-1, "previous", "\u2039")}<time aria-live="polite"></time>${arrow(1, "next", "\u203A")}
         </div>
         <div role="slider" tabindex="0" data-focus-key="chart" aria-label="${t("time")}" aria-valuemin="${range.start}" aria-valuemax="${range.end}">
-          ${charts}${graph2.axis()}
+          ${charts}${graph.axis()}
         </div>
         ${overview ? pageLink(route2("soc"), t("open") + " \u2192") : `
           ${showPrices && (missingPrices || section === "prices") ? `<p>${t(missingPrices ? "noPrices" : "priceHint")}</p>` : ""}
@@ -12020,7 +12217,7 @@ function overviewTop(context) {
     <div><b>${deviceLabel(row)}</b><strong>${deviceValue(hass, row)}</strong></div>
     ${row.level == null ? "" : `<meter min="0" max="100" aria-label="${deviceLabel(row)}" value="${row.level}"></meter>`}
     <div class="muted"><span>${esc(row.storedText || row.label)}</span>
-    <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? quantity(hass, Math.abs(row.power), "W", 0) : ""}</span></div>
+    <span>${row.charge?.active ? t("Ziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : row.level != null && row.power != null ? devicePowerValue(hass, Math.abs(row.power), row.powerFallback) : ""}</span></div>
   </a>${refreshSoc(context, row)}</div>`;
   const singles = stores.filter((row) => !row.parent);
   const groups = rows2.filter((row) => row.kind === "cascade").map((parent) => {
@@ -12137,11 +12334,10 @@ function path({ rows: rows2, hass }, parent) {
     const target = row.charge?.active;
     const pass = !target && chain.slice(index + 1).some((r) => r.charge?.active);
     const input = state(hass, row, "input");
-    const measured2 = watts(state(hass, row, "input_power"));
     const label = target ? t("Ladeziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : pass && parent.path_complete ? t("Durchleitung geplant", "Pass-through planned") : row.label;
     return `<a href="${devicePath(row.id)}"><b>${deviceLabel(row)}</b><small>${esc(label)}</small>
         ${input ? `<small>${t("Eingang", "Input")} \xB7 ${esc(hass.formatEntityState?.(input) ?? input.state)}</small>` : ""}
-        ${measured2 != null ? `<small>${quantity(hass, measured2, "W", 0)}</small>` : ""}</a>`;
+        ${row.inputPower != null ? `<small>${devicePowerValue(hass, row.inputPower, row.inputPowerFallback)}</small>` : ""}</a>`;
   });
   return `<section class="surface"><h2>${deviceLabel(parent)}</h2>
     ${parent.path_complete ? "" : `<p>${t("Pfad nur teilweise verf\xFCgbar", "Only part of this path is available")}</p>`}
@@ -12174,7 +12370,8 @@ function deviceDetail(context, row) {
     ${row.storedText ? `<p>${esc(row.storedText)}</p>` : ""}
     ${refreshSoc(context, row, true)}
     ${advice ? `<p>${esc(advice)}</p>` : ""}
-    ${row.power != null ? `<p>${t("Leistung", "Power")} \xB7 ${quantity(hass, row.power, "W", 0)}</p>` : ""}
+    ${row.power != null ? `<p>${t("Leistung", "Power")} \xB7 ${devicePowerValue(hass, row.power, row.powerFallback)}</p>` : ""}
+    ${row.load?.planning_power_source === "sensor_absence" && Number.isFinite(row.load.planning_power_w) ? `<p>${t("Planungsleistung", "Planning power")} \xB7 ${devicePowerValue(hass, row.load.planning_power_w, true)}</p>` : ""}
     ${row.entities.grid_charge ? `<a class="jump" href="${chargePath(row.id)}">${t("Netzladung", "Grid charging")}${icon("chevron-right")}</a>` : ""}
     ${lines.map((line) => `<p>${line}</p>`).join("")}${status}</section>
     ${parent ? path(context, parent) : ""}${entities(context, row)}`;
@@ -12218,7 +12415,7 @@ function navigation({ hass, inventory, main }, { page, interval, at }) {
 }
 function budget({ hass, rows: rows2, powers }, id) {
   const t = translate(hass);
-  const net = powers.grid;
+  const net = powers.estimated?.has("grid") ? void 0 : powers.grid;
   const limit = rows2.find((row) => Number.isFinite(row.charge?.limit_w))?.charge.limit_w;
   const missing = rows2.filter((row) => row.entities.grid_charge && !row.charge);
   const denied2 = !hass.user?.is_admin ? t(
@@ -12468,10 +12665,13 @@ var BatteryManagerPanel = class extends HTMLElement {
       expire
     );
     const supply = supplyFlow(hass, main, powers, now, expire);
+    const rows2 = deviceRows(hass, inventory, attributes, powers, {
+      now,
+      expire
+    });
     clearTimeout(this.expiry);
     if (Number.isFinite(expires))
       this.expiry = setTimeout(this.go, expires - now);
-    const rows2 = deviceRows(hass, inventory, attributes, powers);
     const context = {
       hass,
       inventory,

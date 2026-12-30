@@ -263,6 +263,39 @@ test("charging B2 through B1 keeps its draft and focus through live updates and 
   await expect(page.locator("[data-command]")).toHaveCount(0);
 });
 
+test("grid charging margin requires measured grid power", async ({ page }) => {
+  await open(page, "/charge/2");
+  const power = page.locator(".budget strong");
+  await expect(power).toHaveText(["3.000 W", "20 W", "2.980 W"]);
+  await page.evaluate(() => {
+    const last_changed = new Date(Date.now() - 181_000).toISOString();
+    window.publish("sensor.net", { state: "unavailable", last_changed });
+  });
+  await expect(power).toHaveText(["3.000 W", "—", "—"]);
+  await page.evaluate(async () => {
+    const roles = window.inventory.devices[0].entities;
+    delete roles.grid;
+    roles.grid_import = "sensor.import";
+    roles.grid_export = "sensor.export";
+    const net = window.site.states["sensor.net"];
+    window.publish(roles.grid_import, { ...net, entity_id: roles.grid_import });
+    window.publish(roles.grid_export, {
+      ...net,
+      entity_id: roles.grid_export,
+      state: "0",
+    });
+    await window.refresh();
+  });
+  await expect(power).toHaveText(["3.000 W", "—", "—"]);
+  await page.evaluate(() => {
+    window.publish("sensor.import", {
+      state: "600",
+      last_updated: new Date().toISOString(),
+    });
+  });
+  await expect(power).toHaveText(["3.000 W", "600 W", "2.400 W"]);
+});
+
 test("switch requests wait for actual feedback and require confirmation before dispatch", async ({
   page,
 }) => {
@@ -704,6 +737,99 @@ async function openCircuit(page) {
   });
 }
 
+test("solar outage estimates appear after three minutes and recover to measured flows", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openCircuit(page);
+  await page.evaluate(async () => {
+    const roles = window.inventory.devices[0].entities;
+    roles.ac_pv = roles.pv;
+    window.publish(roles.pv, {
+      state: "unavailable",
+      last_changed: new Date(Date.now() - 179_000).toISOString(),
+    });
+    await window.refresh();
+  });
+  const flow = page.locator(".energy");
+  const watts = (name) => flow.locator(".meter." + name + " strong");
+  await expect(watts("pv")).toHaveText("—");
+  await expect(watts("house")).toHaveText("—");
+  await page.clock.fastForward(1100);
+  await expect(watts("pv")).toHaveText("≈ 0 W");
+  await expect(watts("house")).toHaveText("≈ 218 W");
+  await expect(watts("otherAc")).toHaveText("≈ 120 W");
+  await expect(flow.locator(".wire.house, .wire.otherAc")).toHaveCount(0);
+  await expect(flow.locator(".wire.psu24, .wire.psu48")).toHaveCount(2);
+  await page.evaluate(() => {
+    const now = new Date().toISOString();
+    window.publish("sensor.pv", {
+      state: "100",
+      last_changed: now,
+      last_updated: now,
+    });
+  });
+  await expect(watts("pv")).toHaveText("100 W");
+  await expect(watts("house")).toHaveText("318 W");
+  await expect(watts("otherAc")).toHaveText("220 W");
+  await expect(flow.locator(".wire.house, .wire.otherAc")).toHaveCount(2);
+});
+
+test("inverter reverses measured AC flow and keeps the separate battery flow", async ({
+  page,
+}) => {
+  await openCircuit(page);
+  const inverter = page.locator(".meter.inverter");
+  const ac = page.locator('[data-path="inverterAc"]');
+  const particle = ac.locator(".particle");
+  const battery = page.locator(".meter.power");
+  const animated = () =>
+    particle.evaluate((part) => part.getAnimations().length);
+
+  await expect(inverter).toContainText("Wechselrichter");
+  await expect(inverter.locator(".inverter-ac")).toHaveText("AC");
+  await expect(inverter.locator(".inverter-dc")).toHaveText("DC");
+  await expect(inverter.locator("strong")).toHaveText("10 W");
+  await expect(inverter.locator("small")).toHaveText("AC-Aufnahme");
+  await expect(ac.locator(".wire[marker-end]")).toHaveCount(1);
+  await expect.poll(animated).toBe(1);
+  await expect(particle).toHaveCSS("animation-direction", "normal");
+
+  await page.evaluate(() => {
+    window.publish("sensor.ac_output", { state: "90" });
+    window.publish("sensor.power", { state: "120" });
+  });
+  await expect(inverter.locator("strong")).toHaveText("80 W");
+  await expect(inverter.locator("small")).toHaveText("AC-Abgabe");
+  await expect(ac.locator(".wire[marker-start]")).toHaveCount(1);
+  await expect.poll(animated).toBe(1);
+  await expect(particle).toHaveCSS("animation-direction", "reverse");
+  await expect(battery.locator("strong")).toHaveText("120 W");
+  await expect(battery).toContainText("62 %");
+  await expect(page.locator(".wire.power[marker-start]")).toHaveCount(1);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(animated).toBe(0);
+  await expect(ac.locator(".wire[marker-start]")).toHaveCount(1);
+
+  await page.evaluate(() => {
+    window.publish("sensor.ac_output", { state: "10" });
+  });
+  await expect(inverter.locator("strong")).toHaveText("0 W");
+  await expect(ac.locator(".wire")).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.publish("sensor.ac_output", {
+      state: "unavailable",
+      last_changed: new Date(Date.now() - 181_000).toISOString(),
+    });
+  });
+  await expect(inverter.locator("strong")).toHaveText("—");
+  await expect(ac.locator(".wire")).toHaveCount(0);
+  await expect(battery.locator("strong")).toHaveText("120 W");
+  await expect(page.locator(".wire.exchange[marker-start]")).toHaveCount(1);
+});
+
 test("circuit arrows distinguish AC branches, the shunt, and individually metered converter sides", async ({
   page,
 }) => {
@@ -864,6 +990,7 @@ test("circuit labels and arrowheads fit narrow and wide layouts in either langua
   page,
 }) => {
   await openCircuit(page);
+  await page.evaluate(() => window.publish("sensor.power", { state: "120" }));
   for (const language of ["en", "de"]) {
     await page.evaluate((lang) => {
       window.site.language = lang;
@@ -877,6 +1004,9 @@ test("circuit labels and arrowheads fit narrow and wide layouts in either langua
     );
     await expect(page.locator(".meter.rail24 strong")).toHaveText(
       language === "en" ? "24.3 V" : "24,3 V",
+    );
+    await expect(page.locator(".meter.inverter")).toContainText(
+      language === "en" ? "Inverter" : "Wechselrichter",
     );
     for (const width of [320, 390, 768, 1200, 1920]) {
       await page.setViewportSize({ width, height: 940 });
@@ -902,9 +1032,31 @@ test("circuit labels and arrowheads fit narrow and wide layouts in either langua
                   ),
             );
             const lines = [...flow.querySelectorAll(".wire")];
+            const battery = flow.querySelector(".wire.power[marker-start]");
+            const length = battery?.getTotalLength() ?? 0;
+            const start = battery?.getPointAtLength(0);
+            const end = battery?.getPointAtLength(length);
+            const batteryPort = flow
+              .querySelector(".meter.power .port")
+              .getBoundingClientRect();
+            // The charging arrow needs a clear approach to the round
+            // battery port, including at the narrowest width.
+            const clearBatteryPath =
+              length > 10 &&
+              Math.abs(length - Math.hypot(end.x - start.x, end.y - start.y)) <
+                0.1 &&
+              Math.hypot(
+                (area.left + start.x - batteryPort.left) /
+                  (batteryPort.width / 2) -
+                  1,
+                (area.top + start.y - batteryPort.top) /
+                  (batteryPort.height / 2) -
+                  1,
+              ) > 1;
             return (
               fits &&
-              lines.length === 7 &&
+              clearBatteryPath &&
+              lines.length === 9 &&
               lines.every(
                 (line) =>
                   line.getTotalLength() > 10 &&

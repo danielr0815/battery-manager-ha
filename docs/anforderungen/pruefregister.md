@@ -555,6 +555,10 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 4 |
 | [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser und Node | 4 |
 | [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | HA und Browser und Node | 11 |
+| [BM-BET-169 · Ersatzwert für Leistung in der Live-Anzeige](06-betrieb.md#bm-bet-169) | Browser und Node | 5 |
+| [BM-BET-170 · Ersatzzeiten separat auswerten](06-betrieb.md#bm-bet-170) | HA | 4 |
+| [BM-BET-171 · Ersatzbedarf ohne Schaltfreigabe](06-betrieb.md#bm-bet-171) | Kern und HA und Browser | 5 |
+| [BM-BET-172 · Bidirektionale AC-Leistung des Wechselrichters](06-betrieb.md#bm-bet-172) | Browser und Node | 5 |
 | [BM-ENER-356 · Hysterese der regulären AC-Ladesperre](04-energie.md#bm-ener-356) | Kern | 3 |
 | [BM-ENER-357 · Unabhängige Schutzprüfung](04-energie.md#bm-ener-357) | HA | 3 |
 | [BM-ENER-358 · Befristete Freigabe der Hauptspeicherladung](04-energie.md#bm-ener-358) | HA | 2 |

@@ -1419,6 +1419,12 @@ def test_planning_power_precedence_measured_learned_nominal():
     assert saturated.planning_power_w(FOSSIBOT_1) == 2.0
     saturated_zero = SurplusLoadState(load_id="fossibot_1", saturated_power_w=0.0)
     assert saturated_zero.planning_power_w(FOSSIBOT_1) == 0.0
+    outage = SurplusLoadState(
+        load_id="fossibot_1",
+        learned_power_w=480.0,
+        power_unavailable_estimate=True,
+    )
+    assert outage.planning_power_w(FOSSIBOT_1) == 0.0
 
 
 def test_tank_prediction_has_no_planner_field():

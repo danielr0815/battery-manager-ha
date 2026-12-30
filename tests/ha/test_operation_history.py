@@ -138,6 +138,84 @@ def test_gap_is_not_integrated_and_restart_has_no_phantom_energy():
     assert replay_history(restored.export())["daily_matches"]
 
 
+def power_outage(at=NOW):
+    return {
+        "pv": {
+            "entity_id": "sensor.pv",
+            "state": "unavailable",
+            "unit": "W",
+            "reported_at": at.isoformat(),
+            "power_zero_after": (at + timedelta(minutes=3)).isoformat(),
+        }
+    }
+
+
+def test_power_zero_fallback_is_separate_from_measured_plan_comparison():
+    history = OperationHistory()
+    history.activate_plan(NOW, *planned(), "test")
+    outage = power_outage()
+    boundary = NOW + timedelta(minutes=3)
+    history.sample(NOW, outage, {})
+    history.sample(boundary, outage, {})
+    report = history.daily["2026-09-08"]
+    assert "power_zero_fallback" not in report
+    recovered = NOW + timedelta(minutes=4)
+    history.sample(recovered, sample(recovered), {})
+    assert report["power_zero_fallback"]["pv"] == pytest.approx(
+        {"hours": 1 / 60, "comparison_hours": 1 / 60, "planned_wh": 20}
+    )
+    assert "pv" not in report["metrics"]
+    final = NOW + timedelta(minutes=5)
+    history.sample(final, sample(final), {})
+    assert report["metrics"]["pv"] == pytest.approx(
+        {"coverage_hours": 1 / 60, "actual_wh": 20, "planned_wh": 20, "error_wh": 0}
+    )
+    assert report["power_zero_fallback"]["pv"]["hours"] == pytest.approx(1 / 60)
+    assert replay_history(history.export())["daily_matches"]
+
+
+def test_power_zero_fallback_respects_observation_and_restart_boundaries():
+    history = OperationHistory()
+    outage = power_outage()
+    restored_at = NOW + timedelta(minutes=30)
+    history.sample(NOW, outage, {})
+    history.sample(restored_at, sample(restored_at), {})
+    report = history.daily["2026-09-08"]
+    assert "power_zero_fallback" not in report
+
+    history.sample(restored_at, outage, {})
+    restarted = restored_at + timedelta(minutes=1)
+    history.break_observation(restarted, "startup")
+    history.sample(restarted, outage, {})
+    assert "power_zero_fallback" not in report
+
+    next_sample = restarted + timedelta(minutes=30)
+    history.sample(next_sample, outage, {})
+    assert report["power_zero_fallback"]["pv"] == pytest.approx({"hours": 5 / 60})
+    assert report["gap_hours"] == pytest.approx(50 / 60)
+    assert replay_history(history.export())["daily_matches"]
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"power_zero_after": 123},
+        {"power_zero_after": "2026-09-08T09:03:00"},
+        {"power_zero_after": "9999-12-31T23:59:59+00:00"},
+        {"entity_id": "switch.pv"},
+        {"state": "1200"},
+        {"unit": "kWh"},
+    ],
+)
+def test_archive_rejects_malformed_power_fallback_provenance(updates):
+    history = OperationHistory()
+    history.sample(NOW, power_outage(), {})
+    stored = history.export()
+    stored["events"][0]["data"]["measurements"]["pv"].update(updates)
+    with pytest.raises(ValueError, match="Invalid power fallback"):
+        history.restore(stored)
+
+
 def test_local_midnight_splits_the_same_plan_without_double_counting():
     now = datetime(2026, 9, 8, 21, 58, tzinfo=UTC)
     history = OperationHistory("Europe/Berlin")

@@ -1,6 +1,7 @@
 import { esc } from "./shared.js";
 import { quantity } from "./presentation.js";
 import { translate } from "./panel-model.js";
+import { balanceWatts } from "./supply-flow.js";
 
 const symbols = {
   pv: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
@@ -14,7 +15,7 @@ const symbols = {
     '<rect x="2" y="2" width="20" height="20" rx="4"/><path d="m4 20 16-16M5 9c2-7 4 3 6-4m2 12h6"/>',
 };
 
-function graph({ hass, main, powers: p, rows, supply: s }) {
+export function energyFlowGraph({ hass, main, powers: p, rows, supply: s }) {
   const t = translate(hass);
   const ids = main?.entities ?? {};
   const watt = (n) => {
@@ -34,10 +35,18 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
   const rail48 = s.psu48 || s.dcdc || ids.dc_exchange;
   const rail24 = s.psu24 || s.dcdc;
   const split = rail48 || rail24;
+  const hasInverter = split || ids.ac_input || ids.ac_output;
   let missing = false;
+  let usesFallback = false;
+  const estimated = (role) => p.estimated?.has(role);
   function reading(value, format = watt) {
     if (value == null) missing = true;
     return value == null ? "—" : format(value);
+  }
+  function powerReading(value, fallback) {
+    if (!fallback) return reading(value);
+    usesFallback = true;
+    return "≈ " + watt(value);
   }
   function node(id, col, row, label, value = "", icon = "", note = "") {
     nodes.push({ id, col, row, label, value, icon, note });
@@ -48,23 +57,23 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
     paths.push({ id, from, to, watts: blocked ? undefined : watts });
   }
   if (ids.pv || ids.pv_generation || ids.ac_pv) {
-    node("pv", 2, 1, "Solar", reading(p.pv), "pv");
-    path("pv", "pv", "hub", p.pv);
+    node("pv", 2, 1, "Solar", powerReading(p.pv, estimated("pv")), "pv");
+    path("pv", "pv", "hub", p.pv, estimated("pv"));
   }
   if (ids.grid || (ids.grid_import && ids.grid_export)) {
     node(
       "grid",
       1,
       2,
-      p.grid < 0
+      !estimated("grid") && p.grid < 0
         ? t("Einspeisung", "Export")
-        : p.grid > 0
+        : !estimated("grid") && p.grid > 0
           ? t("Netzbezug", "Import")
           : t("Netz", "Grid"),
-      reading(p.grid),
+      powerReading(p.grid, estimated("grid")),
       "grid",
     );
-    path("grid", "grid", "hub", p.grid);
+    path("grid", "grid", "hub", p.grid, estimated("grid"));
   }
   if (hasAc) {
     node(
@@ -72,10 +81,16 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       3,
       2,
       t("AC-Last gesamt", "Total AC load"),
-      reading(p.acTotal),
+      powerReading(p.acTotal, estimated("acTotal")),
       "house",
     );
-    path("house", "house", "hub", -p.acTotal, s.acConflict);
+    path(
+      "house",
+      "house",
+      "hub",
+      -p.acTotal,
+      s.acConflict || estimated("acTotal"),
+    );
     if (!ids.ac_house && (!hasAcBalance || !ids.ac_pv))
       notes.push(
         t(
@@ -94,31 +109,58 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
           "AC solar production in the AC balance",
         ) +
           " · " +
-          watt(p.ac_pv),
+          powerReading(p.ac_pv, estimated("ac_pv")),
       );
   }
   if (ids.power) {
     const soc = rows.find((row) => row.kind === "main")?.level;
     node(
       "power",
-      split ? 1 : 2,
+      hasInverter ? 1 : 2,
       3,
       p.power > 0
         ? t("Laden", "Charging")
         : p.power < 0
           ? t("Entladen", "Discharging")
           : t("Batterie", "Battery"),
-      reading(p.power),
+      powerReading(p.power, estimated("power")),
       "power",
       soc == null ? "" : quantity(hass, soc, "%"),
     );
-    path("power", "power", split ? "dc" : "hub", -p.power);
+    path(
+      "power",
+      "power",
+      hasInverter ? "inverterDc" : "hub",
+      -p.power,
+      estimated("power"),
+    );
   }
-  if (!nodes.length && !split && !ids.voltage24 && !ids.voltage48) return;
-  if (nodes.length || split) node("hub", 2, 2, "", "", "hub");
-  if (split) {
-    node("dc", 2, 3, "DC");
-    path("junction", "hub", "dc");
+  if (!nodes.length && !hasInverter && !ids.voltage24 && !ids.voltage48) return;
+  if (nodes.length || hasInverter) node("hub", 2, 2, "", "", "hub");
+  if (hasInverter) {
+    const watts =
+      ids.ac_input &&
+      ids.ac_output &&
+      ids.ac_input !== ids.ac_output &&
+      !estimated("ac_input") &&
+      !estimated("ac_output") &&
+      Number.isFinite(p.ac_output)
+        ? balanceWatts(p.ac_input, -p.ac_output)
+        : undefined;
+    node(
+      "inverter",
+      2,
+      3,
+      t("Wechselrichter", "Inverter"),
+      reading(watts),
+      "",
+      watts > 0
+        ? t("AC-Aufnahme", "AC draw")
+        : watts < 0
+          ? t("AC-Abgabe", "AC output")
+          : "",
+    );
+    path("inverterAc", "hub", "inverter", watts);
   }
   if (hasPSU) {
     if (!hasAc) node("ac", 3, 2, "AC");
@@ -128,9 +170,9 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         3,
         3,
         t("AC-Hausverbrauch", "Household AC load"),
-        watt(s.otherAc),
+        s.otherAcEstimated ? powerReading(s.otherAc, true) : watt(s.otherAc),
       );
-      path("otherAc", "house", "otherAc", s.otherAc);
+      path("otherAc", "house", "otherAc", s.otherAc, s.otherAcEstimated);
       notes.push(
         t(
           "AC-Last gesamt inklusive Netzteile. AC-Hausverbrauch ohne Netzteile.",
@@ -147,10 +189,13 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         ? t("Ein", "On")
         : t("Aus", "Off");
   }
-  function rail(volts, row, psu, load, estimated) {
+  function rail(volts, row, psu) {
     const bus = "rail" + volts;
     const name = "psu" + volts;
     const role = "voltage" + volts;
+    const loadRole = "load" + volts;
+    const load = s[loadRole];
+    const loadEstimated = s[loadRole + "Estimated"];
     node(
       bus,
       2,
@@ -165,14 +210,20 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       1,
       row,
       t(volts + "-V-Last", volts + " V load"),
-      estimated ? "≈ " + watt(load) : watt(load),
+      s[loadRole + "Fallback"]
+        ? powerReading(load, true)
+        : loadEstimated
+          ? "≈ " + watt(load)
+          : watt(load),
       "load",
     );
-    path("load" + volts, bus, "load" + volts, load, estimated);
+    path(loadRole, bus, loadRole, load, loadEstimated);
     if (!psu) return;
     const values = [];
-    if (ids[name]) values.push("AC " + reading(psu.input));
-    if (ids["dc" + volts]) values.push("DC " + reading(psu.output));
+    if (ids[name])
+      values.push("AC " + powerReading(psu.input, psu.inputFallback));
+    if (ids["dc" + volts])
+      values.push("DC " + powerReading(psu.output, psu.outputFallback));
     node(
       name,
       3,
@@ -187,19 +238,25 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       hasAc ? "house" : "ac",
       name,
       psu.input,
-      psu.conflict || s.acConflict,
+      psu.conflict || s.acConflict || psu.inputFallback,
     );
     path(
       "dc" + volts,
       name,
       bus,
       psu.output,
-      psu.conflict || (volts === 48 && s.dcConflict),
+      psu.conflict || (volts === 48 && s.dcConflict) || psu.outputFallback,
     );
   }
   if (rail48) {
-    rail(48, 4, s.psu48, s.load48, s.load48Estimated);
-    path("exchange", "dc", "rail48", p.dc_exchange, s.dcConflict);
+    rail(48, 4, s.psu48);
+    path(
+      "exchange",
+      "inverterDc",
+      "rail48",
+      p.dc_exchange,
+      s.dcConflict || estimated("dc_exchange"),
+    );
     if (ids.dc_exchange) {
       const direction =
         p.dc_exchange < 0
@@ -224,13 +281,13 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         2,
         4,
         t("Austausch", "Exchange"),
-        reading(p.dc_exchange),
+        powerReading(p.dc_exchange, estimated("dc_exchange")),
         "",
         s.dcConflict ? "" : direction,
       );
     }
   }
-  if (rail24) rail(24, 6, s.psu24, s.load24, s.load24Estimated);
+  if (rail24) rail(24, 6, s.psu24);
   if (!rail48 && ids.voltage48)
     notes.push(
       t("Batteriespannung", "Battery voltage") +
@@ -243,7 +300,10 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
         " · " +
         reading(p.voltage24, voltage),
     );
-  if (s.load24Estimated || s.load48Estimated)
+  if (
+    (s.load24Estimated && !s.load24Fallback) ||
+    (s.load48Estimated && !s.load48Fallback)
+  )
     notes.push(
       t(
         "≈ Geschätzte DC-Last aus Messwerten, Wirkungsgrad oder bestätigtem Aus.",
@@ -251,7 +311,7 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       ),
     );
   if (s.dcdc) {
-    const { input, output, conflict } = s.dcdc;
+    const { input, output, conflict, inputFallback, outputFallback } = s.dcdc;
     node(
       "dcdc",
       2,
@@ -261,18 +321,43 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
       "",
       t("48 auf 24 V", "48 to 24 V"),
     );
-    path("dcdc_input", "rail48", "dcdc", input, conflict || s.dcConflict);
-    path("dcdc_output", "dcdc", "rail24", output, conflict);
+    path(
+      "dcdc_input",
+      "rail48",
+      "dcdc",
+      input,
+      conflict || s.dcConflict || inputFallback,
+    );
+    path("dcdc_output", "dcdc", "rail24", output, conflict || outputFallback);
     if (ids.dcdc_input)
-      node("dcdc_input", 1, 5, t("Eingang", "Input"), reading(input));
+      node(
+        "dcdc_input",
+        1,
+        5,
+        t("Eingang", "Input"),
+        powerReading(input, inputFallback),
+      );
     if (ids.dcdc_output)
-      node("dcdc_output", 3, 5, t("Ausgang", "Output"), reading(output));
+      node(
+        "dcdc_output",
+        3,
+        5,
+        t("Ausgang", "Output"),
+        powerReading(output, outputFallback),
+      );
   }
   if (s.conflict)
     notes.push(
       t(
         "Widersprüchliche Messwerte. Betroffene Pfeile sind ausgeblendet.",
         "Conflicting readings. Affected arrows are hidden.",
+      ),
+    );
+  if (usesFallback)
+    notes.push(
+      t(
+        "≈ Ersatzwert. Bei einer belegten Meldelücke rechnen wir ab 3 Minuten mit 0 W.",
+        "≈ Fallback value. A confirmed reporting gap counts as 0 W after 3 minutes.",
       ),
     );
   if (missing)
@@ -282,11 +367,17 @@ function graph({ hass, main, powers: p, rows, supply: s }) {
   return { nodes, paths, notes, hasPSU, split };
 }
 
-function meter({ id, col, row, icon }) {
+function meter({ id, col, row, icon, label }) {
   const symbol = icon
     ? `<svg viewBox="0 0 24 24" aria-hidden="true">${symbols[icon]}</svg>`
     : "";
-  return `<div class="meter ${id}" ${id === "exchange" ? "" : `style="grid-area:${row}/${col}"`}><div class="port">${symbol}<span></span><strong></strong><small></small></div></div>`;
+  const ac = id === "inverter" ? '<b class="inverter-ac">AC</b>' : "";
+  const dc = id === "inverter" ? '<b class="inverter-dc">DC</b>' : "";
+  const name =
+    id === "inverter" && label === "Wechselrichter"
+      ? "Wechsel<wbr>richter"
+      : "";
+  return `<div class="meter ${id}" ${id === "exchange" ? "" : `style="grid-area:${row}/${col}"`}><div class="port">${ac}${symbol}<span>${name}</span><strong></strong><small></small>${dc}</div></div>`;
 }
 function wire({ id }) {
   return `<g class="${id}" data-path="${id}">
@@ -313,6 +404,16 @@ function route(a, b, backbone) {
   return a.x < b.x
     ? `M${a.right} ${a.y} H${b.left}`
     : `M${a.left} ${a.y} H${b.right}`;
+}
+
+function batteryRoute(a, dc) {
+  // Intersect the DC lead with the battery ellipse so the arrow stays
+  // on a continuous diagonal even when the two columns nearly touch.
+  const dx = dc.left - a.x;
+  const dy = dc.y - a.y;
+  const distance = Math.hypot(dx / (a.right - a.x), dy / (a.bottom - a.y));
+  if (!Number.isFinite(distance) || distance <= 1) return `M${dc.left} ${dc.y}`;
+  return `M${a.x + dx / distance} ${a.y + dy / distance} L${dc.left} ${dc.y}`;
 }
 
 function updatePath(group, { id, watts }) {
@@ -365,7 +466,7 @@ export class EnergyFlow {
     this.resize.disconnect();
   }
   update(context) {
-    const data = graph(context);
+    const data = energyFlowGraph(context);
     const root = this.root;
     root.hidden = !data;
     if (!data) {
@@ -428,11 +529,23 @@ export class EnergyFlow {
         left: r.left - frame.left - 3,
         right: r.right - frame.left + 3,
       });
+      if (id === "inverter") {
+        const dc = port.querySelector(".inverter-dc").getBoundingClientRect();
+        points.set("inverterDc", {
+          ...points.get(id),
+          y: (dc.top + dc.bottom) / 2 - frame.top,
+        });
+      }
     }
     for (const { id, from, to, group } of this.paths) {
       const a = points.get(from),
         b = points.get(to);
-      const d = route(a, b, id.startsWith("psu") ? frame.width - 3 : 0);
+      // The battery joins the left of the lower DC terminal. The shunt
+      // connects below that terminal and keeps its own watt reading.
+      const d =
+        to === "inverterDc"
+          ? batteryRoute(a, b)
+          : route(a, b, id.startsWith("psu") ? frame.width - 3 : 0);
       for (const line of group.querySelectorAll(".link,.particle"))
         line.setAttribute("d", d);
       if (id === "exchange" && points.has(id)) {

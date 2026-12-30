@@ -863,9 +863,10 @@ export class BatteryManagerForecastCard extends HTMLElement {
             ? t("nothing_planned")
             : quantity(this._hass, planned, "kWh", 1, true);
         const planningPower = num(load.planning_power_w);
+        const fallback = load.planning_power_source === "sensor_absence";
         const powerDetail =
           planningPower !== undefined
-            ? ` · ${Math.round(planningPower)} W`
+            ? ` · ${fallback ? "≈ " : ""}${Math.round(planningPower)} W${fallback ? " · " + esc(t("card_power_reporting_gap")) : ""}`
             : "";
         const active = load.active ? activityLabel : "";
         // A load can be scheduled OUTSIDE the plotted window (e.g. a horizon

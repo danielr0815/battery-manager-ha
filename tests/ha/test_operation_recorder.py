@@ -92,6 +92,53 @@ def coordinator(hass, request):
     return c
 
 
+async def test_power_fallback_keeps_raw_sample_and_admin_only_evidence(
+    hass, coordinator, monkeypatch
+):
+    rec = coordinator.operation_recorder
+    start = datetime(2026, 12, 30, 12, tzinfo=UTC)
+    now = start
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    hass.states.async_set(
+        "sensor.pv",
+        "unavailable",
+        {"unit_of_measurement": "W"},
+        timestamp=start.timestamp(),
+    )
+    hass.states.async_set("sensor.soc", "unavailable", timestamp=start.timestamp())
+    hass.states.async_set("sensor.charge", "unknown", timestamp=start.timestamp())
+    hass.states.async_set(
+        "sensor.terminal",
+        "unknown",
+        {"unit_of_measurement": "kWh"},
+        timestamp=start.timestamp(),
+    )
+    rec.sample()
+    measurements = rec.history.events[-1]["data"]["measurements"]
+    assert measurements["pv"]["state"] == "unavailable"
+    assert (
+        measurements["pv"]["power_zero_after"]
+        == (start + timedelta(minutes=3)).isoformat()
+    )
+    assert "power_zero_after" not in measurements["soc"]
+    assert "power_zero_after" not in measurements["grid_import"]
+    assert "power_zero_after" not in measurements["load:leaf"]
+    assert (
+        measurements["cascade_input:b1"]["power_zero_after"]
+        == measurements["pv"]["power_zero_after"]
+    )
+
+    now += timedelta(minutes=4)
+    rec.sample()
+    assert "power_zero_fallback" not in rec.summary()["days"][-1]
+    admin = rec.summary(include_power_zero_fallback=True)["days"][-1]
+    assert admin["power_zero_fallback"]["pv"]["hours"] == pytest.approx(1 / 60)
+    archive = await rec.async_export()
+    day = archive["segments"][-1]["daily"][start.date().isoformat()]
+    assert day["power_zero_fallback"] == admin["power_zero_fallback"]
+    assert "pv" not in day["metrics"]
+
+
 async def test_sources_capture_values_and_passive_edges_without_replan(
     hass, coordinator, monkeypatch
 ):

@@ -1300,6 +1300,68 @@ def _load_titles(coordinator, title_by_id):
     return [title_by_id[load.load_id] for load in config.loads]
 
 
+async def test_long_power_outage_is_estimated_in_plan_without_load_authority(
+    hass, freezer
+):
+    from custom_components.battery_manager.const import (
+        CONF_LOAD_CONTROL_SWITCH,
+        CONF_LOAD_POWER_ENTITY,
+        CONF_LOAD_POWER_W,
+    )
+
+    start = datetime(2026, 12, 30, 11, tzinfo=UTC)
+    freezer.move_to(start)
+    entity = "sensor.dryer_power"
+    outlet = "switch.dryer"
+    attributes = {"unit_of_measurement": "W", "device_class": "power"}
+    hass.states.async_set(entity, "unavailable", attributes)
+    hass.states.async_set(outlet, "off")
+    coordinator, titles = await _setup_entry_with_load_data(
+        hass,
+        [
+            (
+                "Dryer",
+                {
+                    CONF_LOAD_POWER_ENTITY: entity,
+                    CONF_LOAD_POWER_W: 300.0,
+                    CONF_LOAD_CONTROL_SWITCH: outlet,
+                },
+            )
+        ],
+    )
+    load_id = next(iter(titles))
+    load = coordinator.build_system_config().loads[0]
+    earlier = coordinator._get_load_states(start + timedelta(seconds=179))[0]
+    assert earlier.planning_power_w(load) == 300
+
+    ready = start + timedelta(minutes=3)
+    freezer.move_to(ready)
+    state = coordinator._get_load_states(ready)[0]
+    assert state.planning_power_w(load) == 0
+    assert state.measured_power_w is None
+    assert not state.available
+    assert not state.feedin_ready
+    assert coordinator._read_power_w(entity) is None
+    await coordinator.async_refresh()
+    view = coordinator.data["load_plans"][load_id]
+    assert view["planning_power_source"] == "sensor_absence"
+    assert view["planning_power_w"] == 0
+    assert not view["schedule"]
+
+    hass.states.async_set(outlet, "on")
+    coordinator._last_load_switch[load_id] = ready
+    running = coordinator._get_load_states(ready)[0]
+    assert running.on and running.available
+    assert running.minimum_run_until is not None
+    assert running.planning_power_w(load) == 300
+
+    hass.states.async_set(entity, "0", attributes)
+    state = coordinator._get_load_states(ready)[0]
+    assert state.available
+    assert not state.power_unavailable_estimate
+    assert state.planning_power_w(load) == 300
+
+
 async def test_load_order_legacy_is_insertion_order(hass):
     """R3 regression anchor: with NO stored priorities anywhere the loads sort
     exactly like the raw insertion (creation) order — the pre-v0.8.2 behaviour."""

@@ -43,16 +43,17 @@
 .flow .grid {
   --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));
 }
-.flow :is(.house, .ac, .psu24, .psu48, .otherAc) {
+.flow :is(.house, .ac, .psu24, .psu48, .otherAc, .inverter, .inverterAc) {
   --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));
 }
-.flow :is(.power, .dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {
+.flow
+  :is(.power, .inverter-dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {
   --wire: var(--battery);
 }
 .flow :is(.dc24, .rail24, .dcdc_output, .load24) {
   --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));
 }
-.flow :is(.junction, .hub, .dcdc) {
+.flow :is(.hub, .dcdc) {
   --wire: var(--bm-muted);
 }
 .bus .link {
@@ -135,12 +136,34 @@
 .flow .meter[data-missing] {
   --wire: var(--bm-muted);
 }
-.flow .meter:is(.hub, .dc, .rail24, .rail48, .ac, .dcdc) .port {
+.flow .meter:is(.hub, .rail24, .rail48, .ac, .dcdc, .inverter) .port {
   background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));
   border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));
   font-weight: 600;
   padding: 6px 10px;
   color: var(--bm-text);
+}
+.flow .meter.inverter .port {
+  box-sizing: border-box;
+  min-width: min(94px, calc(100% - 6px));
+  max-width: calc(100% - 6px);
+  padding: 3px 4px;
+  overflow-wrap: anywhere;
+}
+.flow .inverter .port > span {
+  overflow-wrap: normal;
+}
+.flow .inverter-ac,
+.flow .inverter-dc {
+  align-self: stretch;
+  font-size: 0.85em;
+}
+.flow .inverter-ac {
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--wire) 52%, var(--bm-surface));
+}
+.flow .inverter-dc {
+  border-top: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));
 }
 .flow .meter.hub .port {
   border-radius: 50%;
@@ -216,7 +239,7 @@
   .flow .meter:is(.psu48, .psu24) .port {
     padding-inline: 0;
   }
-  .flow .meter:is(.rail24, .rail48, .dc) .port {
+  .flow .meter:is(.rail24, .rail48) .port {
     padding-inline: 6px;
   }
   .bus .particle {

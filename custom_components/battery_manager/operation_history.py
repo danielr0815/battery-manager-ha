@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .core.accounting import expected_interval as expected_interval
 from .core.replay import recording, replay
-from .source_health import is_percent_unit
+from .source_health import is_percent_unit, power_unit_valid
 
 if TYPE_CHECKING:
     from .archive_codec import RestoreTiming
@@ -154,7 +154,28 @@ def archived_event_at(row: Any, previous_sequence: int) -> datetime:
             or any(not isinstance(key, str) for key in actors)
         ):
             raise ValueError("Invalid observation sample")
+        for key, sample in measurements.items():
+            if sample and "power_zero_after" in sample:
+                _validate_power_zero_boundary(key, sample)
     return at
+
+
+def _validate_power_zero_boundary(key: str, sample: dict) -> None:
+    threshold = sample["power_zero_after"]
+    entity = sample.get("entity_id")
+    if (
+        key == "soc"
+        or key.startswith("soc:")
+        or sample.get("state") not in ("unknown", "unavailable")
+        or not isinstance(entity, str)
+        or not entity.startswith("sensor.")
+        or not power_unit_valid(sample.get("unit"))
+        or not isinstance(threshold, str)
+    ):
+        raise ValueError("Invalid power fallback provenance")
+    at = datetime.fromisoformat(threshold)
+    if at.utcoffset() is None or not _FIRST_EVENT <= at <= _LAST_EVENT:
+        raise ValueError("Invalid power fallback deadline")
 
 
 def _validate_archive_metadata(data: dict) -> None:
@@ -191,8 +212,8 @@ def _validate_archive_metadata(data: dict) -> None:
                 type(report[key]) not in (int, float) or not 0 <= report[key] <= 100
             ):
                 raise ValueError("Invalid daily SOC")
-        for section in ("metrics", "loads", "storage_soc"):
-            if section != "storage_soc" and section not in report:
+        for section in ("metrics", "loads", "storage_soc", "power_zero_fallback"):
+            if section in ("metrics", "loads") and section not in report:
                 raise ValueError("Missing daily measurements")
             entries = report.get(section, {})
             if not isinstance(entries, dict):
@@ -211,6 +232,14 @@ def _validate_archive_metadata(data: dict) -> None:
                     <= values["coverage_hours"] + 1e-8
                 ):
                     raise ValueError("Invalid daily metric")
+                if section == "power_zero_fallback" and (
+                    not 0
+                    <= values.get("comparison_hours", 0)
+                    <= values.get("hours", -1)
+                    <= report["observed_hours"] + 1e-8
+                    or ("comparison_hours" in values) != ("planned_wh" in values)
+                ):
+                    raise ValueError("Invalid daily power fallback")
 
 
 def unpack_plan(blob: str) -> dict:
@@ -506,7 +535,9 @@ class OperationHistory:
                 self.event(at, "clock_regression", {})
                 return
             if at > start:
-                self._interval(start, at, previous, previous_actors)
+                self._interval(
+                    start, at, previous, previous_actors, following=measurements
+                )
         for key, sample in measurements.items():
             if key == "soc" or key.startswith("soc:"):
                 value = measured_value(sample, at, power=False)
@@ -530,7 +561,33 @@ class OperationHistory:
         metric = day["metrics"][key]
         metric["grid_estimated_h"] = metric.get("grid_estimated_h", 0) + hours
 
-    def _interval(self, start, end, samples, actors, *, gap=False):
+    def _account_power_zero(
+        self, day, key, sample, cursor, valid_stop, following, has_gap
+    ) -> None:
+        if not sample or "power_zero_after" not in sample:
+            return
+        threshold = sample["power_zero_after"]
+        if has_gap and (
+            not following
+            or following.get("power_zero_after") != threshold
+            or following.get("entity_id") != sample["entity_id"]
+        ):
+            # A quiet archive cannot corroborate the old outage at a recovery.
+            return
+        replace_from = max(cursor, datetime.fromisoformat(threshold))
+        if replace_from >= valid_stop:
+            return
+        duration = (valid_stop - replace_from).total_seconds() / 3600
+        channel = day.setdefault("power_zero_fallback", {}).setdefault(key, {})
+        channel["hours"] = channel.get("hours", 0) + duration
+        expected = expected_interval(
+            self._record, replace_from, valid_stop, self._decoded
+        )
+        if key in expected and abs(expected.get("coverage_h", 0) - duration) <= 1e-8:
+            channel["comparison_hours"] = channel.get("comparison_hours", 0) + duration
+            channel["planned_wh"] = channel.get("planned_wh", 0) + expected[key]
+
+    def _interval(self, start, end, samples, actors, *, following=None, gap=False):
         start, end = start.astimezone(UTC), end.astimezone(UTC)
         observed_end = (
             start if gap else min(end, start + timedelta(seconds=MAX_SAMPLE_S))
@@ -558,7 +615,18 @@ class OperationHistory:
                 if key == "soc" or key.startswith("soc:"):
                     continue
                 value = measured_value(sample, cursor)
-                if value is None or duration <= 0:
+                if duration <= 0:
+                    continue
+                if value is None:
+                    self._account_power_zero(
+                        day,
+                        key,
+                        sample,
+                        cursor,
+                        valid_stop,
+                        (following or {}).get(key),
+                        end > observed_end,
+                    )
                     continue
                 fresh_end = min(
                     valid_stop,

@@ -3680,3 +3680,19 @@ TEST-03678	tests/frontend/plan-history.test.mjs	smoothing changes only closely s
 TEST-03679	tests/frontend/plan-history.test.mjs	today fetch discards outdated grants and extends history only while active
 TEST-03680	tests/frontend/plan-history.test.mjs	today plots measured and forecast geometry on the same axis without joining gaps
 TEST-03681	tests/frontend/plan-history.test.mjs	whole today uses both Berlin midnights independently from forecast bounds
+TEST-03682	tests/browser/panel.spec.mjs	solar outage estimates appear after three minutes and recover to measured flows
+TEST-03683	tests/frontend/supply-flow.test.mjs	battery, surplus load and appliance rows show fallback power without inferring an operating state
+TEST-03684	tests/frontend/supply-flow.test.mjs	configured power gaps start at 180 seconds and fresh zero or signed power recovers immediately
+TEST-03685	tests/frontend/supply-flow.test.mjs	power estimates mark their derived loads and leave independently measured paths intact
+TEST-03686	tests/frontend/supply-flow.test.mjs	power fallback rejects unproven gaps, invalid readings and crossed boundaries
+TEST-03687	tests/ha/test_coordinator.py	test_long_power_outage_is_estimated_in_plan_without_load_authority
+TEST-03688	tests/ha/test_operation_history.py	test_archive_rejects_malformed_power_fallback_provenance
+TEST-03689	tests/ha/test_operation_history.py	test_power_zero_fallback_is_separate_from_measured_plan_comparison
+TEST-03690	tests/ha/test_operation_history.py	test_power_zero_fallback_respects_observation_and_restart_boundaries
+TEST-03691	tests/ha/test_operation_recorder.py	test_power_fallback_keeps_raw_sample_and_admin_only_evidence
+TEST-03692	tests/ha/test_source_health.py	test_power_outage_estimate_keeps_raw_state_and_rejects_other_quantities
+TEST-03693	tests/browser/panel.spec.mjs	grid charging margin requires measured grid power
+TEST-03694	tests/browser/panel.spec.mjs	inverter reverses measured AC flow and keeps the separate battery flow
+TEST-03695	tests/frontend/supply-flow.test.mjs	AC ports expose an inverter even without rails and a minimal battery keeps its original path
+TEST-03696	tests/frontend/supply-flow.test.mjs	inverter AC net power shows both directions and measured zero independently of battery and shunt
+TEST-03697	tests/frontend/supply-flow.test.mjs	missing, stale, estimated or shared AC ports never show inverter power or a direction

@@ -481,6 +481,7 @@ def grid_measurement_health(
         now,
         kinds={power_role: "power", setpoint_role: "power"},
         max_ages_s={power_role: _MAX_AGE, setpoint_role: _GRID_SETPOINT_MAX_AGE},
+        setpoint_roles=(setpoint_role,),
         fallbacks={power_role: "live_ac_grid"}
         if power and not cfg.get(_GRID_POWER)
         else None,

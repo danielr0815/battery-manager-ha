@@ -215,7 +215,7 @@ function loads({ hass, plan, devices, t }) {
     active.every((item) => num(item.planning_power_w) != null)
   )
     lines.push(
-      `${t("forecastPower")} · ${quantity(
+      `${t("forecastPower")} · ${active.some((item) => item.planning_power_source === "sensor_absence") ? "≈ " : ""}${quantity(
         hass,
         active.reduce((a, b) => a + num(b.planning_power_w), 0),
         "W",

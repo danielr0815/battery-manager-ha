@@ -78,6 +78,15 @@ export function meterHealth(hass, main, source, previous) {
 
 const signed = ["power", "grid", "ac_input", "ac_output", "dc_exchange"];
 const voltageRoles = ["voltage24", "voltage48"];
+const powerGapMs = 180000;
+
+function powerFallbackReady(since, now, expire) {
+  if (!(since > 0 && since <= now)) return false;
+  const deadline = since + powerGapMs;
+  if (now >= deadline) return true;
+  expire(deadline);
+  return false;
+}
 
 function sharedMeters(ids) {
   const aliases = { ac_grid: "grid", pv_generation: "pv", ac_pv: "pv" };
@@ -93,19 +102,133 @@ function sharedMeters(ids) {
 }
 
 function publishedAt(source, id, report, now) {
-  const published = Date.parse(source.last_reported ?? source.last_updated);
-  if (report?.entity_id !== id) return published;
+  const updated = Date.parse(source.last_updated);
+  const native = Date.parse(source.last_reported);
+  const published = Number.isFinite(native) ? native : updated;
   // HA need not broadcast a state change when a meter reports the same
   // value. A later report only applies to this exact version of the state.
-  const updated = Date.parse(source.last_updated);
-  const reported = Date.parse(report.last_reported);
+  const reported = Date.parse(report?.last_reported);
   if (
+    report?.entity_id === id &&
     updated === Date.parse(report.last_updated) &&
     updated <= reported &&
     reported <= now
   )
-    return Math.max(published, reported);
-  return published;
+    return { publication: Math.max(published, reported), tracked: true };
+  return { publication: published, tracked: Number.isFinite(native) };
+}
+
+function liveReading(
+  source,
+  id,
+  report,
+  healthRows,
+  {
+    now,
+    expire,
+    maxAge,
+    voltage = false,
+    allowFallback = true,
+    appliance = false,
+    retainWithoutReport = false,
+  },
+) {
+  const value = measuredIn(source, voltage ? voltUnits : wattUnits);
+  const attrs = source?.attributes;
+  const missingPower =
+    allowFallback &&
+    source &&
+    !available(source) &&
+    Object.hasOwn(wattUnits, attrs?.unit_of_measurement) &&
+    !attrs.assumed_state &&
+    !attrs.restored;
+  if (
+    (value == null && !missingPower) ||
+    (source.entity_id != null && source.entity_id !== id) ||
+    attrs.stale ||
+    (attrs.device_class != null &&
+      attrs.device_class !== (voltage ? "voltage" : "power")) ||
+    (voltage &&
+      ((attrs.unit_class != null && attrs.unit_class !== "voltage") ||
+        !Object.hasOwn(
+          voltUnits,
+          attrs.statistics_unit_of_measurement ?? attrs.unit_of_measurement,
+        ))) ||
+    (attrs.state_class != null && attrs.state_class !== "measurement")
+  )
+    return;
+  const { publication, tracked } = publishedAt(source, id, report, now);
+  const health = healthRows.filter((row) => row.entity_id === id);
+  if (missingPower) {
+    // Repeated reports of an unavailable state do not start a new gap.
+    const changed = Date.parse(source.last_changed);
+    if (
+      changed <= publication &&
+      publication <= now &&
+      !health.some(
+        (row) =>
+          row.status !== source.state &&
+          !(appliance && row.status === "expected_offline") &&
+          !(changed > Date.parse(row.reported_at)),
+      ) &&
+      powerFallbackReady(changed, now, expire)
+    )
+      return { value: 0, fallback: true };
+    return;
+  }
+  const rejected = health.filter(
+    (row) =>
+      row.status !== "available" &&
+      !(publication > Date.parse(row.reported_at)),
+  );
+  if (
+    rejected.some(
+      (row) =>
+        !(
+          allowFallback &&
+          value === 0 &&
+          (row.status === "stale" ||
+            (appliance && row.status === "expected_offline")) &&
+          publication === Date.parse(row.reported_at)
+        ),
+    )
+  )
+    return;
+  // HA can omit last_reported from state subscriptions. A newer healthy
+  // publication of the same value still proves the source is reporting.
+  // A health snapshot may describe a different voltage sample. Only the
+  // meter report for this exact state version can renew its expiry.
+  const reported = voltage
+    ? publication
+    : Math.max(
+        publication || 0,
+        ...health.map((row) => Date.parse(row.reported_at) || 0),
+      );
+  if (!reported || reported > now) return;
+  const reportVerified =
+    tracked ||
+    health.some(
+      (row) =>
+        ["available", "stale"].includes(row.status) &&
+        Date.parse(row.reported_at) === reported &&
+        (reported === publication || row.value === value),
+    );
+  if (retainWithoutReport && !reportVerified && !rejected.length)
+    return { value };
+  if (rejected.length || now - reported > maxAge) {
+    // Only a previously measured zero can cover a silent meter.
+    if (
+      allowFallback &&
+      value === 0 &&
+      reportVerified &&
+      now - reported > maxAge &&
+      powerFallbackReady(reported, now, expire)
+    )
+      return { value: 0, fallback: true };
+    return;
+  }
+  expire(reported + maxAge + 1);
+  return { value };
 }
 
 export function powerFlow(
@@ -118,6 +241,8 @@ export function powerFlow(
   const result = {};
   const ids = main?.entities ?? {};
   const shared = sharedMeters(ids);
+  const estimated = new Set();
+  const health = list(attributes?.source_health);
   const branches = new Map();
   for (const [name, input, output] of supplyPaths(main)) {
     branches.set(input, name);
@@ -144,6 +269,10 @@ export function powerFlow(
     if (!id) continue;
     const branch = branches.get(role);
     const voltage = voltageRoles.includes(role);
+    const allowFallback =
+      !voltage &&
+      !shared.has(id) &&
+      !voltageRoles.some((name) => ids[name] === id);
     if (
       voltage &&
       Object.entries(ids).some(
@@ -157,51 +286,6 @@ export function powerFlow(
       if (branch) conflicts.add(branch);
       continue;
     }
-    const source = state(hass, main, role);
-    const value = voltage ? measuredIn(source, voltUnits) : watts(source);
-    const attrs = source?.attributes;
-    if (
-      value == null ||
-      (source.entity_id != null && source.entity_id !== id) ||
-      attrs.stale ||
-      (attrs.device_class != null &&
-        attrs.device_class !== (voltage ? "voltage" : "power")) ||
-      (voltage &&
-        ((attrs.unit_class != null && attrs.unit_class !== "voltage") ||
-          !Object.hasOwn(
-            voltUnits,
-            attrs.statistics_unit_of_measurement ?? attrs.unit_of_measurement,
-          ))) ||
-      (attrs.state_class != null && attrs.state_class !== "measurement")
-    )
-      continue;
-    const publication = publishedAt(
-      source,
-      id,
-      attributes?.power_reports?.[role],
-      now,
-    );
-    const health = list(attributes?.source_health).filter(
-      (row) => row.entity_id === id,
-    );
-    if (
-      health.some(
-        (row) =>
-          row.status !== "available" &&
-          !(publication > Date.parse(row.reported_at)),
-      )
-    )
-      continue;
-    // HA can omit last_reported from state subscriptions. A newer healthy
-    // publication of the same value still proves the source is reporting.
-    // A health snapshot may describe a different voltage sample. Only the
-    // meter report for this exact state version can renew its expiry.
-    const reported = voltage
-      ? publication
-      : Math.max(
-          publication || 0,
-          ...health.map((row) => Date.parse(row.reported_at) || 0),
-        );
     const maxAge =
       voltage ||
       branch ||
@@ -212,41 +296,76 @@ export function powerFlow(
         : role === "pv_generation"
           ? 60000
           : 300000;
-    if (!reported || reported > now || now - reported > maxAge) continue;
-    expire(reported + maxAge + 1);
-    if (value < 0 && !signed.includes(role)) {
+    const reading = liveReading(
+      state(hass, main, role),
+      id,
+      attributes?.power_reports?.[role],
+      health,
+      { now, expire, maxAge, voltage, allowFallback },
+    );
+    if (!reading) continue;
+    if (reading.value < 0 && !signed.includes(role)) {
       if (branch) conflicts.add(branch);
       continue;
     }
-    result[role] = value;
+    result[role] = reading.value;
+    if (reading.fallback) estimated.add(role);
   }
   if (conflicts.size) result.supplyConflicts = [...conflicts];
-  const solar = result.pv_generation ?? result.ac_pv;
-  if (!ids.pv && solar != null) result.pv = solar;
-  if (result.ac_house != null) result.acTotal = result.ac_house;
-  // Keep the signed intermediate balance. During export it can be negative
-  // even when a separately metered AC generator supplies real AC loads.
-  if (!ids.ac_house && hasAcBalance(ids)) {
+  if (!ids.pv) {
+    const candidates = ["pv_generation", "ac_pv"];
+    const solar =
+      candidates.find((role) => result[role] != null && !estimated.has(role)) ??
+      candidates.find((role) => estimated.has(role));
+    if (solar) {
+      result.pv = result[solar];
+      if (estimated.has(solar)) estimated.add("pv");
+    }
+  }
+  if (ids.ac_house && result.ac_house != null) {
+    result.acTotal = result.ac_house;
+    if (estimated.has("ac_house")) estimated.add("acTotal");
+  } else if (!ids.ac_house && hasAcBalance(ids)) {
+    // Keep the signed subtotal. During export it can be negative even
+    // when a separately metered AC generator supplies real AC loads.
     const total = balanceWatts(
       result.grid,
       result.ac_output,
       -result.ac_input,
       result.ac_pv,
     );
-    if (total >= 0) result.acTotal = total;
+    if (total >= 0) {
+      result.acTotal = total;
+      if (
+        ["grid", "ac_output", "ac_input", "ac_pv"].some((role) =>
+          estimated.has(role),
+        )
+      )
+        estimated.add("acTotal");
+    }
   }
   if (
-    result.grid == null &&
+    (result.grid == null || estimated.has("grid")) &&
     ids.grid_import !== ids.grid_export &&
     result.grid_import != null &&
     result.grid_export != null
-  )
-    result.grid = balanceWatts(result.grid_import, -result.grid_export);
+  ) {
+    const splitEstimated =
+      estimated.has("grid_import") || estimated.has("grid_export");
+    // Prefer a complete measured import/export pair to a direct fallback.
+    if (!splitEstimated || result.grid == null) {
+      result.grid = balanceWatts(result.grid_import, -result.grid_export);
+      if (splitEstimated) estimated.add("grid");
+      else estimated.delete("grid");
+    }
+  }
+  if (estimated.size) result.estimated = estimated;
   return result;
 }
 
-export function deviceRows(hass, inventory, attributes, powers) {
+export function deviceRows(hass, inventory, attributes, powers, live) {
   const t = translate(hass);
+  const health = list(attributes?.source_health);
   const loads = new Map(
     list(attributes?.loads).map((item) => [item.load_id, item]),
   );
@@ -334,10 +453,29 @@ export function deviceRows(hass, inventory, attributes, powers) {
                   !offlineAppliance(hass, device))
               ? t("Nicht erreichbar", "Unavailable")
               : "";
-    const power =
+    function deviceReading(role) {
+      const source = get(role);
+      if (!live || !entities[role]) return { value: watts(source) };
+      return liveReading(source, entities[role], null, health, {
+        ...live,
+        maxAge: kind === "appliance" ? 600000 : 300000,
+        appliance: kind === "appliance",
+        retainWithoutReport: true,
+        allowFallback: !Object.entries(entities).some(
+          ([other, id]) => other !== role && id === entities[role],
+        ),
+      });
+    }
+    const powerReading =
       kind === "main" && powers
-        ? powers.power
-        : (watts(get("power")) ?? num(charge?.power_w));
+        ? { value: powers.power, fallback: powers.estimated?.has("power") }
+        : live && entities.power
+          ? deviceReading("power")
+          : { value: watts(get("power")) ?? num(charge?.power_w) };
+    const inputReading = deviceReading("input_power");
+    const power = powerReading?.value;
+    const powerFallback = powerReading?.fallback;
+    const measuredPower = powerFallback ? undefined : power;
     const active =
       ["charging", "starting"].includes(charge?.status) ||
       [
@@ -351,8 +489,8 @@ export function deviceRows(hass, inventory, attributes, powers) {
         "testing_terminal",
       ].includes(status?.state) ||
       get("charging")?.state === "on" ||
-      (["storage", "load"].includes(kind) && power > 0) ||
-      (kind === "main" && Boolean(power));
+      (["storage", "load"].includes(kind) && measuredPower > 0) ||
+      (kind === "main" && Boolean(measuredPower));
     const planned = Boolean(
       charge?.active ||
       load?.planned_energy_kwh > 0 ||
@@ -374,15 +512,15 @@ export function deviceRows(hass, inventory, attributes, powers) {
               ? (hass.formatEntityState?.(status) ?? status.state)
               : get("automation")?.state === "off"
                 ? t("Automatik aus", "Automation off")
-                : kind === "main" && power
-                  ? power > 0
+                : kind === "main" && measuredPower
+                  ? measuredPower > 0
                     ? t("Lädt", "Charging")
                     : t("Entlädt", "Discharging")
                   : active
                     ? t("Eingeschaltet", "On")
                     : planned
                       ? t("Geplant", "Planned")
-                      : power === 0 || get("input")?.state === "off"
+                      : measuredPower === 0 || get("input")?.state === "off"
                         ? t("Inaktiv", "Inactive")
                         : t(
                             "Keine aktuelle Rückmeldung",
@@ -416,6 +554,9 @@ export function deviceRows(hass, inventory, attributes, powers) {
       level: level >= 0 && level <= 100 ? level : undefined,
       storedText,
       power,
+      powerFallback,
+      inputPower: inputReading?.value,
+      inputPowerFallback: inputReading?.fallback,
     };
   });
 }
@@ -425,9 +566,15 @@ export function deviceLabel(row) {
 }
 export function deviceValue(hass, row) {
   if (row.level != null) return quantity(hass, row.level, "%");
-  if (row.power != null) return quantity(hass, row.power, "W", 0);
+  if (row.power != null)
+    return devicePowerValue(hass, row.power, row.powerFallback);
   const remaining = state(hass, row, "remaining");
   return available(remaining) ? quantity(hass, remaining.state, "min", 0) : "";
+}
+export function devicePowerValue(hass, value, fallback) {
+  const formatted = quantity(hass, value, "W", 0);
+  if (!fallback) return formatted;
+  return `<span title="${esc(localize(hass, "card_power_reporting_gap"))}">≈ ${formatted}</span>`;
 }
 export function upcoming(hass, rows, attributes, now) {
   const t = translate(hass);

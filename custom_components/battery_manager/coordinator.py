@@ -299,6 +299,7 @@ from .runtime_persistence import persistent_payload
 from .runtime_restore import _stored_wh as _stored_wh
 from .runtime_store import RuntimeStore as _RuntimeStore
 from .source_health import (
+    power_zero_after,
     soc_percent,
     soc_source_sleeping,
     soc_unit_valid,
@@ -3485,8 +3486,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             measured = None
             raw = None
             min_sample_w = None
-            if data.get(CONF_LOAD_POWER_ENTITY):
-                raw = self._read_power_w(data[CONF_LOAD_POWER_ENTITY])
+            zero_after = None
+            if power_entity := data.get(CONF_LOAD_POWER_ENTITY):
+                raw = self._read_power_w(power_entity)
+                zero_after = power_zero_after(self.hass.states.get(power_entity))
                 # Readings below a fraction of the nominal power are
                 # standby draw, not a charge sample (a 400 W dehumidifier
                 # idling at ~20 W cleared the old flat 10 W bar and got
@@ -3618,6 +3621,27 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # itself when it really is, and THAT is detected via the power
             # collapse -> power-warning latch -> saturated_power_w above).
             projection = load_execution(self, subentry_id, data, now)
+            plug = data.get(CONF_LOAD_CONTROL_SWITCH)
+            power_unavailable_estimate = (
+                zero_after is not None
+                and zero_after <= now
+                and not data.get(CONF_LOAD_ENERGY_LIMITED)
+                and subentry_id not in self.cascade_manager.managed_load_ids()
+                and (
+                    grid_storage.reported(self, plug) is False
+                    if plug
+                    else not available
+                    and not self._load_plan_active.get(subentry_id, False)
+                )
+                and all(
+                    request["state"] == "confirmed"
+                    for request in projection["actor_requests"].values()
+                )
+            )
+            # Keep estimating the demand of running and unconfirmed paths.
+            # Another load can otherwise start while this one is still on.
+            if power_unavailable_estimate:
+                available = False
             states.append(
                 SurplusLoadState(
                     load_id=subentry_id,
@@ -3625,7 +3649,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     not_before=projection["not_before"],
                     minimum_run_until=projection["minimum_run_until"],
                     predrain_not_before=projection["predrain_not_before"],
-                    feedin_ready=not projection["confirmation_pending"],
+                    feedin_ready=not projection["confirmation_pending"]
+                    and not power_unavailable_estimate,
                     # A reported active charging path is a continuation, not
                     # a fresh storage start. Unknown feedback cannot waive the
                     # minimum energy/duration for a new action.
@@ -3634,6 +3659,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     measured_power_w=measured,
                     learned_power_w=self._load_learned_power_w.get(subentry_id),
                     saturated_power_w=saturated_power_w,
+                    power_unavailable_estimate=power_unavailable_estimate,
                     soc_observed_at=(
                         fixed_local_time(dt_util.as_local(soc_stamp))
                         if soc_stamp is not None

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { meterHealth, powerFlow } from "../../frontend/panel-model.js";
+import { energyFlowGraph } from "../../frontend/energy-flow.js";
+import {
+  deviceRows,
+  meterHealth,
+  powerFlow,
+} from "../../frontend/panel-model.js";
 import { supplyFlow } from "../../frontend/supply-flow.js";
 
 const now = Date.parse("2030-07-01T10:00:00Z");
@@ -9,6 +14,10 @@ const reading = (value, unit = "W", age = 0, attrs = {}) => ({
   state: String(value),
   attributes: { unit_of_measurement: unit, ...attrs },
   last_updated: at(age),
+});
+const missing = (state, age = 180000, unit = "W", attrs = {}) => ({
+  ...reading(state, unit, 1000, attrs),
+  last_changed: at(age),
 });
 const confirmed = (state, age = 0) => ({
   state,
@@ -196,6 +205,335 @@ test("power and feedback expire on their own clocks and reject invalid evidence"
     quality.state = state;
     assert.equal(flow().psu48.on, undefined);
   }
+});
+
+test("configured power gaps start at 180 seconds and fresh zero or signed power recovers immediately", () => {
+  const { states, main, powers } = site();
+  main.entities.voltage24 = "voltage";
+  states.voltage = missing("unavailable", 180000, "V");
+  states.ac_pv = reading(0, "W", 180000);
+  states.dc_exchange = reading(-15, "W", 180000);
+  states.power = missing("unknown");
+  states.ac_input = missing("unavailable");
+  const deadlines = [];
+  const before = powers({}, now - 1, (when) => deadlines.push(when));
+  assert.equal(before.power, undefined);
+  assert.equal(before.ac_input, undefined);
+  assert.equal(before.ac_pv, undefined);
+  assert.equal(before.voltage24, undefined);
+  assert.ok(deadlines.includes(now));
+
+  const values = powers({
+    source_health: [
+      { entity_id: "ac_pv", status: "stale", reported_at: at(180000) },
+      { entity_id: "power", status: "unknown", reported_at: at(1000) },
+    ],
+  });
+  assert.equal(values.acTotal, 230);
+  assert.deepEqual(
+    values.estimated,
+    new Set(["ac_pv", "power", "ac_input", "pv", "acTotal"]),
+  );
+  assert.equal(values.power, 0);
+  assert.equal(values.ac_input, 0);
+  assert.equal(values.dc_exchange, undefined);
+  assert.equal(values.voltage24, undefined);
+
+  states.power = reading(0);
+  states.ac_input = reading(-5);
+  states.ac_pv = reading(0);
+  const recovered = powers({
+    source_health: [
+      { entity_id: "power", status: "unknown", reported_at: at(1000) },
+    ],
+  });
+  assert.equal(recovered.power, 0);
+  assert.equal(recovered.ac_input, -5);
+  assert.equal(recovered.acTotal, 235);
+  assert.equal(recovered.estimated, undefined);
+
+  states.ac_pv = reading(0, "W", 30000);
+  assert.equal(powers().ac_pv, 0);
+  assert.equal(powers({}, now + 1).ac_pv, undefined);
+  states.pv = reading(0, "W", 180000);
+  states.pv.last_reported = states.pv.last_updated;
+  main.entities.pv = "pv";
+  assert.equal(powers().pv, 0);
+  assert.equal(powers().estimated, undefined);
+  assert.equal(powers({}, now + 120001).estimated.has("pv"), true);
+});
+
+test("power fallback rejects unproven gaps, invalid readings and crossed boundaries", () => {
+  const { states, main, powers } = site();
+  for (const bad of [
+    reading("unavailable", "W", 180000),
+    missing("unknown", 180000, "Wh"),
+    missing("unknown", 180000, "W", { restored: true }),
+    missing("unknown", 180000, "W", { assumed_state: true }),
+    missing("unknown", 180000, "W", { stale: true }),
+    missing("unknown", 180000, "W", { device_class: "energy" }),
+    missing("unknown", 180000, "W", { state_class: "total" }),
+    { ...missing("unknown"), entity_id: "other" },
+    { ...missing("unknown"), last_reported: at(-1) },
+    reading(" ", "W", 180000),
+    reading(Infinity, "W", 180000),
+    reading(25, "W", 180000),
+    undefined,
+  ]) {
+    states.ac_output = bad;
+    assert.equal(powers().ac_output, undefined);
+    assert.equal(powers().acTotal, undefined);
+  }
+  states.ac_output = missing("unavailable");
+  for (const status of ["available", "invalid", "unknown", "not_found"]) {
+    assert.equal(
+      powers({
+        source_health: [
+          { entity_id: "ac_output", status, reported_at: at(1000) },
+        ],
+      }).ac_output,
+      undefined,
+    );
+  }
+  assert.equal(powers().ac_output, 0);
+  main.entities.ac_output = main.entities.power;
+  states.power = missing("unknown");
+  assert.equal(powers().ac_output, undefined);
+  assert.equal(powers().power, undefined);
+  delete main.entities.ac_output;
+  states.ac_output = missing("unavailable");
+  assert.equal(powers().ac_output, undefined);
+});
+
+test("power estimates mark their derived loads and leave independently measured paths intact", () => {
+  const { states, main, hass, powers, flow } = site();
+  const diagram = (p) =>
+    energyFlowGraph({
+      hass,
+      main,
+      powers: p,
+      rows: [],
+      supply: flow(p),
+    });
+  states.ac_pv = missing("unavailable");
+  states.psu24 = missing("unknown");
+  states.dc_exchange = missing("unknown");
+  const p = powers();
+  const supply = flow(p);
+  assert.equal(supply.psu24.conflict, undefined);
+  assert.equal(supply.otherAc, 167);
+  assert.equal(supply.otherAcEstimated, true);
+  assert.equal(supply.load48, 46);
+  assert.equal(supply.load48Fallback, true);
+  const { nodes, paths: wires, notes } = diagram(p);
+  const value = (id) => nodes.find((node) => node.id === id).value;
+  const wire = (id) => wires.find((line) => line.id === id).watts;
+  assert.equal(value("pv"), "≈ 0 W");
+  assert.equal(value("house"), "≈ 218 W");
+  assert.equal(value("otherAc"), "≈ 167 W");
+  assert.equal(value("load48"), "≈ 46 W");
+  assert.match(value("psu24"), /AC ≈ 0 W/);
+  assert.match(notes.join(" "), /Fallback value/);
+  for (const id of ["pv", "house", "otherAc", "exchange", "psu24", "load48"])
+    assert.equal(wire(id), undefined);
+  assert.equal(wire("grid"), 201);
+  assert.equal(wire("psu48"), 51);
+  assert.equal(wire("dc24"), 41);
+
+  states.psu24 = reading(47);
+  states.grid = reading(25);
+  assert.equal(flow().acConflict, undefined);
+  assert.equal(flow().otherAc, undefined);
+  assert.equal(
+    diagram(powers()).paths.find((line) => line.id === "psu24").watts,
+    47,
+  );
+
+  main.entities.pv_generation = "generation";
+  states.generation = reading(15);
+  main.entities.ac_house = "direct";
+  states.direct = reading(140);
+  assert.equal(powers().pv, 15);
+  assert.equal(powers().estimated.has("pv"), false);
+  assert.equal(powers().acTotal, 140);
+  assert.equal(powers().estimated.has("acTotal"), false);
+  assert.equal(flow().otherAc, 42);
+  assert.equal(flow().otherAcEstimated, undefined);
+});
+
+function inverterGraph(site, p = site.powers()) {
+  const { nodes, paths: wires } = energyFlowGraph({
+    hass: site.hass,
+    main: site.main,
+    powers: p,
+    rows: [{ kind: "main", level: 81 }],
+    supply: site.flow(p),
+  });
+  return {
+    node: (id) => nodes.find((node) => node.id === id),
+    path: (id) => wires.find((line) => line.id === id),
+  };
+}
+
+test("inverter AC net power shows both directions and measured zero independently of battery and shunt", () => {
+  const plant = site();
+  const { states, hass } = plant;
+  for (const [incoming, outgoing, watts, value, note, language] of [
+    [0.12, 29, 91, "91 W", "AC draw", "en"],
+    [0.012, 29, -17, "17 W", "AC-Abgabe", "de"],
+    [0.029, 29, 0, "0 W", "", "en"],
+  ]) {
+    states.ac_input = reading(incoming, "kW");
+    states.ac_output = reading(outgoing);
+    hass.language = language;
+    states.power = reading(301);
+    states.dc_exchange = reading(-15);
+
+    const graph = inverterGraph(plant);
+    assert.deepEqual(graph.path("inverterAc"), {
+      id: "inverterAc",
+      from: "hub",
+      to: "inverter",
+      watts,
+    });
+    const inverter = graph.node("inverter");
+    assert.equal(
+      inverter.label,
+      language === "de" ? "Wechselrichter" : "Inverter",
+    );
+    assert.equal(inverter.value, value);
+    assert.equal(inverter.note, note);
+    assert.equal(graph.node("power").value, "301 W");
+    assert.match(graph.node("power").note, /^81\s?%$/);
+    assert.equal(graph.node("exchange").value, "15 W");
+    assert.equal(graph.path("power").to, "inverterDc");
+    assert.equal(graph.path("power").watts, -301);
+    assert.equal(graph.path("exchange").from, "inverterDc");
+    assert.equal(graph.path("exchange").watts, -15);
+  }
+  delete states.power;
+  delete states.dc_exchange;
+  states.ac_output = reading(19);
+  assert.equal(inverterGraph(plant).path("inverterAc").watts, 10);
+});
+
+test("missing, stale, estimated or shared AC ports never show inverter power or a direction", () => {
+  const plant = site();
+  const { main, states } = plant;
+  function openCircuit(p) {
+    const graph = inverterGraph(plant, p);
+    assert.equal(graph.path("inverterAc").watts, undefined);
+    assert.equal(graph.node("inverter").value, "—");
+    assert.equal(graph.node("inverter").note, "");
+    assert.equal(graph.path("power").watts, -50);
+    assert.equal(graph.path("exchange").watts, -15);
+  }
+
+  states.power = reading(50);
+  for (const role of ["ac_input", "ac_output"]) {
+    const fresh = states[role];
+    delete main.entities[role];
+    openCircuit();
+    main.entities[role] = role;
+    delete states[role];
+    openCircuit();
+    states[role] = reading(50, "W", 30001);
+    openCircuit();
+    states[role] = missing("unavailable");
+    const fallback = plant.powers();
+    assert.equal(fallback[role], 0);
+    assert.ok(fallback.estimated.has(role));
+    openCircuit(fallback);
+    states[role] = fresh;
+  }
+  main.entities.ac_output = main.entities.ac_input;
+  openCircuit();
+  main.entities.ac_output = main.entities.power;
+  openCircuit();
+});
+
+test("AC ports expose an inverter even without rails and a minimal battery keeps its original path", () => {
+  const plant = site();
+  const { main } = plant;
+  main.supply = [];
+  main.entities = { power: "power", ac_input: "ac_input" };
+  const withPort = inverterGraph(plant);
+  assert.equal(withPort.node("inverter").value, "—");
+  assert.equal(withPort.node("power").col, 1);
+  assert.equal(withPort.path("power").to, "inverterDc");
+  assert.equal(withPort.path("exchange"), undefined);
+
+  delete main.entities.ac_input;
+  const batteryOnly = inverterGraph(plant);
+  assert.equal(batteryOnly.node("inverter"), undefined);
+  assert.equal(batteryOnly.node("power").col, 2);
+  assert.equal(batteryOnly.path("power").to, "hub");
+});
+
+test("battery, surplus load and appliance rows show fallback power without inferring an operating state", () => {
+  const { states, main, hass, powers } = site();
+  const inventory = {
+    entry_id: "plant",
+    devices: [
+      { ...main, id: "main", kind: "main" },
+      { id: "load", kind: "load", entities: { power: "load" } },
+      {
+        id: "store",
+        kind: "storage",
+        entities: { input_power: "store_input" },
+      },
+      { id: "dryer", kind: "appliance", entities: { power: "dryer_power" } },
+      { id: "hidden", kind: "appliance", entities: {} },
+    ],
+  };
+  states.power = missing("unknown");
+  states.load = missing("unavailable", 179999);
+  states.store_input = missing("unknown");
+  states.dryer_power = missing("unavailable");
+  const deadlines = [];
+  const rows = (time = now, status = "expected_offline") =>
+    deviceRows(
+      hass,
+      inventory,
+      {
+        source_health: [
+          { entity_id: "dryer_power", status, reported_at: at(1000) },
+        ],
+      },
+      powers({}, time),
+      { now: time, expire: (when) => deadlines.push(when) },
+    );
+  const [battery, awaiting, store, dryer, hidden] = rows();
+  assert.equal(battery.power, 0);
+  assert.equal(battery.powerFallback, true);
+  assert.equal(battery.label, "No current feedback");
+  assert.equal(awaiting.power, undefined);
+  assert.ok(deadlines.includes(now + 1));
+  assert.equal(store.inputPower, 0);
+  assert.equal(store.inputPowerFallback, true);
+  assert.equal(dryer.power, 0);
+  assert.equal(dryer.powerFallback, true);
+  assert.equal(dryer.active, false);
+  assert.equal(hidden.power, undefined);
+  assert.equal(rows(now, "supply_conflict")[3].power, undefined);
+  const [, load] = rows(now + 1);
+  assert.equal(load.power, 0);
+  assert.equal(load.powerFallback, true);
+  assert.equal(load.active, false);
+  assert.equal(load.label, "No current feedback");
+  states.load = reading(37);
+  const [, recovered] = rows();
+  assert.equal(recovered.power, 37);
+  assert.equal(recovered.powerFallback, undefined);
+  assert.equal(recovered.active, true);
+
+  // Abos can omit last_reported for meters that keep publishing the same value.
+  states.load = reading(37, "W", 301000);
+  assert.equal(rows()[1].power, 37);
+  states.load = reading(0, "W", 301000);
+  assert.equal(rows()[1].powerFallback, undefined);
+  states.load.last_reported = states.load.last_updated;
+  assert.equal(rows()[1].powerFallback, true);
 });
 
 test("filtered inventories hide removed branches and preserve independent authorized measurements", () => {
