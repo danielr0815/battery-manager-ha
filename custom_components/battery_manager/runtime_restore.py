@@ -109,6 +109,14 @@ def load_ownership(
         and (sub := coordinator.entry.subentries.get(key)) is not None
         and sub.subentry_type == SUBENTRY_TYPE_LOAD
     }
+    # BM's explicit ON clears this marker. An enabled device with a retained
+    # marker was handed off in HA and has yet to receive a fresh plan, including
+    # when the marker contains no actors.
+    coordinator._load_device_reenable_pending.update(
+        load_id
+        for load_id in coordinator._load_released_actors
+        if coordinator.load_bm_enabled(load_id)
+    )
     cascade_state = data.get("cascade_state")
     if isinstance(cascade_state, dict):
         coordinator._cascade_state = {
@@ -406,9 +414,6 @@ def pending_actions(
                 coordinator, entity, restored, request["booking"]
             ):
                 coordinator._load_actor_requests[entity] = restored
-    for load_id, enabled in coordinator._load_bm_enabled.items():
-        if not enabled:
-            coordinator._release_load_control(load_id)
     restore_load_on_edges(coordinator, data.get("load_on_edges"))
     restore_coordinate_cleanup(coordinator, data.get("revoked_load_starts"))
 

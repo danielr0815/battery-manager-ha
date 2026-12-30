@@ -119,6 +119,7 @@ export function bindCollections(card) {
 export function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
   return items
     .flatMap((item) => {
+      if (item.device_disabled) return [];
       const ids = new Set(
         [
           item.load_id,

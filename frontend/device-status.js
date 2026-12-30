@@ -22,6 +22,7 @@ function idle(execution, load) {
 
 export function confirmationPending(execution, load) {
   return Boolean(
+    !load?.device_disabled &&
     execution?.confirmation_pending &&
     !(idle(execution, load) && load.input_control?.input_on === false),
   );
@@ -30,7 +31,7 @@ export function confirmationPending(execution, load) {
 // A latched warning alone is not a measurement. A missing reading during
 // operation remains actionable, as does any recorded deviation.
 export function powerIssue(load, warning = false) {
-  if (!load?.power_warning && !warning) return;
+  if (load?.device_disabled || (!load?.power_warning && !warning)) return;
   const reading = load?.input_control?.meter_w;
   if (reading === null) {
     if (

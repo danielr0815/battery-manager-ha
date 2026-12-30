@@ -759,6 +759,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
             {
                 "load_id": load_id,
                 "name": plan.get("name"),
+                "device_disabled": self.coordinator.load_device_disabled(load_id),
                 **{
                     key: plan.get(key)
                     for key in (
@@ -853,6 +854,7 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
                     "rejected_candidates": item.get("rejected_candidates") or [],
                 }
                 for load_id, item in (data.get("load_plans") or {}).items()
+                if not self.coordinator.load_device_disabled(load_id)
             },
             # Like loads, cascades can share names. Keep the stable subentry
             # identifier when flattening the keyed plan for the frontend.

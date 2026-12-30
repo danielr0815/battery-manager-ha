@@ -218,17 +218,27 @@ Nach Bestätigung sperrt der Battery Manager vorübergehend die AC-Entladung
 des Hauptspeichers im Haus und schaltet den Eingang des gewählten Geräts
 ein. Die Ladefreigabe bleibt aus. Die Messfreigabe endet mit der ersten
 neuen Messung oder nach der eingestellten Weckzeit von höchstens
-120 Sekunden. Der Eingang kann länger eingeschaltet bleiben. Bei
-automatischer Abschaltung mit konfiguriertem Ausgang wartet die Steuerung
-auf das Ende der Mindestlaufzeit und die bestätigte Aus-Meldung des
-Ausgangs. Prüfen Sie bei anhaltender Rückstellung den Ausgang und dessen
-Erreichbarkeit. Eine neue Abfrage ist dafür nicht erforderlich.
+120 Sekunden. Danach stellt der Battery Manager seinen Eingang zurück,
+sobald Besitz und die erforderlichen Rückmeldungen zur sicheren Abschaltung
+bestätigt sind. Die Einstellung **Mindest-Einschaltdauer (min)** schützt
+reguläre Last- und Ladezyklen. Bei anhaltender Rückstellung prüfen Sie
+Ausgang und Schalterrückmeldung.
 
 Bei einer **Leistungswarnung** vergleichen Sie die Nennleistung mit der
 Messung zum Prüfzeitpunkt. Eine frühere Warnung bleibt auch im ausgeschalteten
 Zustand gespeichert. Fehlt bei getrenntem Gerät die Messung, lässt sich
 keine aktuelle Abweichung beziffern. Im normalen Betrieb verschwindet die
 Warnung, sobald der Verbraucher wieder im Sollbereich liegt.
+
+### Überschusslast saisonal pausieren
+
+Deaktivieren Sie unter **Einstellungen → Geräte & Dienste → Battery Manager**
+das zugehörige HA-Gerät, etwa den Entfeuchter. Die Überschusslast bleibt
+eingerichtet. Ihre Automatik und die Verfügbarkeits- und Leistungswarnungen
+ruhen. Der Battery Manager gibt seine Aktoren frei. Prüfen Sie vor dem
+Trennen der Versorgung die tatsächliche Schalterstellung. Mit **Gerät
+aktivieren** setzen Sie den Betrieb nach der vorherigen Einstellung
+für **Automatik für Geräte** fort.
 
 Unter **Betrieb** zeigen Schalter den bestätigten HA-Zustand. Warten Sie
 nach einer Änderung die Rückmeldung ab. Einmalige Aktionen wie die

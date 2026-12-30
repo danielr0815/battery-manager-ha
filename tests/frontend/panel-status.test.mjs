@@ -126,6 +126,31 @@ test("an inactive missing meter is information, a running loss or a measured dev
   assert.match(summary("loads", [device], {}, [measured]).warning, /Unit/);
 });
 
+test("intentionally disabled loads have a neutral status and leave other warnings visible", () => {
+  const unavailable = {
+    ...idle,
+    available: false,
+    active: true,
+    observed_power_w: 10,
+    power_warning: true,
+    planned_energy_kwh: 1,
+  };
+  const disabled = { ...unavailable, device_disabled: true };
+  const shown = row(disabled);
+  assert.equal(shown.label, "In Home Assistant deaktiviert");
+  assert.equal(shown.problem, "");
+  assert.equal(shown.active, false);
+  assert.equal(shown.planned, false);
+  assert.equal(summary("loads", [device], {}, [disabled]).warning, "");
+  assert.equal(protectionNotices(hass, [disabled]), "");
+
+  const other = { ...unavailable, name: "Other", load_id: "two" };
+  const notice = protectionNotices(hass, [disabled, other]);
+  assert.doesNotMatch(notice, /Unit/);
+  assert.match(notice, /Other.*Nicht verfügbar/);
+  assert.match(protectionNotices(hass, [unavailable]), /Unit.*Nicht verfügbar/);
+});
+
 test("two explicitly offline appliance sources differ from lost running telemetry and a device error", () => {
   const washer = {
     ...device,

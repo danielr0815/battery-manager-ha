@@ -17,6 +17,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
     Context,
+    Event,
     HomeAssistant,
     State,
     callback,
@@ -25,6 +26,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     UnsupportedStorageVersionError,
 )
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_point_in_time,
@@ -683,10 +685,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # exactly (no ~250 Wh over-run). Persisted so a restart never uncaps a run.
         self._load_run_deadline: dict[str, datetime] = {}
         self._load_off_timer: dict[str, Any] = {}
-        # Per-load "BM control active" switch (v0.7.17). Missing/True = BM plans
-        # and actuates the load; False holds it UNAVAILABLE (planner drops it,
-        # executor switches it off) without touching the control-switch config.
+        # Preserve the BM preference independently of the HA device's status.
         self._load_bm_enabled: dict[str, bool] = {}
+        self._load_devices_disabled: set[str] = set()
+        self._load_device_reenable_pending: set[str] = set()
+        self._load_device_revision = 0
+        self._unsub_load_devices: Callable[[], None] | None = None
         self._unconfirmed_releases: dict[str, object] = {}
         self._load_released_actors: dict[str, list[str]] = {}
         self._load_control_generation: dict[str, int] = {}
@@ -942,6 +946,14 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Ownership includes the separate operator handover Store. Safety can
         # now consult live feedback while the diagnostic archive is restored.
         starting_control = not self._control_ready
+        self._load_devices_disabled = self._disabled_load_devices()
+        for load_id, sub in self.entry.subentries.items():
+            if sub.subentry_type == SUBENTRY_TYPE_LOAD and (
+                not self.load_bm_enabled(load_id)
+                or load_id in self._load_device_reenable_pending
+            ):
+                self._release_load_control(load_id)
+                self._save_persistent_state()
         self._control_ready = True
         self.voltage_gate.ready = True
         if starting_control:
@@ -2131,7 +2143,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         active_by_id = {lp.load_id: lp.active_now for lp in result.load_plans}
         for subentry_id, subentry in self.entry.subentries.items():
-            if subentry.subentry_type != SUBENTRY_TYPE_LOAD:
+            if (
+                subentry.subentry_type != SUBENTRY_TYPE_LOAD
+                or self.load_device_disabled(subentry_id)
+            ):
                 continue
             data = subentry.data
             # Subentries created before the warning existed lack the key:
@@ -2413,6 +2428,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             active = (
                 load_plan.active_now
                 and sub is not None
+                and self.load_bm_enabled(load_plan.load_id)
                 and load_sources_available(self, sub.data)
             )
             if active and not prev:
@@ -2597,8 +2613,91 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     def load_bm_enabled(self, load_id: str) -> bool:
-        """Whether BM may plan/actuate this load (the per-load control switch)."""
-        return self._load_bm_enabled.get(load_id, True)
+        """Whether the load is enabled in both BM and its HA device registry."""
+        return self._load_bm_enabled.get(
+            load_id, True
+        ) and not self.load_device_disabled(load_id)
+
+    def load_device_disabled(self, load_id: str) -> bool:
+        """Read the specific BM subentry device at the point of use."""
+        entry_id = self.entry.entry_id
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, f"{entry_id}_{load_id}"), entry_id
+        )
+        return bool(
+            device is not None
+            and device.config_subentry_id == load_id
+            and device.disabled
+        )
+
+    def _disabled_load_devices(self) -> set[str]:
+        return {
+            load_id
+            for load_id, sub in self.entry.subentries.items()
+            if sub.subentry_type == SUBENTRY_TYPE_LOAD
+            and self.load_device_disabled(load_id)
+        }
+
+    @callback
+    def start_load_device_monitor(self) -> None:
+        self._load_devices_disabled = self._disabled_load_devices()
+        self._unsub_load_devices = self.hass.bus.async_listen(
+            dr.EVENT_DEVICE_REGISTRY_UPDATED, self._load_device_changed
+        )
+
+    @callback
+    def _load_device_changed(
+        self, event: Event[dr.EventDeviceRegistryUpdatedData]
+    ) -> None:
+        if self._actuation_shutdown or (
+            event.data["action"] == "update"
+            and not {"disabled_by", "config_subentry_id", "identifiers"}.intersection(
+                event.data.get("changes", {})
+            )
+        ):
+            return
+        disabled = self._disabled_load_devices()
+        if disabled == self._load_devices_disabled:
+            return
+        newly_disabled = disabled - self._load_devices_disabled
+        self._load_device_reenable_pending.update(
+            self._load_devices_disabled - disabled
+        )
+        self._load_device_reenable_pending.difference_update(newly_disabled)
+        self._load_devices_disabled = disabled
+        self._load_device_revision += 1
+        if not self._control_ready:
+            return  # Apply the handover after persisted ownership has loaded.
+        probe_released = False
+        for load_id in newly_disabled:
+            probe_released |= self._release_load_control(load_id)
+            self._load_deviation_since.pop(load_id, None)
+            published = (self.data or {}).get("load_plans", {}).get(load_id)
+            if published is not None:
+                published.update(
+                    input_diagnostics(self, load_id),
+                    device_disabled=True,
+                    available=False,
+                    active=False,
+                    power_warning=False,
+                    charging_active=False,
+                    planned_hours=0,
+                    planned_energy_kwh=0.0,
+                    today_kwh=0.0,
+                    tomorrow_kwh=0.0,
+                    daily=[],
+                    schedule=[],
+                )
+        if newly_disabled:
+            self._save_persistent_state()
+            self.async_update_listeners()
+        if probe_released:
+            self.entry.async_create_background_task(
+                self.hass,
+                self.grid_charge.save(require_write=False),
+                "battery_manager_release_disabled_probe",
+            )
+        self._schedule_replan()
 
     async def async_release_load(
         self, load_id: str, *, input_only: bool = False
@@ -2673,17 +2772,21 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         must never regain authority merely because options changed first.
         """
         actors: set[str] = set()
-        for load_id, enabled in self._load_bm_enabled.items():
-            sub = self.entry.subentries.get(load_id)
+        for load_id, sub in self.entry.subentries.items():
             if (
-                enabled
-                or sub is None
-                or sub.subentry_type != SUBENTRY_TYPE_LOAD
+                sub.subentry_type != SUBENTRY_TYPE_LOAD
                 or (only_load_id is not None and load_id != only_load_id)
+                or (
+                    load_id not in self._load_devices_disabled
+                    and load_id not in self._load_device_reenable_pending
+                    and self.load_bm_enabled(load_id)
+                )
             ):
                 continue
             actors.update(self._load_released_actors.get(load_id, ()))
             actors.update(sub.data[key] for key in LOAD_ACTOR_KEYS if sub.data.get(key))
+            if (path := self.grid_storage.paths.get(load_id)) is not None:
+                actors.update(path.actors)
             for state in self._cascade_state.values():
                 topology = state.get("actor_topology") or {}
                 entries = list(topology.get("members", ()))
@@ -2697,9 +2800,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         )
         return actors
 
-    def _release_load_control(self, load_id: str) -> None:
+    def _release_load_control(self, load_id: str) -> bool:
         """Revoke volatile obligations synchronously, without device commands."""
-        self.grid_storage.release_probe_input(load_id)
+        probe_released = self.grid_storage.release_probe_input(load_id)
         actors = self.released_load_actors(load_id)
         if binding := self._load_plug_owned_entities.get(load_id):
             actors.add(binding)
@@ -2744,6 +2847,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if task is not None and not starting and not already_aborting:
                 task.cancel()
         self.cascade_manager.release_member_control(load_id)
+        return probe_released
 
     def set_load_enabled(self, load_id: str, enabled: bool) -> None:
         """OFF immediately hands actors to the operator; ON permits fresh plans."""
@@ -2757,7 +2861,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             previous.cancel()
         if not enabled:
             self._release_load_control(load_id)
-        else:
+        elif (
+            self.load_bm_enabled(load_id)
+            and load_id not in self._load_device_reenable_pending
+        ):
             self._load_released_actors.pop(load_id, None)
         self._save_persistent_state()
 
@@ -3427,7 +3534,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         )
         available_sources = {
-            load_id: load_sources_available(self, subentry.data)
+            load_id: self.load_bm_enabled(load_id)
+            and load_sources_available(self, subentry.data)
             for load_id, subentry in self.entry.subentries.items()
             if subentry.subentry_type == SUBENTRY_TYPE_LOAD
         }
@@ -3449,11 +3557,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if subentry.subentry_type != SUBENTRY_TYPE_LOAD:
                 continue
             data = subentry.data
-            available = available_sources[subentry_id]
-            if not self._load_bm_enabled.get(subentry_id, True):
-                available = False  # per-load "BM control" switch off (v0.7.17)
-            if subentry_id in cascade_blocked:
-                available = False
+            available = (
+                available_sources[subentry_id] and subentry_id not in cascade_blocked
+            )
+            device_disabled = self.load_device_disabled(subentry_id)
             soc = None
             live_soc = None  # validated LIVE reading only (stale guard input)
             observation_source = "unknown"
@@ -3623,7 +3730,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             projection = load_execution(self, subentry_id, data, now)
             plug = data.get(CONF_LOAD_CONTROL_SWITCH)
             power_unavailable_estimate = (
-                zero_after is not None
+                not device_disabled
+                and zero_after is not None
                 and zero_after <= now
                 and not data.get(CONF_LOAD_ENERGY_LIMITED)
                 and subentry_id not in self.cascade_manager.managed_load_ids()
@@ -3654,7 +3762,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # A reported active charging path is a continuation, not
                     # a fresh storage start. Unknown feedback cannot waive the
                     # minimum energy/duration for a new action.
-                    on=self._charging_is_active(data) is True,
+                    on=not device_disabled and self._charging_is_active(data) is True,
                     soc_percent=soc,
                     measured_power_w=measured,
                     learned_power_w=self._load_learned_power_w.get(subentry_id),
@@ -4631,6 +4739,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._update_feedin_mode(now)
 
         handover_revision = self._support_handover_revision
+        load_device_revision = self._load_device_revision
         config = self.build_system_config()
         load_states = self._get_load_states(now)
         soc_observations = dict(self._load_soc_observations)
@@ -4723,6 +4832,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             soc,
             forecasts,
             handover_revision,
+            load_device_revision,
             load_states,
             soc_observations,
             execution_by_id,
@@ -4808,6 +4918,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._ensure_planning_inputs(
             feedin_inputs(inputs, result), handover_revision=capture.handover_revision
         )
+        if capture.load_device_revision != self._load_device_revision:
+            raise RejectedPlan(
+                "Load device availability changed during planning",
+                "source_change",
+                "load_device",
+            )
         activated = dt_util.utcnow()
         if (
             config.reserve.enabled
@@ -4841,6 +4957,17 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             plan.reserve_inverter_limit_w,
         )
         activated = self._check_revision(plan)
+        for load_id in self._load_device_reenable_pending:
+            # Commands queued while the device was disabled cannot inherit the
+            # fresh plan's permission.
+            self._load_control_generation[load_id] = (
+                self._load_control_generation.get(load_id, 0) + 1
+            )
+            if self.load_bm_enabled(load_id):
+                self._load_released_actors.pop(load_id, None)
+        if self._load_device_reenable_pending:
+            self._load_device_reenable_pending.clear()
+            self._save_persistent_state()
         self._planning.publication_seconds = self.hass.loop.time() - captured_monotonic
         self._plan_metadata = {
             "captured_at": inputs.now.isoformat(),
@@ -7345,8 +7472,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         operator's own automations follow this flag, and they must stop
         with the executor (a grid-fed run is forbidden either way)."""
         sub = self.entry.subentries.get(load_plan.load_id)
-        if start_blocked(self) or (
-            sub is not None and not load_sources_available(self, sub.data)
+        if (
+            start_blocked(self)
+            or not self.load_bm_enabled(load_plan.load_id)
+            or (sub is not None and not load_sources_available(self, sub.data))
         ):
             return False
         deadline = self._load_run_deadline.get(load_plan.load_id)
@@ -8535,7 +8664,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         entity = event.data["entity_id"]
         changed = False
         for load_id, sub in self.entry.subentries.items():
-            if sub.subentry_type != SUBENTRY_TYPE_LOAD:
+            if sub.subentry_type != SUBENTRY_TYPE_LOAD or self.load_device_disabled(
+                load_id
+            ):
                 continue
             data = sub.data
             witness = data.get(CONF_LOAD_AVAILABILITY_ENTITY)
@@ -9018,6 +9149,9 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.rail_feedback.stop()
         self.dc24_stability.stop()
         self.learner.async_unschedule()
+        if self._unsub_load_devices is not None:
+            self._unsub_load_devices()
+            self._unsub_load_devices = None
         if self._unsub_state_listener is not None:
             self._unsub_state_listener()
             self._unsub_state_listener = None

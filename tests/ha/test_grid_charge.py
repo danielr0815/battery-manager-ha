@@ -13,6 +13,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Context, CoreState
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -57,6 +58,7 @@ from custom_components.battery_manager.const import (
     SUBENTRY_TYPE_LOAD,
 )
 from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
+from custom_components.battery_manager.entity import ensure_devices
 from custom_components.battery_manager.runtime_restore import load_ownership
 from custom_components.battery_manager.schema_compat import vol
 from custom_components.battery_manager.sensor import (
@@ -946,8 +948,13 @@ async def test_probe_needs_confirmed_write_of_attempt_and_on_booking(
 async def test_manual_soc_refresh_reads_live_sensor_and_stops_without_an_order(
     make_grid_charge, hass, hass_storage
 ):
-    rig = await make_grid_charge(takeover=False)
+    output = "switch.portable_output"
+    rig = await make_grid_charge(
+        takeover=False,
+        portable_data={CONF_LOAD_OUTPUT_SWITCH: output, CONF_LOAD_MIN_RUNTIME_MIN: 5},
+    )
     hass.states.async_set(PLUG, "off")
+    hass.states.async_set(output, "off")
     rig.c._remember_load_soc(PORTABLE, PORTABLE_SOC, 50, NOW - timedelta(minutes=10))
     hass.states.async_set(PORTABLE_SOC, "unavailable")
     await rig.grid.start()
@@ -973,14 +980,14 @@ async def test_manual_soc_refresh_reads_live_sensor_and_stops_without_an_order(
         await rig.action(gc.START, storage_id=PORTABLE, target_soc=80)
     assert rig.calls == [(LIMIT, 0), (PLUG, True)]
 
-    rig.time(3)
+    rig.time(10)
     hass.states.async_set(PORTABLE_SOC, "50", {"unit_of_measurement": "%"})
     await hass.async_block_till_done()
     row = rig.grid.view[PORTABLE]
     assert row["soc"] == 50 and not row["soc_refresh_pending"]
     assert (
         rig.c._load_soc_cache[PORTABLE]["observed_at"]
-        == (NOW + timedelta(seconds=3)).isoformat()
+        == (NOW + timedelta(seconds=10)).isoformat()
     )
     assert not rig.grid.block_discharge and not rig.grid.orders
     assert rig.calls == [(LIMIT, 0), (PLUG, True), (PLUG, False)]
@@ -1036,6 +1043,93 @@ async def test_manual_soc_refresh_restart_only_restores_the_input_stop(
     assert hass.states.is_state(PLUG, "off") and hass.states.is_state(GATE, "off")
     assert rig.calls == [(LIMIT, 0), (PLUG, True), (PLUG, False)]
     assert not rig.grid.orders and not rig.grid.view[PORTABLE]["soc_refresh_pending"]
+    assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
+
+
+@pytest.mark.parametrize("reenabled", [False, True])
+async def test_manual_soc_refresh_restart_honors_registry_handover(
+    make_grid_charge, hass, hass_storage, reenabled
+):
+    rig = await make_grid_charge(takeover=False)
+    entry = rig.c.entry
+    ensure_devices(hass, entry, None)
+    registry = dr.async_get(hass)
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_{PORTABLE}"), entry.entry_id
+    )
+    registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+    rig.c.start_load_device_monitor()
+    if reenabled:
+        registry.async_update_device(device.id, disabled_by=None)
+        assert rig.c.load_bm_enabled(PORTABLE)
+    context = Context()
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PLUG, "on", context=context)
+    await rig.grid.store.async_save(
+        {
+            "storage": {
+                PORTABLE: {
+                    "members": [PORTABLE],
+                    "actors": [PLUG, GATE],
+                    "input_was_on": False,
+                    "probe": True,
+                    "soc_refresh": True,
+                    "probe_context": context.id,
+                }
+            }
+        }
+    )
+    await rig.grid.start()
+    assert not rig.c.grid_storage.paths
+    assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
+
+    # A later plan may restore authority for new commands, not the old probe.
+    rig.c._load_device_reenable_pending.clear()
+    await rig.grid.tick()
+    assert (PLUG, False) not in rig.calls
+    assert hass.states.is_state(PLUG, "on")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_manual_soc_refresh_restart_retains_previous_output_safety(
+    make_grid_charge, hass, hass_storage, legacy
+):
+    output = "switch.previous_portable_output"
+    feedback = "binary_sensor.previous_charge"
+    rig = await make_grid_charge(takeover=False)
+    context = Context()
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(PLUG, "on", context=context)
+    hass.states.async_set(output, "on")
+    hass.states.async_set(feedback, "on")
+    path = {
+        "members": [PORTABLE],
+        "actors": [PLUG, GATE],
+        "input_was_on": False,
+        "probe": True,
+        "soc_refresh": True,
+        "probe_context": context.id,
+    }
+    journal = {"storage": {PORTABLE: path}}
+    if legacy:
+        journal["binding"] = {
+            "loads": {PORTABLE: [PLUG, GATE, PORTABLE_SOC, output, None, feedback]}
+        }
+    else:
+        path["soc_refresh_binding"] = [output, feedback, INPUT_OFF_POLICY_AUTO]
+    await rig.grid.store.async_save(journal)
+    await rig.grid.start()
+    assert rig.grid.view[PORTABLE]["soc_refresh_pending"]
+    assert grid_storage.discharge_locked(rig.c)
+
+    hass.states.async_set(feedback, "off")
+    await rig.grid.tick()
+    assert hass.states.is_state(PLUG, "on")
+    assert (PLUG, False) not in rig.calls
+
+    hass.states.async_set(output, "off")
+    await rig.grid.tick()
+    assert hass.states.is_state(PLUG, "off") and hass.states.is_state(GATE, "off")
     assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
 
 
@@ -1149,9 +1243,8 @@ async def test_manual_soc_refresh_auto_obeys_the_five_minute_input_runtime(
     hass.states.async_set(PORTABLE_SOC, "unavailable")
     await rig.grid.start()
     before = rig.grid.view[PORTABLE]
-    assert (
-        before["soc_refresh_available"] and before["soc_refresh_min_runtime_min"] == 5
-    )
+    assert before["soc_refresh_available"]
+    assert before["soc_refresh_min_runtime_min"] is None
     assert before["soc_refresh_timeout_s"] == 120
     data = {"entry_id": rig.c.entry.entry_id, "storage_id": PORTABLE}
     await rig.action(gc.REFRESH_SOC, **data)
@@ -1162,23 +1255,40 @@ async def test_manual_soc_refresh_auto_obeys_the_five_minute_input_runtime(
     holding = rig.grid.view[PORTABLE]
     assert holding["soc"] == 52 and holding["soc_refresh_pending"]
     assert holding["soc_refresh_reason"] == "cleanup"
-    assert holding["soc_refresh_min_runtime_min"] == 5
+    assert holding["soc_refresh_min_runtime_min"] is None
     assert not rig.grid.block_discharge and not rig.grid.block_export
     assert hass_storage[rig.grid.store.key]["data"]["storage"][PORTABLE]["soc_refresh"]
 
-    rig.time(20)
-    hass.states.async_set(output, "off")
-    rig.time(299)
+    rig.time(11)
+    hass.states.async_set(output, "on")
+    await rig.grid.tick()
+    assert hass.states.is_state(PLUG, "on")
+    rig.time(12)
+    hass.states.async_set(output, "off", {"assumed_state": True})
     await rig.grid.tick()
     assert hass.states.is_state(PLUG, "on")
     assert rig.calls == [(LIMIT, 0), (PLUG, True)]
 
-    rig.time(300)
+    rig.time(20)
+    hass.states.async_set(output, "off")
     await rig.grid.tick()
     assert hass.states.is_state(PLUG, "off") and hass.states.is_state(GATE, "off")
     assert rig.calls == [(LIMIT, 0), (PLUG, True), (PLUG, False)]
     assert not rig.grid.view[PORTABLE]["soc_refresh_pending"]
     assert hass_storage[rig.grid.store.key]["data"]["storage"] == {}
+
+    rig.time(30)
+    await rig.action(gc.START, storage_id=PORTABLE, target_soc=85)
+    assert hass.states.is_state(GATE, "on") and hass.states.is_state(PLUG, "on")
+    rig.time(40)
+    await rig.action(gc.CANCEL, storage_id=PORTABLE)
+    assert hass.states.is_state(GATE, "off") and hass.states.is_state(PLUG, "on")
+    rig.time(329)
+    await rig.grid.tick()
+    assert hass.states.is_state(PLUG, "on")
+    rig.time(330)
+    await rig.grid.tick()
+    assert hass.states.is_state(PLUG, "off")
 
 
 async def test_manual_soc_refresh_auto_waits_for_confirmed_output_without_blocking_ess(
@@ -1233,12 +1343,12 @@ async def test_manual_soc_refresh_auto_waits_for_confirmed_output_without_blocki
     await rig.grid.tick()
     assert not rig.grid.block_export and not rig.grid.block_discharge
 
-    rig.time(301)
+    rig.time(121)
     await rig.grid.tick()
     assert hass.states.is_state(PLUG, "on")
     main = await rig.action(gc.START, target_soc=65)
     assert main["active"] and main["status"] in ("starting", "charging")
-    assert rig.grid.view[PORTABLE]["soc_refresh_min_runtime_min"] == 5
+    assert rig.grid.view[PORTABLE]["soc_refresh_min_runtime_min"] is None
     assert hass.states.is_state(GATE, "off") and hass.states.is_state(PLUG, "on")
     assert hass_storage[rig.grid.store.key]["data"]["storage"][PORTABLE]["soc_refresh"]
 
@@ -1259,6 +1369,42 @@ async def test_manual_soc_refresh_auto_waits_for_confirmed_output_without_blocki
         (PLUG, True),
         (PLUG, False),
     ]
+
+
+async def test_manual_soc_refresh_rechecks_output_at_input_off_dispatch(
+    make_grid_charge, hass, monkeypatch
+):
+    output = "switch.portable_output"
+    rig = await make_grid_charge(
+        takeover=False,
+        portable_data={CONF_LOAD_OUTPUT_SWITCH: output, CONF_LOAD_MIN_RUNTIME_MIN: 5},
+    )
+    hass.states.async_set(PLUG, "off")
+    hass.states.async_set(output, "off")
+    hass.states.async_set(PORTABLE_SOC, "unavailable")
+    await rig.grid.start()
+    await rig.action(gc.REFRESH_SOC, entry_id=rig.c.entry.entry_id, storage_id=PORTABLE)
+    switch = rig.c._switch_entity
+
+    async def output_turns_on(entity_id, turn_on, **kwargs):
+        if entity_id == PLUG and not turn_on:
+            hass.states.async_set(output, "on")
+        return await switch(entity_id, turn_on, **kwargs)
+
+    with monkeypatch.context() as transient:
+        transient.setattr(rig.c, "_switch_entity", output_turns_on)
+        rig.time(10)
+        hass.states.async_set(PORTABLE_SOC, "52", {"unit_of_measurement": "%"})
+        await hass.async_block_till_done()
+        assert rig.calls == [(LIMIT, 0), (PLUG, True)]
+        assert hass.states.is_state(PLUG, "on")
+        assert rig.grid.view[PORTABLE]["soc_refresh_reason"] == "cleanup"
+
+    rig.time(80)
+    hass.states.async_set(output, "off")
+    await rig.grid.tick()
+    assert rig.calls == [(LIMIT, 0), (PLUG, True), (PLUG, False)]
+    assert not rig.grid.view[PORTABLE]["soc_refresh_pending"]
 
 
 @pytest.mark.parametrize(

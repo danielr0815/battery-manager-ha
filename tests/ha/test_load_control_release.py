@@ -7,20 +7,189 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 
+from custom_components.battery_manager import planning_cycle
 from custom_components.battery_manager.actor_ownership import (
     COLLISION_OWNER,
     SUPPLY_OWNER,
 )
-from custom_components.battery_manager.const import CONF_LOAD_CONTROL_SWITCH
+from custom_components.battery_manager.const import (
+    CONF_LOAD_CONTROL_SWITCH,
+    CONF_LOAD_ENERGY_LIMITED,
+    CONF_LOAD_POWER_W,
+    DOMAIN,
+)
+from custom_components.battery_manager.coordinator import BatteryManagerCoordinator
 from custom_components.battery_manager.load_actuation import (
     ActorRequest,
     LoadAction,
     reconcile_feedback,
 )
 from custom_components.battery_manager.load_safety import stop_unsafe_loads
+from custom_components.battery_manager.plan_health import RejectedPlan
 from tests.ha.test_load_switching import ENABLE, PLUG, _setup
+
+
+async def test_registry_disable_hands_off_only_its_load_and_suppresses_warnings(hass):
+    calls = []
+    independent = "switch.independent_load"
+    availability = "binary_sensor.load_reachable"
+    hass.states.async_set(availability, "on")
+    c, lid, _ = await _setup(
+        hass,
+        calls,
+        availability_entity=availability,
+        additional_load_data=(
+            {
+                CONF_LOAD_POWER_W: 500.0,
+                CONF_LOAD_ENERGY_LIMITED: False,
+                CONF_LOAD_CONTROL_SWITCH: independent,
+            },
+        ),
+    )
+    other = next(load_id for load_id in c.entry.subentries if load_id != lid)
+    registry = dr.async_get(hass)
+    entry_id = c.entry.entry_id
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry_id}_{lid}"), entry_id
+    )
+    ext = registry.async_get_or_create(
+        config_entry_id=entry_id,
+        identifiers={("external", PLUG)},
+        name="External actor",
+    )
+    hass.states.async_set(PLUG, "on")
+    hass.states.async_set(ENABLE, "on")
+    hass.states.async_set(independent, "on")
+    c._load_plug_owned.update({lid: True, other: True})
+    c._load_plug_owned_entities.update({lid: PLUG, other: independent})
+    c._load_actor_requests[PLUG] = ActorRequest(
+        True, dt_util.now(), owner=f"load:{lid}"
+    )
+    c._load_power_warning.update({lid: True, other: True})
+    c._load_learned_power_w[lid] = 270.0
+    c.data["load_plans"][lid].update(active=True, available=True, power_warning=True)
+    c.data["load_plans"][other].update(active=True, available=True, power_warning=True)
+    calls.clear()
+    with patch.object(c, "_schedule_replan") as replan:
+        registry.async_update_device(ext.id, disabled_by=dr.DeviceEntryDisabler.USER)
+        assert c.load_bm_enabled(lid)
+        replan.assert_not_called()
+        registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+        replan.assert_called_once()
+
+    assert c.load_device_disabled(lid)
+    assert not c.load_bm_enabled(lid)
+    assert c._persistent_payload()["load_bm_enabled"].get(lid, True) is True
+    assert c._persistent_payload()["load_released_actors"][lid] == sorted(
+        (PLUG, ENABLE)
+    )
+    assert not c._load_plug_owned[lid]
+    assert PLUG not in c._load_actor_requests
+    assert c._load_learned_power_w[lid] == 270.0
+    assert c._load_plug_owned[other]
+    assert c.data["load_plans"][other]["power_warning"]
+    plan = c.data["load_plans"][lid]
+    assert plan["device_disabled"] and not plan["available"] and not plan["active"]
+    assert not plan["power_warning"]
+    assert plan["schedule"] == []
+
+    hass.states.async_set(availability, "off")
+    for owner in (None, f"load:{lid}", COLLISION_OWNER, SUPPLY_OWNER):
+        assert not await c._switch_entity(PLUG, False, actor_owner=owner)
+    assert calls == []
+    states = {state.load_id: state for state in c._get_load_states()}
+    assert not states[lid].available and not states[lid].on
+    assert states[other].available
+    for actor in (PLUG, ENABLE, independent):
+        assert hass.states.is_state(actor, "on")
+
+
+@pytest.mark.parametrize("bm_preference", [True, False])
+async def test_registry_reenable_invalidates_existing_plan_and_respects_bm_preference(
+    hass, bm_preference
+):
+    c, lid, _ = await _setup(hass, [])
+    registration = dr.async_get(hass)
+    entry_id = c.entry.entry_id
+    device = registration.async_get_device_by_identifier(
+        (DOMAIN, f"{entry_id}_{lid}"), entry_id
+    )
+    c.set_load_enabled(lid, bm_preference)
+    old_plan = None
+    calculate = planning_cycle.calculate
+
+    async def capture_plan(*args, **kwargs):
+        nonlocal old_plan
+        old_plan = await calculate(*args, **kwargs)
+        return old_plan
+
+    with patch.object(planning_cycle, "calculate", capture_plan):
+        await c.async_refresh()
+    assert old_plan is not None
+    with patch.object(c, "_schedule_replan") as replan:
+        registration.async_update_device(
+            device.id, disabled_by=dr.DeviceEntryDisabler.USER
+        )
+        registration.async_update_device(device.id, disabled_by=None)
+        assert replan.call_count == 2
+    assert c.load_bm_enabled(lid) is bm_preference
+    assert c._persistent_payload()["load_bm_enabled"][lid] is bm_preference
+    assert PLUG in c.released_load_actors()
+    with pytest.raises(RejectedPlan, match="Load device availability changed"):
+        c._publish_actor_authority(old_plan)
+    await c.async_refresh()
+    assert (PLUG not in c.released_load_actors()) is bm_preference
+    assert c.data["load_plans"][lid]["available"] is bm_preference
+
+
+@pytest.mark.parametrize("old_actors", [[], ["switch.old_manual_input"]])
+async def test_registry_reenable_restore_retains_handover_until_fresh_plan(
+    hass, old_actors
+):
+    calls = []
+    previous, lid, _ = await _setup(hass, calls)
+    registry = dr.async_get(hass)
+    entry_id = previous.entry.entry_id
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry_id}_{lid}"), entry_id
+    )
+    with patch.object(previous, "_schedule_replan"):
+        registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+        booking = deepcopy(previous._persistent_payload())
+        registry.async_update_device(device.id, disabled_by=None)
+    booking["load_released_actors"][lid] = old_actors
+    await previous.async_cancel_actuation_tasks()
+    previous.cleanup()
+
+    hass.states.async_set(PLUG, "on")
+    for actor in old_actors:
+        hass.states.async_set(actor, "on")
+    restored = BatteryManagerCoordinator(hass, previous.entry, defer_startup=True)
+    try:
+        restored.start_load_device_monitor()
+        with patch.object(
+            restored._store, "async_load", AsyncMock(return_value=booking)
+        ):
+            await restored.async_load_persistent_state()
+        assert restored.load_bm_enabled(lid)
+        assert {PLUG, ENABLE, *old_actors} <= restored.released_load_actors()
+        calls.clear()
+        assert not await restored._switch_entity(PLUG, False, actor_owner=f"load:{lid}")
+        for actor in old_actors:
+            assert not await restored._switch_entity(actor, False)
+        assert calls == []
+
+        await restored.async_initial_refresh()
+        assert restored.data["valid"]
+        assert not restored.released_load_actors()
+        assert lid not in restored._persistent_payload()["load_released_actors"]
+        assert all(hass.states.is_state(actor, "on") for actor in old_actors)
+    finally:
+        await restored.async_cancel_actuation_tasks()
+        restored.cleanup()
 
 
 @pytest.mark.parametrize("initial", ["on", "off"])
@@ -69,14 +238,26 @@ async def test_disabled_device_is_untouched_by_guards_cleanup_and_all_owners(
     assert calls == []
 
 
-async def test_restart_revokes_legacy_requests_and_preserves_old_wiring(hass):
+@pytest.mark.parametrize("release", ["bm", "registry"])
+async def test_restart_revokes_legacy_requests_and_preserves_old_wiring(hass, release):
     calls = []
     c, lid, data = await _setup(hass, calls)
     c._listeners_setup = False
     hass.states.async_set(PLUG, "on")
-    c.set_load_enabled(lid, False)
     payload = deepcopy(c._persistent_payload())
-    # Legacy OFF stores may still contain input ownership and pending ON.
+    if release == "bm":
+        payload["load_bm_enabled"][lid] = False
+    else:
+        registry = dr.async_get(hass)
+        entry_id = c.entry.entry_id
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, f"{entry_id}_{lid}"), entry_id
+        )
+        # A device already disabled while the coordinator has yet to restore
+        # ownership. Its saved BM preference remains enabled.
+        c._control_ready = False
+        registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+    # A store written before the handover can still contain ownership and ON.
     payload["plug_owned"][lid] = True
     payload["plug_owned_entities"][lid] = PLUG
     payload["load_run_deadline"][lid] = dt_util.now().isoformat()
@@ -90,6 +271,9 @@ async def test_restart_revokes_legacy_requests_and_preserves_old_wiring(hass):
     with patch.object(c._store, "async_load", AsyncMock(return_value=payload)):
         await c.async_load_persistent_state()
     assert not c.load_bm_enabled(lid)
+    assert c._persistent_payload()["load_bm_enabled"].get(lid, True) is (
+        release == "registry"
+    )
     assert not c._load_plug_owned[lid]
     assert lid not in c._load_run_deadline
     assert PLUG not in c._load_actor_requests
@@ -113,7 +297,10 @@ async def test_restart_revokes_legacy_requests_and_preserves_old_wiring(hass):
     assert c.live_ac._cancel is None
 
 
-async def test_off_on_during_confirmation_cannot_restore_old_input_ownership(hass):
+@pytest.mark.parametrize("release", ["bm", "registry"])
+async def test_off_on_during_confirmation_cannot_restore_old_input_ownership(
+    hass, release
+):
     calls = []
     c, lid, data = await _setup(hass, calls)
     c._listeners_setup = False
@@ -130,8 +317,20 @@ async def test_off_on_during_confirmation_cannot_restore_old_input_ownership(has
         c._execute_load_switching([LoadAction(lid, data, True, False, run_h=1)])
     )
     await requested.wait()
-    c.set_load_enabled(lid, False)
-    c.set_load_enabled(lid, True)
+    if release == "bm":
+        c.set_load_enabled(lid, False)
+        c.set_load_enabled(lid, True)
+    else:
+        registry = dr.async_get(hass)
+        entry_id = c.entry.entry_id
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, f"{entry_id}_{lid}"), entry_id
+        )
+        with patch.object(c, "_schedule_replan"):
+            registry.async_update_device(
+                device.id, disabled_by=dr.DeviceEntryDisabler.USER
+            )
+            registry.async_update_device(device.id, disabled_by=None)
     calls.clear()
     hass.states.async_set(PLUG, "on")
     await task

@@ -101,7 +101,6 @@ export function refreshSoc(context, row, detail = false) {
   const event = pending.get(key);
   const waiting = job?.soc_refresh_pending || event?.busy;
   const cmd = command(context, row, refreshRole);
-  const minimum = Number(job?.soc_refresh_min_runtime_min);
   const reasons = {
     unsupported: t(
       "In einer Kaskade muss der gesamte Strompfad geprüft werden. Eine Einzelabfrage ist gesperrt.",
@@ -116,8 +115,8 @@ export function refreshSoc(context, row, detail = false) {
       "Wait for the current order or switching sequence to finish.",
     ),
     cleanup: t(
-      `Rückstellung läuft. ${minimum > 0 ? `Mindestlaufzeit von ${minimum} min und ` : ""}Schalterrückmeldung abwarten.`,
-      `Restoring the input. Waiting for ${minimum > 0 ? `the ${minimum} min minimum runtime and ` : ""}switch feedback.`,
+      "Rückstellung läuft. Schalterrückmeldung abwarten.",
+      "Restoring the input. Waiting for switch feedback.",
     ),
     protection: t(
       "Netzschutz, freie Leistung und Messwerte prüfen.",
@@ -168,7 +167,6 @@ function command(context, row, role) {
   if (role === refreshRole) {
     if (!canRefresh(context, row)) return;
     const seconds = Number(row.charge.soc_refresh_timeout_s);
-    const min = Number(row.charge.soc_refresh_min_runtime_min);
     if (!(seconds > 0 && seconds <= 120)) return;
     return {
       name: t("Kurz wecken und SoC lesen", "Wake briefly and read SoC"),
@@ -176,8 +174,8 @@ function command(context, row, role) {
       service: role,
       data: { entry_id: inventory.entry_id, storage_id: row.id },
       confirm: t(
-        `Die Abfrage dauert bis zu ${seconds} s. ${min > 0 ? `Der Eingang bleibt mindestens ${min} min an. ` : ""}Eine fehlende Ausgangsrückmeldung kann die Abschaltung verzögern. Die AC-Entladung des Hauptspeichers wird im ganzen Haus vorübergehend gesperrt. Es wird kein Ladeauftrag erstellt.`,
-        `The reading can take up to ${seconds} s. ${min > 0 ? `The input stays on for at least ${min} min. ` : ""}Missing output feedback can delay shutoff. Main battery AC discharge will temporarily be blocked for the entire house. No charging order will be created.`,
+        `Die Abfrage dauert bis zu ${seconds} s. Eine fehlende Ausgangsrückmeldung kann die Abschaltung verzögern. Die AC-Entladung des Hauptspeichers wird im ganzen Haus vorübergehend gesperrt. Es wird kein Ladeauftrag erstellt.`,
+        `The reading can take up to ${seconds} s. Missing output feedback can delay shutoff. Main battery AC discharge will temporarily be blocked for the entire house. No charging order will be created.`,
       ),
     };
   }

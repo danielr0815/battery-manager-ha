@@ -355,6 +355,7 @@ export function summaryFor(context) {
       return true;
     const decision = attrs?.load_decisions?.[d.id];
     const load = byId.get(d.id);
+    if (load?.device_disabled) return false;
     const issue = powerIssue(
       load,
       reading(hass, d.entities?.warning)?.state === "on",

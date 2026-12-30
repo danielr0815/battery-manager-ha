@@ -333,6 +333,7 @@ var STRINGS = {
     card_recommendation_off: "Recommendation: off",
     card_recommendation_unknown: "Recommendation unknown",
     card_unavailable: "Unavailable",
+    card_device_disabled: "Disabled in Home Assistant",
     card_power_missing: "No power reading",
     card_power_missing_latched: "No power reading \xB7 previous deviation recorded",
     card_power_latched: "Stored power warning",
@@ -923,6 +924,7 @@ var STRINGS = {
     card_recommendation_off: "Empfehlung: aus",
     card_recommendation_unknown: "Empfehlung unbekannt",
     card_unavailable: "Nicht verf\xFCgbar",
+    card_device_disabled: "In Home Assistant deaktiviert",
     card_power_missing: "Keine Leistungsmessung",
     card_power_missing_latched: "Keine Leistungsmessung \xB7 fr\xFChere Abweichung gespeichert",
     card_power_latched: "Gespeicherte Leistungswarnung",
@@ -2994,11 +2996,11 @@ function idle(execution, load) {
 }
 function confirmationPending(execution, load) {
   return Boolean(
-    execution?.confirmation_pending && !(idle(execution, load) && load.input_control?.input_on === false)
+    !load?.device_disabled && execution?.confirmation_pending && !(idle(execution, load) && load.input_control?.input_on === false)
   );
 }
 function powerIssue(load, warning = false) {
-  if (!load?.power_warning && !warning) return;
+  if (load?.device_disabled || !load?.power_warning && !warning) return;
   const reading3 = load?.input_control?.meter_w;
   if (reading3 === null) {
     if (load.expected_power_w === null && load.measured_power_w === null && idle(load.execution, load))
@@ -4125,7 +4127,8 @@ function deviceRows(hass, inventory, attributes, powers, live) {
     const issue = powerIssue(load, get("warning")?.state === "on");
     const noReading = t("Keine Leistungsmessung", "No power reading");
     const inactive = issue === "offline";
-    const problem = fault ? t("St\xF6rung", "Fault") : pending ? t("Best\xE4tigung ausstehend", "Awaiting confirmation") : issue && !inactive ? issue === "card_power_draw_differs_from_expectation" ? t("Abweichende Leistung", "Unexpected power") : localize(hass, issue) : ["fault", "blocked", "expired"].includes(charge?.status) ? gridChargeText(hass, charge.status) : status?.state === "unavailable" || kind === "appliance" && status?.state === "unknown" && !offlineAppliance(hass, device) ? t("Nicht erreichbar", "Unavailable") : "";
+    const disabled = load?.device_disabled === true;
+    const problem = disabled ? "" : fault ? t("St\xF6rung", "Fault") : pending ? t("Best\xE4tigung ausstehend", "Awaiting confirmation") : issue && !inactive ? issue === "card_power_draw_differs_from_expectation" ? t("Abweichende Leistung", "Unexpected power") : localize(hass, issue) : ["fault", "blocked", "expired"].includes(charge?.status) ? gridChargeText(hass, charge.status) : status?.state === "unavailable" || kind === "appliance" && status?.state === "unknown" && !offlineAppliance(hass, device) ? t("Nicht erreichbar", "Unavailable") : "";
     function deviceReading(role) {
       const source = get(role);
       if (!live || !entities2[role]) return { value: watts(source) };
@@ -4144,7 +4147,7 @@ function deviceRows(hass, inventory, attributes, powers, live) {
     const power = powerReading?.value;
     const powerFallback = powerReading?.fallback;
     const measuredPower = powerFallback ? void 0 : power;
-    const active = ["charging", "starting"].includes(charge?.status) || [
+    const active = !disabled && (["charging", "starting"].includes(charge?.status) || [
       "running",
       "waking",
       "waking_members",
@@ -4153,11 +4156,11 @@ function deviceRows(hass, inventory, attributes, powers, live) {
       "recovering",
       "proving",
       "testing_terminal"
-    ].includes(status?.state) || get("charging")?.state === "on" || ["storage", "load"].includes(kind) && measuredPower > 0 || kind === "main" && Boolean(measuredPower);
+    ].includes(status?.state) || get("charging")?.state === "on" || ["storage", "load"].includes(kind) && measuredPower > 0 || kind === "main" && Boolean(measuredPower));
     const planned = Boolean(
-      charge?.active || load?.planned_energy_kwh > 0 || cascade2?.planned_root_energy_kwh > 0 || cascade2?.planned_aux_energy_kwh > 0
+      !disabled && (charge?.active || load?.planned_energy_kwh > 0 || cascade2?.planned_root_energy_kwh > 0 || cascade2?.planned_aux_energy_kwh > 0)
     );
-    const label = problem || (inactive ? noReading : offlineAppliance(hass, device) ? t(
+    const label = disabled ? localize(hass, "card_device_disabled") : problem || (inactive ? noReading : offlineAppliance(hass, device) ? t(
       "Offline \xB7 kein aktueller Programmstatus",
       "Offline \xB7 no current program status"
     ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && measuredPower ? measuredPower > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : measuredPower === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
@@ -4577,6 +4580,7 @@ function summaryFor(context) {
       return true;
     const decision = attrs2?.load_decisions?.[d.id];
     const load = byId.get(d.id);
+    if (load?.device_disabled) return false;
     const issue = powerIssue(
       load,
       reading(hass, d.entities?.warning)?.state === "on"
@@ -5549,6 +5553,7 @@ function bindCollections(card) {
 }
 function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
   return items.flatMap((item) => {
+    if (item.device_disabled) return [];
     const ids = new Set(
       [
         item.load_id,
@@ -9378,6 +9383,9 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     return `<p class="muted" data-soc-observation aria-label="${esc(label)}">${esc(label)}: ${esc(this._number(value2, 1))} % \xB7 ${esc(localize(this._hass, source || "card_soc_source_unknown"))} \xB7 ${esc(localize(this._hass, "card_soc_publication_age"))}: ${esc(ageText)}</p>`;
   }
   _renderCascade(load, index) {
+    if (load.device_disabled) {
+      return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2><span class="badge">${esc(localize(this._hass, "card_device_disabled"))}</span></header></section>`;
+    }
     const view = this._ui(load, index), blocks = this._blocks(load, view.period);
     const source = {
       configured: localize(this._hass, "card_configured"),
@@ -11959,7 +11967,6 @@ function refreshSoc(context, row, detail = false) {
   const event = pending.get(key);
   const waiting = job?.soc_refresh_pending || event?.busy;
   const cmd = command(context, row, refreshRole);
-  const minimum = Number(job?.soc_refresh_min_runtime_min);
   const reasons = {
     unsupported: t(
       "In einer Kaskade muss der gesamte Strompfad gepr\xFCft werden. Eine Einzelabfrage ist gesperrt.",
@@ -11974,8 +11981,8 @@ function refreshSoc(context, row, detail = false) {
       "Wait for the current order or switching sequence to finish."
     ),
     cleanup: t(
-      `R\xFCckstellung l\xE4uft. ${minimum > 0 ? `Mindestlaufzeit von ${minimum} min und ` : ""}Schalterr\xFCckmeldung abwarten.`,
-      `Restoring the input. Waiting for ${minimum > 0 ? `the ${minimum} min minimum runtime and ` : ""}switch feedback.`
+      "R\xFCckstellung l\xE4uft. Schalterr\xFCckmeldung abwarten.",
+      "Restoring the input. Waiting for switch feedback."
     ),
     protection: t(
       "Netzschutz, freie Leistung und Messwerte pr\xFCfen.",
@@ -12008,7 +12015,6 @@ function command(context, row, role) {
   if (role === refreshRole) {
     if (!canRefresh(context, row)) return;
     const seconds = Number(row.charge.soc_refresh_timeout_s);
-    const min = Number(row.charge.soc_refresh_min_runtime_min);
     if (!(seconds > 0 && seconds <= 120)) return;
     return {
       name: t("Kurz wecken und SoC lesen", "Wake briefly and read SoC"),
@@ -12016,8 +12022,8 @@ function command(context, row, role) {
       service: role,
       data: { entry_id: inventory.entry_id, storage_id: row.id },
       confirm: t(
-        `Die Abfrage dauert bis zu ${seconds} s. ${min > 0 ? `Der Eingang bleibt mindestens ${min} min an. ` : ""}Eine fehlende Ausgangsr\xFCckmeldung kann die Abschaltung verz\xF6gern. Die AC-Entladung des Hauptspeichers wird im ganzen Haus vor\xFCbergehend gesperrt. Es wird kein Ladeauftrag erstellt.`,
-        `The reading can take up to ${seconds} s. ${min > 0 ? `The input stays on for at least ${min} min. ` : ""}Missing output feedback can delay shutoff. Main battery AC discharge will temporarily be blocked for the entire house. No charging order will be created.`
+        `Die Abfrage dauert bis zu ${seconds} s. Eine fehlende Ausgangsr\xFCckmeldung kann die Abschaltung verz\xF6gern. Die AC-Entladung des Hauptspeichers wird im ganzen Haus vor\xFCbergehend gesperrt. Es wird kein Ladeauftrag erstellt.`,
+        `The reading can take up to ${seconds} s. Missing output feedback can delay shutoff. Main battery AC discharge will temporarily be blocked for the entire house. No charging order will be created.`
       )
     };
   }

@@ -318,7 +318,9 @@ class CascadeManager:
         ):
             raise asyncio.CancelledError
 
-    def member_control_released(self, cascade_id: str) -> bool:
+    def member_control_released(
+        self, cascade_id: str, *, for_planning: bool = False
+    ) -> bool:
         """Current and retained topology bindings both preserve manual authority."""
         cascade = self.coordinator.entry.subentries.get(cascade_id)
         data = cascade.data if cascade is not None else {}
@@ -330,8 +332,16 @@ class CascadeManager:
         )
         ids.update(load_id for load_id, _ in topology.get("members", ()))
         ids.add(topology.get("terminal_id"))
+        # A re-enabled member can be planned before it can be actuated.
+        pending = (
+            ()
+            if for_planning
+            else getattr(self.coordinator, "_load_device_reenable_pending", ())
+        )
         return any(
-            load_id and not self.coordinator.load_bm_enabled(load_id) for load_id in ids
+            load_id
+            and (load_id in pending or not self.coordinator.load_bm_enabled(load_id))
+            for load_id in ids
         )
 
     def release_member_control(self, load_id: str) -> None:
@@ -1026,6 +1036,7 @@ class CascadeManager:
                 state.get("enabled")
                 and not state.get("fault")
                 and not state.get("hands_off")
+                and not self.member_control_released(cascade_id, for_planning=True)
             ):
                 continue
             blocked.update(subentry.data.get(CONF_CASCADE_MEMBER_IDS, []))

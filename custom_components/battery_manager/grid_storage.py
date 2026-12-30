@@ -77,6 +77,7 @@ class GridPath:
     pending: dict[str, str] = field(default_factory=dict)
     probe: bool = False
     soc_refresh: bool = False
+    soc_refresh_binding: tuple[str | None, ...] | None = None
     probe_context: str | None = None
     probe_confirmed_at: datetime | None = None
     probe_released: bool = False
@@ -117,6 +118,11 @@ class StorageControl:
                 "pending": dict(path.pending),
                 **({"probe": True} if path.probe else {}),
                 **({"soc_refresh": True} if path.soc_refresh else {}),
+                **(
+                    {"soc_refresh_binding": list(path.soc_refresh_binding)}
+                    if path.soc_refresh_binding is not None
+                    else {}
+                ),
                 **(
                     {"probe_actor_contexts": dict(path.probe_actor_contexts)}
                     if path.probe_actor_contexts
@@ -175,6 +181,11 @@ class StorageControl:
                     probe=item.get("probe") is True,
                     soc_refresh=item.get("soc_refresh") is True
                     and item.get("probe") is True,
+                    soc_refresh_binding=tuple(binding)
+                    if isinstance(binding := item.get("soc_refresh_binding"), list)
+                    and len(binding) == 3
+                    and all(v is None or isinstance(v, str) for v in binding)
+                    else None,
                     probe_context=item["probe_context"]
                     if isinstance(item.get("probe_context"), str)
                     else None,
@@ -364,16 +375,28 @@ def _actor_request_pending(c: BatteryManagerCoordinator, *actors: str | None) ->
     )
 
 
-def single_refresh_min_runtime(c: BatteryManagerCoordinator, key: str) -> int | None:
-    sub = c.entry.subentries[key]
-    data = sub.data
-    if (
-        data.get(CONF_LOAD_OUTPUT_SWITCH)
-        and data.get(CONF_LOAD_INPUT_OFF_POLICY, INPUT_OFF_POLICY_AUTO)
-        == INPUT_OFF_POLICY_AUTO
-    ):
-        return int(data.get(CONF_LOAD_MIN_RUNTIME_MIN, 30))
-    return None
+def _soc_refresh_binding(data: Mapping[str, Any]) -> tuple[str | None, ...]:
+    # Input and gate are already stored as the two actors in the journal.
+    return (
+        data.get(CONF_LOAD_OUTPUT_SWITCH),
+        data.get(CONF_LOAD_CHARGING_FEEDBACK_ENTITY),
+        data.get(CONF_LOAD_INPUT_OFF_POLICY) or INPUT_OFF_POLICY_AUTO,
+    )
+
+
+def _previous_soc_refresh_binding_clear(
+    c: BatteryManagerCoordinator, path: GridPath, data: Mapping[str, Any]
+) -> bool:
+    binding = path.soc_refresh_binding
+    if binding is None or binding == _soc_refresh_binding(data):
+        return True
+    output, feedback, policy = binding
+    return (
+        not output
+        or policy not in (None, INPUT_OFF_POLICY_AUTO)
+        or reported(c, output) is False
+        and not _actor_request_pending(c, output)
+    ) and (not feedback or reported(c, feedback) is False)
 
 
 def _passive_soc_refresh(
@@ -398,6 +421,7 @@ def _passive_soc_refresh(
         and reported(c, gate) is False
         and not _actor_request_pending(c, gate)
         and (not feedback or reported(c, feedback) is False)
+        and _previous_soc_refresh_binding_clear(c, path, data)
     )
 
 
@@ -723,6 +747,9 @@ async def _single(
     plug = data.get(CONF_LOAD_CONTROL_SWITCH)
     gate = data.get(CONF_LOAD_CHARGE_ENABLE)
     actors = tuple(a for a in (plug, gate) if a)
+    if path and path.soc_refresh and path.probe_released:
+        paths.pop(key)
+        return
     if path:
         path.awaiting_feedback(c)
     if (
@@ -753,6 +780,7 @@ async def _single(
             reported(c, plug) is True,
             probe=probe,
             soc_refresh=soc_refresh,
+            soc_refresh_binding=_soc_refresh_binding(data) if soc_refresh else None,
         )
         if not probe and soc(c, key) is None:
             path.wake_until = dt_util.utcnow() + timedelta(
@@ -802,10 +830,36 @@ async def _single(
             return True
         output = data.get(CONF_LOAD_OUTPUT_SWITCH)
         policy = data.get(CONF_LOAD_INPUT_OFF_POLICY, INPUT_OFF_POLICY_AUTO)
-        return not _actor_request_pending(c, gate) and (
-            not output
-            or policy != INPUT_OFF_POLICY_AUTO
-            or reported(c, output) is False
+        current = c.entry.subentries.get(key)
+        return (
+            paths.get(key) is path
+            and path.stopping
+            and path.probe
+            and path.members == (key,)
+            and path.actors == (plug, gate)
+            and current is not None
+            and dict(current.data) == data
+            and c.load_bm_enabled(key)
+            and c._load_control_generation.get(key, 0) == generation
+            and not _actor_request_pending(c, gate)
+            and _previous_soc_refresh_binding_clear(c, path, data)
+            and (
+                not output
+                or policy != INPUT_OFF_POLICY_AUTO
+                or reported(c, output) is False
+            )
+        )
+
+    def soc_refresh_input_return() -> bool:
+        feedback = data.get(CONF_LOAD_CHARGING_FEEDBACK_ENTITY)
+        output = data.get(CONF_LOAD_OUTPUT_SWITCH)
+        return (
+            path.soc_refresh_binding == _soc_refresh_binding(data)
+            and not path.running
+            and not path.pending
+            and c._load_plug_owned_entities.get(key) == plug
+            and not _actor_request_pending(c, output)
+            and (not feedback or reported(c, feedback) is False)
         )
 
     def permitted() -> bool:
@@ -904,26 +958,24 @@ async def _single(
         c._load_plug_owned[key] = True
         c._load_plug_owned_entities[key] = plug
         c._load_input_on_since[key] = state.last_changed
-    if path.soc_refresh and (not probe_stop_allowed() or not input_off_allowed(c, key)):
-        # A manual measurement can finish before the output resolves or
-        # the configured input minimum runtime passes.
-        return
-    await c._execute_load_switching(
-        [
-            LoadAction(
-                key,
-                data,
-                False,
-                c._entity_is_on(plug),
-                reason="grid storage stop",
-                grid_permission=permitted,
-                grid_probe_stop_allowed=(
-                    probe_stop_allowed if path.probe or path.probe_context else None
-                ),
-                report_only_changes=True,
-            )
-        ]
+    stop = LoadAction(
+        key,
+        data,
+        False,
+        c._entity_is_on(plug),
+        reason="grid storage stop",
+        grid_permission=permitted,
+        grid_probe_stop_allowed=(
+            probe_stop_allowed if path.probe or path.probe_context else None
+        ),
+        soc_refresh_input_return=(
+            soc_refresh_input_return if path.soc_refresh else None
+        ),
+        report_only_changes=True,
     )
+    if path.soc_refresh and not input_off_allowed(c, key, command=stop):
+        return
+    await c._execute_load_switching([stop])
     if reported(c, gate or plug) is not False or path.awaiting_feedback(c):
         return
     if reported(c, plug) is not False:

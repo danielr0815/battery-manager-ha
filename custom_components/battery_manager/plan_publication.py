@@ -134,12 +134,14 @@ def _load_plans(
             )
         diag = coordinator._load_warning_diag.get(load_plan.load_id, {})
         since = diag.get("since")
+        device_disabled = coordinator.load_device_disabled(load_plan.load_id)
         load_plans[load_plan.load_id] = {
             "name": load.name,
             "storage": asdict(load_plan.storage)
             if load_plan.storage is not None
             else None,
             **input_diagnostics(coordinator, load_plan.load_id),
+            **({"device_disabled": True} if device_disabled else {}),
             "available": load_state.available
             and load_sources_available(
                 coordinator, coordinator.entry.subentries[load_plan.load_id].data
@@ -184,9 +186,8 @@ def _load_plans(
             # planned_energy_kwh (rounding aside).
             **coordinator._load_per_day_kwh(load_plan, inputs, day_anchor),
             "charging_active": coordinator._load_charging_active.get(load_plan.load_id),
-            "power_warning": coordinator._load_power_warning.get(
-                load_plan.load_id, False
-            ),
+            "power_warning": not device_disabled
+            and coordinator._load_power_warning.get(load_plan.load_id, False),
             "expected_power_w": diag.get("expected_w"),
             "measured_power_w": diag.get("measured_w"),
             # F-PLANNER-HONESTY R5: the run-max learned planning power an

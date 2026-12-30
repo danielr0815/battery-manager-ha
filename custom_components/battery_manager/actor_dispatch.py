@@ -28,6 +28,7 @@ from .const import (
 from .coordinated_supply import reconcile_supply_feedback
 from .load_actuation import (
     ActorRequest,
+    current_soc_refresh_stop,
     input_off_allowed,
 )
 from .load_safety import (
@@ -133,9 +134,25 @@ def owned(
         sub = coordinator.entry.subentries.get(load_id)
         if sub is None:
             return False
-        if sub.data.get(
-            CONF_LOAD_CONTROL_SWITCH
-        ) == entity_id and not input_off_allowed(coordinator, load_id):
+        command = current_soc_refresh_stop(load_id, entity_id)
+        if command is not None:
+            # A changed configuration or replacement request can revoke
+            # the exact input OFF authorized by this manual probe stop.
+            request = coordinator._load_actor_requests.get(entity_id)
+            return bool(
+                request is not None
+                and request.command is command
+                and request.owner == actor_owner
+                and not request.desired
+                and request.sent
+                and request.state == "pending"
+                and request.action_generation
+                == coordinator._load_action_generation.get(load_id, 0)
+                and input_off_allowed(coordinator, load_id, command=command)
+            )
+        if sub.data.get(CONF_LOAD_CONTROL_SWITCH) == entity_id:
+            if input_off_allowed(coordinator, load_id):
+                return True
             binding = coordinator._load_power_calibration_binding
             if not (
                 binding is not None

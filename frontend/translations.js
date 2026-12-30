@@ -415,6 +415,7 @@ export const STRINGS = {
     card_recommendation_off: "Recommendation: off",
     card_recommendation_unknown: "Recommendation unknown",
     card_unavailable: "Unavailable",
+    card_device_disabled: "Disabled in Home Assistant",
     card_power_missing: "No power reading",
     card_power_missing_latched:
       "No power reading · previous deviation recorded",
@@ -1138,6 +1139,7 @@ export const STRINGS = {
     card_recommendation_off: "Empfehlung: aus",
     card_recommendation_unknown: "Empfehlung unbekannt",
     card_unavailable: "Nicht verfügbar",
+    card_device_disabled: "In Home Assistant deaktiviert",
     card_power_missing: "Keine Leistungsmessung",
     card_power_missing_latched:
       "Keine Leistungsmessung · frühere Abweichung gespeichert",

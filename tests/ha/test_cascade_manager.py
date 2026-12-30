@@ -13,6 +13,7 @@ import pytest
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Context, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -60,6 +61,7 @@ from custom_components.battery_manager.core import (
     SystemConfig,
     plan,
 )
+from custom_components.battery_manager.entity import ensure_devices
 from custom_components.battery_manager.sensor import CascadeModeSensor
 from custom_components.battery_manager.switch import CascadeAutomationSwitch
 
@@ -1753,6 +1755,95 @@ def _two_storage_entry(hass):
         hass.states.async_set(entity_id, value)
 
     return entry
+
+
+@pytest.mark.parametrize("disabled_load", ["b2", "leaf"])
+def test_registry_disabled_load_blocks_cascade_but_not_independent_load(
+    hass, freezer, request, monkeypatch, disabled_load
+):
+    now = datetime(2026, 9, 2, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _two_storage_entry(hass)
+    assert hass.config_entries.async_add_subentry(
+        entry,
+        ConfigSubentry(
+            subentry_id="independent",
+            subentry_type=SUBENTRY_TYPE_LOAD,
+            title="Independent load",
+            data={CONF_LOAD_POWER_W: 400.0},
+            unique_id=None,
+        ),
+    )
+    coordinator = BatteryManagerCoordinator(hass, entry)
+    request.addfinalizer(coordinator.cleanup)
+    monkeypatch.setattr(coordinator, "_save_persistent_state", lambda: None)
+    monkeypatch.setattr(coordinator, "_schedule_replan", lambda: None)
+    coordinator._cascade_state["chain"] = {"enabled": True}
+    ensure_devices(hass, entry, None)
+    coordinator.start_load_device_monitor()
+    assert all(state.available for state in coordinator._get_load_states(now))
+
+    registry = dr.async_get(hass)
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_{disabled_load}"), entry.entry_id
+    )
+    registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+    states = coordinator._get_load_states(now)
+    assert {state.load_id for state in states if state.available} == {"independent"}
+
+    slots = tuple(
+        HourSlot(i, now + timedelta(hours=i), 1.0, now.hour + i, 3000.0, 0.0, 0.0)
+        for i in range(2)
+    )
+    result = plan(
+        coordinator.build_system_config(), PlanInputs(now, 95.0, slots, states)
+    )
+    (cascade,) = result.cascade_plans
+    assert cascade.planned_root_energy_wh == cascade.planned_aux_energy_wh == 0.0
+    assert {
+        load.load_id for load in result.load_plans if load.planned_energy_wh > 0
+    } == {"independent"}
+
+
+async def test_registry_reenabled_terminal_blocks_test_and_grid_until_fresh_plan(
+    hass, freezer, request, monkeypatch
+):
+    now = datetime(2026, 9, 2, 12, tzinfo=UTC)
+    freezer.move_to(now)
+    entry = _two_storage_entry(hass)
+    coordinator = BatteryManagerCoordinator(hass, entry)
+    request.addfinalizer(coordinator.cleanup)
+    monkeypatch.setattr(coordinator, "_save_persistent_state", lambda: None)
+    monkeypatch.setattr(coordinator, "_schedule_replan", lambda: None)
+    manager = coordinator.cascade_manager
+    state = manager._state("chain")
+    state["enabled"] = True
+    ensure_devices(hass, entry, None)
+    coordinator.start_load_device_monitor()
+
+    registry = dr.async_get(hass)
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_leaf"), entry.entry_id
+    )
+    registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+    registry.async_update_device(device.id, disabled_by=None)
+
+    assert manager.planning_blocked_load_ids() == set()
+    assert not manager.terminal_test_available("chain")
+    assert not manager.grid_ready("chain")
+    assert not coordinator._switch_entity_owned(
+        "switch.bad_waschmaschine", True, "chain"
+    )
+    with pytest.raises(HomeAssistantError, match="Terminal test needs"):
+        await manager.async_test_terminal("chain")
+    assert state["fault"] is None
+    assert state["claims"] == {}
+
+    await coordinator.async_refresh()
+    assert coordinator.data["valid"]
+    assert manager.terminal_test_available("chain")
+    assert manager.grid_ready("chain")
+    assert coordinator._switch_entity_owned("switch.bad_waschmaschine", True, "chain")
 
 
 def _observe_root_commands(hass, entry, request, started):

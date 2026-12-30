@@ -45,6 +45,7 @@ class Snapshot:
     soc: float
     forecasts: list[float | None]
     handover_revision: int
+    load_device_revision: int
     load_states: tuple[SurplusLoadState, ...]
     soc_observations: dict[str, dict[str, Any]]
     execution_by_id: dict[str, dict[str, Any]]

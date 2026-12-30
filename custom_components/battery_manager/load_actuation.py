@@ -174,6 +174,7 @@ class LoadAction:
     grid_permission: Callable[[], bool] | None = None
     grid_wake: bool = False
     grid_probe_stop_allowed: Callable[[], bool] | None = None
+    soc_refresh_input_return: Callable[[], bool] | None = None
 
     @classmethod
     def from_legacy(cls, action: LoadAction | tuple[Any, ...]) -> LoadAction:
@@ -1382,10 +1383,17 @@ def input_off_allowed(
     load_id: str,
     *,
     calibration: CalibrationBinding | None = None,
+    command: LoadAction | None = None,
 ) -> bool:
     """Final live authorization, including cleanup of a replaced input binding."""
     sub = c.entry.subentries.get(load_id)
     if sub is None or load_id in c.cascade_manager.managed_load_ids():
+        return False
+    if (
+        command is not None
+        and command.grid_probe_stop_allowed is not None
+        and not command.grid_probe_stop_allowed()
+    ):
         return False
     data = sub.data
     gate = data.get(CONF_LOAD_CHARGE_ENABLE)
@@ -1444,7 +1452,25 @@ def input_off_allowed(
         output
         and since is not None
         and elapsed(dt_util.now(), since) < timedelta(minutes=minimum_runtime)
+    ) or bool(
+        command is not None
+        and command.soc_refresh_input_return is not None
+        and command.soc_refresh_input_return()
     )
+
+
+def current_soc_refresh_stop(load_id: str, plug: str) -> LoadAction | None:
+    """Resolve the manual probe action attached to this exact switch call."""
+    command = _CURRENT_LOAD_ACTION.get()
+    if (
+        command is not None
+        and not command.activate
+        and command.load_id == load_id
+        and command.data.get(CONF_LOAD_CONTROL_SWITCH) == plug
+        and command.soc_refresh_input_return is not None
+    ):
+        return command
+    return None
 
 
 def input_diagnostics(c: BatteryManagerCoordinator, load_id: str) -> dict[str, Any]:
@@ -2232,8 +2258,12 @@ async def _execute_load_switching(
                 and not command.grid_probe_stop_allowed()
             ):
                 continue
-            if enable and not await self._switch_load_entity(
-                enable, False, actor_owner="load:" + subentry_id
+            if (
+                enable
+                and command.soc_refresh_input_return is None
+                and not await self._switch_load_entity(
+                    enable, False, actor_owner="load:" + subentry_id
+                )
             ):
                 # Charge-enable did not confirm off: charging is not
                 # actually stopped — keep state and retry next cycle.
@@ -2270,11 +2300,7 @@ async def _execute_load_switching(
             if enable:
                 self._load_charging_active[subentry_id] = False
             turn_plug_off = (
-                input_off_allowed(self, subentry_id)
-                and (
-                    command.grid_probe_stop_allowed is None
-                    or command.grid_probe_stop_allowed()
-                )
+                input_off_allowed(self, subentry_id, command=command)
                 and (
                     command.coordinate_cleanup is None
                     or coordinate_cleanup_pending(self, subentry_id)

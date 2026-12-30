@@ -437,22 +437,25 @@ export function deviceRows(hass, inventory, attributes, powers, live) {
     const issue = powerIssue(load, get("warning")?.state === "on");
     const noReading = t("Keine Leistungsmessung", "No power reading");
     const inactive = issue === "offline";
-    const problem = fault
-      ? t("Störung", "Fault")
-      : pending
-        ? t("Bestätigung ausstehend", "Awaiting confirmation")
-        : issue && !inactive
-          ? issue === "card_power_draw_differs_from_expectation"
-            ? t("Abweichende Leistung", "Unexpected power")
-            : localize(hass, issue)
-          : ["fault", "blocked", "expired"].includes(charge?.status)
-            ? gridChargeText(hass, charge.status)
-            : status?.state === "unavailable" ||
-                (kind === "appliance" &&
-                  status?.state === "unknown" &&
-                  !offlineAppliance(hass, device))
-              ? t("Nicht erreichbar", "Unavailable")
-              : "";
+    const disabled = load?.device_disabled === true;
+    const problem = disabled
+      ? ""
+      : fault
+        ? t("Störung", "Fault")
+        : pending
+          ? t("Bestätigung ausstehend", "Awaiting confirmation")
+          : issue && !inactive
+            ? issue === "card_power_draw_differs_from_expectation"
+              ? t("Abweichende Leistung", "Unexpected power")
+              : localize(hass, issue)
+            : ["fault", "blocked", "expired"].includes(charge?.status)
+              ? gridChargeText(hass, charge.status)
+              : status?.state === "unavailable" ||
+                  (kind === "appliance" &&
+                    status?.state === "unknown" &&
+                    !offlineAppliance(hass, device))
+                ? t("Nicht erreichbar", "Unavailable")
+                : "";
     function deviceReading(role) {
       const source = get(role);
       if (!live || !entities[role]) return { value: watts(source) };
@@ -477,55 +480,58 @@ export function deviceRows(hass, inventory, attributes, powers, live) {
     const powerFallback = powerReading?.fallback;
     const measuredPower = powerFallback ? undefined : power;
     const active =
-      ["charging", "starting"].includes(charge?.status) ||
-      [
-        "running",
-        "waking",
-        "waking_members",
-        "root",
-        "aux",
-        "recovering",
-        "proving",
-        "testing_terminal",
-      ].includes(status?.state) ||
-      get("charging")?.state === "on" ||
-      (["storage", "load"].includes(kind) && measuredPower > 0) ||
-      (kind === "main" && Boolean(measuredPower));
+      !disabled &&
+      (["charging", "starting"].includes(charge?.status) ||
+        [
+          "running",
+          "waking",
+          "waking_members",
+          "root",
+          "aux",
+          "recovering",
+          "proving",
+          "testing_terminal",
+        ].includes(status?.state) ||
+        get("charging")?.state === "on" ||
+        (["storage", "load"].includes(kind) && measuredPower > 0) ||
+        (kind === "main" && Boolean(measuredPower)));
     const planned = Boolean(
-      charge?.active ||
-      load?.planned_energy_kwh > 0 ||
-      cascade?.planned_root_energy_kwh > 0 ||
-      cascade?.planned_aux_energy_kwh > 0,
+      !disabled &&
+      (charge?.active ||
+        load?.planned_energy_kwh > 0 ||
+        cascade?.planned_root_energy_kwh > 0 ||
+        cascade?.planned_aux_energy_kwh > 0),
     );
-    const label =
-      problem ||
-      (inactive
-        ? noReading
-        : offlineAppliance(hass, device)
-          ? t(
-              "Offline · kein aktueller Programmstatus",
-              "Offline · no current program status",
-            )
-          : charge?.active
-            ? gridChargeText(hass, charge.status, "unknown_status")
-            : available(status)
-              ? (hass.formatEntityState?.(status) ?? status.state)
-              : get("automation")?.state === "off"
-                ? t("Automatik aus", "Automation off")
-                : kind === "main" && measuredPower
-                  ? measuredPower > 0
-                    ? t("Lädt", "Charging")
-                    : t("Entlädt", "Discharging")
-                  : active
-                    ? t("Eingeschaltet", "On")
-                    : planned
-                      ? t("Geplant", "Planned")
-                      : measuredPower === 0 || get("input")?.state === "off"
-                        ? t("Inaktiv", "Inactive")
-                        : t(
-                            "Keine aktuelle Rückmeldung",
-                            "No current feedback",
-                          ));
+    const label = disabled
+      ? localize(hass, "card_device_disabled")
+      : problem ||
+        (inactive
+          ? noReading
+          : offlineAppliance(hass, device)
+            ? t(
+                "Offline · kein aktueller Programmstatus",
+                "Offline · no current program status",
+              )
+            : charge?.active
+              ? gridChargeText(hass, charge.status, "unknown_status")
+              : available(status)
+                ? (hass.formatEntityState?.(status) ?? status.state)
+                : get("automation")?.state === "off"
+                  ? t("Automatik aus", "Automation off")
+                  : kind === "main" && measuredPower
+                    ? measuredPower > 0
+                      ? t("Lädt", "Charging")
+                      : t("Entlädt", "Discharging")
+                    : active
+                      ? t("Eingeschaltet", "On")
+                      : planned
+                        ? t("Geplant", "Planned")
+                        : measuredPower === 0 || get("input")?.state === "off"
+                          ? t("Inaktiv", "Inactive")
+                          : t(
+                              "Keine aktuelle Rückmeldung",
+                              "No current feedback",
+                            ));
     const storedText =
       stored != null
         ? t("Letzter Stand", "Last reading") + " · " + moment(hass, cachedAt)

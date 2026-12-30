@@ -3696,3 +3696,12 @@ TEST-03694	tests/browser/panel.spec.mjs	inverter reverses measured AC flow and k
 TEST-03695	tests/frontend/supply-flow.test.mjs	AC ports expose an inverter even without rails and a minimal battery keeps its original path
 TEST-03696	tests/frontend/supply-flow.test.mjs	inverter AC net power shows both directions and measured zero independently of battery and shunt
 TEST-03697	tests/frontend/supply-flow.test.mjs	missing, stale, estimated or shared AC ports never show inverter power or a direction
+TEST-03698	tests/frontend/panel-status.test.mjs	intentionally disabled loads have a neutral status and leave other warnings visible
+TEST-03699	tests/ha/test_grid_charge.py	test_manual_soc_refresh_rechecks_output_at_input_off_dispatch
+TEST-03700	tests/ha/test_load_control_release.py	test_registry_disable_hands_off_only_its_load_and_suppresses_warnings
+TEST-03701	tests/ha/test_load_control_release.py	test_registry_reenable_invalidates_existing_plan_and_respects_bm_preference
+TEST-03702	tests/ha/test_cascade_manager.py	test_registry_disabled_load_blocks_cascade_but_not_independent_load
+TEST-03703	tests/ha/test_grid_charge.py	test_manual_soc_refresh_restart_honors_registry_handover
+TEST-03704	tests/ha/test_grid_charge.py	test_manual_soc_refresh_restart_retains_previous_output_safety
+TEST-03705	tests/ha/test_load_control_release.py	test_registry_reenable_restore_retains_handover_until_fresh_plan
+TEST-03706	tests/ha/test_cascade_manager.py	test_registry_reenabled_terminal_blocks_test_and_grid_until_fresh_plan

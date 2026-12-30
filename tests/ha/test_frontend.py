@@ -1,7 +1,7 @@
 """Tests for the bundled forecast card: resource registration + attributes."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.components.lovelace.resources import ResourceStorageCollection
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
@@ -176,6 +176,10 @@ async def test_soc_forecast_sensor_keeps_cascade_timeline(hass):
         {"cascade_id": "chain", "name": "Bad", "schedule": [block]},
         {"cascade_id": "other", "name": "Bad", "schedule": []},
     ]
+    with patch.object(coordinator, "load_device_disabled", return_value=True):
+        attrs = sensor.extra_state_attributes
+    assert attrs["load_decisions"] == {}
+    assert attrs["cascades"][0]["schedule"] == [block]
 
 
 async def test_card_resource_created_updated_never_duplicated(hass):

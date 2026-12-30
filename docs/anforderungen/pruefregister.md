@@ -578,7 +578,8 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-LAST-099 · Zusatzladung bei Ziel oder Widerruf beenden](05-verbraucher.md#bm-last-099) | HA | 6 |
 | [BM-LAST-100 · Rückstellpflicht im Zusatzladepfad](05-verbraucher.md#bm-last-100) | HA | 15 |
 | [BM-LAST-101 · Keine Freigabe gewöhnlicher Lasten](05-verbraucher.md#bm-last-101) | HA | 1 |
-| [BM-LAST-102 · Ladestand eines Einzelspeichers manuell abfragen](05-verbraucher.md#bm-last-102) | HA und Browser | 21 |
+| [BM-LAST-102 · Ladestand eines Einzelspeichers manuell abfragen](05-verbraucher.md#bm-last-102) | HA und Browser | 24 |
+| [BM-LAST-103 · Überschusslast über das HA-Gerät pausieren](05-verbraucher.md#bm-last-103) | HA und Node | 10 |
 | [BM-PLAN-105 · Reale Auftragsgrenzen](03-planung.md#bm-plan-105) | Kern und HA | 6 |
 | [BM-PLAN-106 · Sofortbedarf mit Ladeverlusten](03-planung.md#bm-plan-106) | Kern | 1 |
 | [BM-PLAN-107 · Preiswahl im Zeitfenster](03-planung.md#bm-plan-107) | Kern und HA | 6 |

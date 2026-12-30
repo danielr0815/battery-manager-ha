@@ -350,6 +350,22 @@ class GridCharge:
         self.control.restore(control)
         self.setpoint.restore(raw.get("setpoint"))
         self.c.grid_storage.restore(raw.get("storage"))
+        load_bindings = binding.get("loads") if isinstance(binding, dict) else None
+        for key, path in self.c.grid_storage.paths.items():
+            if not path.soc_refresh:
+                continue
+            if path.actors[0] in self.c.released_load_actors(key):
+                self.c.grid_storage.release_probe_input(key)
+            elif path.soc_refresh_binding is None and isinstance(load_bindings, dict):
+                # Older journals saved the wiring, but not the input-off policy.
+                match load_bindings.get(key):
+                    case [plug, gate, _, output, _, feedback] if (
+                        plug,
+                        gate,
+                    ) == path.actors and all(
+                        x is None or isinstance(x, str) for x in (output, feedback)
+                    ):
+                        path.soc_refresh_binding = (output, feedback, None)
         self.block_discharge = bool(self.c.grid_storage.owned)
         self.block_export = (
             self.block_discharge or self.control.override or self.control.owns_import
@@ -1276,11 +1292,7 @@ class GridCharge:
                 soc_refresh_pending=pending or cleanup,
                 soc_refresh_reason=reason,
                 soc_refresh_timeout_s=seconds,
-                soc_refresh_min_runtime_min=(
-                    grid_storage.single_refresh_min_runtime(c, key)
-                    if pending or cleanup or seconds is not None
-                    else None
-                ),
+                soc_refresh_min_runtime_min=None,
             )
             if pending:
                 row.update(status="waiting_device", reason="device")

@@ -1453,7 +1453,6 @@ tests/ha/test_frontend.py	test_recorder_filters_large_reserve_but_keeps_live_dia
 tests/ha/test_frontend.py	test_setup_without_lovelace_does_not_break	ADR-001
 tests/ha/test_frontend.py	test_soc_forecast_sensor_carries_plan_context	ADR-072
 tests/ha/test_frontend.py	test_soc_forecast_sensor_exposes_predrain_diagnostics	ADR-072
-tests/ha/test_frontend.py	test_soc_forecast_sensor_keeps_cascade_timeline	ADR-072
 tests/ha/test_frontend.py	test_soc_forecast_sensor_single_point_and_empty_fallback	ADR-072
 tests/ha/test_gate_learning.py	test_all_epochs_share_one_retention_limit_and_expire	ADR-050
 tests/ha/test_gate_learning.py	test_broad_contradiction_does_not_become_precise_threshold	ADR-050

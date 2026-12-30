@@ -130,6 +130,9 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
   }
 
   _renderCascade(load, index) {
+    if (load.device_disabled) {
+      return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2><span class="badge">${esc(localize(this._hass, "card_device_disabled"))}</span></header></section>`;
+    }
     const view = this._ui(load, index),
       blocks = this._blocks(load, view.period);
     const source =

@@ -441,6 +441,10 @@ async def _async_setup_coordinator(
     _mf_version = (await async_get_integration(hass, DOMAIN)).version
     coordinator.integration_version = str(_mf_version) if _mf_version else None
     entry.runtime_data = coordinator
+    # Bind the HA devices before restoring actor ownership. The platforms will
+    # attach to these same devices, including disabled ones.
+    ensure_devices(hass, entry, coordinator.integration_version)
+    coordinator.start_load_device_monitor()
 
     async def _on_stop(_event: Event) -> None:
         await coordinator.grid_charge.close()
@@ -468,11 +472,6 @@ async def _async_setup_coordinator(
     if coordinator.actuation_stopped():
         return False
     coordinator.async_set_updated_data({"valid": False, "startup_pending": True})
-
-    # HA 2026.8: one device per config subentry (core PR #175785). Created
-    # before the platforms so subentry devices carry via_device_id on the main
-    # device and every entity attaches to an already-existing device.
-    ensure_devices(hass, entry, coordinator.integration_version)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if coordinator.actuation_stopped():

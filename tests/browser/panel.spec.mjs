@@ -1176,7 +1176,8 @@ test("storage wake requires an eligible individual path, permission and confirma
   const click = button.tap();
   const dialog = await question;
   expect(dialog.message()).toContain("120 s");
-  expect(dialog.message()).toContain("5 min");
+  expect(dialog.message()).toContain("Ausgangsrückmeldung");
+  expect(dialog.message()).not.toContain("5 min");
   expect(dialog.message()).toContain("kein Ladeauftrag");
   await dialog.accept();
   await click;
@@ -1210,7 +1211,10 @@ test("storage wake requires an eligible individual path, permission and confirma
       },
     });
   });
-  await expect(page.locator(".soc-refresh")).toContainText("5 min");
+  await expect(page.locator(".soc-refresh")).toContainText(
+    "Schalterrückmeldung abwarten",
+  );
+  await expect(page.locator(".soc-refresh")).not.toContainText("5 min");
   await expect(button).toHaveCount(0);
   await page.evaluate(() => {
     const job = window.site.states["sensor.order"].attributes.grid_charge;

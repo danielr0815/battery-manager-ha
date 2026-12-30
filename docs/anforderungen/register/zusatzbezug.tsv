@@ -26,3 +26,4 @@ TEST-00700	ADR-017	Der Prüffall berechnet auch die Wirkung erwarteter Netzteill
 TEST-02983	ADR-074	Führt seit 0.88.0 auch die deutschen und englischen Beschreibungen der SOC-Abfrage.
 TEST-02984	ADR-076	Gleicht den in HA sichtbaren Aktionskatalog und die dokumentierten Felder ab.
 TEST-02985	ADR-076	Prüft den gemeinsamen Eintragsselektor aller dokumentierten HA-Aktionen.
+TEST-01967	ADR-072	Der Nachweis zur Plananzeige belegt weiterhin den getrennten Kaskadenzeitplan für aktive Geräte.
