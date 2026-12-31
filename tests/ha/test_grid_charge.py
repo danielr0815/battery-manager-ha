@@ -396,6 +396,20 @@ async def test_services_require_admin_enabled_storage_and_existing_order(
         await rig.action(gc.UPDATE, target_soc=60)
     with pytest.raises(ServiceValidationError, match="conflicting"):
         await rig.action(gc.START, storage_id="unknown", target_soc=60)
+    for preview in (True, False):
+        rig.c._device_control_pending.add(PORTABLE)
+        with pytest.raises(ServiceValidationError, match="automatic control"):
+            await rig.action(
+                gc.START, storage_id=PORTABLE, target_soc=60, preview=preview
+            )
+        rig.c._device_control_pending.clear()
+        rig.c.set_load_enabled(PORTABLE, False)
+        with pytest.raises(ServiceValidationError, match="automatic control"):
+            await rig.action(
+                gc.START, storage_id=PORTABLE, target_soc=60, preview=preview
+            )
+        rig.c.set_load_enabled(PORTABLE, True)
+    assert not rig.grid.orders
     rig.c.raw_config[gs.ENABLE] = False
     with pytest.raises(ServiceValidationError, match="conflicting"):
         await rig.action(gc.START, target_soc=60)
@@ -2698,6 +2712,10 @@ async def test_live_dispatch_reserves_shared_cascade_outputs_once(
                 data=data,
             ),
         )
+    rig.c._device_control_pending.add("b1")
+    assert grid_storage.manual_control_pending(rig.c, "b2")
+    assert not grid_storage.manual_control_pending(rig.c, PORTABLE)
+    rig.c._device_control_pending.clear()
     if observed:
         hass.states.async_set("switch.b1_out", "on")
         rig.time(1)

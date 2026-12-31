@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.91.0] - 2026-12-31
+
+### Changed
+
+- Nach manueller Übernahme lassen sich zugeordnete Eingangssteckdosen und
+  AC-Ausgänge auf der Gerätekarte schalten. Ladeaufträge setzen die Rückgabe
+  an die Automatik voraus. Bei Haushaltsgeräten mit beschreibbarer
+  Programmauswahl ist die Auswahl im Stillstand möglich.
+- Das Gerätemenü gruppiert Speicher, Kaskaden, Verbraucher und Haushaltsgeräte.
+  Die Detailkarte bündelt Zustand, Messwerte, Steuerung und Wartung des gewählten
+  Geräts. Die eingebettete Planung zeigt nur die zugehörige Last oder Kaskade.
+  Suche und Filter bleiben beim Zurückkehren zur Liste erhalten.
+
 ## [0.90.3] - 2026-12-30
 
 ### Fixed

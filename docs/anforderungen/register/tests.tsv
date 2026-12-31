@@ -3712,3 +3712,12 @@ TEST-03710	tests/ha/test_grid_charge.py	test_manual_soc_refresh_restart_handles_
 TEST-03711	tests/ha/test_grid_charge.py	test_manual_soc_refresh_retires_correlated_start_after_same_off_report
 TEST-03712	tests/ha/test_grid_storage.py	test_manual_wake_losing_dispatch_ownership_leaves_no_phantom_command
 TEST-03713	tests/ha/test_grid_charge.py	test_manual_soc_refresh_shutdown_during_setup_preserves_journal
+TEST-03714	tests/ha/test_device_control.py	test_manual_feedback_is_bounded_and_device_local
+TEST-03715	tests/ha/test_device_control.py	test_manual_switch_requires_current_authority_and_identity
+TEST-03716	tests/ha/test_device_control.py	test_manual_takeover_separates_wake_output_and_charge
+TEST-03717	tests/ha/test_device_control.py	test_program_selection_only_for_idle_configured_appliance
+TEST-03718	tests/browser/panel.spec.mjs	appliance program selection uses authorized idle controls and reports rejection in English
+TEST-03719	tests/browser/panel.spec.mjs	grid charging stays gated by upstream mode while cancellation remains available
+TEST-03720	tests/browser/panel.spec.mjs	manual device controls require feedback and confirm the risk of switching the socket
+TEST-03721	tests/ha/test_device_control.py	test_manual_cascade_guards_the_entire_power_path
+TEST-03722	tests/browser/panel.spec.mjs	pending handover can be saved again from operations with a current binding

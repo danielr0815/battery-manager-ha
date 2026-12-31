@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from . import dc24_stability, grid_settings
+from . import dc24_stability, device_control, grid_settings
 from .appliance_api import readable_appliances
 from .appliance_runtime import SOURCE_KEYS
 from .appliance_sensor import APPLIANCE_SENSORS
@@ -26,6 +28,7 @@ from .const import (
     CONF_FEEDIN_BATTERY_POWER_ENTITY,
     CONF_FEEDIN_ENABLED,
     CONF_INVERTER_LIMIT_ENTITY,
+    CONF_LOAD_CHARGE_ENABLE,
     CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
     CONF_LOAD_CONTROL_SWITCH,
     CONF_LOAD_ENERGY_LIMITED,
@@ -127,6 +130,8 @@ class Device:
     registry_ids: dict[str, str] = field(default_factory=dict)
     # Keep permission checks separate from serializable measurement roles.
     guards: dict[str, str | None] = field(default_factory=dict)
+    control_config: Mapping[str, Any] | None = None
+    control_binding: str = field(default_factory=lambda: uuid4().hex)
 
     def tracked_sources(self) -> dict[str, str | None]:
         return {**self.sources, **self.guards}
@@ -350,6 +355,7 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
                 "input": data.get(CONF_LOAD_CONTROL_SWITCH),
             },
             managed=key in managed,
+            control_config=dict(data),
         )
         if data.get(CONF_LOAD_CONTROL_SWITCH):
             device.roles["takeover"] = ("button", f"load_input_takeover_{key}")
@@ -358,6 +364,7 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
             device.sources.update(
                 soc=data.get(CONF_LOAD_SOC_ENTITY),
                 charging=data.get(CONF_LOAD_CHARGING_FEEDBACK_ENTITY),
+                charge_enable=data.get(CONF_LOAD_CHARGE_ENABLE),
                 input_power=data.get(CONF_LOAD_INPUT_POWER_ENTITY),
                 output_power=data.get(CONF_LOAD_OUTPUT_POWER_ENTITY),
                 output=data.get(CONF_LOAD_OUTPUT_SWITCH),
@@ -399,6 +406,7 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
                         role: sub.data.get(source)
                         for role, source in SOURCE_KEYS.items()
                     },
+                    control_config=dict(sub.data),
                 )
             )
     # The current storage view excludes retired registry rows and applies both
@@ -413,35 +421,58 @@ def devices(c: BatteryManagerCoordinator) -> list[Device]:
     return result
 
 
+_DEVICE_SOURCE_ROLES = {
+    "main": ("soc", "power", "voltage48"),
+    "storage": ("soc", "charge_enable", "charging", "output", "input", "power"),
+    "load": ("input", "power"),
+    "appliance": ("detection", "selected_program", "active_program", "power"),
+}
+
+
+def _device_id(
+    c: BatteryManagerCoordinator,
+    device: Device,
+    roles: Mapping[str, str],
+    registry: er.EntityRegistry,
+    devices: dr.DeviceRegistry,
+) -> str | None:
+    for role in _DEVICE_SOURCE_ROLES.get(device.kind, ()):
+        entity_id = roles.get(role)
+        if (
+            entity_id
+            and (row := registry.async_get(entity_id))
+            and row.platform != DOMAIN
+            and row.device_id
+            and (physical := devices.async_get(row.device_id))
+            and not physical.disabled
+        ):
+            return physical.id
+    # The integration registers a stable device for every configured subentry.
+    entry_id = c.entry.entry_id
+    key = entry_id if device.kind == "main" else f"{entry_id}_{device.id}"
+    row_device = devices.async_get_device_by_identifier((DOMAIN, key), entry_id)
+    return row_device.id if row_device is not None else None
+
+
 def view(
     c: BatteryManagerCoordinator, bindings: list[Device], user: User
 ) -> dict[str, Any] | None:
-    """Resolve renamed entities at read time. Never expose raw actuator control."""
+    """Resolve renamed entities and authorized control roles at read time."""
     registry = er.async_get(c.hass)
     entry_id = c.entry.entry_id
+    device_registry = dr.async_get(c.hass)
     details = readable_appliances(c, user)
     visible: dict[str, dict[str, Any]] = {}
     can = user.permissions.check_entity
     for device in bindings:
         roles = {}
         controls = []
-        for role, (domain, key) in device.roles.items():
-            entity_id = registry.async_get_entity_id(
-                domain, DOMAIN, f"{entry_id}_{key}"
-            )
-            if not entity_id or not can(entity_id, POLICY_READ):
+        for role, (domain, _) in device.roles.items():
+            row = device_control.owned_entity(c, device, role)
+            if row is None or not can(row.entity_id, POLICY_READ):
                 continue
-            row = registry.async_get(entity_id)
-            if (
-                not row
-                or row.disabled
-                or row.config_entry_id != entry_id
-                or row.config_subentry_id
-                != (None if device.kind == "main" else device.id)
-            ):
-                continue
-            roles[role] = entity_id
-            if domain in ("button", "switch") and can(entity_id, POLICY_CONTROL):
+            roles[role] = row.entity_id
+            if domain in ("button", "switch") and can(row.entity_id, POLICY_CONTROL):
                 controls.append(role)
         # Permission for a raw meter alone grants no device/configuration data.
         if not roles:
@@ -492,6 +523,13 @@ def view(
             for role in display_conflicts(c.raw_config, device.aliases(registry)):
                 roles.pop(role, None)
             item.update(_supply_paths(device, roles, readable, c.raw_config))
+        if registry_device_id := _device_id(
+            c, device, roles, registry, device_registry
+        ):
+            item["device_id"] = registry_device_id
+        if device.control_config is not None:
+            item["control_binding"] = device.control_binding
+            item["capabilities"] = device_control.capabilities(c, device, user)
         if device.managed:
             item["cascade_managed"] = True
         if renamed:

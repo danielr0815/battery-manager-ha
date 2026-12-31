@@ -796,6 +796,14 @@ class GridCharge:
                 raise ServiceValidationError(
                     "Unknown storage or conflicting grid charge order"
                 )
+            if (
+                action != CANCEL
+                and key != gs.MAIN
+                and grid_storage.manual_control_pending(self.c, key)
+            ):
+                raise ServiceValidationError(
+                    "Return the device to automatic control first"
+                )
             updated = dict(self.orders)
             if action == CANCEL:
                 del updated[key]

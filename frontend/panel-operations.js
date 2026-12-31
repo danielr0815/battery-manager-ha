@@ -1,5 +1,6 @@
 import { esc } from "./shared.js";
 import { icon, state, translate } from "./panel-model.js";
+import { deviceControls, usesDeviceControls } from "./panel-device-controls.js";
 import {
   feedinDecisions,
   inverterControlReport,
@@ -146,8 +147,8 @@ export function refreshSoc(context, row, detail = false) {
   const note =
     detail && (row.storedText || job?.soc === null)
       ? t(
-          "Im Ruhezustand ist keine regelmäßige Bestätigung nötig. HA prüft Schaltbefehle automatisch. Der letzte Ladestand dient nur der Planung.",
-          "No periodic confirmation is needed while idle. HA checks switching commands automatically. The last reading is for planning only.",
+          "Im Ruhezustand ist keine Bestätigung nötig. Der letzte Ladestand dient nur der Planung.",
+          "No confirmation is needed while idle. The last reading is for planning only.",
         )
       : "";
   if (!note && !cmd && !status) return "";
@@ -201,6 +202,8 @@ function command(context, row, role) {
       confirm: test ? t(...label) : null,
     };
   }
+  if (usesDeviceControls(row) && ["takeover", "automation"].includes(role))
+    return;
   if (!row.controls?.includes(role) || !Object.hasOwn(consequences, role))
     return;
   const entity = state(hass, row, role);
@@ -228,7 +231,7 @@ function command(context, row, role) {
   };
 }
 const keyOf = (row, role) => JSON.stringify([row.id, role]);
-export function actions(context, rows, maintenance = null) {
+export function actions(context, rows, maintenance = null, detail = false) {
   const { hass, pending } = context;
   const t = translate(hass);
   return rows
@@ -237,7 +240,11 @@ export function actions(context, rows, maintenance = null) {
       return roles
         .map((role) => {
           const cmd = command(context, row, role);
-          if (!cmd) return "";
+          if (
+            !cmd ||
+            (detail && cmd.domain === "battery_manager" && row.kind === "main")
+          )
+            return "";
           const upkeep = cmd.domain !== "switch";
           if (
             maintenance !== null
@@ -274,7 +281,7 @@ export function actions(context, rows, maintenance = null) {
                   : event
                     ? t("Wird angefordert …", "Requesting…")
                     : "";
-          return `<div class="action"><span>${row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text ? `<small role="status">${text}</small>` : ""}</span>
+          return `<div class="action"><span>${detail || row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text ? `<small role="status">${text}</small>` : ""}</span>
         <button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" ${event?.busy ? "disabled" : ""} ${upkeep ? "" : `role="switch" aria-checked="${cmd.source === "on"}" aria-label="${esc(row.displayName)} · ${esc(cmd.name)}"`}>${upkeep ? (cmd.value ?? t("Anfordern", "Request")) : '<span aria-hidden="true"></span>'}</button></div>`;
         })
         .join("");
@@ -358,7 +365,9 @@ export async function execute(context, key, render) {
 export function operations(context) {
   const { hass, rows, attributes: a, plan } = context;
   const t = translate(hass);
-  const controls = actions(context, rows, false);
+  const controls =
+    rows.map((row) => deviceControls(context, row, false)).join("") +
+    actions(context, rows, false);
   const maintenance = actions(context, rows, true);
   const diagnostic = a
     ? inverterControlReport(hass, a, plan.state) +

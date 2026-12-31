@@ -370,6 +370,13 @@ test("device search preserves equal names and identity while the registry change
 }) => {
   await open(page, "/devices");
   await page.evaluate(async () => {
+    window.inventory.devices[0].entities.voltage48 = "sensor.voltage";
+    window.publish("sensor.voltage", {
+      entity_id: "sensor.voltage",
+      state: "52",
+      last_updated: new Date().toISOString(),
+      attributes: { unit_of_measurement: "V" },
+    });
     for (let i = 0; i < 80; i++)
       window.inventory.devices.push({
         id: "pump" + i,
@@ -377,8 +384,52 @@ test("device search preserves equal names and identity while the registry change
         name: "Pumpe",
         entities: {},
       });
+    window.inventory.devices.at(-1).entities.planning_power = "sensor.nominal";
+    window.publish("sensor.nominal", {
+      state: "501",
+      attributes: { unit_of_measurement: "W" },
+    });
+    const plan = window.site.states["sensor.plan"].attributes;
+    window.publish("sensor.plan", {
+      attributes: {
+        ...plan,
+        loads: [
+          { load_id: "pump78", name: "Fremder Lastplan", schedule: [] },
+          {
+            load_id: "pump79",
+            name: "Ausgewählter Lastplan",
+            planning_power_w: 0,
+            planning_power_source: "sensor_absence",
+            schedule: [],
+          },
+        ],
+      },
+    });
     await window.refresh();
   });
+  const groupedHeading = page
+    .locator(".device-group")
+    .getByRole("heading")
+    .first();
+  await expect(groupedHeading).toBeVisible();
+  await expect(
+    page.locator('.device[href$="/item/main"] .device-meter'),
+  ).toBeVisible();
+  const facts = page.locator("#top .device-facts");
+  await page.locator('.device[href$="/item/main"]').click();
+  await expect(facts).toContainText("Wechselrichter · Empfehlung");
+  await expect(facts).toContainText("52 V");
+  await page.evaluate(() =>
+    window.publish("sensor.voltage", {
+      last_updated: new Date(Date.now() - 86400000).toISOString(),
+      attributes: { unit_of_measurement: "V", stale: true },
+    }),
+  );
+  await expect(facts).not.toContainText("52 V");
+  await page.locator(".device-back").click();
+  const loads = page.locator('.filters a[href$="/devices/loads"]');
+  await loads.click();
+  await expect(loads).toHaveAttribute("aria-current", "page");
   const input = page.getByRole("searchbox");
   await input.fill("Pumpe");
   await expect(page.locator(".device")).toHaveCount(80);
@@ -386,10 +437,40 @@ test("device search preserves equal names and identity while the registry change
   await expect(input).toBeFocused();
   await input.fill("pump79");
   await expect(page.locator(".device")).toHaveCount(1);
-  await page.locator(".device").click();
-  await expect(page.locator("#top")).toContainText("pump79");
+  await page.locator("a.device").press("Enter");
+  await expect(page).toHaveURL(/\/devices\/item\/pump79$/);
+  const sheet = page.locator("#top .device-sheet");
+  await expect(sheet.getByRole("heading", { name: /pump79/ })).toBeVisible();
+  const plan = page.locator("#extra");
+  await plan.locator("summary").first().press("Enter");
+  await expect(
+    plan.getByRole("heading", { name: "Ausgewählter Lastplan" }),
+  ).toBeVisible();
+  await expect(plan).not.toContainText("Fremder Lastplan");
+  await expect(facts).toContainText("≈ 0 W");
+  await page.evaluate(() =>
+    window.publish("sensor.plan", { state: "unavailable" }),
+  );
+  await expect(page.locator("#alerts")).toContainText("Kein gültiger Plan");
+  await expect(plan.locator("battery-manager-loads-card")).toHaveCount(0);
+  await expect(sheet).not.toContainText("Planungsleistung");
+  await expect(sheet.getByRole("heading", { name: /pump79/ })).toBeVisible();
+  await page.locator(".device-back").press("Enter");
+  await expect(page).toHaveURL(/\/devices\/loads$/);
+  await expect(loads).toHaveAttribute("aria-current", "page");
+  await expect(input).toHaveValue("pump79");
+  await expect(page.locator(".device")).toHaveCount(1);
+  await page.locator("a.device").press("Enter");
   await page.goBack();
   await expect(input).toHaveValue("pump79");
+  await page.evaluate(() => {
+    history.pushState(null, "", "/battery-manager/devices/item/main");
+    window.dispatchEvent(new Event("location-changed"));
+  });
+  await expect(
+    sheet.getByRole("heading", { name: "Hauptspeicher" }),
+  ).toBeVisible();
+  await expect(sheet).not.toContainText("Wechselrichter · Empfehlung");
 });
 
 test("duplicate storage names show a bounded path before submitting and export cannot inflate the import margin", async ({
@@ -398,8 +479,15 @@ test("duplicate storage names show a bounded path before submitting and export c
   await page.setViewportSize({ width: 320, height: 680 });
   await open(page, "/charge/2");
   await page.evaluate(async () => {
-    const [, , first, second] = window.inventory.devices;
+    const [, cascade, first, second] = window.inventory.devices;
     first.name = second.name = "Fossibot";
+    second.entities.output_power = "sensor.out";
+    window.publish("sensor.out", {
+      entity_id: "sensor.out",
+      state: "700",
+      last_updated: new Date().toISOString(),
+      attributes: { unit_of_measurement: "W", assumed_state: true },
+    });
     const job = window.site.states["sensor.order"].attributes.grid_charge;
     first.entities.grid_charge = "sensor.first";
     window.publish("sensor.first", {
@@ -428,6 +516,21 @@ test("duplicate storage names show a bounded path before submitting and export c
       },
     });
     window.publish("sensor.net", { state: "-500" });
+    const plan = window.site.states["sensor.plan"].attributes;
+    window.publish("sensor.plan", {
+      attributes: {
+        ...plan,
+        cascades: [
+          {
+            cascade_id: cascade.id,
+            name: cascade.name,
+            members: cascade.members,
+            terminal_load_id: cascade.terminal,
+            schedule: [],
+          },
+        ],
+      },
+    });
     await window.refresh();
   });
   await expect(page.locator(".grid-charge-name")).toHaveText([
@@ -450,15 +553,42 @@ test("duplicate storage names show a bounded path before submitting and export c
   await expect(page.locator("form [data-grid-context]")).not.toContainText(
     "Fossibot · 1",
   );
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    window.inventory.devices[1].path_complete = true;
+    await window.refresh();
     history.pushState(null, "", "/battery-manager/devices/item/2");
     window.dispatchEvent(new Event("location-changed"));
   });
-  await page.locator("#extra summary").first().click();
-  await expect(page.locator("#extra .grid-charge-name")).toHaveText([
-    "Fossibot · 1",
-    "Fossibot · 2",
+  const sheet = page.locator("#top .device-sheet");
+  await expect(
+    sheet.getByRole("heading", { name: "Fossibot · 2" }),
+  ).toBeVisible();
+  await expect(sheet).not.toContainText("700 W");
+  await page.evaluate(() =>
+    window.publish("sensor.out", { attributes: { unit_of_measurement: "W" } }),
+  );
+  await expect(sheet.locator(".device-facts")).toContainText("700 W");
+  const chain = sheet.locator(".chain");
+  await expect(chain).toContainText("Netz / PV");
+  await expect(chain.locator("a")).toHaveText([
+    /Fossibot · 1/,
+    /Fossibot · 2/,
+    /Entfeuchter/,
   ]);
+  const target = sheet.locator('a[href*="/charge/"]');
+  await expect(target).toHaveAttribute("href", "/battery-manager/charge/2");
+  const details = page.locator("#extra");
+  await details.locator("summary").first().tap();
+  await expect(
+    details.getByRole("heading", { name: "Kaskade B", exact: true }),
+  ).toBeVisible();
+  await expect(details.locator(".grid-charge-name, form")).toHaveCount(0);
+  const [scrollWidth, clientWidth] = await page
+    .locator("battery-manager-panel")
+    .evaluate((panel) => [panel.scrollWidth, panel.clientWidth]);
+  expect(scrollWidth).toBeLessThanOrEqual(clientWidth + 1);
+  await target.tap();
+  await expect(page).toHaveURL(/\/charge\/2$/);
   expect(await page.evaluate(() => window.calls)).toEqual([]);
 });
 
@@ -520,6 +650,399 @@ test("rejected and unconfirmed cascade activations unlock safely without retryin
     page.locator(".action").filter({ hasText: "Automatik" }),
   ).toContainText("Keine Bestätigung");
   expect(await page.evaluate(() => window.calls.length)).toBe(2);
+});
+
+async function setupDeviceCommands(page) {
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.device_id = "ha-b2";
+    row.control_binding = "binding-b2";
+    row.controls = ["automation", "takeover"];
+    Object.assign(row.entities, {
+      automation: "switch.mode",
+      input: "switch.socket",
+      output: "switch.ac",
+      charge_enable: "switch.charge",
+      charging: "binary_sensor.charging",
+      takeover: "button.takeover",
+    });
+    row.capabilities = Object.fromEntries(
+      ["automation", "input", "output"].map((role) => [
+        role,
+        { blocked: null },
+      ]),
+    );
+    for (const [id, state] of Object.entries({
+      "switch.mode": "on",
+      "switch.socket": "on",
+      "switch.ac": "on",
+      "switch.charge": "on",
+      "binary_sensor.charging": "off",
+      "button.takeover": "unknown",
+    }))
+      window.publish(id, { entity_id: id, state, attributes: {} });
+    const callWS = window.site.callWS;
+    window.inventoryReads = 0;
+    window.site.callWS = async (command) => {
+      if (command.type === "battery_manager/inventory") {
+        window.inventoryReads += 1;
+        return callWS(command);
+      }
+      if (command.type === "battery_manager/device_control") {
+        window.calls.push(command);
+        return new Promise((resolve, reject) => {
+          window.confirmCommand = () => resolve({ state: command.value });
+          window.rejectCommand = (code) => reject({ code });
+        });
+      }
+      return callWS(command);
+    };
+    window.panel.hass = window.site;
+    await window.refresh();
+  });
+}
+
+test("manual device controls require feedback and confirm the risk of switching the socket", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 750 });
+  await open(page, "/devices/item/2");
+  await setupDeviceCommands(page);
+  const prompts = [];
+  page.on("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    if (prompts.length === 2) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  const sheet = page.locator(".device-sheet");
+  const manual = sheet.getByRole("button", { name: "Manuell", exact: true });
+  const input = sheet.locator('[data-device-role="input"]');
+  const socket = input.getByRole("switch", { name: "Eingangssteckdose" });
+  await expect(manual).toBeDisabled();
+  await expect(sheet).toContainText("Zuerst den Netzladeauftrag stoppen");
+  await expect(sheet).toContainText("Ladefreigabe");
+  await expect(sheet).toContainText("Laderückmeldung");
+  await expect(sheet.locator("[data-command]")).toHaveCount(0);
+  await expect(
+    sheet.getByRole("link", { name: "Gerät in Home Assistant" }),
+  ).toHaveAttribute("href", "/config/devices/device/ha-b2");
+  await expect(sheet.locator(".chain")).toContainText("Entfeuchter");
+  await page.evaluate(() => {
+    const { grid_charge } = window.site.states["sensor.order"].attributes;
+    window.publish("sensor.order", {
+      attributes: { grid_charge: { ...grid_charge, active: false } },
+    });
+  });
+  await manual.tap();
+  await expect(manual).toBeDisabled();
+  await expect(
+    sheet.getByRole("status").filter({ hasText: "Warte auf Bestätigung" }),
+  ).toBeVisible();
+  await page.evaluate(() => window.confirmCommand());
+  await expect(socket).toBeDisabled();
+  await page.evaluate(() => window.publish("switch.mode", { state: "off" }));
+  await expect(manual).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    sheet.getByRole("status").filter({ hasText: "Zustand bestätigt" }),
+  ).toBeVisible();
+  await expect(socket).toBeEnabled();
+
+  await page.evaluate(() => window.publish("switch.ac", { state: "unknown" }));
+  await expect(socket).toBeDisabled();
+  await expect(input).toContainText("AC-Ausgang unbekannt");
+  await page.evaluate(() => window.publish("switch.ac", { state: "on" }));
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    delete row.entities.output;
+    row.capabilities.input.off_blocked = "output_unknown";
+    await window.refresh();
+  });
+  await expect(socket).toBeDisabled();
+  await expect(input).toContainText("AC-Ausgang unbekannt");
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.entities.output = "switch.ac";
+    delete row.capabilities.input.off_blocked;
+    await window.refresh();
+  });
+  await socket.tap();
+  expect(prompts[1]).toContain("Akku entladen");
+  expect(await page.evaluate(() => window.calls.length)).toBe(1);
+  await socket.tap();
+  await expect(socket).toBeDisabled();
+  await page.evaluate(() => {
+    window.publish("switch.socket", { state: "off" });
+    window.confirmCommand();
+  });
+  await expect(socket).toHaveAttribute("aria-checked", "false");
+  await socket.tap();
+  expect(prompts[3]).toContain("Ladung sofort beginnen");
+  await expect(
+    sheet.getByRole("status").filter({ hasText: "aufwachen" }),
+  ).toBeVisible();
+  await page.evaluate(() => window.rejectCommand("feedback_timeout"));
+  await expect(sheet.getByRole("alert")).toContainText("Keine Bestätigung");
+  const automatic = sheet.getByRole("button", {
+    name: "Automatik",
+    exact: true,
+  });
+  await automatic.tap();
+  expect(prompts[4]).toContain("übernimmt die Steuerung wieder");
+  await page.evaluate(() => {
+    window.publish("switch.mode", { state: "on" });
+    window.confirmCommand();
+  });
+  await expect(automatic).toHaveAttribute("aria-pressed", "true");
+  await expect(socket).toBeDisabled();
+  await expect(
+    sheet.getByRole("link", { name: "Netzladung", exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.calls)).toEqual([
+    {
+      type: "battery_manager/device_control",
+      entry_id: "home",
+      device_id: "2",
+      binding: "binding-b2",
+      role: "automation",
+      value: "off",
+      confirmed: true,
+    },
+    {
+      type: "battery_manager/device_control",
+      entry_id: "home",
+      device_id: "2",
+      binding: "binding-b2",
+      role: "input",
+      value: "off",
+      confirmed: true,
+    },
+    {
+      type: "battery_manager/device_control",
+      entry_id: "home",
+      device_id: "2",
+      binding: "binding-b2",
+      role: "input",
+      value: "on",
+      confirmed: true,
+    },
+    {
+      type: "battery_manager/device_control",
+      entry_id: "home",
+      device_id: "2",
+      binding: "binding-b2",
+      role: "automation",
+      value: "on",
+      confirmed: true,
+    },
+  ]);
+  expect(await page.evaluate(() => window.inventoryReads)).toBeGreaterThan(1);
+  expect(
+    await sheet.evaluate((device) => device.scrollWidth - device.clientWidth),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("pending handover can be saved again from operations with a current binding", async ({
+  page,
+}) => {
+  await open(page, "/operations");
+  await setupDeviceCommands(page);
+  const mode = page.locator('[data-device-role="automation"]');
+  const retry = mode.getByRole("button", { name: "Übergabe erneut speichern" });
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    delete row.control_binding;
+    row.capabilities.automation.retry_release = true;
+    window.publish("switch.mode", { state: "off" });
+    const { grid_charge } = window.site.states["sensor.order"].attributes;
+    window.publish("sensor.order", {
+      attributes: { grid_charge: { ...grid_charge, active: false } },
+    });
+    await window.refresh();
+  });
+  await expect(retry).toBeDisabled();
+  expect(await page.evaluate(() => window.calls)).toEqual([]);
+  await page.evaluate(async () => {
+    window.inventory.devices.find(({ id }) => id === "2").control_binding =
+      "reloaded-b2";
+    await window.refresh();
+  });
+  await expect(
+    mode.getByRole("button", { name: "Automatik", exact: true }),
+  ).toBeDisabled();
+  page.on("dialog", (dialog) => dialog.accept());
+  await retry.click();
+  await expect(retry).toBeDisabled();
+  expect(await page.evaluate(() => window.calls[0])).toEqual({
+    type: "battery_manager/device_control",
+    entry_id: "home",
+    device_id: "2",
+    binding: "reloaded-b2",
+    role: "automation",
+    value: "off",
+    confirmed: true,
+  });
+  await page.evaluate(() => {
+    window.inventory.devices.find(
+      ({ id }) => id === "2",
+    ).capabilities.automation.retry_release = false;
+    window.confirmCommand();
+  });
+  await expect(retry).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Zustand bestätigt" }),
+  ).toBeVisible();
+});
+
+test("grid charging stays gated by upstream mode while cancellation remains available", async ({
+  page,
+}) => {
+  await open(page, "/charge/2");
+  await setupDeviceCommands(page);
+  await page.evaluate(async () => {
+    const upstream = window.inventory.devices.find(({ id }) => id === "1");
+    upstream.entities.automation = "switch.upstream";
+    upstream.capabilities = { automation: { blocked: null } };
+    window.publish("switch.upstream", {
+      entity_id: "switch.upstream",
+      state: "off",
+      attributes: {},
+    });
+    await window.refresh();
+    const ws = window.site.callWS;
+    window.site.callWS = async (request) => {
+      if (request.service === "cancel_grid_charge") {
+        const { grid_charge } = window.site.states["sensor.order"].attributes;
+        window.publish("sensor.order", {
+          attributes: { grid_charge: { ...grid_charge, active: false } },
+        });
+      }
+      return ws(request);
+    };
+    window.panel.hass = window.site;
+  });
+  const editor = page.locator(".grid-charge-controls");
+  await expect(editor).toContainText("Netzladung nur in Automatik");
+  await expect(editor.locator("form, [data-grid-action=edit]")).toHaveCount(0);
+  await editor.locator("[data-grid-action=cancel]").click();
+  await expect(editor.locator("[data-grid-action=cancel]")).toHaveCount(0);
+  await expect(editor.locator("[data-grid-action=edit]")).toHaveCount(0);
+  await page.evaluate(() => window.publish("switch.upstream", { state: "on" }));
+  await expect(editor.locator("[data-grid-action=edit]")).toBeEnabled();
+  expect(
+    await page.evaluate(() => window.calls.map(({ service }) => service)),
+  ).toEqual(["cancel_grid_charge"]);
+});
+
+test("appliance program selection uses authorized idle controls and reports rejection in English", async ({
+  page,
+}) => {
+  await open(page, "/devices/item/washer");
+  await setupDeviceCommands(page);
+  await page.evaluate(async () => {
+    window.site.language = "en";
+    const washer = {
+      id: "washer",
+      name: "Washer",
+      kind: "appliance",
+      device_id: "ha-washer",
+      control_binding: "binding-washer",
+      entities: {
+        selected_program: "select.washer",
+        detection: "sensor.washer_phase",
+        supply_switch: "switch.washer_supply",
+      },
+      capabilities: {},
+    };
+    window.inventory.devices.push(washer);
+    window.publish("select.washer", {
+      entity_id: "select.washer",
+      state: "Cotton",
+      attributes: { options: ["Cotton", "Eco"] },
+    });
+    window.publish("sensor.washer_phase", {
+      entity_id: "sensor.washer_phase",
+      state: "delayedstart",
+      attributes: {},
+    });
+    window.publish("switch.washer_supply", {
+      entity_id: "switch.washer_supply",
+      state: "on",
+      attributes: {},
+    });
+    await window.refresh();
+  });
+  await expect(
+    page.getByRole("link", { name: "Device in Home Assistant" }),
+  ).toHaveAttribute("href", "/config/devices/device/ha-washer");
+  const select = page.getByRole("combobox", { name: "Select program" });
+  await expect(select).toHaveCount(0);
+  await page.evaluate(async () => {
+    window.inventory.devices.at(-1).capabilities.selected_program = {
+      blocked: "appliance_not_idle",
+      idle_watts: 10,
+    };
+    await window.refresh();
+  });
+  await expect(select).toBeDisabled();
+  await expect(page.locator(".device-program")).toContainText(
+    "requires confirmed idle state",
+  );
+  await page.evaluate(() => {
+    window.inventory.devices.at(-1).capabilities.selected_program.blocked =
+      null;
+    window.publish("sensor.washer_phase", { state: "idle" });
+  });
+  await expect(select).toBeEnabled();
+  await page.evaluate(() => {
+    window.inventory.devices.at(-1).capabilities.selected_program.blocked =
+      "appliance_not_idle";
+    window.publish("switch.washer_supply", { state: "off" });
+  });
+  await expect(select).toBeDisabled();
+  await page.evaluate(() => {
+    window.inventory.devices.at(-1).capabilities.selected_program.blocked =
+      null;
+    window.publish("switch.washer_supply", { state: "on" });
+    window.publish("sensor.washer_phase", {
+      state: "5",
+      attributes: { unit_of_measurement: "W" },
+    });
+  });
+  await expect(select).toBeEnabled();
+  const extraReads = await page.evaluate(() => {
+    const before = window.inventoryReads;
+    window.publish("sensor.washer_phase", { state: "6" });
+    window.publish("sensor.washer_phase", { state: "7" });
+    return window.inventoryReads - before;
+  });
+  expect(extraReads).toBe(0);
+  await page.evaluate(() => {
+    window.inventory.devices.at(-1).capabilities.selected_program.blocked =
+      "appliance_not_idle";
+    window.publish("sensor.washer_phase", { state: "11" });
+  });
+  await expect(select).toBeDisabled();
+  await page.evaluate(() => {
+    window.inventory.devices.at(-1).capabilities.selected_program.blocked =
+      null;
+    window.publish("sensor.washer_phase", { state: "4" });
+  });
+  await select.selectOption("Eco");
+  await expect(select).toBeDisabled();
+  await page.evaluate(() => window.rejectCommand("appliance_not_idle"));
+  await expect(page.locator(".device-sheet").getByRole("alert")).toContainText(
+    "requires confirmed idle state",
+  );
+  await expect(select).toHaveValue("Cotton");
+  expect(await page.evaluate(() => window.calls[0])).toEqual({
+    type: "battery_manager/device_control",
+    entry_id: "home",
+    device_id: "washer",
+    binding: "binding-washer",
+    role: "selected_program",
+    value: "Eco",
+    confirmed: false,
+  });
 });
 
 test("late auxiliary cascade intervals remain linked and a removed last charging target returns to all devices", async ({

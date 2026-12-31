@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CASCADE_MEMBER_IDS,
+    CONF_CASCADE_TERMINAL_LOAD_ID,
     CONF_LOAD_CHARGE_ENABLE,
     CONF_LOAD_CHARGING_FEEDBACK_ENTITY,
     CONF_LOAD_CONTROL_SWITCH,
@@ -679,6 +680,22 @@ def _cascade_owners(c: BatteryManagerCoordinator) -> dict[str, str]:
         if sub.subentry_type == SUBENTRY_TYPE_CASCADE
         for load_id in sub.data.get(CONF_CASCADE_MEMBER_IDS, ())
     }
+
+
+def manual_control_pending(c: BatteryManagerCoordinator, key: str) -> bool:
+    """A pending takeover must exclude a new order even before HA reports OFF."""
+    ids = {key}
+    if owner := _cascade_owners(c).get(key):
+        data = c.entry.subentries[owner].data
+        ids.update(data[CONF_CASCADE_MEMBER_IDS])
+        if terminal := data.get(CONF_CASCADE_TERMINAL_LOAD_ID):
+            ids.add(terminal)
+    return any(
+        item in c._device_control_pending
+        or item in c._unconfirmed_releases
+        or not c.load_bm_enabled(item)
+        for item in ids
+    )
 
 
 def can_start(c: BatteryManagerCoordinator, key: str, target: float) -> bool:

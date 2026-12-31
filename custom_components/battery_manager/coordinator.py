@@ -691,7 +691,10 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._load_device_reenable_pending: set[str] = set()
         self._load_device_revision = 0
         self._unsub_load_devices: Callable[[], None] | None = None
+        self._device_control_pending: set[str] = set()
+        self._device_control_physical: set[str] = set()
         self._unconfirmed_releases: dict[str, object] = {}
+        self._unconfirmed_full_releases: set[str] = set()
         self._load_released_actors: dict[str, list[str]] = {}
         self._load_control_generation: dict[str, int] = {}
         # F-CASCADE-STORAGE: the manager owns every actor in configured
@@ -2712,6 +2715,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         actors = self._load_released_actors.get(load_id)
         plug = self.entry.subentries[load_id].data.get(CONF_LOAD_CONTROL_SWITCH)
         token = self._unconfirmed_releases[load_id] = object()
+        if not input_only:
+            self._unconfirmed_full_releases.add(load_id)
         if self.grid_storage.release_probe_input(load_id):
             await self.grid_charge.save()
 
@@ -2742,6 +2747,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise HomeAssistantError("Could not save load handover. Retry the release.")
         if self._unconfirmed_releases.get(load_id) is token:
             self._unconfirmed_releases.pop(load_id)
+            self._unconfirmed_full_releases.discard(load_id)
 
     def take_over_load_input(self, load_id: str) -> None:
         """Relinquish BM input ownership without changing relays or planning."""
@@ -2852,6 +2858,8 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def set_load_enabled(self, load_id: str, enabled: bool) -> None:
         """OFF immediately hands actors to the operator; ON permits fresh plans."""
+        if enabled and load_id in self._device_control_physical:
+            raise HomeAssistantError("Wait for the manual device command to finish")
         if enabled and load_id in self._unconfirmed_releases:
             raise HomeAssistantError(
                 "Retry the unconfirmed load release before enabling control"

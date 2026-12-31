@@ -551,9 +551,9 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-BET-162 · Gemeinsame Zeitwahl](06-betrieb.md#bm-bet-162) | Browser und Node | 14 |
 | [BM-BET-163 · Gefilterte Planung und Schutzmeldungen](06-betrieb.md#bm-bet-163) | HA und Browser und Node | 8 |
 | [BM-BET-164 · Belegte Energieflüsse und Speicherstände](06-betrieb.md#bm-bet-164) | HA und Browser und Node | 29 |
-| [BM-BET-165 · Navigation und stabile Geräteauswahl](06-betrieb.md#bm-bet-165) | Browser | 5 |
+| [BM-BET-165 · Navigation und stabile Geräteauswahl](06-betrieb.md#bm-bet-165) | Browser | 6 |
 | [BM-BET-166 · Ladeweg und Ladeziel](06-betrieb.md#bm-bet-166) | Browser | 4 |
-| [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | Browser und Node | 4 |
+| [BM-BET-167 · Betrieb und Rückmeldung](06-betrieb.md#bm-bet-167) | HA und Browser und Node | 13 |
 | [BM-BET-168 · Sitzungswechsel und Rechteentzug](06-betrieb.md#bm-bet-168) | HA und Browser und Node | 11 |
 | [BM-BET-169 · Ersatzwert für Leistung in der Live-Anzeige](06-betrieb.md#bm-bet-169) | Browser und Node | 5 |
 | [BM-BET-170 · Ersatzzeiten separat auswerten](06-betrieb.md#bm-bet-170) | HA | 4 |

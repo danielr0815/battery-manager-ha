@@ -1849,6 +1849,9 @@ function subscribeInventory(hass, callback, onInvalidate) {
     }
   };
 }
+function refreshInventory(hass) {
+  return sessions.get(hass.connection ?? hass)?.refresh();
+}
 function inventorySession(hass, connection, user) {
   let generation = 0;
   let unsubscribe;
@@ -1857,6 +1860,7 @@ function inventorySession(hass, connection, user) {
   const session = {
     clients,
     user,
+    refresh,
     close() {
       closed = true;
       clients.clear();
@@ -2780,13 +2784,13 @@ function renderQuality(hass, info, invalid, period) {
   const a = info.archive;
   const handover = info.presence?.handover === "waiting";
   const status = info.status ? code(info.status) : text3("unknown");
-  const reason = p?.reason === "pv_forecast" ? "pv_evidence" : p?.reason;
+  const reason2 = p?.reason === "pv_forecast" ? "pv_evidence" : p?.reason;
   const current = p || info.status ? section(
     "planning",
     rows2([
       ["status", status],
       ...invalid ? [
-        ["reason", code(reason)],
+        ["reason", code(reason2)],
         ["input", code(p?.input)]
       ] : [],
       ...p?.phase ? [["phase", code(p.phase)]] : [],
@@ -2822,7 +2826,7 @@ function renderQuality(hass, info, invalid, period) {
     ["unit", row.unit || "\u2014"],
     ["power", number(row.status === "valid" ? row.power_w : null, "W")]
   ]);
-  const physical = channels(s?.feedback, "feedback", (row) => [
+  const physical2 = channels(s?.feedback, "feedback", (row) => [
     ["name", entityName(row.binding || row.entity_id)],
     [
       "power_state",
@@ -2844,7 +2848,7 @@ function renderQuality(hass, info, invalid, period) {
       ]
     )}</li>`
   ).join("")}</ul>` : ""}` : "";
-  const supply = [estimate, deficit, measurement, physical, stability].join("");
+  const supply = [estimate, deficit, measurement, physical2, stability].join("");
   const archive = a ? section(
     "archive",
     rows2([
@@ -3013,9 +3017,9 @@ function powerIssue(load, warning = false) {
 }
 function offlineAppliance(hass, device) {
   const entity = (role) => hass.states?.[device.entities?.[role]];
-  const reasons = entity("status")?.attributes?.recommendation?.reasons;
+  const reasons2 = entity("status")?.attributes?.recommendation?.reasons;
   const absent = (role) => ["unknown", "unavailable"].includes(entity(role)?.state);
-  return device.kind === "appliance" && entity("status")?.state === "unknown" && entity("status")?.attributes?.observation_block === null && Array.isArray(reasons) && !reasons.some(
+  return device.kind === "appliance" && entity("status")?.state === "unknown" && entity("status")?.attributes?.observation_block === null && Array.isArray(reasons2) && !reasons2.some(
     (r) => ["observation_suspended", "supply_conflict"].includes(r)
   ) && device.entities.power !== device.entities.detection && entity("power")?.state === "unavailable" && entity("detection")?.state === "unavailable" && entity("remaining")?.state === "unknown" && entity("expected_end")?.state === "unknown" && (!device.entities.remaining_time || absent("remaining_time"));
 }
@@ -4144,6 +4148,7 @@ function deviceRows(hass, inventory, attributes, powers, live) {
     }
     const powerReading = kind === "main" && powers ? { value: powers.power, fallback: powers.estimated?.has("power") } : live && entities2.power ? deviceReading("power") : { value: watts(get("power")) ?? num(charge?.power_w) };
     const inputReading = deviceReading("input_power");
+    const outputReading = deviceReading("output_power");
     const power = powerReading?.value;
     const powerFallback = powerReading?.fallback;
     const measuredPower = powerFallback ? void 0 : power;
@@ -4188,7 +4193,9 @@ function deviceRows(hass, inventory, attributes, powers, live) {
       power,
       powerFallback,
       inputPower: inputReading?.value,
-      inputPowerFallback: inputReading?.fallback
+      inputPowerFallback: inputReading?.fallback,
+      outputPower: outputReading?.value,
+      outputPowerFallback: outputReading?.fallback
     };
   });
 }
@@ -4239,39 +4246,80 @@ function upcoming(hass, rows2, attributes, now) {
         devicePath(row.id)
       );
     let end;
-    for (const block of list(row.load?.schedule)) {
-      if (block.on === false || block.active === false) continue;
-      if (Date.parse(block.start) !== end)
+    for (const block2 of list(row.load?.schedule)) {
+      if (block2.on === false || block2.active === false) continue;
+      if (Date.parse(block2.start) !== end)
         add(
-          block.start,
+          block2.start,
           row.displayName,
           t("\xDCberschuss nutzen", "Use surplus"),
           devicePath(row.id)
         );
-      end = Date.parse(block.end);
+      end = Date.parse(block2.end);
     }
   }
   let previous;
-  for (const block of list(attributes?.switching_schedule)) {
-    if (previous && Date.parse(previous.end) === Date.parse(block.start)) {
+  for (const block2 of list(attributes?.switching_schedule)) {
+    if (previous && Date.parse(previous.end) === Date.parse(block2.start)) {
       for (const [key, label] of [
         ["inverter_on", t("Wechselrichter", "Inverter")],
         ["dc24_on", "24 V"],
         ["dc48_on", "48 V"]
       ]) {
-        if (typeof block[key] === "boolean" && previous[key] === !block[key])
+        if (typeof block2[key] === "boolean" && previous[key] === !block2[key])
           add(
-            block.start,
+            block2.start,
             label,
-            block[key] ? t("Einschalten", "Turn on") : t("Ausschalten", "Turn off")
+            block2[key] ? t("Einschalten", "Turn on") : t("Ausschalten", "Turn off")
           );
       }
     }
-    previous = block;
+    previous = block2;
   }
   return events.sort((a, b) => a.time - b.time).slice(0, 5);
 }
-function chargingTargets({ hass, rows: rows2 }) {
+function chargingPathDevices(rows2, target) {
+  const chain = target.parent ?? (target.kind === "cascade" ? target : null);
+  if (!chain) return [target];
+  const ids = [...chain.members ?? [], chain.terminal];
+  return [chain, ...rows2.filter((row) => ids.includes(row.id))];
+}
+function affectedChargingOrders(rows2, device) {
+  return rows2.filter(
+    (target) => target.charge?.active && chargingPathDevices(rows2, target).some((row) => row.id === device.id)
+  );
+}
+function deviceControlState(hass, row, role) {
+  const source = state(hass, row, role);
+  if (!source || !available(source) || source.attributes?.assumed_state || source.attributes?.restored)
+    return;
+  return source.state;
+}
+function gridChargeBlock(context, target) {
+  const { hass, rows: rows2, deviceCommands } = context;
+  const t = translate(hass);
+  if (target.capabilities != null && target.cascade_managed && !target.parent?.path_complete)
+    return t(
+      "Netzladung gesperrt: Ladeweg unvollst\xE4ndig",
+      "Grid charging locked: route incomplete"
+    );
+  const actors = chargingPathDevices(rows2, target).filter(
+    (row) => ["storage", "load"].includes(row.kind) && row.capabilities != null
+  );
+  if (actors.some((row) => deviceCommands?.get(row.id)?.busy))
+    return t("Warte auf Ger\xE4tezustand", "Waiting for device state");
+  const manual = actors.find(
+    (row) => deviceControlState(hass, row, "automation") !== "on"
+  );
+  if (manual)
+    return manual.id === target.id ? t(
+      "F\xFCr einen Ladeauftrag bitte auf \u201EAutomatik\u201C wechseln.",
+      "Switch to Automatic to create a charging order."
+    ) : `${manual.displayName} \xB7 ${t("Netzladung nur in Automatik", "Grid charging requires Automatic mode")}`;
+  return "";
+}
+function chargingTargets(context) {
+  const { hass, rows: rows2 } = context;
   const t = translate(hass);
   return rows2.filter((row) => row.charge).map((row) => {
     const target = row.charge;
@@ -4298,7 +4346,8 @@ function chargingTargets({ hass, rows: rows2 }) {
     return {
       ...target,
       name: row.displayName,
-      panelContext: info.join(" \xB7 ")
+      panelContext: info.join(" \xB7 "),
+      panelBlock: gridChargeBlock(context, row)
     };
   });
 }
@@ -4425,9 +4474,9 @@ function consumption({ hass, plan, quality, t }) {
   if (share >= 0 && share <= 1)
     lines.push(`${t("learning")} \xB7 ${quantity(hass, share * 100, "%", 0)}`);
   const presence = quality.info.presence ?? (!attrs2?.presence_entity && profile?.presence);
-  const mode = presence?.profile === "regular" ? "regular" : presence?.source;
-  if (["regular", "automatic", "manual"].includes(mode))
-    lines.push(localize(hass, `presence_profile_${mode}`));
+  const mode2 = presence?.profile === "regular" ? "regular" : presence?.source;
+  if (["regular", "automatic", "manual"].includes(mode2))
+    lines.push(localize(hass, `presence_profile_${mode2}`));
   return {
     value: quantity(hass, energy3, "kWh", 2),
     lines: [t("remaining"), ...lines],
@@ -4526,11 +4575,11 @@ function appliances({ hass, devices, t, advice }) {
     (row) => ["running", "paused"].includes(row.status)
   );
   const lines = active.slice(0, 2).map(({ d, status }) => {
-    const program = reading(hass, d.entities?.program)?.state;
+    const program2 = reading(hass, d.entities?.program)?.state;
     const remaining2 = reading(hass, d.entities?.remaining);
     return [
       d.name,
-      programLabel(program, hass.language),
+      programLabel(program2, hass.language),
       status === "paused" && t("paused"),
       remaining2 && quantity(
         hass,
@@ -4951,8 +5000,8 @@ function intervals2(values) {
     power: item?.power_w
   })).filter(({ start, end }) => Number.isFinite(start) && end > start).sort((a, b) => a.start - b.start);
 }
-function priceFigure(hass, job, prices, charging, t, key) {
-  const timeline = [...prices, ...charging];
+function priceFigure(hass, job, prices, charging2, t, key) {
+  const timeline = [...prices, ...charging2];
   if (!timeline.length) return "";
   const bounds = [Date.parse(job.start), Date.parse(job.end)].filter(
     Number.isFinite
@@ -4968,7 +5017,7 @@ function priceFigure(hass, job, prices, charging, t, key) {
     const level = y(price);
     return `<path class="grid-charge-price-line" d="M${x(start2)} ${level} H${x(end2)}"/>`;
   }).join("");
-  const loading = charging.map(
+  const loading = charging2.map(
     ({ start: start2, end: end2 }) => `<rect class="grid-charge-time-band" x="${x(start2)}" y="58" width="${x(end2) - x(start2)}" height="9"/>`
   ).join("");
   const table = priced.map(
@@ -5010,9 +5059,9 @@ function lastReportedSoc(hass, job, t, estimate = false) {
 }
 function gridChargePlan(hass, job, key) {
   const t = (id) => gridChargeText(hass, id);
-  const charging = intervals2(job.intervals);
+  const charging2 = intervals2(job.intervals);
   const prices = intervals2(job.prices ?? job.intervals);
-  const schedule = charging.map(
+  const schedule = charging2.map(
     ({ start, end, power, price }) => `<li>
     <time>${esc(timeRange(hass, start, end))}</time>
     <span>${esc(value(hass, power, "W", 0))} \xB7 ${esc(value(hass, price, "\u20AC/MWh", 2))}</span>
@@ -5029,7 +5078,7 @@ function gridChargePlan(hass, job, key) {
       ${fact(t("cost"), value(hass, job.cost_eur, "\u20AC", 2))}
     </dl>
     ${job.remaining_wh > 0 ? `<p class="grid-charge-warning">${t("unreachable")}</p>` : ""}
-    ${priceFigure(hass, job, prices, charging, t, key)}
+    ${priceFigure(hass, job, prices, charging2, t, key)}
     ${schedule ? `<details data-view-key="${esc(key)}-times"><summary>${t("charging_span")}</summary><ul>${schedule}</ul></details>` : `<p class="grid-charge-muted">${t("no_intervals")}</p>`}
   </div>`;
 }
@@ -5240,10 +5289,12 @@ var GridChargeDisplay = class {
         continue;
       }
       const limitChanged = gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old);
+      const blockChanged = storage.panelBlock !== old.panelBlock;
       const estimateChanged = Number.isFinite(storage.soc) !== Number.isFinite(old.soc) || storage.cached_soc !== old.cached_soc || storage.cached_soc_at !== old.cached_soc_at;
       if (limitChanged && view.message?.error === "error_soc")
         view.message = null;
-      if (!limitChanged && (!estimateChanged || !(view.preview || view.previewPending)))
+      if (blockChanged && storage.panelBlock) view.draft = null;
+      if (!blockChanged && !limitChanged && (!estimateChanged || !(view.preview || view.previewPending)))
         continue;
       view.preview = null;
       view.previewPending = false;
@@ -5313,7 +5364,7 @@ var GridChargeDisplay = class {
           storage.tariff,
           "unknown"
         );
-      if (storage.active !== old.active || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) || changedPreviews.has(key))
+      if (storage.active !== old.active || storage.panelBlock !== old.panelBlock || gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) || changedPreviews.has(key))
         this.updateControls(key);
     }
   }
@@ -5362,10 +5413,10 @@ var GridChargeDisplay = class {
     const t = (id) => gridChargeText(this.hass, id);
     const options = { pending: view?.pending };
     return `<div class="grid-charge-actions">
-        ${view?.draft ? "" : actionButton(key, "edit", t(storage.active ? "edit" : "new"), { ...options, primary: true })}
+        ${view?.draft || storage.panelBlock ? "" : actionButton(key, "edit", t(storage.active ? "edit" : "new"), { ...options, primary: true })}
         ${storage.active ? actionButton(key, "cancel", t("cancel"), options) : ""}
       </div>
-      ${view?.draft ? editor(this.hass, storage, key, view) : ""}
+      ${storage.panelBlock ? `<p class="grid-charge-muted" role="status">${esc(storage.panelBlock)}</p>` : view?.draft ? editor(this.hass, storage, key, view) : ""}
       <div data-grid-feedback aria-live="polite">${feedback2(this.hass, view)}</div>`;
   }
   updateControls(key, focus) {
@@ -5410,7 +5461,7 @@ var GridChargeDisplay = class {
   async act(key, action) {
     if (this.hass.user && !this.hass.user.is_admin) return;
     const storage = this.storages.get(key);
-    if (!storage) return;
+    if (!storage || storage.panelBlock && action !== "cancel") return;
     const view = this.views.get(key) ?? {};
     if (view.pending) return;
     this.views.set(key, view);
@@ -5473,29 +5524,29 @@ var GridChargeDisplay = class {
 
 // frontend/collection.js
 function powerGuidance(hass, item) {
-  const reason = powerIssue(item);
-  if (!reason) return "";
+  const reason2 = powerIssue(item);
+  if (!reason2) return "";
   const de = hass.language?.startsWith("de");
-  if (reason === "offline")
+  if (reason2 === "offline")
     return de ? "Im Ruhezustand fehlt die Messung. Die alte Warnung bleibt gespeichert, bis das Ger\xE4t im Betrieb wieder im Sollbereich liegt." : "No reading while idle. The earlier warning clears when the device runs within range again.";
   const { expected_power_w: expected, measured_power_w: measured2 } = item;
   const watts2 = (value2) => quantity(hass, value2, "W");
-  const facts2 = [];
+  const facts3 = [];
   if (Number.isFinite(expected))
-    facts2.push((de ? "Soll " : "Expected ") + watts2(expected));
+    facts3.push((de ? "Soll " : "Expected ") + watts2(expected));
   if (Number.isFinite(measured2))
-    facts2.push((de ? "bei Pr\xFCfung " : "at check ") + watts2(measured2));
+    facts3.push((de ? "bei Pr\xFCfung " : "at check ") + watts2(measured2));
   if (Number.isFinite(expected) && Number.isFinite(measured2))
-    facts2.push(
+    facts3.push(
       (de ? "Differenz " : "Difference ") + (measured2 > expected ? "+" : "") + watts2(measured2 - expected)
     );
-  const meter2 = item.input_control?.meter_w;
-  if (Number.isFinite(meter2) && measured2 !== meter2)
-    facts2.push((de ? "zuletzt " : "latest ") + watts2(meter2));
-  facts2.push(
-    meter2 === null || !Number.isFinite(measured2) ? de ? "Steckdose und Leistungssensor bei Betrieb pr\xFCfen." : "Check the plug and meter when running." : de ? "Ger\xE4t und eingestellte Nennleistung pr\xFCfen." : "Check the device and configured rated power."
+  const meter3 = item.input_control?.meter_w;
+  if (Number.isFinite(meter3) && measured2 !== meter3)
+    facts3.push((de ? "zuletzt " : "latest ") + watts2(meter3));
+  facts3.push(
+    meter3 === null || !Number.isFinite(measured2) ? de ? "Steckdose und Leistungssensor bei Betrieb pr\xFCfen." : "Check the plug and meter when running." : de ? "Ger\xE4t und eingestellte Nennleistung pr\xFCfen." : "Check the device and configured rated power."
   );
-  return facts2.join(" \xB7 ");
+  return facts3.join(" \xB7 ");
 }
 function requestGuidance(hass, events) {
   const de = hass.language?.startsWith("de");
@@ -5592,11 +5643,11 @@ function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
         "feedin_wait"
       ]
     ];
-    const reasons = checks.filter(([active]) => active).map(([, key]) => localize(hass, key));
-    if (!reasons.length) return [];
-    if (checks[0][0]) reasons.push(requestGuidance(hass, events));
-    if (power && power !== "offline") reasons.push(powerGuidance(hass, item));
-    const message = `${esc(item.name || item.cascade_id || item.load_id || "?")} \xB7 ${esc(reasons.join(" \xB7 "))}`;
+    const reasons2 = checks.filter(([active]) => active).map(([, key]) => localize(hass, key));
+    if (!reasons2.length) return [];
+    if (checks[0][0]) reasons2.push(requestGuidance(hass, events));
+    if (power && power !== "offline") reasons2.push(powerGuidance(hass, item));
+    const message = `${esc(item.name || item.cascade_id || item.load_id || "?")} \xB7 ${esc(reasons2.join(" \xB7 "))}`;
     const href = hrefFor?.(item);
     return [
       href ? `<a class="fault" href="${esc(href)}"><span>${message}</span><ha-icon icon="mdi:chevron-right" aria-hidden="true"></ha-icon></a>` : `<p class="fault">${message}</p>`
@@ -5785,8 +5836,8 @@ function socExpectationExplanation(hass, expectation) {
     `soc_supply_stop_${expectation.reason}`,
     `${prefix}_reason_${reasonCode}`
   ]) {
-    const reason = t(key);
-    if (reason !== key) return reason;
+    const reason2 = t(key);
+    if (reason2 !== key) return reason2;
   }
   return t(
     expectation.status === "unqualified" ? `${prefix}_unqualified` : `${prefix}_no_window`
@@ -5797,7 +5848,7 @@ function inputControlReport(hass, input) {
   const t = (key) => localize(hass, key);
   const state2 = (value2) => value2 === true ? t("input_on") : value2 === false ? t("input_off") : "\u2014";
   const reasonKey = `input_reason_${input.reason}`;
-  const reason = t(reasonKey);
+  const reason2 = t(reasonKey);
   const rows2 = [
     [t("input_connection"), state2(input.input_on)],
     [t("input_charge_enable"), state2(input.charge_enable)],
@@ -5808,7 +5859,7 @@ function inputControlReport(hass, input) {
       t("input_ownership"),
       input.owned === true ? t("input_owned") : input.owned === false ? t("input_foreign") : "\u2014"
     ],
-    [t("input_stop_reason"), reason === reasonKey ? "\u2014" : reason]
+    [t("input_stop_reason"), reason2 === reasonKey ? "\u2014" : reason2]
   ];
   if (typeof input.paused_input_power_w === "number" && Number.isFinite(input.paused_input_power_w)) {
     rows2.push([
@@ -5847,8 +5898,8 @@ function storageReport(hass, storage) {
     day,
     typeof energy3 === "number" && storage.capacity_wh > 0 ? energy3 / storage.capacity_wh * 100 : void 0
   ]) : [];
-  const reasons = Array.isArray(storage.reasons) ? [...new Set(storage.reasons)] : [];
-  return `<details data-view-key="storage-target"><summary>${esc(t("storage_title"))}</summary><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${reasons.length ? `<ul>${reasons.map((reason) => `<li>${esc(t(reason) === reason ? t("storage_unproved") : t(reason))}</li>`).join("")}</ul>` : ""}${days.length ? `<table data-storage-days><thead><tr><th>${esc(t("storage_day"))}</th><th>${esc(t("storage_end_soc"))}</th><th>${esc(t("storage_deficit"))}</th></tr></thead><tbody>${days.map((day) => `<tr><th>${esc(day[0])}</th><td>${esc(reportNumber(hass, day[1]))} %</td><td>${esc(reportNumber(hass, storage.target_soc_percent != null && day[1] != null && storage.capacity_wh != null ? Math.max(0, storage.target_soc_percent - day[1]) / 100 * storage.capacity_wh : void 0))} Wh</td></tr>`).join("")}</tbody></table>` : ""}</details>`;
+  const reasons2 = Array.isArray(storage.reasons) ? [...new Set(storage.reasons)] : [];
+  return `<details data-view-key="storage-target"><summary>${esc(t("storage_title"))}</summary><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${reasons2.length ? `<ul>${reasons2.map((reason2) => `<li>${esc(t(reason2) === reason2 ? t("storage_unproved") : t(reason2))}</li>`).join("")}</ul>` : ""}${days.length ? `<table data-storage-days><thead><tr><th>${esc(t("storage_day"))}</th><th>${esc(t("storage_end_soc"))}</th><th>${esc(t("storage_deficit"))}</th></tr></thead><tbody>${days.map((day) => `<tr><th>${esc(day[0])}</th><td>${esc(reportNumber(hass, day[1]))} %</td><td>${esc(reportNumber(hass, storage.target_soc_percent != null && day[1] != null && storage.capacity_wh != null ? Math.max(0, storage.target_soc_percent - day[1]) / 100 * storage.capacity_wh : void 0))} Wh</td></tr>`).join("")}</tbody></table>` : ""}</details>`;
 }
 function rechargeReport(hass, recharge) {
   if (!recharge || typeof recharge !== "object") return "";
@@ -5865,9 +5916,9 @@ function rechargeReport(hass, recharge) {
   };
   const statusKey = `recharge_${recharge.status}`;
   const rejections = Array.isArray(recharge.rejection_reasons) ? [...new Set(recharge.rejection_reasons)] : [];
-  const rejectionText = (reason) => {
+  const rejectionText = (reason2) => {
     for (const prefix of ["recharge_reason_", "report_joint_reason_"]) {
-      const key = `${prefix}${reason}`;
+      const key = `${prefix}${reason2}`;
       if (t(key) !== key) return t(key);
     }
     return t("recharge_unproved");
@@ -5878,7 +5929,7 @@ function rechargeReport(hass, recharge) {
     [t("recharge_dc_energy"), `${reportNumber(hass, total("dc24"))} Wh`],
     [t("recharge_ac_energy"), `${reportNumber(hass, total("ac"))} Wh`]
   ];
-  return `<section data-recharge><h4>${esc(t("recharge_title"))}</h4><p>${esc(t("recharge_explanation"))}</p><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${commitments.length ? `<ol>${commitments.map((item) => `<li>${esc(reportTime(hass, item.anchor))} \xB7 ${esc(reportNumber(hass, item.battery_draw_wh))} Wh</li>`).join("")}</ol>` : ""}${rejections.length ? `<details data-recharge-rejections><summary>${esc(t("report_joint_rejections"))}</summary><ul>${rejections.map((reason) => `<li>${esc(rejectionText(reason))}</li>`).join("")}</ul></details>` : ""}</section>`;
+  return `<section data-recharge><h4>${esc(t("recharge_title"))}</h4><p>${esc(t("recharge_explanation"))}</p><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>${commitments.length ? `<ol>${commitments.map((item) => `<li>${esc(reportTime(hass, item.anchor))} \xB7 ${esc(reportNumber(hass, item.battery_draw_wh))} Wh</li>`).join("")}</ol>` : ""}${rejections.length ? `<details data-recharge-rejections><summary>${esc(t("report_joint_rejections"))}</summary><ul>${rejections.map((reason2) => `<li>${esc(rejectionText(reason2))}</li>`).join("")}</ul></details>` : ""}</section>`;
 }
 function stateNotice(hass, state2, lastValid) {
   if (!state2 || !["unknown", "unavailable"].includes(state2.state)) return "";
@@ -5926,9 +5977,9 @@ function inverterControlReport(hass, attributes, state2) {
       )
     ]
   ];
-  const reason = control.reason || live.reason;
-  if (reason) {
-    const key = `live_ac_reason_${reason}`, translated = t(key);
+  const reason2 = control.reason || live.reason;
+  if (reason2) {
+    const key = `live_ac_reason_${reason2}`, translated = t(key);
     rows2.push([
       t("report_live_reason"),
       translated === key ? t("report_reserve_decision_unknown") : translated
@@ -6069,10 +6120,10 @@ function feedinDecisions(hass, decisions) {
   });
   return `<details data-view-key="feedin-decisions" style="padding:12px"><summary>${esc(localize(hass, "feedin_decisions"))}</summary><ul>${rows2.join("")}</ul></details>`;
 }
-function jointTargetReport(hass, joint, reason) {
+function jointTargetReport(hass, joint, reason2) {
   const t = (key) => localize(hass, key);
   const fmt = (value2) => reportNumber(hass, value2);
-  const counts = (values) => Object.entries(values && typeof values === "object" ? values : {}).filter(([, count]) => Number.isInteger(count) && count > 0).map(([key, count]) => `${reason(key)} (${count})`).join("; ") || "\u2014";
+  const counts = (values) => Object.entries(values && typeof values === "object" ? values : {}).filter(([, count]) => Number.isInteger(count) && count > 0).map(([key, count]) => `${reason2(key)} (${count})`).join("; ") || "\u2014";
   const rows2 = (Array.isArray(joint.target_diagnostics) ? joint.target_diagnostics : []).filter(
     (row) => row && Number.isFinite(Date.parse(row.start)) && Date.parse(row.end) > Date.parse(row.start)
   ).slice(0, 48).map(
@@ -6085,12 +6136,12 @@ function jointMarketReport(hass, joint) {
   if (!joint || typeof joint !== "object") return "";
   const t = (key) => localize(hass, key);
   const fmt = (value2) => reportNumber(hass, value2);
-  const reason = (value2) => {
+  const reason2 = (value2) => {
     const key = `report_joint_reason_${value2}`;
     return t(key) === key ? t("report_reserve_decision_unknown") : t(key);
   };
   const rows2 = [
-    [t("report_joint_result"), reason(joint.joint_status)],
+    [t("report_joint_result"), reason2(joint.joint_status)],
     [t("report_joint_budget"), `${fmt(joint.joint_budget_wh)} Wh`],
     [
       t("report_joint_unavoidable_dc"),
@@ -6099,9 +6150,9 @@ function jointMarketReport(hass, joint) {
     [t("report_joint_shifted"), `${fmt(joint.joint_shifted_wh)} Wh`]
   ];
   if (Array.isArray(joint.joint_rejection_reasons)) {
-    const reasons = [...new Set(joint.joint_rejection_reasons)].map(reason);
-    if (reasons.length)
-      rows2.push([t("report_joint_rejections"), reasons.join("; ")]);
+    const reasons2 = [...new Set(joint.joint_rejection_reasons)].map(reason2);
+    if (reasons2.length)
+      rows2.push([t("report_joint_rejections"), reasons2.join("; ")]);
   }
   const daily = joint.economic_daily_hours;
   if (daily && typeof daily === "object" && !Array.isArray(daily)) {
@@ -6130,7 +6181,7 @@ function jointMarketReport(hass, joint) {
   }).map(
     (item) => `<tr><th scope="row">${esc(reportTime(hass, item.start))} \u2013 ${esc(reportTime(hass, item.end))}</th><td>${esc(fmt(item.eur_per_mwh))}</td><td>${esc(fmt(item.allocated_battery_wh))} Wh</td><td>${esc(fmt(item.avoided_total_grid_import_wh))} Wh</td><td>${esc(fmt(item.avoided_import_wh))} Wh</td></tr>`
   ).join("");
-  return `<section data-joint-market><h4>${esc(t("report_joint_title"))}</h4><p>${esc(t("report_joint_explanation"))}</p><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl><div data-scroll-key="joint-comparison" style="overflow-x:auto"><table><thead><tr><th scope="col">${esc(t("report_metric"))}</th><th scope="col">${esc(t("report_joint_reference"))}</th><th scope="col">${esc(t("report_joint_selected"))}</th></tr></thead><tbody>${comparisons}</tbody></table></div><h4>${esc(t("report_joint_intervals"))}</h4>${intervals3 ? `<div data-scroll-key="joint-intervals" style="overflow-x:auto"><table><thead><tr><th scope="col">${esc(t("report_joint_interval"))}</th><th scope="col">EUR/MWh</th><th scope="col">${esc(t("report_joint_allocated_battery"))}</th><th scope="col">${esc(t("report_joint_avoided_import"))}</th><th scope="col">${esc(t("report_joint_import_change"))}</th></tr></thead><tbody>${intervals3}</tbody></table></div>` : `<p>${esc(t("report_joint_no_intervals"))}</p>`}${jointTargetReport(hass, joint, reason)}</section>`;
+  return `<section data-joint-market><h4>${esc(t("report_joint_title"))}</h4><p>${esc(t("report_joint_explanation"))}</p><dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl><div data-scroll-key="joint-comparison" style="overflow-x:auto"><table><thead><tr><th scope="col">${esc(t("report_metric"))}</th><th scope="col">${esc(t("report_joint_reference"))}</th><th scope="col">${esc(t("report_joint_selected"))}</th></tr></thead><tbody>${comparisons}</tbody></table></div><h4>${esc(t("report_joint_intervals"))}</h4>${intervals3 ? `<div data-scroll-key="joint-intervals" style="overflow-x:auto"><table><thead><tr><th scope="col">${esc(t("report_joint_interval"))}</th><th scope="col">EUR/MWh</th><th scope="col">${esc(t("report_joint_allocated_battery"))}</th><th scope="col">${esc(t("report_joint_avoided_import"))}</th><th scope="col">${esc(t("report_joint_import_change"))}</th></tr></thead><tbody>${intervals3}</tbody></table></div>` : `<p>${esc(t("report_joint_no_intervals"))}</p>`}${jointTargetReport(hass, joint, reason2)}</section>`;
 }
 function socCoordinateReport(hass, learned) {
   if (!learned?.coordinate && !learned?.qualification) return "";
@@ -6236,9 +6287,9 @@ function psuObservationReport(hass, observations) {
       ]
     ];
     for (const channel of ["ac_input", "dc_output"]) {
-      const reason = item.channel_reasons?.[channel];
-      if (!reason) continue;
-      const reasonKey = `psu_channel_${reason}`;
+      const reason2 = item.channel_reasons?.[channel];
+      if (!reason2) continue;
+      const reasonKey = `psu_channel_${reason2}`;
       const text3 = t(reasonKey);
       rows2.push([
         channel === "ac_input" ? t("report_psu_ac_input_status") : t("report_psu_dc_output_status"),
@@ -6371,15 +6422,15 @@ function reserveReport(hass, reserve, support, calibration) {
       ]);
     }
   }
-  const reason = reserve.decision_reason;
-  const reasonKey = `reserve_decision_${reason}`;
-  const translatedReason = typeof reason === "string" && reason ? t(reasonKey) : reasonKey;
+  const reason2 = reserve.decision_reason;
+  const reasonKey = `reserve_decision_${reason2}`;
+  const translatedReason = typeof reason2 === "string" && reason2 ? t(reasonKey) : reasonKey;
   const reasonText = translatedReason === reasonKey ? t("report_reserve_decision_unknown") : translatedReason;
   return `<details data-view-key="reserve-policy" style="padding:12px"><summary>${esc(t("report_year_round_reserve"))} \xB7 ${esc(reserve.mode === "shadow" ? t("report_shadow") : t("report_active"))}</summary>
     <p>${esc(t("report_preparation_today_tomorrow"))}</p>
     <p>${esc(t("report_reserve_energy_policy"))}</p>
     <p>${esc(t("report_forecast_driven_control_without_a_waiting_period"))}</p>
-    <p data-reserve-reason="${esc(reason || "unknown")}">${esc(t("report_reserve_decision"))}: ${esc(reasonText)}</p>
+    <p data-reserve-reason="${esc(reason2 || "unknown")}">${esc(t("report_reserve_decision"))}: ${esc(reasonText)}</p>
     ${reserve.mode === "shadow" ? `<p>${esc(t("report_reserve_shadow_explanation"))}</p>` : ""}
     ${reserve.dc24_transfer_verified === false ? `<p data-reserve-transfer="unverified">${esc(t("report_dc24_transfer_unverified"))}</p>` : ""}
     <dl>${rows2.map(([label, value2]) => `<dt>${esc(label)}</dt><dd>${esc(value2)}</dd>`).join("")}</dl>
@@ -6395,7 +6446,7 @@ function operationReport(hass, report) {
   const fmt = (value2, digits = 2) => typeof value2 === "number" && Number.isFinite(value2) ? new Intl.NumberFormat(hass.language || "en", {
     maximumFractionDigits: digits
   }).format(value2) : "\u2014";
-  const labels2 = {
+  const labels3 = {
     pv: "PV",
     ac: text3("report_house_consumption"),
     grid_import: text3("report_grid_import"),
@@ -6405,11 +6456,11 @@ function operationReport(hass, report) {
   const content = days.map((day) => {
     const metrics = day.metrics || {};
     const keys = [
-      .../* @__PURE__ */ new Set([...Object.keys(labels2), ...Object.keys(metrics)])
+      .../* @__PURE__ */ new Set([...Object.keys(labels3), ...Object.keys(metrics)])
     ];
     const rows2 = keys.map((key) => {
       const m = metrics[key];
-      const name = labels2[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text3("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
+      const name = labels3[key] || (key.startsWith("cascade_input:") ? `${report.load_names?.[key.slice(14)] || key.slice(14)} \xB7 ${text3("report_ac_input_including_pass_through")}` : report.load_names?.[key.slice(5)] || key);
       const missing = m?.coverage_hours === 0;
       return `<tr><th scope="row">${esc(name)}</th><td>${fmt(missing || m?.planned_wh == null ? null : m.planned_wh / 1e3)}</td><td>${fmt(missing || m?.actual_wh == null ? null : m.actual_wh / 1e3)}</td><td>${fmt(missing || m?.error_wh == null ? null : m.error_wh / 1e3)}</td><td>${fmt(m?.coverage_hours)} h</td></tr>`;
     }).join("");
@@ -6430,7 +6481,7 @@ function operationReport(hass, report) {
 }
 function outlookExplanation(hass, outlook) {
   const t = (key) => localize(hass, key);
-  const reason = (code) => {
+  const reason2 = (code) => {
     for (const prefix of ["outlook_", "soc_supply_stop_"]) {
       const key = prefix + code;
       if (t(key) !== key) return t(key);
@@ -6466,13 +6517,13 @@ function outlookExplanation(hass, outlook) {
     if (end !== "\u2014") parts.push(`${t("outlook_until")} ${end}`);
     const residual = reportNumber(hass, outlook.residual_w);
     parts.push(
-      reason(outlook.reason),
+      reason2(outlook.reason),
       residual === "\u2014" ? "" : `${t("outlook_rest")} ${residual} W`,
       observationSpan(hass, outlook.observed_seconds),
       t("outlook_uncertainty")
     );
   } else {
-    parts.push(reason(outlook.reason));
+    parts.push(reason2(outlook.reason));
     if (Number.isFinite(outlook.remaining_seconds)) {
       const minutes = reportNumber(
         hass,
@@ -6484,7 +6535,7 @@ function outlookExplanation(hass, outlook) {
   if (outlook.last_stop) {
     const stoppedAt = time(outlook.last_stop_at);
     const when = stoppedAt === "\u2014" ? "" : ` ${stoppedAt}`;
-    parts.push(`${t("outlook_last")}${when} \xB7 ${reason(outlook.last_stop)}`);
+    parts.push(`${t("outlook_last")}${when} \xB7 ${reason2(outlook.last_stop)}`);
     if (typeof outlook.last_channel === "string")
       parts.push(outlook.last_channel);
     const issue = "outlook_issue_" + outlook.last_issue;
@@ -6696,12 +6747,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
     const { allSwitchLanes: planned, t0, points } = this._chartMeta;
     const current = planned.flatMap((lane) => {
       const first = lane.schedule.find(
-        (block) => block.start <= t0 && t0 < block.end
+        (block2) => block2.start <= t0 && t0 < block2.end
       );
       return first ? [`${lane.name} ${t(first.on ? "card_on" : "card_off")}`] : [];
     });
     const next = planned.flatMap(
-      (lane) => lane.schedule.filter((block) => block.start > t0).map((block) => ({ ...block, name: lane.name }))
+      (lane) => lane.schedule.filter((block2) => block2.start > t0).map((block2) => ({ ...block2, name: lane.name }))
     ).sort((a, b) => a.start - b.start)[0];
     const when = dateTimeFormat(this._hass, {
       weekday: "short",
@@ -6896,11 +6947,11 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       today_kwh: num(cascade2.today_kwh),
       tomorrow_kwh: num(cascade2.tomorrow_kwh),
       schedule: (Array.isArray(cascade2.schedule) ? cascade2.schedule : []).filter(
-        (block) => block && typeof block === "object" && (num(block.root_input_wh) ?? 0) > 0
-      ).slice(0, MAX_BLOCKS).map((block) => ({
-        ...block,
-        wh: num(block.root_input_wh) ?? 0,
-        label: `${t("root")} ${Math.round(num(block.root_input_wh) ?? 0)} Wh`
+        (block2) => block2 && typeof block2 === "object" && (num(block2.root_input_wh) ?? 0) > 0
+      ).slice(0, MAX_BLOCKS).map((block2) => ({
+        ...block2,
+        wh: num(block2.root_input_wh) ?? 0,
+        label: `${t("root")} ${Math.round(num(block2.root_input_wh) ?? 0)} Wh`
       })),
       kind: "cascade",
       color: LOAD_COLORS[(loads2.length + i) % LOAD_COLORS.length]
@@ -7015,9 +7066,9 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       svg.push(
         `<text class="lane-label" x="${margin.left}" y="${laneY - 4}" font-size="13"><title>${esc(name)}</title>${esc(label)}</text>`
       );
-      for (const block of load.schedule) {
-        const start = new Date(block.start).getTime();
-        const end = new Date(block.end).getTime();
+      for (const block2 of load.schedule) {
+        const start = new Date(block2.start).getTime();
+        const end = new Date(block2.end).getTime();
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end <= t0 || start >= t1) {
           continue;
         }
@@ -7030,12 +7081,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
           x(Math.min(end, t1)) - bx,
           load.kind === "switching" || load.kind === "grid_charge" ? 0 : 2
         );
-        const off = load.kind === "switching" && !block.on;
+        const off = load.kind === "switching" && !block2.on;
         svg.push(
           `<rect x="${bx.toFixed(1)}" y="${laneY}" width="${bw.toFixed(1)}"
             height="${laneH}" rx="2" fill="${off ? text3 : load.color}" opacity="${off ? "0.18" : "0.85"}"
             ${load.kind === "grid_charge" ? "data-grid-charge-lane" : ""}
-            ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block.on ? "on" : "off"}"` : ""}/>`
+            ${load.kind === "switching" ? `data-switching="${load.key}" data-state="${block2.on ? "on" : "off"}"` : ""}/>`
         );
       }
     });
@@ -7314,16 +7365,16 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       `${selectionTime(this._hass, nearest.time)}${forecastText}${leadTime}`
     );
     const chips = activeLanes.map((lane) => {
-      const block = covering(lane);
+      const block2 = covering(lane);
       if (lane.kind === "switching") {
-        const state2 = block ? t(block.on ? "card_on" : "card_off") : t("switching_unavailable");
-        const until = block ? ` \xB7 ${t("switching_until")} ${fmt.format(block.end)}` : "";
+        const state2 = block2 ? t(block2.on ? "card_on" : "card_off") : t("switching_unavailable");
+        const until = block2 ? ` \xB7 ${t("switching_until")} ${fmt.format(block2.end)}` : "";
         return `<span class="chip">${esc(lane.name)}: ${esc(state2 + until)}</span>`;
       }
       if (lane.kind === "grid_charge")
-        return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(lane.name)}: ${esc(quantity(this._hass, block.power, "W", 0))}</span>`;
+        return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(lane.name)}: ${esc(quantity(this._hass, block2.power, "W", 0))}</span>`;
       if (lane.kind === "cascade") {
-        const wh2 = num(block?.root_input_wh) ?? num(block?.wh);
+        const wh2 = num(block2?.root_input_wh) ?? num(block2?.wh);
         const energy4 = wh2 != null ? ` <span class="amount">${Math.round(wh2)} Wh</span>` : "";
         return `<span class="chip"><span class="dot" style="background:${lane.color}"></span>${esc(
           lane.name ?? "?"
@@ -7331,12 +7382,12 @@ var BatteryManagerForecastCard = class extends HTMLElement {
       }
       let wh = null;
       if (lane.kind === "feedin") {
-        const booked = num(block?.wh);
+        const booked = num(block2?.wh);
         if (booked != null && booked > 0) {
           wh = booked;
         }
       } else if (lane.kind !== "appliance") {
-        const booked = num(block?.wh);
+        const booked = num(block2?.wh);
         if (booked != null && booked > 0) {
           wh = booked;
         }
@@ -7987,9 +8038,9 @@ var BatteryManagerConsumptionCard = class extends HTMLElement {
     const exclusions = [];
     for (const [day, paths2] of Object.entries(profile.excluded_hours || {}).sort().reverse()) {
       for (const [path2, hours] of Object.entries(paths2)) {
-        for (const [hour, reasons] of Object.entries(hours)) {
+        for (const [hour, reasons2] of Object.entries(hours)) {
           exclusions.push(
-            `<tr><td>${esc(day)} ${esc(hour)}:00</td><td>${esc(path2.toUpperCase())}</td><td>${esc(reasons.map((reason) => t(`profile_reason_${reason}`)).join(", "))}</td></tr>`
+            `<tr><td>${esc(day)} ${esc(hour)}:00</td><td>${esc(path2.toUpperCase())}</td><td>${esc(reasons2.map((reason2) => t(`profile_reason_${reason2}`)).join(", "))}</td></tr>`
           );
         }
       }
@@ -8278,7 +8329,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
   set hass(value2) {
     const presentationChanged = value2.language !== this._hass?.language || value2.config?.time_zone !== this._hass?.config?.time_zone;
     this._hass = value2;
-    this._gridCharge.update(value2);
+    if (!this._config?.panel_device_id) this._gridCharge.update(value2);
     const state2 = value2.states[this._entityId()];
     const validityChanged = this._quality.read(value2, state2, this._entityId());
     if (state2 !== this._lastState || presentationChanged || validityChanged) {
@@ -8347,7 +8398,9 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
   _allCascades() {
     const state2 = this._displayState();
     const cascades = state2?.attributes?.cascades;
-    return Array.isArray(cascades) ? cascades.filter((c) => c && typeof c === "object") : [];
+    return Array.isArray(cascades) ? cascades.filter(
+      (c) => c && typeof c === "object" && (!this._config?.panel_device_id || c.cascade_id === this._config.panel_device_id)
+    ) : [];
   }
   _memberDetails(cascade2) {
     const explicit = Array.isArray(cascade2?.member_details) ? cascade2.member_details.filter(
@@ -8355,8 +8408,8 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     ) : [];
     if (explicit.length) return explicit;
     const names = /* @__PURE__ */ new Map();
-    for (const block of Array.isArray(cascade2?.schedule) ? cascade2.schedule : []) {
-      for (const activity of Array.isArray(block?.activities) ? block.activities : []) {
+    for (const block2 of Array.isArray(cascade2?.schedule) ? cascade2.schedule : []) {
+      for (const activity of Array.isArray(block2?.activities) ? block2.activities : []) {
         if (activity?.load_id && activity.load_id !== cascade2?.terminal_load_id && activity.kind !== "terminal") {
           names.set(activity.load_id, activity.name || activity.load_id);
         }
@@ -8466,33 +8519,33 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
   _blocks(cascade2, period = "all") {
     const [from, until] = this._horizon(cascade2, period);
     const schedule = Array.isArray(cascade2?.chart_schedule) ? cascade2.chart_schedule : cascade2?.schedule;
-    return (Array.isArray(schedule) ? schedule : []).flatMap((block) => {
-      const start = this._timestamp(block?.start);
-      const end = this._timestamp(block?.end);
+    return (Array.isArray(schedule) ? schedule : []).flatMap((block2) => {
+      const start = this._timestamp(block2?.start);
+      const end = this._timestamp(block2?.end);
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
         return [];
       const a = Math.max(start, from), b = Math.min(end, until);
       if (b <= a) return [];
       return [
         {
-          ...block,
+          ...block2,
           start: a,
           end: b,
           roundingWh: Array.isArray(cascade2?.chart_schedule) ? 1e-6 : 0.1,
           fraction: (b - a) / (end - start),
-          activities: (Array.isArray(block.activities) ? block.activities : []).filter((v) => v && typeof v === "object")
+          activities: (Array.isArray(block2.activities) ? block2.activities : []).filter((v) => v && typeof v === "object")
         }
       ];
     }).sort((a, b) => a.start - b.start).slice(0, MAX_CASCADE_POINTS);
   }
-  _energy(block, kind, id, field = "energy_wh") {
+  _energy(block2, kind, id, field = "energy_wh") {
     if (kind === "root")
-      return num(block.root_input_wh) == null ? null : num(block.root_input_wh) * block.fraction;
-    const activities = block.activities.filter(
+      return num(block2.root_input_wh) == null ? null : num(block2.root_input_wh) * block2.fraction;
+    const activities = block2.activities.filter(
       (a) => (kind === "aux" ? a.kind === "terminal" && a.source === "aux" : a.kind === kind) && (id == null || a.load_id === id)
     );
     if (activities.some((a) => num(a[field]) == null)) return null;
-    return activities.reduce((sum, a) => sum + num(a[field]), 0) * block.fraction;
+    return activities.reduce((sum, a) => sum + num(a[field]), 0) * block2.fraction;
   }
   _kwh(wh) {
     return wh == null ? null : wh / 1e3;
@@ -8511,12 +8564,12 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         wh: wh == null || previous?.wh === null ? null : (previous?.wh || 0) + wh
       });
     };
-    for (const block of blocks) {
-      for (const a of block.activities) {
+    for (const block2 of blocks) {
+      for (const a of block2.activities) {
         if (memberId && a.load_id !== memberId && a.source_load_id !== memberId)
           continue;
         const name = a.name || a.load_id || "?";
-        const wh = num(a.energy_wh) == null ? null : num(a.energy_wh) * block.fraction;
+        const wh = num(a.energy_wh) == null ? null : num(a.energy_wh) * block2.fraction;
         if (a.kind === "charge") {
           add(
             `charge:${a.load_id}`,
@@ -8527,7 +8580,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
           add(
             `stored:${a.load_id}`,
             `${name} \xB7 ${localize(this._hass, "card_stored_in_battery")}`,
-            num(a.stored_energy_wh) == null ? null : num(a.stored_energy_wh) * block.fraction,
+            num(a.stored_energy_wh) == null ? null : num(a.stored_energy_wh) * block2.fraction,
             CASCADE_CHARGE_COLOR
           );
         } else if (a.kind === "discharge") {
@@ -8583,13 +8636,13 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const a = points[next - 1], b = points[next];
     return a.value + (b.value - a.value) * (time - a.time) / (b.time - a.time);
   }
-  _series(cascade2, kind, id, period, mode) {
-    const focusKey2 = `chart-${cascade2.cascade_id || cascade2.terminal_load_id}-${kind}-${id || "root"}-${mode || "power"}`;
+  _series(cascade2, kind, id, period, mode2) {
+    const focusKey2 = `chart-${cascade2.cascade_id || cascade2.terminal_load_id}-${kind}-${id || "root"}-${mode2 || "power"}`;
     const [from, until] = this._horizon(cascade2, period);
     if (until < from)
       return {
         points: [],
-        unit: kind === "soc" ? "%" : mode === "energy" ? "kWh" : "W",
+        unit: kind === "soc" ? "%" : mode2 === "energy" ? "kWh" : "W",
         label: ""
       };
     if (kind === "soc") {
@@ -8615,36 +8668,36 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const blocks = this._blocks(cascade2, period);
     const points = [];
     let total = 0, previousEnd = from;
-    for (const block of blocks) {
-      const wh = this._energy(block, kind, id);
+    for (const block2 of blocks) {
+      const wh = this._energy(block2, kind, id);
       if (wh == null)
         return {
           points: [],
-          unit: mode === "energy" ? "kWh" : "W",
+          unit: mode2 === "energy" ? "kWh" : "W",
           label: localize(this._hass, "card_incomplete_energy_data")
         };
-      if (previousEnd != null && block.start > previousEnd) {
+      if (previousEnd != null && block2.start > previousEnd) {
         points.push(
-          { time: previousEnd, value: mode === "energy" ? total / 1e3 : 0 },
-          { time: block.start, value: mode === "energy" ? total / 1e3 : 0 }
+          { time: previousEnd, value: mode2 === "energy" ? total / 1e3 : 0 },
+          { time: block2.start, value: mode2 === "energy" ? total / 1e3 : 0 }
         );
       }
-      const watts2 = wh / ((block.end - block.start) / 36e5);
+      const watts2 = wh / ((block2.end - block2.start) / 36e5);
       points.push({
-        time: block.start,
-        value: mode === "energy" ? total / 1e3 : watts2
+        time: block2.start,
+        value: mode2 === "energy" ? total / 1e3 : watts2
       });
       total += wh;
       points.push({
-        time: block.end,
-        value: mode === "energy" ? total / 1e3 : watts2
+        time: block2.end,
+        value: mode2 === "energy" ? total / 1e3 : watts2
       });
-      previousEnd = block.end;
+      previousEnd = block2.end;
     }
     if (previousEnd < until) {
       points.push(
-        { time: previousEnd, value: mode === "energy" ? total / 1e3 : 0 },
-        { time: until, value: mode === "energy" ? total / 1e3 : 0 }
+        { time: previousEnd, value: mode2 === "energy" ? total / 1e3 : 0 },
+        { time: until, value: mode2 === "energy" ? total / 1e3 : 0 }
       );
     }
     return {
@@ -8655,10 +8708,10 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       blocks,
       kind,
       id,
-      mode,
+      mode: mode2,
       historyEntity: this._historyEntity(cascade2, kind, id),
-      unit: mode === "energy" ? "kWh" : "W",
-      label: mode === "energy" ? localize(this._hass, "card_cumulative_energy") : cascade2.chart_resolution === "activity" ? localize(this._hass, "card_planned_power") : localize(this._hass, "card_average_power_per_time_slot")
+      unit: mode2 === "energy" ? "kWh" : "W",
+      label: mode2 === "energy" ? localize(this._hass, "card_cumulative_energy") : cascade2.chart_resolution === "activity" ? localize(this._hass, "card_planned_power") : localize(this._hass, "card_average_power_per_time_slot")
     };
   }
   _valueAt(series, time) {
@@ -8671,8 +8724,8 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
         0
       ) / 1e3;
     }
-    const block = series.blocks.find((b) => time >= b.start && time < b.end);
-    return block ? this._energy(block, series.kind, series.id) / ((block.end - block.start) / 36e5) : 0;
+    const block2 = series.blocks.find((b) => time >= b.start && time < b.end);
+    return block2 ? this._energy(block2, series.kind, series.id) / ((block2.end - block2.start) / 36e5) : 0;
   }
   _plot(series, owner, color, compact = false) {
     const index = this._charts.length;
@@ -8802,18 +8855,18 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       };
     };
     const groups = [];
-    for (const block of blocks) {
-      const d = describe(block), last = groups.at(-1), prior = last?.description;
+    for (const block2 of blocks) {
+      const d = describe(block2), last = groups.at(-1), prior = last?.description;
       const equal = (a, b) => a == null || b == null ? a === b : Math.abs(a - b) <= d.error + prior.error + 1e-7;
       const same = prior && equal(d.root, prior.root) && d.activities.length === prior.activities.length && d.activities.every(
         (a, i) => a.key === prior.activities[i].key && a.values.every((v, j) => equal(v, prior.activities[i].values[j]))
       );
-      if (last && last.end === block.start && same && ![...block.activities, ...last.activities].some(
+      if (last && last.end === block2.start && same && ![...block2.activities, ...last.activities].some(
         (a) => a.kind === "transition"
-      ) && this._day(last.start) === this._day(block.start)) {
-        last.end = block.end;
-        last.blocks.push(block);
-      } else groups.push({ ...block, description: d, blocks: [block] });
+      ) && this._day(last.start) === this._day(block2.start)) {
+        last.end = block2.end;
+        last.blocks.push(block2);
+      } else groups.push({ ...block2, description: d, blocks: [block2] });
     }
     return groups;
   }
@@ -8895,11 +8948,11 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       }).join("")}</div></div>`;
     }).join("")}</div>`;
   }
-  _phaseTitle(block) {
-    const charge = block.activities.filter((a) => a.kind === "charge").map((a) => a.name || a.load_id);
+  _phaseTitle(block2) {
+    const charge = block2.activities.filter((a) => a.kind === "charge").map((a) => a.name || a.load_id);
     if (charge.length)
       return `${localize(this._hass, "card_charging")}: ${charge.join(" \xB7 ")}`;
-    const terminal = block.activities.find((a) => a.kind === "terminal");
+    const terminal = block2.activities.find((a) => a.kind === "terminal");
     if (terminal)
       return `${terminal.name || terminal.load_id} \xB7 ${terminal.source === "root" ? localize(this._hass, "card_from_root") : localize(this._hass, "card_from_storage")}`;
     return localize(this._hass, "card_source_change_preparation");
@@ -8908,17 +8961,17 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const blocks = this._blocks(cascade2, view.period);
     const heading = localize(this._hass, "card_planned_sequence");
     return `<div class="section-heading"><h3>${heading}</h3></div>
-      ${!blocks.length ? `<p class="muted">${esc(localize(this._hass, "cascade_no_data"))}</p>` : `<ol class="agenda">${this._groups(blocks).map((block, position, groups) => {
-      const outputs = block.activities.filter((a) => a.kind === "output").map((a) => a.name || a.load_id);
-      const transitions = block.activities.filter((a) => a.kind === "transition").reduce(
-        (sum, a) => sum + (num(a.minutes) || 0) * block.fraction,
+      ${!blocks.length ? `<p class="muted">${esc(localize(this._hass, "cascade_no_data"))}</p>` : `<ol class="agenda">${this._groups(blocks).map((block2, position, groups) => {
+      const outputs = block2.activities.filter((a) => a.kind === "output").map((a) => a.name || a.load_id);
+      const transitions = block2.activities.filter((a) => a.kind === "transition").reduce(
+        (sum, a) => sum + (num(a.minutes) || 0) * block2.fraction,
         0
       );
       const previous = groups[position - 1];
-      const gap = previous && previous.end < block.start ? `<li class="event pause"><time>${esc(this._time(previous.end, true))} \u2013 ${esc(this._time(block.start))}</time><span>${esc(localize(this._hass, "card_no_activity_in_the_published_plan"))}</span></li>` : "";
-      return `${gap}<li class="event"><time>${esc(this._time(block.start, true))} \u2013 ${esc(this._time(block.end))}</time>
-          <div class="event-body"><div class="event-title"><b>${esc(this._phaseTitle(block))}</b></div>
-          <ul class="flows">${this._flowList(block.blocks, cascade2)}</ul>
+      const gap = previous && previous.end < block2.start ? `<li class="event pause"><time>${esc(this._time(previous.end, true))} \u2013 ${esc(this._time(block2.start))}</time><span>${esc(localize(this._hass, "card_no_activity_in_the_published_plan"))}</span></li>` : "";
+      return `${gap}<li class="event"><time>${esc(this._time(block2.start, true))} \u2013 ${esc(this._time(block2.end))}</time>
+          <div class="event-body"><div class="event-title"><b>${esc(this._phaseTitle(block2))}</b></div>
+          <ul class="flows">${this._flowList(block2.blocks, cascade2)}</ul>
           ${outputs.length ? `<p class="muted">${esc(localize(this._hass, "card_ac_outputs_active"))}: ${esc(outputs.join(" \xB7 "))}</p>` : ""}
           ${transitions ? `<p class="muted">${esc(localize(this._hass, "card_source_transition"))}: ${this._number(transitions, 1)} min</p>` : ""}
           </div></li>`;
@@ -9027,7 +9080,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const blocks = this._blocks(cascade2, view.period);
     const phase = cascade2.hands_off ? "hands_off" : cascade2.fault ? "fault" : cascade2.phase || "idle";
     const nextBlock = this._blocks(cascade2, "all").find(
-      (block) => block.end > Date.now()
+      (block2) => block2.end > Date.now()
     );
     const next = nextBlock ? `${this._phaseTitle(nextBlock)} \xB7 ${timeRange(this._hass, nextBlock.start, nextBlock.end)}` : localize(this._hass, "plan_unassigned");
     const metrics = [
@@ -9106,12 +9159,12 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
       const svg = this.shadowRoot.getElementById(`chart-${index}`);
       const width = svg?.clientWidth || svg?.getBoundingClientRect().width;
       if (!width) return;
-      const labels2 = [...svg.querySelectorAll(".axis")];
-      for (const label of labels2) {
+      const labels3 = [...svg.querySelectorAll(".axis")];
+      for (const label of labels3) {
         label.style.fontSize = `${12 * chart.width / width}px`;
         label.style.display = "";
       }
-      const timeTicks = labels2.slice(2);
+      const timeTicks = labels3.slice(2);
       if (timeTicks.length < 2) return;
       const first = timeTicks[0];
       const last = timeTicks.at(-1);
@@ -9270,7 +9323,7 @@ var BatteryManagerCascadeCard = class extends HTMLElement {
     const historical = this._quality.invalid && state2 ? `<div role="group" aria-label="${esc(localize(this._hass, "forecast_retained_chart"))}" aria-describedby="plan-state-warning">${planBody}</div>` : planBody;
     replaceCardHTML(
       this,
-      `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state2, this._quality.info.planning?.last_valid_at)}${this._gridCharge.markup()}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state2?.attributes?.source_health) + feedinDecisions(this._hass, state2?.attributes?.feedin_decisions)}${operationReport(this._hass, state2?.attributes?.operation_report)}</div></ha-card>`
+      this._config.panel_device_id ? `${cascade_card_style_0}<div class="wrap">${stateNotice(this._hass, state2, this._quality.info.planning?.last_valid_at)}${historical}</div>` : `<ha-card header="${esc(this._config.title || this._cardTitle())}">${cascade_card_style_0}<div class="wrap">${this._quality.markup(this._hass)}${stateNotice(this._hass, state2, this._quality.info.planning?.last_valid_at)}${this._gridCharge.markup()}${historical}${this._quality.invalid ? "" : sourceHealthReport(this._hass, state2?.attributes?.source_health) + feedinDecisions(this._hass, state2?.attributes?.feedin_decisions)}${operationReport(this._hass, state2?.attributes?.operation_report)}</div></ha-card>`
     );
     this._quality.bind(this);
     bindCollections(this);
@@ -9341,7 +9394,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
       )
     );
     return (Array.isArray(attrs2.loads) ? attrs2.loads : []).filter(
-      (load) => load && typeof load === "object" && !load.managed_by_cascade && (!load.load_id || !managed.has(load.load_id))
+      (load) => load && typeof load === "object" && (!this._config?.panel_device_id || load.load_id === this._config.panel_device_id) && !load.managed_by_cascade && (!load.load_id || !managed.has(load.load_id))
     ).map((load, index) => ({
       ...load,
       cascade_id: load.load_id || `legacy-load-${index}`,
@@ -9420,11 +9473,11 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     ];
     const state2 = load.active === true ? localize(this._hass, "card_recommendation_on") : load.active === false ? localize(this._hass, "card_recommendation_off") : localize(this._hass, "card_recommendation_unknown");
     const next = this._blocks(load, "all").find(
-      (block) => block.end > Date.now()
+      (block2) => block2.end > Date.now()
     );
     const t = (key) => localize(this._hass, key);
     const decision = this._displayState()?.attributes?.load_decisions?.[load.load_id];
-    const reason = next?.why || decision?.rejected_candidates?.[0]?.reason || load.rejected_candidates?.[0]?.reason;
+    const reason2 = next?.why || decision?.rejected_candidates?.[0]?.reason || load.rejected_candidates?.[0]?.reason;
     const at = Date.now();
     const action = next ? next.start <= at ? `${t("plan_active")} ${this._time(next.end, true)} \xB7 ${quantity(this._hass, (next.end - at) / 6e4, "min")} ${t("presence_remaining")}` : `${t("next_run")} \xB7 ${timeRange(this._hass, next.start, next.end)} \xB7 ${quantity(this._hass, (next.end - next.start) / 6e4, "min")}` : t("plan_unassigned");
     return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(state2)}</span>`}</header>
@@ -9434,7 +9487,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
       ${load.target_soc_percent != null && num(load.soc_percent) === void 0 ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
       ${this._quality.invalid ? "" : `<p class="next-action">${esc(action)}</p>`}
       <p class="comparison-energy">${esc(t("period_energy"))} \xB7 ${esc(t(view.period === "all" ? "card_full_plan" : view.period === "tomorrow" ? "card_tomorrow" : "card_today_from_now"))} \xB7 ${this._energyText(this._total(blocks, "root"))}</p>
-      ${reason ? `<p>${esc(t("plan_reason"))} \xB7 ${esc(t(reason))}</p>` : ""}
+      ${reason2 ? `<p>${esc(t("plan_reason"))} \xB7 ${esc(t(reason2))}</p>` : ""}
       ${!this._quality.invalid && load.target_soc_percent != null ? this._socObservation(load) : ""}
       ${this._decisions(load)}
       ${inputControlReport(this._hass, load.input_control)}
@@ -9461,7 +9514,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
       ["power", localize(this._hass, "card_power")],
       ["energy", localize(this._hass, "card_energy")]
     ].map(
-      ([mode, label]) => `<article class="terminal"><h3>${esc(label)}</h3>${this._plot(this._series(load, "root", null, view.period, mode), label, CASCADE_ROOT_COLOR, true)}</article>`
+      ([mode2, label]) => `<article class="terminal"><h3>${esc(label)}</h3>${this._plot(this._series(load, "root", null, view.period, mode2), label, CASCADE_ROOT_COLOR, true)}</article>`
     ).join("")}</div>
       <details data-view-key="load-schedule-${esc(load.cascade_id)}"><summary>${esc(localize(this._hass, "card_planned_running_times"))}</summary>
       ${blocks.length ? `<ol class="agenda">${blocks.map((b) => `<li class="event"><time>${esc(this._time(b.start, true))} \u2013 ${esc(this._time(b.end, true))}</time><span>${this._energyText(this._energy(b, "root"))}${b.why ? ` \xB7 ${esc(localize(this._hass, b.why))}` : ""}</span></li>`).join("")}</ol>` : `<p class="muted">${esc(localize(this._hass, "card_no_running_time_planned_in_the_selected_period"))}</p>`}</details>
@@ -9735,7 +9788,7 @@ var BatteryManagerAppliancesCard = class extends HTMLElement {
     return `<div class="metric"><span>${esc(this._t(label))}</span><strong>${esc(value2)}</strong>${source ? `<small class="source">${esc(this._t(source))}</small>` : ""}</div>`;
   }
   _reasons(value2) {
-    return Array.isArray(value2) && value2.length ? `<ul>${value2.slice(0, MAX_ITEMS).map((reason) => `<li>${esc(this._t(reason))}</li>`).join("")}</ul>` : "";
+    return Array.isArray(value2) && value2.length ? `<ul>${value2.slice(0, MAX_ITEMS).map((reason2) => `<li>${esc(this._t(reason2))}</li>`).join("")}</ul>` : "";
   }
   _details(id, label, body) {
     return `<details data-view-key="${esc(id)}"><summary>${esc(this._t(label))}</summary>${body}</details>`;
@@ -10077,7 +10130,7 @@ if (!customElements.get("battery-manager-download")) {
 }
 
 // frontend/styles/panel.css
-var panel_default = ':host {\n  --bm-accent: color-mix(\n    in srgb,\n    var(--primary-color, #008784) 73%,\n    var(--bm-text)\n  );\n  --bm-divider: var(\n    --ha-card-border-color,\n    color-mix(in srgb, var(--bm-text) 14%, var(--bm-surface))\n  );\n  --gap: clamp(12px, 2vw, 22px);\n  --pad: clamp(15px, 2.1vw, 26px);\n  --battery: color-mix(in srgb, #19a287 80%, var(--bm-text));\n  background: var(\n    --primary-background-color,\n    color-mix(in srgb, var(--bm-text) 4%, var(--bm-surface))\n  );\n  block-size: 100%;\n  overflow: auto;\n  container-type: inline-size;\n  font: 1rem/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n* {\n  box-sizing: border-box;\n  min-width: 0;\n}\na,\nbutton,\ninput,\nselect,\nsummary {\n  font: inherit;\n  color: inherit;\n}\na {\n  text-decoration: none;\n}\nbutton,\nsummary {\n  cursor: pointer;\n}\nbutton,\ninput,\nselect {\n  background: var(--bm-control);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  padding: 8px 14px;\n  min-height: 44px;\n  max-width: 100%;\n}\nbutton:disabled {\n  opacity: 0.68;\n  cursor: default;\n}\na:hover,\nbutton:enabled:hover,\nsummary:hover {\n  color: var(--bm-accent);\n}\n:focus-visible {\n  outline: 2px solid currentColor;\n  outline-offset: 2px;\n}\nha-icon {\n  --mdc-icon-size: 22px;\n  display: inline-flex;\n  flex: none;\n  vertical-align: middle;\n}\n.toolbar {\n  background: var(--bm-surface);\n  position: sticky;\n  top: 0;\n  z-index: 5;\n  border-bottom: 1px solid var(--bm-divider);\n}\n.brand,\n#nav,\nmain {\n  max-width: 1210px;\n  margin: auto;\n  padding-inline: var(--gap);\n}\n.brand,\n#nav,\n#config a,\n.jump,\n.filters,\n.chain,\n.spread,\n.store div,\n.action,\n.budget,\n.reading,\n#alerts a,\n.more summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.brand {\n  height: 58px;\n}\nha-menu-button {\n  margin-inline-start: -8px;\n}\nh1,\nh2,\nh3 {\n  line-height: 1.28;\n  margin: 0;\n  font-weight: 600;\n}\nh1 {\n  font-size: 1.28rem;\n  flex: 1;\n}\nh2 {\n  font-size: 1.13rem;\n  letter-spacing: -0.01em;\n}\n#config a {\n  justify-content: center;\n  min-width: 44px;\n  min-height: 44px;\n}\n#nav {\n  gap: clamp(16px, 3vw, 40px);\n  position: relative;\n}\n#nav a,\n.more summary,\n.filters a {\n  padding: 10px 0;\n  min-height: 44px;\n  font-weight: 500;\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n#nav [aria-current],\n.filters [aria-current],\n.more:has([aria-current]) summary {\n  color: var(--bm-accent);\n  border-color: currentColor;\n}\n.more {\n  display: none;\n}\n.more summary {\n  list-style: none;\n  padding-inline: 0;\n  justify-content: center;\n  gap: 0;\n}\n.more summary::-webkit-details-marker {\n  display: none;\n}\n.more div {\n  position: absolute;\n  inset-inline-end: var(--gap);\n  top: 100%;\n  padding: 6px 16px;\n  box-shadow: 0 6px 16px #0002;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  display: grid;\n}\nmain {\n  padding-block: var(--gap) calc(2 * var(--gap) + env(safe-area-inset-bottom));\n  outline: none;\n}\nmain:focus {\n  outline: none;\n}\n#content {\n  display: grid;\n  gap: var(--gap);\n}\n#content > div:empty,\n#toolbar:empty,\n#nav:empty {\n  display: none;\n}\n#top,\n#bottom {\n  display: grid;\n  gap: var(--gap);\n}\n:is(#top, #bottom):has(.energy, .store, .event) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n:is(#top, #bottom) > :only-child {\n  grid-column: 1/-1;\n}\n.surface,\n#editor {\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  padding: var(--pad);\n}\n.surface > h2 {\n  margin-bottom: 14px;\n}\n.surface > p:last-child {\n  margin-bottom: 0;\n}\n.surface > details {\n  border-top: 1px solid var(--bm-divider);\n}\n.surface > summary,\n.surface details > summary {\n  font-weight: 600;\n  padding-block: 12px;\n  min-height: 44px;\n}\ndetails.surface {\n  padding-block: 6px;\n}\ndetails.surface[open] {\n  padding-bottom: var(--pad);\n}\ndetails.surface > summary {\n  font-size: 1.05rem;\n}\n.muted,\nsmall {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\nsmall {\n  display: block;\n}\n.spread,\n.store div,\n.action,\n.reading {\n  justify-content: space-between;\n}\n.spread strong,\n.store strong,\n.budget strong {\n  font-size: 1.25rem;\n  font-weight: 600;\n}\n.store strong,\n.device strong,\n.action button {\n  flex: none;\n}\n.store,\n.event,\n.device,\n.action,\n.reading {\n  padding-block: 13px;\n  border-bottom: 1px solid var(--bm-divider);\n}\n:is(.store, .event, .device, .action, .reading):last-child {\n  border-bottom: 0;\n}\n.store {\n  display: grid;\n  gap: 6px;\n}\n.store b,\n.device b {\n  font-weight: 500;\n}\n.store meter {\n  display: block;\n  width: 100%;\n  height: 8px;\n  border: none;\n  border-radius: 4px;\n  background: var(--bm-control);\n  appearance: none;\n}\n.store meter::-webkit-meter-bar {\n  height: 8px;\n  border: 0;\n  background: var(--bm-control);\n}\n.store meter::-webkit-meter-optimum-value {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.store meter::-moz-meter-bar {\n  background: var(--battery);\n  border-radius: 4px;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .action [role="switch"] span::before {\n    transition: translate 150ms ease-out;\n  }\n}\n.jump,\n.action button,\n.event time {\n  color: var(--bm-accent);\n  font-weight: 500;\n}\n.jump {\n  min-height: 44px;\n  width: fit-content;\n}\n.device,\n.event {\n  display: grid;\n  align-items: center;\n  gap: 12px;\n  grid-template-columns: auto 1fr auto auto;\n}\n.event {\n  grid-template-columns: auto 1fr auto;\n}\n.event time {\n  max-width: 9em;\n}\n.device ha-icon:first-child,\n.chain ha-icon {\n  color: var(--bm-muted);\n}\n.child {\n  margin-inline-start: 24px;\n  padding-inline-start: 14px;\n  border-inline-start: 2px solid var(--bm-divider);\n}\n.filters,\n.chain,\n.budget,\n.action {\n  flex-wrap: wrap;\n}\n.filters {\n  gap: 4px 20px;\n}\n#search input {\n  width: 100%;\n  background: var(--bm-surface);\n}\n.chain a {\n  padding-block: 10px;\n}\n.chain {\n  gap: 12px;\n  margin-top: 12px;\n}\n.action > span {\n  flex: 1 1 55%;\n}\n.action [role="switch"] {\n  width: 54px;\n  min-height: 48px;\n  border: 0;\n  background: transparent;\n  padding: 3px;\n}\n.action [role="switch"] span {\n  display: block;\n  border-radius: 20px;\n  border: 2px solid var(--bm-muted);\n  padding: 3px;\n}\n.action [role="switch"] span::before {\n  content: "";\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: var(--bm-muted);\n  border-radius: 50%;\n}\n.action [aria-checked="true"] span {\n  background: var(--bm-accent);\n  border-color: var(--bm-accent);\n}\n.action [aria-checked="true"] span::before {\n  translate: 20px;\n  background: var(--bm-surface);\n}\n.soc-refresh {\n  display: grid;\n  justify-items: start;\n  gap: 8px;\n  padding-block: 10px;\n}\n.soc-refresh button {\n  color: var(--bm-accent);\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.budget {\n  justify-content: space-around;\n  gap: 20px;\n}\n.budget strong {\n  display: block;\n}\n.reading {\n  text-align: start;\n  background: none;\n  border: 0;\n  border-bottom: 1px solid var(--bm-divider);\n  border-radius: 0;\n  width: 100%;\n  padding-inline: 0;\n}\n.reading span:last-child {\n  text-align: end;\n}\n.surface dl {\n  display: grid;\n  grid-template-columns: minmax(0, auto) minmax(0, 1fr);\n  gap: 10px;\n}\n.surface dd {\n  margin: 0;\n  text-align: end;\n  font-weight: 500;\n}\n.surface table {\n  width: 100%;\n  font-size: 0.86rem;\n}\n.surface :is(th, td) {\n  text-align: start;\n  vertical-align: top;\n}\n.surface :is(.error, .fault, .warning),\n.fault {\n  color: var(--bm-error);\n}\n#alerts a,\n#alerts .fault,\n#version button {\n  padding: 10px 16px;\n  margin: 0 0 var(--gap);\n  min-height: 44px;\n  color: var(--bm-error);\n  background: color-mix(in srgb, var(--bm-error) 8%, var(--bm-surface));\n  border-radius: 9px;\n}\n#alerts a ha-icon:last-child {\n  margin-inline-start: auto;\n}\n#editor {\n  scroll-margin-block-start: 118px;\n}\n#editor .grid-charge {\n  margin: 0;\n  color: var(--bm-text);\n  --grid-charge-surface: var(--bm-control);\n  --grid-charge-border: var(--bm-divider);\n  --grid-charge-muted: var(--bm-muted);\n}\n.grid-charge-storage {\n  scroll-margin-block-start: 122px;\n}\n@container (max-width:700px) {\n  :is(#top, #bottom):has(.energy, .store, .event) {\n    grid-template-columns: 1fr;\n  }\n  #nav > a:nth-child(n + 4) {\n    display: none;\n  }\n  .more {\n    display: block;\n  }\n  #nav {\n    justify-content: space-between;\n    gap: 6px;\n    font-size: 0.88rem;\n  }\n  .device {\n    gap: 8px;\n  }\n  .child {\n    margin-inline-start: 10px;\n  }\n  .surface table {\n    table-layout: fixed;\n  }\n  .brand {\n    height: 52px;\n  }\n}\n@container (max-width:420px) {\n  #nav {\n    font-size: 0.8rem;\n    gap: 4px;\n  }\n  .more summary ha-icon {\n    --mdc-icon-size: 16px;\n  }\n  .store .muted {\n    font-size: 0.8rem;\n  }\n  .device strong {\n    max-width: 65px;\n  }\n  .filters {\n    gap: 0 14px;\n    font-size: 0.9rem;\n  }\n  .surface dl {\n    grid-template-columns: 1.35fr 1fr;\n  }\n}\n@container (max-width:300px) {\n  #nav {\n    flex-wrap: wrap;\n  }\n  .device {\n    grid-template-columns: 1fr auto;\n  }\n  .device ha-icon {\n    display: none;\n  }\n}\n.store-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 44px;\n}\n.store-row:not(:last-child) {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.store-row .store {\n  grid-row: 1;\n  grid-column: 1/-1;\n  border: none;\n}\n.store-row:has(button) .muted {\n  padding-inline-end: 40px;\n}\n.store-row .soc-refresh {\n  display: contents;\n}\n.store-row .soc-refresh button {\n  position: relative;\n  grid-area: 1/2;\n  align-self: end;\n  justify-self: end;\n  margin-right: -9px;\n  margin-bottom: 1px;\n  width: 44px;\n  padding: 0;\n  justify-content: center;\n  border: 0;\n  background: transparent;\n  border-radius: 50%;\n}\n.store-row .soc-refresh button:enabled:is(:hover, :focus-visible) {\n  background: var(--bm-control);\n}\n.soc-refresh svg {\n  width: 20px;\n  height: 20px;\n  vertical-align: middle;\n}\n.soc-refresh small svg {\n  margin-inline-end: 6px;\n}\n.store-row .soc-refresh small {\n  grid-column: 1/-1;\n  margin-block-end: 12px;\n}\n.wake-tip {\n  display: none;\n  position: absolute;\n  right: 64px;\n  bottom: 100%;\n  background: var(--bm-text);\n  color: var(--bm-surface);\n  border-radius: 6px;\n  padding: 6px 10px;\n  font-size: 0.82rem;\n  width: max-content;\n  max-width: min(220px, 55vw);\n  z-index: 1;\n  pointer-events: none;\n}\n.soc-refresh button:is(:hover, :focus-visible) .wake-tip:not([hidden]) {\n  display: block;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .soc-refresh[data-pending="true"] svg {\n    animation: wake-pending 1.4s linear infinite;\n  }\n}\n@keyframes wake-pending {\n  to {\n    transform: rotate(1turn);\n  }\n}\n';
+var panel_default = ':host {\n  --bm-accent: color-mix(\n    in srgb,\n    var(--primary-color, #008784) 73%,\n    var(--bm-text)\n  );\n  --bm-divider: var(\n    --ha-card-border-color,\n    color-mix(in srgb, var(--bm-text) 14%, var(--bm-surface))\n  );\n  --gap: clamp(12px, 2vw, 22px);\n  --pad: clamp(15px, 2.1vw, 26px);\n  --battery: color-mix(in srgb, #19a287 80%, var(--bm-text));\n  background: var(\n    --primary-background-color,\n    color-mix(in srgb, var(--bm-text) 4%, var(--bm-surface))\n  );\n  block-size: 100%;\n  overflow: auto;\n  container-type: inline-size;\n  font: 1rem/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);\n  font-variant-numeric: tabular-nums;\n  overflow-wrap: anywhere;\n}\n* {\n  box-sizing: border-box;\n  min-width: 0;\n}\na,\nbutton,\ninput,\nselect,\nsummary {\n  font: inherit;\n  color: inherit;\n}\na {\n  text-decoration: none;\n}\nbutton,\nsummary {\n  cursor: pointer;\n}\nbutton,\ninput,\nselect {\n  background: var(--bm-control);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  padding: 8px 14px;\n  min-height: 44px;\n  max-width: 100%;\n}\nbutton:disabled {\n  opacity: 0.68;\n  cursor: default;\n}\na:hover,\nbutton:enabled:hover,\nsummary:hover {\n  color: var(--bm-accent);\n}\n:focus-visible {\n  outline: 2px solid currentColor;\n  outline-offset: 2px;\n}\nha-icon {\n  --mdc-icon-size: 22px;\n  display: inline-flex;\n  flex: none;\n  vertical-align: middle;\n}\n.toolbar {\n  background: var(--bm-surface);\n  position: sticky;\n  top: 0;\n  z-index: 5;\n  border-bottom: 1px solid var(--bm-divider);\n}\n.brand,\n#nav,\nmain {\n  max-width: 1210px;\n  margin: auto;\n  padding-inline: var(--gap);\n}\n.brand,\n#nav,\n#config a,\n.jump,\n.filters,\n.chain,\n.spread,\n.store div,\n.action,\n.budget,\n.reading,\n#alerts a,\n.more summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.brand {\n  height: 58px;\n}\nha-menu-button {\n  margin-inline-start: -8px;\n}\nh1,\nh2,\nh3 {\n  line-height: 1.28;\n  margin: 0;\n  font-weight: 600;\n}\nh1 {\n  font-size: 1.28rem;\n  flex: 1;\n}\nh2 {\n  font-size: 1.13rem;\n  letter-spacing: -0.01em;\n}\n#config a {\n  justify-content: center;\n  min-width: 44px;\n  min-height: 44px;\n}\n#nav {\n  gap: clamp(16px, 3vw, 40px);\n  position: relative;\n}\n#nav a,\n.more summary,\n.filters a {\n  padding: 10px 0;\n  min-height: 44px;\n  font-weight: 500;\n  color: var(--bm-muted);\n  border-bottom: 3px solid transparent;\n}\n#nav [aria-current],\n.filters [aria-current],\n.more:has([aria-current]) summary {\n  color: var(--bm-accent);\n  border-color: currentColor;\n}\n.more {\n  display: none;\n}\n.more summary {\n  list-style: none;\n  padding-inline: 0;\n  justify-content: center;\n  gap: 0;\n}\n.more summary::-webkit-details-marker {\n  display: none;\n}\n.more div {\n  position: absolute;\n  inset-inline-end: var(--gap);\n  top: 100%;\n  padding: 6px 16px;\n  box-shadow: 0 6px 16px #0002;\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: 8px;\n  display: grid;\n}\nmain {\n  padding-block: var(--gap) calc(2 * var(--gap) + env(safe-area-inset-bottom));\n  outline: none;\n}\nmain:focus {\n  outline: none;\n}\n#content {\n  display: grid;\n  gap: var(--gap);\n}\n#content > div:empty,\n#toolbar:empty,\n#nav:empty {\n  display: none;\n}\n#top,\n#bottom {\n  display: grid;\n  gap: var(--gap);\n}\n:is(#top, #bottom):has(.energy, .store, .event) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n:is(#top, #bottom) > :only-child {\n  grid-column: 1/-1;\n}\n.surface,\n#editor {\n  background: var(--bm-surface);\n  border: 1px solid var(--bm-divider);\n  border-radius: var(--ha-card-border-radius, 14px);\n  padding: var(--pad);\n}\n.surface > h2 {\n  margin-bottom: 14px;\n}\n.surface > p:last-child {\n  margin-bottom: 0;\n}\n.surface > details {\n  border-top: 1px solid var(--bm-divider);\n}\n.surface > summary,\n.surface details > summary {\n  font-weight: 600;\n  padding-block: 12px;\n  min-height: 44px;\n}\ndetails.surface {\n  padding-block: 6px;\n}\ndetails.surface[open] {\n  padding-bottom: var(--pad);\n}\ndetails.surface > summary {\n  font-size: 1.05rem;\n}\n.muted,\nsmall {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\nsmall {\n  display: block;\n}\n.spread,\n.store div,\n.action,\n.reading {\n  justify-content: space-between;\n}\n.spread strong,\n.store strong,\n.budget strong {\n  font-size: 1.25rem;\n  font-weight: 600;\n}\n.store strong,\n.device strong,\n.action button {\n  flex: none;\n}\n.store,\n.event,\n.device,\n.action,\n.reading {\n  padding-block: 13px;\n  border-bottom: 1px solid var(--bm-divider);\n}\n:is(.store, .event, .device, .action, .reading):last-child {\n  border-bottom: 0;\n}\n.store {\n  display: grid;\n  gap: 6px;\n}\n.store b,\n.device b {\n  font-weight: 500;\n}\n.store meter {\n  display: block;\n  width: 100%;\n  height: 8px;\n  border: none;\n  border-radius: 4px;\n  background: var(--bm-control);\n  appearance: none;\n}\n.store meter::-webkit-meter-bar {\n  height: 8px;\n  border: 0;\n  background: var(--bm-control);\n}\n.store meter::-webkit-meter-optimum-value {\n  background: var(--battery);\n  border-radius: 4px;\n}\n.store meter::-moz-meter-bar {\n  background: var(--battery);\n  border-radius: 4px;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .action [role="switch"] span::before {\n    transition: translate 150ms ease-out;\n  }\n}\n.jump,\n.action button,\n.event time {\n  color: var(--bm-accent);\n  font-weight: 500;\n}\n.jump {\n  min-height: 44px;\n  width: fit-content;\n}\n.device,\n.event {\n  display: grid;\n  align-items: center;\n  gap: 12px;\n  grid-template-columns: auto 1fr auto auto;\n}\n.event {\n  grid-template-columns: auto 1fr auto;\n}\n.event time {\n  max-width: 9em;\n}\n.device ha-icon:first-child,\n.chain ha-icon {\n  color: var(--bm-muted);\n}\n.child {\n  margin-inline-start: 24px;\n  padding-inline-start: 14px;\n  border-inline-start: 2px solid var(--bm-divider);\n}\n.filters,\n.chain,\n.budget,\n.action {\n  flex-wrap: wrap;\n}\n.filters {\n  gap: 4px 20px;\n}\n#search input {\n  width: 100%;\n  background: var(--bm-surface);\n}\n.chain a {\n  padding-block: 10px;\n}\n.chain {\n  gap: 12px;\n  margin-top: 12px;\n}\n.action > span {\n  flex: 1 1 55%;\n}\n.action [role="switch"] {\n  width: 54px;\n  min-height: 48px;\n  border: 0;\n  background: transparent;\n  padding: 3px;\n}\n.action [role="switch"] span {\n  display: block;\n  border-radius: 20px;\n  border: 2px solid var(--bm-muted);\n  padding: 3px;\n}\n.action [role="switch"] span::before {\n  content: "";\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: var(--bm-muted);\n  border-radius: 50%;\n}\n.action [aria-checked="true"] span {\n  background: var(--bm-accent);\n  border-color: var(--bm-accent);\n}\n.action [aria-checked="true"] span::before {\n  translate: 20px;\n  background: var(--bm-surface);\n}\n.soc-refresh {\n  display: grid;\n  justify-items: start;\n  gap: 8px;\n  padding-block: 10px;\n}\n.soc-refresh button {\n  color: var(--bm-accent);\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n.budget {\n  justify-content: space-around;\n  gap: 20px;\n}\n.budget strong {\n  display: block;\n}\n.reading {\n  text-align: start;\n  background: none;\n  border: 0;\n  border-bottom: 1px solid var(--bm-divider);\n  border-radius: 0;\n  width: 100%;\n  padding-inline: 0;\n}\n.reading span:last-child {\n  text-align: end;\n}\n.surface dl {\n  display: grid;\n  grid-template-columns: minmax(0, auto) minmax(0, 1fr);\n  gap: 10px;\n}\n.surface dd {\n  margin: 0;\n  text-align: end;\n  font-weight: 500;\n}\n.surface table {\n  width: 100%;\n  font-size: 0.86rem;\n}\n.surface :is(th, td) {\n  text-align: start;\n  vertical-align: top;\n}\n.surface :is(.error, .fault, .warning),\n.fault {\n  color: var(--bm-error);\n}\n#alerts a,\n#alerts .fault,\n#version button {\n  padding: 10px 16px;\n  margin: 0 0 var(--gap);\n  min-height: 44px;\n  color: var(--bm-error);\n  background: color-mix(in srgb, var(--bm-error) 8%, var(--bm-surface));\n  border-radius: 9px;\n}\n#alerts a ha-icon:last-child {\n  margin-inline-start: auto;\n}\n#editor {\n  scroll-margin-block-start: 118px;\n}\n#editor .grid-charge {\n  margin: 0;\n  color: var(--bm-text);\n  --grid-charge-surface: var(--bm-control);\n  --grid-charge-border: var(--bm-divider);\n  --grid-charge-muted: var(--bm-muted);\n}\n.grid-charge-storage {\n  scroll-margin-block-start: 122px;\n}\n@container (max-width:700px) {\n  :is(#top, #bottom):has(.energy, .store, .event) {\n    grid-template-columns: 1fr;\n  }\n  #nav > a:nth-child(n + 4) {\n    display: none;\n  }\n  .more {\n    display: block;\n  }\n  #nav {\n    justify-content: space-between;\n    gap: 6px;\n    font-size: 0.88rem;\n  }\n  .device {\n    gap: 8px;\n  }\n  .child {\n    margin-inline-start: 10px;\n  }\n  .surface table {\n    table-layout: fixed;\n  }\n  .brand {\n    height: 52px;\n  }\n}\n@container (max-width:420px) {\n  #nav {\n    font-size: 0.8rem;\n    gap: 4px;\n  }\n  .more summary ha-icon {\n    --mdc-icon-size: 16px;\n  }\n  .store .muted {\n    font-size: 0.8rem;\n  }\n  .device strong {\n    max-width: 65px;\n  }\n  .filters {\n    gap: 0 14px;\n    font-size: 0.9rem;\n  }\n  .surface dl {\n    grid-template-columns: 1.35fr 1fr;\n  }\n}\n@container (max-width:300px) {\n  #nav {\n    flex-wrap: wrap;\n  }\n  .device {\n    grid-template-columns: 1fr auto;\n  }\n  .device ha-icon {\n    display: none;\n  }\n}\n.store-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 44px;\n}\n.store-row:not(:last-child) {\n  border-bottom: 1px solid var(--bm-divider);\n}\n.store-row .store {\n  grid-row: 1;\n  grid-column: 1/-1;\n  border: none;\n}\n.store-row:has(button) .muted {\n  padding-inline-end: 40px;\n}\n.store-row .soc-refresh {\n  display: contents;\n}\n.store-row .soc-refresh button {\n  position: relative;\n  grid-area: 1/2;\n  align-self: end;\n  justify-self: end;\n  margin-right: -9px;\n  margin-bottom: 1px;\n  width: 44px;\n  padding: 0;\n  justify-content: center;\n  border: 0;\n  background: transparent;\n  border-radius: 50%;\n}\n.store-row .soc-refresh button:enabled:is(:hover, :focus-visible) {\n  background: var(--bm-control);\n}\n.soc-refresh svg {\n  width: 20px;\n  height: 20px;\n  vertical-align: middle;\n}\n.soc-refresh small svg {\n  margin-inline-end: 6px;\n}\n.store-row .soc-refresh small {\n  grid-column: 1/-1;\n  margin-block-end: 12px;\n}\n.wake-tip {\n  display: none;\n  position: absolute;\n  right: 64px;\n  bottom: 100%;\n  background: var(--bm-text);\n  color: var(--bm-surface);\n  border-radius: 6px;\n  padding: 6px 10px;\n  font-size: 0.82rem;\n  width: max-content;\n  max-width: min(220px, 55vw);\n  z-index: 1;\n  pointer-events: none;\n}\n.soc-refresh button:is(:hover, :focus-visible) .wake-tip:not([hidden]) {\n  display: block;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .soc-refresh[data-pending="true"] svg {\n    animation: wake-pending 1.4s linear infinite;\n  }\n}\n@keyframes wake-pending {\n  to {\n    transform: rotate(1turn);\n  }\n}\n\n/* Device directory and the selected device share the same visual identity. */\n#content:has(.device-sheet, .device-search) {\n  max-width: 1040px;\n  margin-inline: auto;\n}\n#content:has(.device-sheet) {\n  max-width: 900px;\n  gap: 0;\n}\n.device-search {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  background: var(--bm-surface);\n  color: var(--bm-muted);\n  border: 1px solid var(--bm-divider);\n  padding-inline: 14px;\n  border-radius: 10px;\n}\n.device-search:focus-within {\n  outline: 2px solid var(--bm-accent);\n}\n#search input {\n  padding-inline: 0;\n  color: var(--bm-text);\n  border: 0;\n  outline: 0;\n}\n.filters a span {\n  font-size: 0.84em;\n  font-weight: 400;\n  margin-inline-start: 3px;\n}\n#list:has(.device-group) {\n  display: grid;\n  gap: var(--gap);\n}\n.device-group.surface {\n  padding-block: 16px 6px;\n}\n.device-group.surface > h2 {\n  font-size: 1rem;\n  margin: 0 0 4px;\n  color: var(--bm-muted);\n}\n[data-kind] {\n  --device-color: var(--bm-accent);\n}\n:is([data-kind="main"], [data-kind="storage"]) {\n  --device-color: var(--battery);\n}\n[data-kind="cascade"] {\n  --device-color: color-mix(in srgb, #9071d5 76%, var(--bm-text));\n}\n.device-symbol {\n  width: 42px;\n  height: 42px;\n  display: grid;\n  place-items: center;\n  border-radius: 12px;\n  background: color-mix(in srgb, var(--device-color) 12%, transparent);\n}\n.device-symbol ha-icon:first-child {\n  color: var(--device-color);\n}\n.device > ha-icon {\n  color: var(--bm-muted);\n  --mdc-icon-size: 20px;\n}\n.device {\n  grid-template-columns: auto minmax(0, 1fr) auto auto;\n}\n.device b {\n  font-weight: 600;\n}\n.device small {\n  margin-top: 3px;\n}\n.device small ha-icon {\n  --mdc-icon-size: 16px;\n  margin-inline-end: 4px;\n}\n.device strong {\n  text-align: end;\n  font-weight: 600;\n}\n.device-meter {\n  display: block;\n  position: relative;\n  height: 7px;\n  border-radius: 6px;\n  background: var(--bm-divider);\n}\n.device-meter span {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: var(--device-color);\n}\n.device-meter i {\n  position: absolute;\n  width: 3px;\n  top: -3px;\n  bottom: -3px;\n  background: var(--bm-text);\n  border-radius: 2px;\n  transform: translateX(-50%);\n}\n.device strong .device-meter {\n  width: clamp(60px, 12cqi, 134px);\n  max-width: 100%;\n  margin-top: 6px;\n}\n.device.child {\n  margin-inline-start: 20px;\n  padding-inline-start: 20px;\n}\n.device.child .device-symbol {\n  width: 32px;\n  height: 32px;\n  --mdc-icon-size: 21px;\n}\n.device-back {\n  justify-self: start;\n}\n.device-head {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 14px;\n}\n.device-head .device-symbol {\n  width: 54px;\n  height: 54px;\n  --mdc-icon-size: 32px;\n}\n.device-head h2 {\n  font-size: clamp(1.2rem, 2.4cqi, 1.55rem);\n  margin-top: 3px;\n}\n.device-head strong {\n  font-size: clamp(1.4rem, 3cqi, 2rem);\n  font-weight: 600;\n  text-align: end;\n}\n.device-sheet > .device-meter {\n  margin-block: 20px 14px;\n  height: 10px;\n}\n.device-state {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-block: 12px;\n}\n.device-state ha-icon {\n  --mdc-icon-size: 19px;\n  color: var(--bm-muted);\n}\n.device-state.fault ha-icon {\n  color: inherit;\n}\n.device-sheet dl.device-facts {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));\n  gap: 16px 22px;\n  margin: 18px 0;\n  padding-block: 16px;\n  border-block: 1px solid var(--bm-divider);\n}\n.device-facts dt {\n  color: var(--bm-muted);\n  font-size: 0.875rem;\n}\n.device-sheet .device-facts dd {\n  font-size: 1.12rem;\n  font-weight: 600;\n  text-align: start;\n  margin: 3px 0 0;\n}\n.device-charge {\n  padding-block: 12px;\n}\n.device-charge span {\n  flex: 1;\n}\n.device-charge small {\n  font-weight: 400;\n  margin-top: 3px;\n}\n.device-sheet h3 {\n  font-size: 1rem;\n  margin-block: 0 4px;\n}\n.device-sheet section {\n  padding-block: 16px;\n  border-top: 1px solid var(--bm-divider);\n}\n.device-mode-options {\n  display: flex;\n}\n.device-mode-options button:first-child {\n  border-start-end-radius: 0;\n  border-end-end-radius: 0;\n}\n.device-mode-options button:last-child {\n  border-start-start-radius: 0;\n  border-end-start-radius: 0;\n  margin-inline-start: -1px;\n}\n.device-mode-options button[aria-pressed="true"] {\n  z-index: 1;\n  border-color: var(--bm-accent);\n  opacity: 1;\n}\n.device-control-link {\n  display: block;\n  margin-block-start: 4px;\n  color: var(--bm-accent);\n}\n.device-program select {\n  flex: 0 1 17rem;\n}\n.device-path h3 a {\n  color: var(--bm-accent);\n  --mdc-icon-size: 18px;\n}\n.device-path .chain a[aria-current] {\n  border-inline-start: 3px solid var(--bm-accent);\n  padding-inline-start: 10px;\n}\n.device-path .chain a {\n  max-width: 100%;\n}\n#content:has(.device-sheet):has(#extra:not(:empty)) .device-sheet {\n  border-bottom: 0;\n  border-end-start-radius: 0;\n  border-end-end-radius: 0;\n  padding-bottom: 0;\n}\n#content:has(.device-sheet) #extra > details {\n  border-start-start-radius: 0;\n  border-start-end-radius: 0;\n  padding-block: 0 8px;\n}\n#content:has(.device-sheet) #extra > details > summary {\n  padding-block: 12px;\n}\n@media (hover: hover) {\n  .device:hover,\n  .device-sheet summary:hover,\n  .device-path a:hover {\n    background: color-mix(in srgb, var(--bm-accent) 6%, transparent);\n  }\n  .device:hover b {\n    color: var(--bm-accent);\n  }\n}\n@container (max-width:540px) {\n  .device-head {\n    gap: 10px;\n  }\n  .device-head .device-symbol {\n    width: 40px;\n    height: 40px;\n    --mdc-icon-size: 24px;\n  }\n  .device-head strong {\n    font-size: 1.25rem;\n  }\n  .device-symbol {\n    width: 32px;\n    height: 32px;\n    --mdc-icon-size: 20px;\n  }\n  .device.child {\n    margin-inline-start: 10px;\n    padding-inline-start: 10px;\n  }\n  .device-sheet dl.device-facts {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n  .device-path .chain {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 0;\n  }\n  .device-path .chain > ha-icon {\n    transform: rotate(90deg);\n  }\n  .device-sheet .action {\n    gap: 8px;\n  }\n  .device-sheet .action button:not([role="switch"]) {\n    padding: 8px;\n  }\n  .device-sheet .action > span {\n    flex-basis: 45%;\n  }\n}\n@container (max-width:365px) {\n  .device > ha-icon {\n    display: none;\n  }\n  .device {\n    grid-template-columns: auto minmax(0, 1fr) auto;\n  }\n  .device-head {\n    grid-template-columns: 1fr auto;\n  }\n  .device-head .device-symbol {\n    display: none;\n  }\n  .device.child .device-symbol {\n    display: none;\n  }\n  .device.child {\n    grid-template-columns: 1fr auto;\n  }\n}\n\n.device-context {\n  color: var(--bm-muted);\n  font-size: 0.9rem;\n  padding-block: 10px 4px;\n}\n.device {\n  scroll-margin-block-start: 124px;\n}\n';
 
 // frontend/styles/energy-flow.css
 var energy_flow_default = "#top:has(.energy) {\n  align-items: start;\n}\n#top:has(.energy[hidden]) .store-area,\n#top:has(.store-area:empty) .energy {\n  grid-column: 1/-1;\n}\n.store-area:empty {\n  display: none;\n}\n.energy {\n  container: energy / inline-size;\n}\n.flow {\n  --side: 0px;\n  --diameter: clamp(88px, 21cqi, 106px);\n  --step: clamp(8px, 2.4cqi, 14px);\n  position: relative;\n  max-width: 540px;\n  margin: auto;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  justify-items: center;\n  align-items: center;\n  padding-right: var(--side);\n  line-height: 1.2;\n  font-size: clamp(0.75rem, 3cqi, 0.89rem);\n  text-align: center;\n}\n.flow.with-ac {\n  --side: clamp(22px, 6cqi, 34px);\n}\n.flow .bus {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.flow :is(.pv, .psu24, .psu48, .dc24, .dc48) {\n  --wire: color-mix(in srgb, #e99918 88%, var(--bm-text));\n}\n.flow .grid {\n  --wire: color-mix(in srgb, #328eda 84%, var(--bm-text));\n}\n.flow :is(.house, .ac, .psu24, .psu48, .otherAc, .inverter, .inverterAc) {\n  --wire: color-mix(in srgb, #956ed2 82%, var(--bm-text));\n}\n.flow\n  :is(.power, .inverter-dc, .exchange, .dc48, .rail48, .dcdc_input, .load48) {\n  --wire: var(--battery);\n}\n.flow :is(.dc24, .rail24, .dcdc_output, .load24) {\n  --wire: color-mix(in srgb, #198fab 82%, var(--bm-text));\n}\n.flow :is(.hub, .dcdc) {\n  --wire: var(--bm-muted);\n}\n.bus .link {\n  stroke: color-mix(in srgb, var(--wire) 28%, var(--bm-control));\n  stroke-width: 2;\n  fill: none;\n}\n.bus .wire {\n  stroke: color-mix(in srgb, var(--wire) 70%, var(--bm-surface));\n  stroke-width: 2.5;\n}\n.bus marker path {\n  fill: var(--wire);\n}\n.bus .particle {\n  display: none;\n  fill: none;\n  stroke: var(--wire);\n  stroke-linecap: round;\n  stroke-width: 8;\n  stroke-dasharray: 0.01 99.99;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .wire + .particle {\n    display: inline;\n    animation: transfer 1s linear infinite;\n  }\n  .reverse .particle {\n    animation-direction: reverse;\n  }\n}\n@keyframes transfer {\n  to {\n    stroke-dashoffset: -100;\n  }\n}\n.flow .meter {\n  position: relative;\n  padding-block: var(--step);\n  width: 100%;\n  display: grid;\n  justify-items: center;\n}\n.flow .port {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-direction: column;\n  gap: 2px;\n  border-radius: 12px;\n  background: var(--bm-surface);\n  color: var(--bm-muted);\n}\n.flow .port > :empty:not(svg) {\n  display: none;\n}\n.flow .port svg {\n  color: var(--wire);\n  fill: none;\n  stroke: currentColor;\n  stroke-width: 1.8;\n  stroke-linejoin: round;\n  stroke-linecap: round;\n  width: clamp(19px, 5.8cqi, 28px);\n}\n.flow .port strong {\n  font-size: clamp(0.86rem, 3.8cqi, 1.1rem);\n  font-weight: 600;\n  color: var(--bm-text);\n  white-space: pre-line;\n}\n.flow .meter:is(.grid, .pv, .power, .house) .port {\n  width: var(--diameter);\n  min-height: var(--diameter);\n  border-radius: 50%;\n  border: 2px solid var(--wire);\n  background: color-mix(in srgb, var(--wire) 6%, var(--bm-surface));\n  padding-block: 6px;\n}\n.flow .meter[data-missing] {\n  --wire: var(--bm-muted);\n}\n.flow .meter:is(.hub, .rail24, .rail48, .ac, .dcdc, .inverter) .port {\n  background: color-mix(in srgb, var(--wire) 9%, var(--bm-surface));\n  border: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n  font-weight: 600;\n  padding: 6px 10px;\n  color: var(--bm-text);\n}\n.flow .meter.inverter .port {\n  box-sizing: border-box;\n  min-width: min(94px, calc(100% - 6px));\n  max-width: calc(100% - 6px);\n  padding: 3px 4px;\n  overflow-wrap: anywhere;\n}\n.flow .inverter .port > span {\n  overflow-wrap: normal;\n}\n.flow .inverter-ac,\n.flow .inverter-dc {\n  align-self: stretch;\n  font-size: 0.85em;\n}\n.flow .inverter-ac {\n  border-bottom: 1px solid\n    color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n}\n.flow .inverter-dc {\n  border-top: 1px solid color-mix(in srgb, var(--wire) 52%, var(--bm-surface));\n}\n.flow .meter.hub .port {\n  border-radius: 50%;\n  padding: clamp(8px, 2.4cqi, 13px);\n}\n.flow .hub svg {\n  fill: currentColor;\n  stroke-width: 1;\n}\n.flow .meter:is(.psu48, .psu24) .port {\n  padding: 4px;\n}\n.flow .meter:is(.psu48, .psu24) strong {\n  font-size: 1em;\n}\n.flow .port small {\n  font-size: 0.87em;\n}\n.flow .power small {\n  color: var(--bm-text);\n}\n.flow:has(.meter.exchange) .meter:is(.psu48, .rail48, .load48) {\n  margin-top: 24px;\n}\n.flow .meter.exchange {\n  position: absolute;\n  top: var(--shunt-y);\n  left: calc(50% - var(--side) / 2 + 10px);\n  transform: translateY(-50%);\n  padding: 0;\n  width: max-content;\n}\n.flow .exchange small {\n  position: absolute;\n  clip-path: inset(50%);\n}\n.flow .meter.dcdc .port {\n  padding: 6px;\n  width: clamp(68px, 21cqi, 106px);\n}\n.flow .meter.dcdc {\n  padding-block: 0;\n}\n.flow .meter:is(.rail48, .rail24) {\n  padding-block: 34px;\n}\n.flow .meter:is(.dcdc_input, .dcdc_output) {\n  font-size: 0.94em;\n  padding-block: 0;\n}\n.flow-notes:not(:empty) {\n  margin-top: 12px;\n  padding-top: 12px;\n  border-top: 1px solid var(--bm-divider);\n  color: var(--bm-muted);\n  font-size: 0.97rem;\n}\n@container energy (max-width:365px) {\n  .flow {\n    font-size: 0.7rem;\n    --diameter: clamp(72px, 26.5cqi, 88px);\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) .port {\n    gap: 0;\n    padding-block: 4px;\n  }\n  .flow .meter:is(.house, .grid, .power, .pv) span {\n    font-size: clamp(0.65rem, 3.8cqi, 0.75rem);\n  }\n  .flow .port strong {\n    font-size: 0.8rem;\n  }\n  .flow .meter:is(.psu48, .psu24) .port {\n    padding-inline: 0;\n  }\n  .flow .meter:is(.rail24, .rail48) .port {\n    padding-inline: 6px;\n  }\n  .bus .particle {\n    stroke-width: 6;\n  }\n  .flow .power small {\n    font-size: 0.7rem;\n  }\n}\n\n/* Put the near-term decisions and day totals beside the extended circuit\n   when a second column fits. Keep the forecast at its full width. */\n@container (min-width:701px) {\n  #content:has(.extended):has(.store) {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    grid-template-rows: min-content auto;\n    align-items: start;\n  }\n  #content:has(.extended):has(.store) #top {\n    display: contents;\n  }\n  #content:has(.extended):has(.store) .energy {\n    grid-area: 1/1/3/2;\n  }\n  #content:has(.extended):has(.store) .store-area {\n    grid-area: 1/2;\n  }\n  #content:has(.extended):has(.store) #bottom {\n    grid-area: 2/2;\n    grid-template-columns: 1fr;\n  }\n  #content:has(.extended):has(.store) #chart {\n    grid-column: 1/-1;\n  }\n}\n";
@@ -11627,13 +11680,13 @@ var PanelPlan = class {
       timeZoneName: "shortOffset"
     });
     const details = this.lanes.flatMap(
-      (lane) => lane.schedule.filter(visibleIn(range)).map((block) => ({ lane, block }))
+      (lane) => lane.schedule.filter(visibleIn(range)).map((block2) => ({ lane, block: block2 }))
     ).sort((a, b) => a.block.start - b.block.start);
     if (!details.length) return "";
-    return `<details data-view-key="plan-switch"><summary>${t("schedule")}</summary>${details.length > 512 ? `<p>${t("limited")}</p>` : ""}<ul>${details.slice(0, 512).map(({ lane, block }) => {
-      const time = Math.max(range.start, block.start);
-      const when = `${fmt.format(block.start)} \u2013 ${fmt.format(block.end)}`;
-      return `<li><button type="button" data-instant="${time}" data-focus-key="edge-${esc(lane.path || lane.key || lane.name)}-${time}">${esc(when)}</button> ${esc(lane.name)} \xB7 ${esc(this.blockText(block))}</li>`;
+    return `<details data-view-key="plan-switch"><summary>${t("schedule")}</summary>${details.length > 512 ? `<p>${t("limited")}</p>` : ""}<ul>${details.slice(0, 512).map(({ lane, block: block2 }) => {
+      const time = Math.max(range.start, block2.start);
+      const when = `${fmt.format(block2.start)} \u2013 ${fmt.format(block2.end)}`;
+      return `<li><button type="button" data-instant="${time}" data-focus-key="edge-${esc(lane.path || lane.key || lane.name)}-${time}">${esc(when)}</button> ${esc(lane.name)} \xB7 ${esc(this.blockText(block2))}</li>`;
     }).join("")}</ul></details>`;
   }
   daily() {
@@ -11674,24 +11727,24 @@ var PanelPlan = class {
       ${facts(Object.entries(totals).map(([key, kwh]) => [t(key), quantity(hass, kwh, "kWh", 3)]))}
       <p>${t("batteryBalanceHint")}</p></section>`;
   }
-  blockText(block) {
+  blockText(block2) {
     const { t, hass } = this;
-    if (!block) return "\u2014";
-    if (typeof block.on === "boolean")
-      return t(block.on ? "card_on" : "card_off");
-    if (block.root_input_wh === 0 && block.terminal_energy_wh > 0)
-      return t("auxiliary") + " \xB7 " + quantity(hass, block.terminal_energy_wh, "Wh", 1);
-    if (block.root_input_wh === 0 && block.transition_minutes > 0)
-      return t("transition") + " \xB7 " + quantity(hass, block.transition_minutes, "min", 1);
-    const unit = Number.isFinite(block.power_w) ? "W" : "Wh";
+    if (!block2) return "\u2014";
+    if (typeof block2.on === "boolean")
+      return t(block2.on ? "card_on" : "card_off");
+    if (block2.root_input_wh === 0 && block2.terminal_energy_wh > 0)
+      return t("auxiliary") + " \xB7 " + quantity(hass, block2.terminal_energy_wh, "Wh", 1);
+    if (block2.root_input_wh === 0 && block2.transition_minutes > 0)
+      return t("transition") + " \xB7 " + quantity(hass, block2.transition_minutes, "min", 1);
+    const unit = Number.isFinite(block2.power_w) ? "W" : "Wh";
     const value2 = quantity(
       hass,
-      block.power_w ?? block.root_input_wh ?? block.wh,
+      block2.power_w ?? block2.root_input_wh ?? block2.wh,
       unit,
       1
     );
-    const reason = block.pass === 1 ? t("accepted") : block.pass === 2 ? t("preemptive") : "";
-    return reason ? `${value2} \xB7 ${reason}` : value2;
+    const reason2 = block2.pass === 1 ? t("accepted") : block2.pass === 2 ? t("preemptive") : "";
+    return reason2 ? `${value2} \xB7 ${reason2}` : value2;
   }
   select(at, explicit = true) {
     const { hass, t, model, range, host } = this;
@@ -11713,7 +11766,7 @@ var PanelPlan = class {
       "--bp-position",
       `${100 * (at - range.start) / (range.end - range.start)}%`
     );
-    const labels2 = [];
+    const labels3 = [];
     for (const row of root.querySelectorAll("[data-track]")) {
       const name = row.dataset.track;
       let text3;
@@ -11759,7 +11812,7 @@ var PanelPlan = class {
       }
       row.querySelector("[data-readout]").textContent = text3;
       if (!name.startsWith("lane-"))
-        labels2.push(
+        labels3.push(
           `${row.querySelector(".bp-legend span").textContent} ${text3}`
         );
     }
@@ -11770,7 +11823,7 @@ var PanelPlan = class {
       [
         stamp,
         ...this.observed ? [t(actual ? "actual" : "expectation")] : [],
-        ...labels2
+        ...labels3
       ].join(" \xB7 ")
     );
     if (this.observed)
@@ -11894,6 +11947,286 @@ var PanelPlan = class {
   }
 };
 
+// frontend/panel-device-controls.js
+var reasons = {
+  unauthorized: ["Keine Berechtigung", "Permission denied"],
+  not_loaded: [
+    "Battery Manager ist nicht verf\xFCgbar",
+    "Battery Manager is unavailable"
+  ],
+  not_available: [
+    "Keine aktuelle Zustandsmeldung",
+    "No current state feedback"
+  ],
+  cascade_managed: ["Durch Kaskade gesteuert", "Controlled by the cascade"],
+  shared_binding: [
+    "Schalter ist mehrfach zugeordnet",
+    "Switch is assigned to multiple devices"
+  ],
+  busy: ["Schaltvorgang l\xE4uft", "Switching in progress"],
+  grid_charging: [
+    "Zuerst den Netzladeauftrag stoppen",
+    "Stop the grid charging order first"
+  ],
+  automation_required: [
+    "Zuerst Automatik wieder aktivieren",
+    "Restore automatic mode first"
+  ],
+  manual_required: ["Zuerst auf Manuell wechseln", "Switch to Manual first"],
+  output_unknown: [
+    "Eingang gesperrt: AC-Ausgang unbekannt",
+    "Input locked: AC output state unknown"
+  ],
+  confirmation_required: [
+    "Ger\xE4tezustand ge\xE4ndert. Aktion erneut pr\xFCfen.",
+    "Device state changed. Review the action again."
+  ],
+  appliance_not_idle: [
+    "Programmwahl nur bei best\xE4tigtem Stillstand",
+    "Program selection requires confirmed idle state"
+  ],
+  invalid_option: [
+    "Programm nicht mehr verf\xFCgbar",
+    "Program is no longer available"
+  ],
+  service_failed: [
+    "Aktion fehlgeschlagen. Ger\xE4tezustand pr\xFCfen.",
+    "Action failed. Check the device state."
+  ],
+  feedback_timeout: [
+    "Keine Best\xE4tigung. Zustand vor erneutem Schalten pr\xFCfen.",
+    "No confirmation. Check the state before trying again."
+  ]
+};
+var labels2 = {
+  automation: ["Betriebsmodus", "Operating mode"],
+  input: ["Eingangssteckdose", "Input socket"],
+  output: ["AC-Ausgang", "AC output"],
+  selected_program: ["Programm ausw\xE4hlen", "Select program"]
+};
+var binary = (value2) => ["on", "off"].includes(value2);
+function reason(hass, code) {
+  return translate(hass)(...reasons[code] ?? reasons.service_failed);
+}
+function usesDeviceControls(row) {
+  return ["storage", "load"].includes(row.kind) && row.capabilities != null;
+}
+function block(context, row, role, value2) {
+  const { hass, rows: rows2, deviceCommands, controlsRefreshing } = context;
+  const cap = row.capabilities?.[role];
+  if (!cap) return "unauthorized";
+  if (!row.control_binding) return "not_available";
+  if (deviceCommands.get(row.id)?.busy || controlsRefreshing) return "busy";
+  if (cap.blocked) return cap.blocked;
+  const source = state(hass, row, role);
+  const reported = deviceControlState(hass, row, role);
+  if (role === "selected_program") {
+    if (!reported) return "not_available";
+    const options = source.attributes?.options;
+    if (value2 !== void 0 && (!Array.isArray(options) || !options.includes(value2)))
+      return "invalid_option";
+  } else {
+    if (!binary(reported)) return "not_available";
+    if (role === "automation" && value2 === "on" && cap.retry_release)
+      return "automation_required";
+    if (role === "automation" && value2 === "off") {
+      if (affectedChargingOrders(rows2, row).length) return "grid_charging";
+    }
+    if (role === "input" || role === "output") {
+      if (deviceControlState(hass, row, "automation") !== "off")
+        return "manual_required";
+      if (role === "input" && value2 === "off") {
+        if (cap.off_blocked) return cap.off_blocked;
+        if (row.entities.output && !binary(deviceControlState(hass, row, "output")))
+          return "output_unknown";
+      }
+    }
+  }
+  return null;
+}
+function confirmText(hass, row, role, value2) {
+  const t = translate(hass);
+  if (role === "automation")
+    return value2 === "on" ? t(
+      "Der Battery Manager \xFCbernimmt die Steuerung wieder und kann selbstst\xE4ndig schalten.",
+      "Battery Manager will resume control and may switch the device automatically."
+    ) : t(
+      "Der Battery Manager gibt die Steuerung ab. Der aktuelle Schaltzustand bleibt bei der \xDCbergabe erhalten.",
+      "Battery Manager will release control. The current switch state stays in effect during the handover."
+    );
+  if (role === "input" && value2 === "on")
+    return t(
+      "Beim Einschalten der Eingangssteckdose kann die Ladung sofort beginnen.",
+      "Turning on the input socket may start charging immediately."
+    );
+  if (role === "input" && deviceControlState(hass, row, "output") === "on")
+    return t(
+      "Der AC-Ausgang ist eingeschaltet. Beim Abschalten der Eingangssteckdose kann sich der Akku entladen. Angeschlossene Ger\xE4te k\xF6nnen ihre Versorgung verlieren.",
+      "The AC output is on. Turning off the input socket may discharge the battery. Connected devices may lose power."
+    );
+}
+function commandKey(row, role, value2) {
+  return esc(JSON.stringify([row.id, role, value2]));
+}
+function modeButton(context, row, value2, label, active) {
+  const blocked = block(context, row, "automation", value2);
+  const key = commandKey(row, "automation", value2);
+  return `<button type="button" data-device-control="${key}" data-focus-key="${key}" aria-pressed="${active}" ${blocked || active ? "disabled" : ""}>${label}</button>`;
+}
+function announcement(context, row) {
+  const { hass, deviceCommands } = context;
+  const t = translate(hass);
+  const event = deviceCommands.get(row.id);
+  if (event?.error)
+    return `<p class="fault" role="alert">${reason(hass, event.error)}</p>`;
+  if (event?.busy)
+    return `<p role="status">${event.role === "input" && event.value === "on" ? t(
+      "Ger\xE4t kann aufwachen. Warte auf Schaltbest\xE4tigung \u2026",
+      "Device may be waking. Waiting for switch confirmation\u2026"
+    ) : t("Warte auf Best\xE4tigung \u2026", "Waiting for confirmation\u2026")}</p>`;
+  if (event?.confirmed)
+    return `<p role="status">${t("Zustand best\xE4tigt", "State confirmed")}</p>`;
+  return "";
+}
+function mode(context, row, detail) {
+  const { hass, rows: rows2 } = context;
+  const t = translate(hass);
+  if (!row.entities.automation) return "";
+  const current = deviceControlState(hass, row, "automation");
+  const auto = t("Automatik", "Automatic");
+  const manual = t("Manuell", "Manual");
+  const blocked = block(
+    context,
+    row,
+    "automation",
+    current === "on" ? "off" : "on"
+  );
+  const jobs = affectedChargingOrders(rows2, row);
+  const retryKey = commandKey(row, "automation", "off");
+  const retry = current === "off" && row.capabilities?.automation?.retry_release;
+  const showBlocked = blocked && blocked !== "busy" && !(retry && blocked === "automation_required") && binary(current);
+  return `<div class="action device-mode" data-device-role="automation"><span>${detail ? "" : `<a href="${devicePath(row.id)}">${esc(row.displayName)}</a><br>`}${t(...labels2.automation)}
+    ${binary(current) ? "" : `<small>${reason(hass, "not_available")}</small>`}
+    ${retry ? `<small>${t("\xDCbergabe noch nicht gespeichert.", "Handover has not been saved.")}</small>` : ""}
+    ${showBlocked ? `<small>${reason(hass, blocked)}</small>` : ""}
+    ${blocked === "grid_charging" ? jobs.map((job) => `<a class="device-control-link" href="${chargePath(job.id)}">${t("Zum Netzladeauftrag", "Open charging order")} \xB7 ${esc(job.displayName)}</a>`).join("") : ""}
+    </span><div class="device-mode-options" role="group" aria-label="${t(...labels2.automation)}">
+      ${modeButton(context, row, "on", auto, current === "on")}
+      ${modeButton(context, row, "off", manual, current === "off")}
+    </div>${retry ? `<button type="button" data-device-control="${retryKey}" data-focus-key="${retryKey}-retry" ${block(context, row, "automation", "off") ? "disabled" : ""}>${t("\xDCbergabe erneut speichern", "Retry saving handover")}</button>` : ""}</div>`;
+}
+function physical(context, row, role) {
+  const { hass } = context;
+  if (!row.entities[role]) return "";
+  const t = translate(hass);
+  const current = deviceControlState(hass, row, role);
+  const target = current === "on" ? "off" : "on";
+  const blocked = block(context, row, role, target);
+  const label = t(...labels2[role]);
+  const caption = binary(current) ? current === "on" ? t("Ein", "On") : t("Aus", "Off") : reason(hass, "not_available");
+  const control = row.capabilities?.[role] && binary(current) ? `<button type="button" role="switch" aria-label="${label}" aria-checked="${current === "on"}" data-device-control="${commandKey(row, role, target)}" data-focus-key="${commandKey(row, role)}" ${blocked ? "disabled" : ""}><span aria-hidden="true"></span></button>` : "";
+  return `<div class="action" data-device-role="${role}"><span>${label}
+    <small>${caption}</small>
+    ${blocked && !["busy", "not_available"].includes(blocked) ? `<small>${reason(hass, blocked)}</small>` : ""}
+    </span>${control}</div>`;
+}
+function program(context, row) {
+  const { hass } = context;
+  if (!row.capabilities?.selected_program || !row.entities.selected_program)
+    return "";
+  const t = translate(hass);
+  const source = state(hass, row, "selected_program");
+  const options = Array.isArray(source?.attributes?.options) ? source.attributes.options.filter((option) => typeof option === "string") : [];
+  const blocked = block(context, row, "selected_program") || !options.length && "not_available";
+  const key = commandKey(row, "selected_program");
+  return `<label class="action device-program" data-device-role="selected_program">
+    <span>${t(...labels2.selected_program)}${blocked && blocked !== "busy" ? `<small>${reason(hass, blocked)}</small>` : ""}</span>
+    <select aria-label="${t(...labels2.selected_program)}" data-device-program="${key}" data-focus-key="${key}" ${blocked ? "disabled" : ""}>
+      ${options.includes(source?.state) ? "" : `<option value="" selected disabled>\u2014</option>`}
+      ${options.map((option) => `<option value="${esc(option)}" ${option === source.state ? "selected" : ""}>${esc(programLabel(option, hass.language))}</option>`).join("")}
+    </select></label>`;
+}
+function deviceControls(context, row, detail = true) {
+  const commands = usesDeviceControls(row) ? mode(context, row, detail) + (detail ? physical(context, row, "input") + physical(context, row, "output") : "") : detail && row.kind === "appliance" ? program(context, row) : "";
+  return commands ? commands + announcement(context, row) : "";
+}
+function haDeviceLink(hass, row) {
+  if (!row.device_id) return "";
+  const t = translate(hass);
+  return `<a class="jump" data-focus-key="detail-ha-device" href="/config/devices/device/${encodeURIComponent(row.device_id)}">${icon("open-in-new")}${t("Ger\xE4t in Home Assistant", "Device in Home Assistant")}</a>`;
+}
+function reconcileDeviceCommands(context) {
+  const { rows: rows2, hass, deviceCommands } = context;
+  for (const [id, event] of deviceCommands) {
+    const row = rows2.find((item) => item.id === id);
+    if (!row || row.entities[event.role] !== event.entity || row.control_binding !== event.binding) {
+      clearTimeout(event.timer);
+      deviceCommands.delete(id);
+    } else if (event.awaiting && deviceControlState(hass, row, event.role) === event.value) {
+      clearTimeout(event.timer);
+      event.awaiting = false;
+      event.busy = false;
+      event.confirmed = true;
+    } else if (event.confirmed && deviceControlState(hass, row, event.role) !== event.value) {
+      deviceCommands.delete(id);
+    }
+  }
+}
+async function executeDeviceControl(context, key, selection, render, refresh) {
+  const { hass, inventory, rows: rows2, deviceCommands } = context;
+  const [id, role, target] = JSON.parse(key);
+  const value2 = selection ?? target;
+  const row = rows2.find((item) => item.id === id);
+  if (!row || block(context, row, role, value2) || role !== "selected_program" && !binary(value2))
+    return;
+  const source = state(hass, row, role);
+  const retry = role === "automation" && value2 === "off" && row.capabilities?.automation?.retry_release;
+  if (source.state === value2 && !retry) return;
+  const warning = confirmText(hass, row, role, value2);
+  if (warning && !window.confirm(
+    `${row.displayName} \xB7 ${translate(hass)(...labels2[role])}
+${warning}`
+  ))
+    return;
+  const event = {
+    role,
+    value: value2,
+    entity: source.entity_id,
+    binding: row.control_binding,
+    busy: true
+  };
+  deviceCommands.set(id, event);
+  render();
+  try {
+    const result = await hass.callWS({
+      type: "battery_manager/device_control",
+      entry_id: inventory.entry_id,
+      device_id: id,
+      binding: row.control_binding,
+      role,
+      value: value2,
+      confirmed: Boolean(warning)
+    });
+    if (result?.state !== value2) event.error = "feedback_timeout";
+  } catch (error) {
+    event.error = error?.code ?? "service_failed";
+  }
+  await refresh();
+  if (deviceCommands.get(id) !== event) return;
+  if (event.error) {
+    event.busy = false;
+  } else {
+    event.awaiting = true;
+    event.timer = setTimeout(() => {
+      event.awaiting = false;
+      event.busy = false;
+      event.error = "feedback_timeout";
+      render();
+    }, 3e4);
+  }
+  render();
+}
+
 // frontend/panel-operations.js
 var controlLabels = {
   reset: ["Laufzeit zur\xFCcksetzen", "Reset runtime"],
@@ -11973,7 +12306,7 @@ function refreshSoc(context, row, detail = false) {
   const event = pending.get(key);
   const waiting = job?.soc_refresh_pending || event?.busy;
   const cmd = command(context, row, refreshRole);
-  const reasons = {
+  const reasons2 = {
     unsupported: t(
       "In einer Kaskade muss der gesamte Strompfad gepr\xFCft werden. Eine Einzelabfrage ist gesperrt.",
       "A cascade needs a full path check. Individual wake-up is disabled."
@@ -11995,7 +12328,7 @@ function refreshSoc(context, row, detail = false) {
       "Check grid protection, available power and meter readings."
     )
   };
-  const status = waiting ? job?.soc_refresh_reason === "cleanup" ? reasons.cleanup : t(
+  const status = waiting ? job?.soc_refresh_reason === "cleanup" ? reasons2.cleanup : t(
     "SoC-Abfrage l\xE4uft. Warte auf eine neue Messung.",
     "Requesting SoC. Waiting for a fresh reading."
   ) : event?.error ? t(
@@ -12004,10 +12337,10 @@ function refreshSoc(context, row, detail = false) {
   ) : event?.expired ? t(
     "Keine R\xFCckmeldung zur Abfrage. Eingang pr\xFCfen.",
     "No response to the request. Check the input."
-  ) : detail && job?.soc == null && hass.user?.is_admin ? reasons[job?.soc_refresh_reason] : "";
+  ) : detail && job?.soc == null && hass.user?.is_admin ? reasons2[job?.soc_refresh_reason] : "";
   const note = detail && (row.storedText || job?.soc === null) ? t(
-    "Im Ruhezustand ist keine regelm\xE4\xDFige Best\xE4tigung n\xF6tig. HA pr\xFCft Schaltbefehle automatisch. Der letzte Ladestand dient nur der Planung.",
-    "No periodic confirmation is needed while idle. HA checks switching commands automatically. The last reading is for planning only."
+    "Im Ruhezustand ist keine Best\xE4tigung n\xF6tig. Der letzte Ladestand dient nur der Planung.",
+    "No confirmation is needed while idle. The last reading is for planning only."
   ) : "";
   if (!note && !cmd && !status) return "";
   const spinner = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6.4"/></svg>';
@@ -12049,6 +12382,8 @@ function command(context, row, role) {
       confirm: test ? t(...label) : null
     };
   }
+  if (usesDeviceControls(row) && ["takeover", "automation"].includes(role))
+    return;
   if (!row.controls?.includes(role) || !Object.hasOwn(consequences, role))
     return;
   const entity = state(hass, row, role);
@@ -12072,14 +12407,15 @@ function command(context, row, role) {
   };
 }
 var keyOf2 = (row, role) => JSON.stringify([row.id, role]);
-function actions(context, rows2, maintenance = null) {
+function actions(context, rows2, maintenance = null, detail = false) {
   const { hass, pending } = context;
   const t = translate(hass);
   return rows2.map((row) => {
     const roles = [...row.controls ?? [], ...Object.keys(adminServices)];
     return roles.map((role) => {
       const cmd = command(context, row, role);
-      if (!cmd) return "";
+      if (!cmd || detail && cmd.domain === "battery_manager" && row.kind === "main")
+        return "";
       const upkeep = cmd.domain !== "switch";
       if (maintenance !== null ? maintenance !== upkeep : cmd.domain === "battery_manager" && row.kind === "main")
         return "";
@@ -12098,7 +12434,7 @@ function actions(context, rows2, maintenance = null) {
         "Anfrage angenommen. HA-Benachrichtigungen pr\xFCfen.",
         "Request accepted. Check HA notifications."
       ) : event ? t("Wird angefordert \u2026", "Requesting\u2026") : "";
-      return `<div class="action"><span>${row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text3 ? `<small role="status">${text3}</small>` : ""}</span>
+      return `<div class="action"><span>${detail || row.kind === "main" ? "" : `<small>${esc(row.displayName)}</small>`}${esc(cmd.name)}${cmd.domain === "switch" ? `<small>${cmd.source === "on" ? t("Ein", "On") : t("Aus", "Off")}</small>` : ""}${text3 ? `<small role="status">${text3}</small>` : ""}</span>
         <button type="button" data-command="${esc(key)}" data-focus-key="${esc(key)}" ${event?.busy ? "disabled" : ""} ${upkeep ? "" : `role="switch" aria-checked="${cmd.source === "on"}" aria-label="${esc(row.displayName)} \xB7 ${esc(cmd.name)}"`}>${upkeep ? cmd.value ?? t("Anfordern", "Request") : '<span aria-hidden="true"></span>'}</button></div>`;
     }).join("");
   }).join("");
@@ -12160,20 +12496,20 @@ ${cmd.confirm}`
 function operations(context) {
   const { hass, rows: rows2, attributes: a, plan } = context;
   const t = translate(hass);
-  const controls = actions(context, rows2, false);
+  const controls = rows2.map((row) => deviceControls(context, row, false)).join("") + actions(context, rows2, false);
   const maintenance = actions(context, rows2, true);
   const diagnostic = a ? inverterControlReport(hass, a, plan.state) + sourceHealthReport(hass, a.source_health) + loadGridGuardReport(hass, plan) + reserveReport(hass, a.reserve, a.coordinated_support, a.gate_calibration) : "";
   const history2 = a ? operationReport(hass, a.operation_report) + feedinDecisions(hass, a.feedin_decisions) : "";
-  const block = (key, title, body) => body ? `<details class="surface" data-view-key="${key}"><summary>${title}</summary>${body}</details>` : "";
-  return (controls ? `<section class="surface"><h2>${t("Steuerung", "Controls")}</h2>${controls}</section>` : "") + block(
+  const block2 = (key, title, body) => body ? `<details class="surface" data-view-key="${key}"><summary>${title}</summary>${body}</details>` : "";
+  return (controls ? `<section class="surface"><h2>${t("Steuerung", "Controls")}</h2>${controls}</section>` : "") + block2(
     "history",
     t("Historie und Entscheidungen", "History and decisions"),
     history2
-  ) + block(
+  ) + block2(
     "diagnosis",
     t("Diagnose und Schutz", "Diagnostics and protection"),
     diagnostic
-  ) + block(
+  ) + block2(
     "maintenance",
     t("Wartung", "Maintenance"),
     maintenance + (hass.user?.is_admin ? `<a class="jump" href="/developer-tools/action">${t("Verlauf reparieren und Urlaubszeiten korrigieren in HA-Aktionen", "Repair history and correct vacation periods in HA actions")}${icon("open-in-new")}</a>` : "")
@@ -12282,27 +12618,55 @@ var symbols2 = {
   cascade: "layers-triple-outline",
   appliance: "washing-machine"
 };
+function matchesFilter(row, filter) {
+  switch (filter) {
+    case "active":
+      return row.active;
+    case "planned":
+      return row.planned;
+    case "issues":
+      return !!row.problem;
+    case "loads":
+      return ["load", "storage"].includes(row.kind);
+    case "appliances":
+      return row.kind === "appliance";
+    case "cascades":
+      return row.kind === "cascade" || !!row.parent;
+    default:
+      return true;
+  }
+}
 function deviceFilters({ hass, rows: rows2 }, filter) {
   const t = translate(hass);
-  const items = [
+  const options = [
     ["", t("Alle", "All")],
     ["active", t("Aktiv", "Active")],
     ["planned", t("Geplant", "Planned")],
-    ["issues", t("Hinweise", "Alerts")]
+    ["issues", t("Hinweise", "Alerts")],
+    ["cascades", t("Kaskaden", "Cascades")],
+    ["loads", t("Verbraucher", "Loads")],
+    ["appliances", t("Haushaltsger\xE4te", "Appliances")]
   ];
-  if (rows2.some((r) => r.kind === "cascade"))
-    items.push(["cascades", t("Kaskaden", "Cascades")]);
-  if (rows2.some((r) => ["storage", "load"].includes(r.kind)))
-    items.push(["loads", t("Verbraucher", "Loads")]);
-  if (rows2.some((r) => r.kind === "appliance"))
-    items.push(["appliances", t("Haushaltsger\xE4te", "Appliances")]);
-  return items.map(
-    ([id, text3]) => `<a href="${base}/devices${id ? "/" + id : ""}" ${id === filter ? 'aria-current="page"' : ""}>${text3}</a>`
-  ).join("");
+  return options.map(([key, label], index) => {
+    const count = rows2.filter((row) => matchesFilter(row, key)).length;
+    if (index > 3 && !count && key !== filter) return "";
+    return `<a data-focus-key="filter-${key}" href="${base}/devices${key ? "/" + key : ""}" ${filter === key ? 'aria-current="page"' : ""}>${label} <span>${count}</span></a>`;
+  }).join("");
+}
+function meter2(row) {
+  if (!Number.isFinite(row.level)) return "";
+  const target = row.charge?.active && row.charge.target_soc;
+  return `<span class="device-meter" aria-hidden="true"><span style="width:${row.level}%"></span>${Number.isFinite(target) && target >= 0 && target <= 100 ? `<i style="left:${target}%"></i>` : ""}</span>`;
+}
+function badge(row) {
+  return `<span class="device-symbol">${icon(symbols2[row.kind])}</span>`;
 }
 function entry({ hass }, row, child = false) {
-  return `<a class="device ${child ? "child" : ""}" href="${devicePath(row.id)}" data-focus-key="list-${esc(row.id)}">
-    ${icon(symbols2[row.kind])}<span><b>${deviceLabel(row)}</b><small class="${row.problem ? "fault" : ""}">${esc(row.label)}${row.storedText ? " \xB7 " + esc(row.storedText) : ""}</small></span><strong>${deviceValue(hass, row)}</strong>${icon("chevron-right")}</a>`;
+  const t = translate(hass);
+  const note = row.charge?.active && Number.isFinite(row.charge.target_soc) ? t("Ziel ", "Target ") + quantity(hass, row.charge.target_soc, "%") : row.kind === "appliance" && available(state(hass, row, "program")) ? programLabel(state(hass, row, "program").state, hass.language) : "";
+  return `<a class="device ${child ? "child" : ""}" data-kind="${esc(row.kind)}" href="${devicePath(row.id)}" data-focus-key="list-${esc(row.id)}">
+ ${badge(row)}<span><b>${deviceLabel(row)}</b><small class="${row.problem ? "fault" : ""}">${row.problem ? icon("alert-outline") : ""}${esc(row.label)}${note ? " \xB7 " + esc(note) : ""}</small>${row.storedText ? `<small>${esc(row.storedText)}</small>` : ""}</span>
+ <strong>${deviceValue(hass, row)}${meter2(row)}</strong>${icon("chevron-right")}</a>`;
 }
 function members(rows2, row) {
   return [...row.members ?? [], row.terminal].map((id) => rows2.find((r) => r.id === id)).filter(Boolean);
@@ -12311,34 +12675,29 @@ function deviceList(context, filter, query) {
   const { hass, rows: rows2 } = context;
   const t = translate(hass);
   const term = query.toLowerCase().trim();
-  const match = (row) => [
+  const include = (row) => matchesFilter(row, filter) && [
     row.name,
     row.id,
     t(...kinds[row.kind]),
     row.parent?.name,
     ...Object.values(row.entities)
   ].some((value2) => value2?.toLowerCase().includes(term));
-  const include = (row) => match(row) && {
-    active: row.active,
-    planned: row.planned,
-    issues: Boolean(row.problem),
-    loads: ["load", "storage"].includes(row.kind),
-    appliances: row.kind === "appliance",
-    cascades: row.kind === "cascade" || !!row.parent,
-    "": true
-  }[filter];
-  const result = [];
-  for (const row of rows2.filter((r) => !r.parent)) {
-    const children = members(rows2, row).filter(include);
-    if (!include(row) && !children.length) continue;
-    result.push(
-      entry(context, row),
-      ...children.map((child) => entry(context, child, true))
-    );
-  }
-  return result.join("") || `<p>${t("Keine passenden Ger\xE4te", "No matching devices")}</p>`;
+  const groups = [
+    [["main", "storage"], t("Speicher", "Batteries")],
+    [["cascade"], t("Kaskaden", "Cascades")],
+    [["load"], t("\xDCberschussverbraucher", "Surplus loads")],
+    [["appliance"], t("Haushaltsger\xE4te", "Appliances")]
+  ];
+  return groups.map(([types, title]) => {
+    const content = rows2.filter((row) => !row.parent && types.includes(row.kind)).map((row) => {
+      const children = members(rows2, row).filter(include);
+      if (!include(row) && !children.length) return "";
+      return (include(row) ? entry(context, row) : `<div class="device-context">${deviceLabel(row)}</div>`) + children.map((child) => entry(context, child, true)).join("");
+    }).join("");
+    return content ? `<section class="device-group surface"><h2>${title}</h2>${content}</section>` : "";
+  }).join("") || `<p role="status">${t("Keine passenden Ger\xE4te", "No matching devices")}</p>`;
 }
-function path({ rows: rows2, hass }, parent) {
+function path({ rows: rows2, hass }, parent, selected) {
   const t = translate(hass);
   const chain = members(rows2, parent);
   if (!chain.length) return "";
@@ -12347,17 +12706,17 @@ function path({ rows: rows2, hass }, parent) {
     const pass = !target && chain.slice(index + 1).some((r) => r.charge?.active);
     const input = state(hass, row, "input");
     const label = target ? t("Ladeziel", "Target") + " " + quantity(hass, row.charge.target_soc, "%") : pass && parent.path_complete ? t("Durchleitung geplant", "Pass-through planned") : row.label;
-    return `<a href="${devicePath(row.id)}"><b>${deviceLabel(row)}</b><small>${esc(label)}</small>
+    return `<a data-focus-key="path-${esc(row.id)}" ${row.id === selected.id ? 'aria-current="page"' : ""} href="${devicePath(row.id)}"><b>${deviceLabel(row)}</b><small>${esc(label)}</small>
         ${input ? `<small>${t("Eingang", "Input")} \xB7 ${esc(hass.formatEntityState?.(input) ?? input.state)}</small>` : ""}
         ${row.inputPower != null ? `<small>${devicePowerValue(hass, row.inputPower, row.inputPowerFallback)}</small>` : ""}</a>`;
   });
-  return `<section class="surface"><h2>${deviceLabel(parent)}</h2>
+  return `<section class="device-path"><h3>${selected.id === parent.id ? t("Energiepfad", "Power path") : `<a href="${devicePath(parent.id)}">${deviceLabel(parent)} ${icon("chevron-right")}</a>`}</h3>
     ${parent.path_complete ? "" : `<p>${t("Pfad nur teilweise verf\xFCgbar", "Only part of this path is available")}</p>`}
     <div class="chain">${parent.path_complete ? t("Netz / PV", "Grid / PV") + icon("chevron-right") : ""}${parts.join(parent.path_complete ? icon("chevron-right") : "")}</div></section>`;
 }
-function entities({ hass }, row) {
+function entities({ hass }, row, embedded = false) {
   const t = translate(hass);
-  return `<details class="surface" data-view-key="entities"><summary>${t("Messwerte und HA-Details", "Readings and HA details")}</summary>
+  return `<details class="${embedded ? "device-readings" : "surface"}" data-view-key="entities"><summary>${t("Messwerte und HA-Details", "Readings and HA details")}</summary>
     ${[...new Set(Object.values(row.entities))].map((id) => {
     const source = hass.states[id];
     return `<button type="button" class="reading" data-more="${esc(id)}" data-focus-key="more-${esc(id)}" ${source ? "" : "disabled"}>
@@ -12365,31 +12724,202 @@ function entities({ hass }, row) {
         <span>${source ? esc(hass.formatEntityState?.(source) ?? source.state) : "\u2014"}<small>${moment(hass, source?.last_reported ?? source?.last_updated)}</small></span></button>`;
   }).join("")}</details>`;
 }
-function deviceDetail(context, row) {
+function facts2({ hass, powers, plan }, row) {
+  const t = translate(hass);
+  const facts3 = [];
+  function add(label, value2) {
+    if (value2) facts3.push(`<div><dt>${label}</dt><dd>${value2}</dd></div>`);
+  }
+  function reading3(role, de, en, showMissing = false) {
+    const source = state(hass, row, role);
+    if (!source) {
+      if (showMissing && row.entities[role]) add(t(de, en), "\u2014");
+      return;
+    }
+    const formatted = hass.formatEntityState?.(source) ?? (source.state === "on" ? t("Ein", "On") : source.state === "off" ? t("Aus", "Off") : null) ?? [source.state, source.attributes?.unit_of_measurement].filter(Boolean).join(" ");
+    add(
+      t(de, en),
+      available(source) ? esc(
+        role === "program" ? programLabel(source.state, hass.language) : formatted
+      ) : "\u2014"
+    );
+  }
+  const watts2 = (value2, fallback) => devicePowerValue(hass, value2, fallback);
+  if (row.level != null && row.power != null)
+    add(t("Leistung", "Power"), watts2(row.power, row.powerFallback));
+  if (row.inputPower != null && row.entities.input_power !== row.entities.power)
+    add(
+      t("Eingangsleistung", "Input power"),
+      watts2(row.inputPower, row.inputPowerFallback)
+    );
+  if (row.kind === "storage" && row.entities.output_power)
+    add(
+      t("Ausgangsleistung", "Output power"),
+      watts2(row.outputPower, row.outputPowerFallback)
+    );
+  if (row.kind === "main") {
+    if (row.entities.voltage48)
+      add(
+        t("Batteriespannung", "Battery voltage"),
+        quantity(hass, powers?.voltage48, "V")
+      );
+    if (plan)
+      reading3(
+        "inverter",
+        "Wechselrichter \xB7 Empfehlung",
+        "Inverter recommendation"
+      );
+  }
+  if (row.kind === "appliance") {
+    reading3("program", "Programm", "Program");
+    if (row.power != null || row.level != null)
+      reading3("remaining", "Restzeit", "Time left");
+    reading3("expected_end", "Voraussichtliches Ende", "Expected finish");
+    reading3("cycle_energy", "Verbrauch im Programm", "Cycle energy");
+    reading3("planning_duration", "Geplante Laufzeit", "Planned duration");
+    reading3("planning_energy", "Geplante Energie", "Planned energy");
+    reading3("learning", "Lernstand", "Learning status");
+  }
+  if (!usesDeviceControls(row)) {
+    reading3("input", "Eingang", "Input");
+    reading3("output", "Ausgang", "Output");
+  }
+  reading3("charge_enable", "Ladefreigabe", "Charge enable", true);
+  reading3("charging", "Lader\xFCckmeldung", "Charging feedback", true);
+  reading3("runtime", "Laufzeit", "Runtime");
+  if (plan && Number.isFinite(row.load?.planning_power_w))
+    add(
+      t("Planungsleistung", "Planning power"),
+      watts2(
+        row.load.planning_power_w,
+        row.load.planning_power_source === "sensor_absence"
+      )
+    );
+  if (Number.isFinite(row.load?.planned_energy_kwh))
+    add(
+      t("Geplante Energie", "Planned energy"),
+      quantity(hass, row.load.planned_energy_kwh, "kWh", 3)
+    );
+  if (row.load?.schedule?.length && !row.load.device_disabled && Array.isArray(row.load.schedule)) {
+    const start = row.load.schedule.find(
+      (block2) => block2 && block2.active !== false && block2.on !== false && Date.parse(block2.start) > Date.now()
+    )?.start;
+    if (start) add(t("N\xE4chster Start", "Next start"), moment(hass, start));
+  }
+  if (row.kind === "cascade") {
+    for (const [key, de, en] of [
+      ["planned_root_energy_kwh", "Netz / PV", "Grid / PV"],
+      ["planned_aux_energy_kwh", "Aus Speichern", "From batteries"]
+    ]) {
+      if (Number.isFinite(row.cascade?.[key]))
+        add(
+          t(de, en) + " \xB7 " + t("Plan", "Plan"),
+          quantity(hass, row.cascade[key], "kWh", 3)
+        );
+    }
+  }
+  return facts3.length ? `<dl class="device-facts">${facts3.join("")}</dl>` : "";
+}
+function charging(context, row) {
+  const { hass } = context;
+  if (!row.entities.grid_charge) return "";
+  const t = translate(hass);
+  const job = row.charge;
+  const details = [];
+  if (job?.active) {
+    if (Number.isFinite(job.target_soc))
+      details.push(t("Ziel ", "Target ") + quantity(hass, job.target_soc, "%"));
+    if (job.planned_start && job.planned_end)
+      details.push(gridChargeRange(hass, job.planned_start, job.planned_end));
+    if (Number.isFinite(job.need_wh))
+      details.push(
+        t("Bedarf ", "Needed ") + quantity(hass, job.need_wh / 1e3, "kWh", 2)
+      );
+    if (Number.isFinite(job.cost_eur))
+      details.push(
+        t("Kosten ca. ", "Est. cost ") + quantity(hass, job.cost_eur, "\u20AC", 2, true)
+      );
+  }
+  const blocked = gridChargeBlock(context, row);
+  if (blocked && !job?.active)
+    return `<p class="device-charge" role="status">${esc(blocked)}</p>`;
+  return `<a class="jump device-charge" data-focus-key="detail-charge" href="${chargePath(row.id)}">${icon("battery-charging-outline")}<span>${t("Netzladung", "Grid charging")}${details.length ? `<small>${esc(details.join(" \xB7 "))}</small>` : ""}</span>${icon("chevron-right")}</a>`;
+}
+function deviceDetail(context, row, filter = "") {
   const { hass } = context;
   const t = translate(hass);
   const parent = row.kind === "cascade" ? row : row.parent;
-  const decision = row.decision ?? row.load ?? row.cascade;
-  const lines = executionLines(hass, decision?.execution, row.load);
-  if (decision?.input_control)
-    lines.push(inputControlReport(hass, decision.input_control));
-  if (decision?.storage) lines.push(storageReport(hass, decision.storage));
-  const status = actions(context, [row]);
+  const info = row.load ?? row.cascade;
+  const lines = executionLines(
+    hass,
+    row.decision?.execution ?? info?.execution,
+    row.load
+  );
+  const switches = deviceControls(context, row) + actions(context, [row], false, true);
+  const upkeep = actions(context, [row], true, true);
   const advice = powerGuidance(hass, row.load);
-  return `<a class="jump" href="${base}/devices">${icon("arrow-left")}${t("Alle Ger\xE4te", "All devices")}</a>
-    <section class="surface"><div class="spread"><h2>${deviceLabel(row)}</h2><strong>${deviceValue(hass, row)}</strong></div>
-    <p>${t(...kinds[row.kind])} \xB7 ${esc(row.label)}</p>
-    ${row.storedText ? `<p>${esc(row.storedText)}</p>` : ""}
-    ${refreshSoc(context, row, true)}
-    ${advice ? `<p>${esc(advice)}</p>` : ""}
-    ${row.power != null ? `<p>${t("Leistung", "Power")} \xB7 ${devicePowerValue(hass, row.power, row.powerFallback)}</p>` : ""}
-    ${row.load?.planning_power_source === "sensor_absence" && Number.isFinite(row.load.planning_power_w) ? `<p>${t("Planungsleistung", "Planning power")} \xB7 ${devicePowerValue(hass, row.load.planning_power_w, true)}</p>` : ""}
-    ${row.entities.grid_charge ? `<a class="jump" href="${chargePath(row.id)}">${t("Netzladung", "Grid charging")}${icon("chevron-right")}</a>` : ""}
-    ${lines.map((line) => `<p>${line}</p>`).join("")}${status}</section>
-    ${parent ? path(context, parent) : ""}${entities(context, row)}`;
+  const back = base + "/devices" + (filter ? "/" + encodeURIComponent(filter) : "");
+  return `<a class="jump device-back" data-focus-key="back" href="${back}">${icon("arrow-left")}${t("Zur Ger\xE4teliste", "Back to devices")}</a>
+ <article class="surface device-sheet" data-kind="${esc(row.kind)}">
+ <div class="device-head">${badge(row)}<div><small>${t(...kinds[row.kind])}</small><h2>${deviceLabel(row)}</h2></div>
+ <strong>${deviceValue(hass, row)}</strong></div>
+ ${meter2(row)}
+ <div class="device-state ${row.problem ? "fault" : ""}">${icon(row.problem ? "alert-outline" : row.active ? "flash" : row.planned ? "calendar-clock" : "information-outline")}<span>${esc(row.label)}${row.storedText ? `<small>${esc(row.storedText)}</small>` : ""}</span></div>
+ ${refreshSoc(context, row, true)}
+ ${advice ? `<p>${esc(advice)}</p>` : ""}
+ ${facts2(context, row)}
+ ${lines.map((line) => `<p>${line}</p>`).join("")}
+ ${row.kind === "main" && row.entities.forecast ? `<a class="jump" data-focus-key="device-plan" href="${base}/plan">${icon("chart-line")}${t("SoC-Prognose", "SoC forecast")}${icon("chevron-right")}</a>` : ""}
+ ${switches ? `<section class="device-controls"><h3>${t("Steuerung", "Controls")}</h3>${switches}</section>` : ""}
+ ${charging(context, row)}
+ ${parent ? path(context, parent, row) : ""}
+ ${inputControlReport(hass, row.decision?.input_control ?? info?.input_control)}
+ ${storageReport(hass, row.decision?.storage ?? info?.storage)}
+ ${haDeviceLink(hass, row)}
+ ${Object.keys(row.entities).length ? entities(context, row, true) : ""}
+ ${upkeep ? `<details data-view-key="device-upkeep"><summary>${t("Wartung und manuelle Eingriffe", "Maintenance and manual control")}</summary>${upkeep}</details>` : ""}
+ </article>`;
 }
 
 // frontend/panel.js
+function programDetection(hass, row) {
+  const capability = row.capabilities?.selected_program;
+  if (!capability) return;
+  const value2 = deviceControlState(hass, row, "detection");
+  if (value2 == null || !Number.isFinite(Number(value2))) return value2;
+  const power = watts(state(hass, row, "detection"));
+  if (power == null) return;
+  return power === 0 || power > 0 && power < capability.idle_watts;
+}
+function controlStates(hass, inventory) {
+  if (!inventory?.devices.some((row) => row.capabilities != null)) return;
+  return JSON.stringify(
+    inventory.devices.map((row) => {
+      const get = (role) => state(hass, row, role);
+      const charging2 = get("grid_charge")?.attributes?.grid_charge?.active;
+      if (row.capabilities == null && row.kind !== "cascade")
+        return [row.id, charging2];
+      return [
+        row.id,
+        ...[
+          "automation",
+          "input",
+          "output",
+          "charge_enable",
+          "charging",
+          "selected_program",
+          "program",
+          "supply_switch",
+          "phase",
+          "status"
+        ].map((role) => deviceControlState(hass, row, role)),
+        get("selected_program")?.attributes?.options,
+        programDetection(hass, row),
+        charging2
+      ];
+    })
+  );
+}
 function route3() {
   const url = new URL(location.href);
   const [page = "", section = "", item = ""] = url.pathname.slice(base.length + 1).split("/");
@@ -12461,6 +12991,11 @@ var BatteryManagerPanel = class extends HTMLElement {
       "click",
       (event) => this.handleClick(event)
     );
+    this.shadowRoot.addEventListener("change", (event) => {
+      const control = event.target.closest("[data-device-program]");
+      if (control)
+        this.runDeviceControl(control.dataset.deviceProgram, control.value);
+    });
     this.shadowRoot.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         const tip = this.shadowRoot.querySelector(
@@ -12501,6 +13036,8 @@ var BatteryManagerPanel = class extends HTMLElement {
     this.inputs = null;
     this.error = null;
     this.query = "";
+    this.deviceFilter = "";
+    this.listReturn = null;
     this.clearPage();
     this.put("nav", "");
     this.put("alerts", "");
@@ -12508,11 +13045,19 @@ var BatteryManagerPanel = class extends HTMLElement {
     this.put("version", "");
     for (const event of this.pending?.values() ?? []) clearTimeout(event.timer);
     this.pending = /* @__PURE__ */ new Map();
+    this.resetDeviceCommands();
     this.health = null;
     clearTimeout(this.expiry);
     this.quality = new QualityDisplay();
     this.grid.storages.clear();
     this.grid.views.clear();
+  }
+  resetDeviceCommands() {
+    for (const event of this.deviceCommands?.values() ?? [])
+      clearTimeout(event.timer);
+    this.deviceCommands = /* @__PURE__ */ new Map();
+    this.controlStates = null;
+    this.controlsRefresh = null;
   }
   clearPage() {
     this.flow?.destroy();
@@ -12550,6 +13095,7 @@ var BatteryManagerPanel = class extends HTMLElement {
             for (const event of this.pending?.values() ?? [])
               clearTimeout(event.timer);
             this.pending = /* @__PURE__ */ new Map();
+            this.resetDeviceCommands();
             this.health = null;
             clearTimeout(this.expiry);
             this.grid.storages.clear();
@@ -12557,6 +13103,7 @@ var BatteryManagerPanel = class extends HTMLElement {
             this.quality = new QualityDisplay();
           }
           this.inventory = inventory;
+          this.controlStates = controlStates(this._hass, inventory);
           this.historyInvalidated = false;
           this.inputs = null;
           this.error = error;
@@ -12567,6 +13114,11 @@ var BatteryManagerPanel = class extends HTMLElement {
           this.plan?.invalidateHistory();
         }
       );
+    }
+    const controls = controlStates(hass, this.inventory);
+    if (this.controlStates != null && controls !== this.controlStates) {
+      this.controlStates = controls;
+      void this.refreshControls();
     }
     const inputs = [
       hass.language,
@@ -12583,12 +13135,38 @@ var BatteryManagerPanel = class extends HTMLElement {
       this.render();
     }
   }
+  async refreshControls() {
+    const request = refreshInventory(this._hass);
+    if (!request) return;
+    this.controlsRefresh = request;
+    this.render();
+    await request;
+    if (this.controlsRefresh === request) {
+      this.controlsRefresh = null;
+      this.render();
+    }
+  }
+  runDeviceControl(key, value2) {
+    const context = this.context;
+    if (!context) return;
+    void executeDeviceControl(context, key, value2, this.go, () => {
+      if (this.deviceCommands === context.deviceCommands)
+        return this.refreshControls();
+    });
+  }
   handleClick(event) {
     const target = event.target;
     const link = target.closest("a[href]");
     if (link && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && event.button === 0 && link.getAttribute("href").startsWith("/")) {
       event.preventDefault();
       this.shadowRoot.querySelector(".more")?.removeAttribute("open");
+      if (link.matches("a.device")) {
+        this.listReturn = {
+          key: link.dataset.focusKey,
+          scroll: this.scrollTop,
+          filter: this.deviceFilter
+        };
+      }
       navigate(link.getAttribute("href"));
       return;
     }
@@ -12597,6 +13175,8 @@ var BatteryManagerPanel = class extends HTMLElement {
     if (!context) return;
     const command2 = target.closest("[data-command]")?.dataset.command;
     if (command2) void execute(context, command2, this.go);
+    const device = target.closest("[data-device-control]")?.dataset.deviceControl;
+    if (device) this.runDeviceControl(device);
     const entityId = target.closest("[data-more]")?.dataset.more;
     if (entityId && context.rows.some((row) => Object.values(row.entities).includes(entityId)))
       this.dispatchEvent(
@@ -12634,6 +13214,10 @@ var BatteryManagerPanel = class extends HTMLElement {
       address.section = "";
     }
     const { page, section, id, at, interval } = address;
+    if (page !== "devices") {
+      this.listReturn = null;
+      this.deviceFilter = "";
+    }
     const source = state(hass, main, "forecast");
     this.quality.read(hass, source, main?.entities.forecast);
     const owner = source?.attributes?.quality_entry_id;
@@ -12694,10 +13278,13 @@ var BatteryManagerPanel = class extends HTMLElement {
       powers,
       supply,
       quality: this.quality,
-      pending: this.pending
+      pending: this.pending,
+      deviceCommands: this.deviceCommands,
+      controlsRefreshing: Boolean(this.controlsRefresh)
     };
     this.context = context;
     acknowledge(context);
+    reconcileDeviceCommands(context);
     const item = page === "devices" && section === "item" ? rows2.find((row) => row.id === id) : null;
     const changed = this.current !== JSON.stringify([page, section, id, Boolean(item), hass.language]);
     if (changed) {
@@ -12748,37 +13335,59 @@ var BatteryManagerPanel = class extends HTMLElement {
       );
     } else if (page === "devices") {
       if (item) {
-        this.put("top", deviceDetail(context, item));
+        this.put("top", deviceDetail(context, item, this.deviceFilter));
         if (item.kind === "appliance" && item.details)
           full = [
             "battery-manager-appliances-card",
             t("Programm und Lernverlauf", "Program and learning history"),
             { entry_id: inventory.entry_id, appliance_ids: [id] }
           ];
-        else if (item.kind === "cascade" || item.parent)
-          full = [CASCADE_CARD_TYPE, t("Kaskadenplanung", "Cascade schedule")];
-        else if (item.kind !== "main" && item.kind !== "appliance")
-          full = [LOADS_CARD_TYPE, t("Verbrauchsplanung", "Load schedule")];
+        else if ((item.kind === "cascade" || item.parent) && rows2.some((r) => r.id === (item.parent?.id ?? item.id) && r.cascade))
+          full = [
+            CASCADE_CARD_TYPE,
+            t("Kaskadenplanung", "Cascade schedule"),
+            null,
+            item.parent?.id ?? item.id
+          ];
+        else if (!item.parent && ["load", "storage"].includes(item.kind) && item.load && !item.load.managed_by_cascade)
+          full = [
+            LOADS_CARD_TYPE,
+            t("Verbrauchsplanung", "Load schedule"),
+            null,
+            item.id
+          ];
       } else {
         const removed = section === "item" || section === "removed";
         const filter = removed ? "" : section;
+        this.deviceFilter = filter;
         if (removed && changed) this.query = "";
         const placeholder = t("Ger\xE4t suchen", "Find device");
         this.put(
           "top",
-          `${removed ? `<p role="status">${section === "item" ? t("Ger\xE4t nicht mehr verf\xFCgbar", "Device no longer available") : t("Netzladung nicht mehr verf\xFCgbar", "Grid charging no longer available")}</p>` : ""}<div class="filters">${deviceFilters(context, filter)}</div>`
+          `${removed ? `<p role="status">${section === "item" ? t("Ger\xE4t nicht mehr verf\xFCgbar", "Device no longer available") : t("Netzladung nicht mehr verf\xFCgbar", "Grid charging no longer available")}</p>` : ""}<nav class="filters" aria-label="${t("Ger\xE4te filtern", "Filter devices")}">${deviceFilters(context, filter)}</nav>`
         );
         if (changed) {
-          this.element("search").innerHTML = `<input type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(this.query)}">`;
+          this.element("search").innerHTML = `<label class="device-search">${icon("magnify")}<input type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(this.query)}"></label>`;
           this.element("search").oninput = (event) => {
             this.query = event.target.value;
             this.render();
           };
         }
-        this.put(
-          "list",
-          `<section class="surface">${deviceList(context, filter, this.query)}</section>`
-        );
+        this.put("list", deviceList(context, filter, this.query));
+        if (changed && this.listReturn) {
+          const previous = this.listReturn;
+          this.listReturn = null;
+          if (!removed && previous.filter === filter) {
+            const opener = [
+              ...this.element("list").querySelectorAll(".device")
+            ].find((link) => link.dataset.focusKey === previous.key);
+            if (opener) {
+              this.scrollTop = previous.scroll;
+              opener.focus({ preventScroll: true });
+              opener.scrollIntoView({ block: "nearest" });
+            }
+          }
+        }
       }
     } else if (page === "operations") {
       this.put("top", operations(context));
@@ -12828,7 +13437,7 @@ var BatteryManagerPanel = class extends HTMLElement {
   }
   details(full, { hass, main, plan }) {
     const root = this.element("extra");
-    const [tag, title, config] = full ?? [];
+    const [tag, title, config, selected] = full ?? [];
     if (!tag || !config && !plan) {
       root.replaceChildren();
       root.key = null;
@@ -12836,7 +13445,8 @@ var BatteryManagerPanel = class extends HTMLElement {
     }
     const value2 = {
       view: "full",
-      ...config ?? { entity: main.entities.forecast }
+      ...config ?? { entity: main.entities.forecast },
+      ...selected ? { panel_device_id: selected } : {}
     };
     const key = JSON.stringify([tag, title, value2]);
     if (key !== root.key) {

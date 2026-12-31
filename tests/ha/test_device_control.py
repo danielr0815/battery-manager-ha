@@ -1,0 +1,402 @@
+"""User commands are scoped to one load, one role and one current binding."""
+
+import asyncio
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from test_coordinator import ENTRY_DATA, _set_input_states
+from test_panel import _index, _read, _request, _restricted
+
+from custom_components.battery_manager import device_control, panel
+from custom_components.battery_manager.const import DOMAIN
+
+
+@pytest.fixture
+async def controls(hass, hass_ws_client, request):
+    entry = MockConfigEntry(domain=DOMAIN, version=2, title="House", data=ENTRY_DATA)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for key in ("first", "second", "lamp", "washer"):
+        data = {"power_w": 100}
+        if key == "washer":
+            data = {
+                "detection_entity": "sensor.activity",
+                "selected_program_entity": "select.program",
+                "run_energy_wh": 1000,
+                "run_duration_h": 2,
+            }
+        else:
+            data["control_switch_entity"] = f"switch.{key}"
+            if key != "lamp":
+                data.update(
+                    energy_limited=True,
+                    capacity_wh=1200,
+                    soc_entity=f"sensor.{key}",
+                    output_switch_entity=f"switch.{key}_out",
+                    charge_enable_entity=f"input_boolean.{key}",
+                    charging_feedback_entity=f"binary_sensor.{key}",
+                )
+                hass.states.async_set(
+                    f"sensor.{key}", "50", {"unit_of_measurement": "%"}
+                )
+                hass.states.async_set(f"binary_sensor.{key}", "off")
+                hass.states.async_set(f"input_boolean.{key}", "off")
+        for entity in (
+            data.get("control_switch_entity"),
+            data.get("output_switch_entity"),
+            data.get("selected_program_entity"),
+            data.get("detection_entity"),
+        ):
+            if entity:
+                domain, name = entity.split(".")
+                registry.async_get_or_create(
+                    domain, "demo", entity, suggested_object_id=name
+                )
+                if domain == "switch":
+                    hass.states.async_set(entity, "off")
+        if key == "washer":
+            hass.states.async_set("sensor.activity", "idle")
+            hass.states.async_set(
+                "select.program", "Eco", {"options": ["Eco", "Quick"]}
+            )
+        assert hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                subentry_id=key,
+                subentry_type="appliance" if key == "washer" else "surplus_load",
+                title=key,
+                data=data,
+                unique_id=None,
+            ),
+        )
+    if getattr(request, "param", None) == "chain":
+        assert hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                subentry_id="chain",
+                subentry_type="cascade",
+                title="B",
+                data={
+                    "member_load_ids": ["first", "second"],
+                    "terminal_load_id": "lamp",
+                },
+                unique_id=None,
+            ),
+        )
+    _set_input_states(hass)
+    hass.states.async_set("sensor.test_soc", "unavailable")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    inventory = _index(await _read(ws))
+
+    async def command(role, value, key="first", confirmed=True, **kwargs):
+        return await _request(
+            ws,
+            "device_control",
+            entry_id=entry.entry_id,
+            device_id=key,
+            binding=inventory.get(key, {}).get("control_binding", "missing"),
+            role=role,
+            value=value,
+            confirmed=confirmed,
+            **kwargs,
+        )
+
+    return entry.runtime_data, ws, command
+
+
+def _feedback(hass, calls):
+    async def accept(call):
+        entity = call.data["entity_id"]
+        calls.append((entity, call.service, call.context.user_id))
+        hass.states.async_set(
+            entity, "on" if call.service == "turn_on" else "off", context=call.context
+        )
+
+    for action in ("turn_on", "turn_off"):
+        hass.services.async_register("switch", action, accept)
+
+
+async def test_manual_takeover_separates_wake_output_and_charge(
+    controls, hass, hass_admin_user
+):
+    c, ws, send = controls
+    device = _index(await _read(ws))["first"]
+    assert device["entities"]["charge_enable"] == "input_boolean.first"
+    assert device["entities"]["charging"] == "binary_sensor.first"
+    assert (await send("input", "on"))["error"]["code"] == "manual_required"
+    assert not (await send("charge_enable", "on"))["success"]
+    assert not (await send("input", "on", entity_id="switch.second"))["success"]
+    with patch.dict(c.grid_charge.orders, {"first": object()}):
+        assert (await send("automation", "off"))["error"]["code"] == "grid_charging"
+    with patch.object(type(c._store), "async_book_handover", return_value=False):
+        assert (await send("automation", "off"))["error"]["code"] == "service_failed"
+    assert _index(await _read(ws))["first"]["capabilities"]["automation"][
+        "retry_release"
+    ]
+    assert not (await send("input", "on"))["success"]
+    assert (await send("automation", "off"))["success"]
+    assert not _index(await _read(ws))["first"]["capabilities"]["automation"].get(
+        "retry_release"
+    )
+    assert not c.load_bm_enabled("first") and c.load_bm_enabled("second")
+    assert hass.states.is_state("switch.first", "off")
+    calls = []
+    assert (await send("automation", "on"))["success"]
+    assert c.load_bm_enabled("first")
+    assert (await send("automation", "off"))["success"]
+    assert hass.states.is_state("switch.first", "off")
+    _feedback(hass, calls)
+    hass.states.async_set("switch.first_out", "unavailable")
+    assert (
+        _index(await _read(ws))["first"]["capabilities"]["input"]["off_blocked"]
+        == "output_unknown"
+    )
+    assert (await send("input", "on"))["success"]
+    assert not (await send("output", "on"))["success"]
+    for state, attrs in (("unavailable", {}), ("off", {"assumed_state": True})):
+        hass.states.async_set("switch.first_out", state, attrs)
+        assert (await send("input", "off"))["error"]["code"] == "output_unknown"
+    hass.states.async_set("switch.first_out", "off")
+    assert (await send("output", "on"))["success"]
+    assert (await send("input", "off", confirmed=False))["error"][
+        "code"
+    ] == "confirmation_required"
+    assert (await send("input", "off"))["success"]
+    assert (await send("output", "off"))["success"]
+    assert calls == [
+        (entity, action, hass_admin_user.id)
+        for entity, action in [
+            ("switch.first", "turn_on"),
+            ("switch.first_out", "turn_on"),
+            ("switch.first", "turn_off"),
+            ("switch.first_out", "turn_off"),
+        ]
+    ]
+    assert not c._load_plug_owned.get("first")
+    assert hass.states.is_state("input_boolean.first", "off")
+
+
+async def test_manual_switch_requires_current_authority_and_identity(
+    controls, hass, hass_admin_user
+):
+    c, ws, send = controls
+    with patch.object(c, "_control_ready", False):
+        assert (await send("automation", "off", key="lamp"))["error"][
+            "code"
+        ] == "not_available"
+    with patch.object(c, "_load_power_calibration_release", {"lamp"}):
+        assert (await send("automation", "off", key="lamp"))["error"]["code"] == "busy"
+    with patch.object(c, "_load_power_calibration_restored", "lamp"):
+        assert (await send("automation", "off", key="lamp"))["error"]["code"] == "busy"
+    with patch.object(c, "_load_power_calibration_id", "lamp"):
+        assert (await send("automation", "off", key="lamp"))["error"]["code"] == "busy"
+    with patch.dict(c._load_released_actors, {"other": {"switch.lamp"}}):
+        assert (await send("automation", "off", key="lamp"))["error"][
+            "code"
+        ] == "shared_binding"
+    with patch.object(c.cascade_manager, "actor_owner", return_value="retained"):
+        assert (await send("automation", "off", key="lamp"))["error"][
+            "code"
+        ] == "cascade_managed"
+    assert (await send("input", "toggle", key="lamp"))["error"][
+        "code"
+    ] == "invalid_option"
+    assert (await send("automation", "off", key="lamp"))["success"]
+    device = _index(await _read(ws))["lamp"]
+    entity = device["entities"]["automation"]
+    calls = []
+
+    async def refused(call):
+        raise HomeAssistantError("offline")
+
+    hass.services.async_register("switch", "turn_on", refused)
+    assert (await send("input", "on", key="lamp"))["error"]["code"] == "service_failed"
+    assert not c._device_control_pending
+    _feedback(hass, calls)
+    assert (await send("input", "off", key="lamp"))["success"]
+    assert calls == []
+    assert (await send("input", "on", key="lamp"))["success"]
+    assert (await send("input", "off", key="lamp"))["success"]
+    assert len(calls) == 2
+    calls.clear()
+    c._unconfirmed_releases["lamp"] = object()
+    assert not (await send("input", "on", key="lamp"))["success"]
+    assert not (await send("automation", "on", key="lamp"))["success"]
+    c._unconfirmed_releases.clear()
+    hass.states.async_set(entity, "unavailable")
+    assert not (await send("input", "on", key="lamp"))["success"]
+    assert not (await send("automation", "on", key="lamp"))["success"]
+    hass.states.async_set(entity, "off")
+    assert not (await send("input", "on", key="missing"))["success"]
+    groups = hass_admin_user.groups
+    _restricted(hass_admin_user, [entity, "switch.lamp"], [entity])
+    assert not (await send("input", "on", key="lamp"))["success"]
+    _restricted(hass_admin_user, ["switch.lamp"], ["switch.lamp"])
+    assert (await send("input", "on", key="lamp"))["error"]["code"] == "unauthorized"
+    hass_admin_user.groups = groups
+    er.async_get(hass).async_update_entity(
+        "switch.lamp", new_entity_id="switch.renamed"
+    )
+    hass.states.async_set("switch.lamp", "off")
+    assert not (await send("input", "on", key="lamp"))["success"]
+    assert not calls
+    assert await hass.config_entries.async_reload(c.entry.entry_id)
+    await hass.async_block_till_done()
+    current = _index(await _read(ws))["lamp"]
+    assert current["control_binding"] != device["control_binding"]
+    assert (await send("automation", "on", key="lamp"))["error"][
+        "code"
+    ] == "not_available"
+    assert not c.entry.runtime_data.load_bm_enabled("lamp")
+    assert not calls
+
+
+async def test_manual_feedback_is_bounded_and_device_local(
+    controls, hass, hass_ws_client, monkeypatch
+):
+    c, ws, send = controls
+    for key in ("first", "second"):
+        assert (await send("automation", "off", key=key))["success"]
+    other = await hass_ws_client(hass)
+    entered = asyncio.Event()
+    calls = []
+
+    async def delayed(call):
+        entity = call.data["entity_id"]
+        calls.append(entity)
+        if entity == "switch.first":
+            entered.set()
+        else:
+            hass.states.async_set(entity, "on", context=call.context)
+
+    hass.services.async_register("switch", "turn_on", delayed)
+    pending = asyncio.create_task(send("input", "on"))
+    await asyncio.wait_for(entered.wait(), 3)
+    with pytest.raises(HomeAssistantError, match="manual device"):
+        c.set_load_enabled("first", True)
+
+    bindings = _index(await _read(other))
+
+    async def turn_on(key):
+        return await _request(
+            other,
+            "device_control",
+            entry_id=c.entry.entry_id,
+            device_id=key,
+            binding=bindings[key]["control_binding"],
+            role="input",
+            value="on",
+            confirmed=True,
+        )
+
+    assert (await turn_on("first"))["error"]["code"] == "busy"
+    assert bindings["first"]["capabilities"]["input"]["blocked"] == "busy"
+    assert (await turn_on("second"))["success"]
+    subscription = await _request(other, "inventory_changed")
+    assert subscription["success"]
+    hass.states.async_set("switch.first", "on")
+    assert (await pending)["success"]
+    event = await asyncio.wait_for(other.receive_json(), 3)
+    assert event == {"type": "event", "id": subscription["id"], "event": {}}
+    assert (
+        _index(await _read(other))["first"]["capabilities"]["input"]["blocked"] is None
+    )
+    hass.states.async_set("switch.first", "off")
+    monkeypatch.setattr(
+        "custom_components.battery_manager.device_control.FEEDBACK_TIMEOUT_S", 0
+    )
+    assert (await send("input", "on"))["error"]["code"] == "feedback_timeout"
+    assert calls == ["switch.first", "switch.second", "switch.first"]
+    assert not c._device_control_pending and not c._device_control_physical
+
+
+async def test_program_selection_only_for_idle_configured_appliance(controls, hass):
+    c, ws, send = controls
+    calls = []
+
+    async def choose(call):
+        calls.append(dict(call.data))
+        hass.states.async_set(
+            "select.program",
+            call.data["option"],
+            {"options": ["Eco", "Quick"]},
+            context=call.context,
+        )
+
+    hass.services.async_register("select", "select_option", choose)
+    assert not (await send("selected_program", "other", key="washer"))["success"]
+    with patch.dict(c._appliance_started, {"washer": object()}):
+        assert not (await send("selected_program", "Quick", key="washer"))["success"]
+    for state in ("unknown", "Eco"):
+        hass.states.async_set("select.program", state)
+        assert not (await send("selected_program", "Quick", key="washer"))["success"]
+    hass.states.async_set("select.program", "Eco", {"options": ["Eco", "Quick"]})
+    for status in ("running", "unavailable", "delayedstart"):
+        hass.states.async_set("sensor.activity", status)
+        assert not (await send("selected_program", "Quick", key="washer"))["success"]
+    hass.states.async_set("sensor.activity", "idle")
+    assert (await send("selected_program", "Quick", key="washer"))["success"]
+    assert calls == [{"entity_id": "select.program", "option": "Quick"}]
+    er.async_get(hass).async_update_entity(
+        "sensor.activity", new_entity_id="sensor.old_activity"
+    )
+    assert not (await send("selected_program", "Eco", key="washer"))["success"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("controls", ["chain"], indirect=True)
+async def test_manual_cascade_guards_the_entire_power_path(
+    controls, hass, hass_admin_user
+):
+    c, ws, send = controls
+    with patch.dict(c._cascade_state, {"chain": {"enabled": True}}):
+        assert (await send("automation", "off"))["error"]["code"] == "cascade_managed"
+    with patch.dict(c._cascade_state, {"chain": {"enabled": False, "phase": "idle"}}):
+        with patch.dict(c.grid_charge.orders, {"second": object()}):
+            assert (await send("automation", "off"))["error"]["code"] == "grid_charging"
+        async with c.cascade_manager._locks.setdefault("chain", asyncio.Lock()):
+            assert (await send("automation", "off"))["error"]["code"] == "busy"
+        reply = await send("automation", "off")
+        assert reply["success"], reply
+        calls = []
+        _feedback(hass, calls)
+        lock = c.cascade_manager._locks["chain"]
+        await lock.acquire()
+        queued = asyncio.Event()
+
+        async def activate():
+            queued.set()
+            await lock.acquire()
+
+        activation = asyncio.create_task(activate())
+        await queued.wait()
+        device = next(d for d in hass.data[panel._BINDINGS].devices if d.id == "first")
+        lock.release()
+        try:
+            with pytest.raises(device_control.Rejected, match="busy"):
+                await device_control.execute(
+                    c,
+                    device,
+                    "input",
+                    "on",
+                    True,
+                    hass_admin_user,
+                    Context(),
+                    lambda: True,
+                    lambda: None,
+                )
+        finally:
+            await activation
+            lock.release()
+        assert calls == [] and not c._device_control_pending
+        reply = await send("input", "on")
+        assert reply["success"], reply
+        assert not c.cascade_manager._locks["chain"].locked()
+        assert len(calls) == 1 and calls[0][:2] == ("switch.first", "turn_on")

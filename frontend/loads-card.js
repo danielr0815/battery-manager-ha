@@ -53,6 +53,8 @@ export class BatteryManagerLoadsCard extends BatteryManagerCascadeCard {
         (load) =>
           load &&
           typeof load === "object" &&
+          (!this._config?.panel_device_id ||
+            load.load_id === this._config.panel_device_id) &&
           !load.managed_by_cascade &&
           (!load.load_id || !managed.has(load.load_id)),
       )

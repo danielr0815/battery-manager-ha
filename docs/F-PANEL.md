@@ -51,6 +51,19 @@ Gespeicherte Abweichungen sind keine aktuellen Leistungsmesswerte.
 Fehlende Rückmeldungen während eines laufenden Programms und eine
 ausgesetzte Beobachtung bleiben auch ohne Startempfehlungen sichtbar.
 
+### Gerätebedienung ab 0.91.0
+
+Der Betreiber übernimmt die Last dauerhaft über den bestehenden BM-Kontrollschalter.
+Eine Übernahme ist kein Schaltbefehl an die Steckdose. Das Panel prüft aktive
+Aufträge und Rückstellungen vor der Übergabe. Nach der Übergabe kann der Betreiber
+gezielt Eingang oder AC-Ausgang schalten. Er bestätigt vor einer Trennung bei
+eingeschaltetem Ausgang das Risiko eines Versorgungswechsels. Unbekannte
+Ausgangsrückmeldung, Rechteverlust oder konkurrierender Zugriff sperren den Befehl.
+Eine erneute Freigabe erfordert einen bewussten Wechsel in die Automatik.
+Ladehelfer und Laderückmeldung dienen nur der Anzeige. Ladeaufträge bleiben
+administratorpflichtig. Der Abbruch eines bestehenden Auftrags bleibt möglich.
+Die Programmauswahl ist auf die konfigurierten Optionen bei Stillstand begrenzt.
+
 ### Bedienung und Prognose ab 0.88.0
 
 Die Oberfläche verwendet den [Tagesvergleich und die Messgrenzen](BATTERY_MANAGER_GUIDE.md#was-die-bilanz-zeigt)

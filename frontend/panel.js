@@ -27,11 +27,13 @@ import { quantity } from "./presentation.js";
 import {
   authorizedHass,
   navigate,
+  refreshInventory,
   subscribeInventory,
   PowerReports,
 } from "./panel-data.js";
 import {
   base,
+  deviceControlState,
   deviceRows,
   meterHealth,
   icon,
@@ -39,6 +41,7 @@ import {
   powerFlow,
   state,
   translate,
+  watts,
 } from "./panel-model.js";
 import {
   notices,
@@ -53,6 +56,50 @@ import {
   entities,
 } from "./panel-devices.js";
 import { operations, execute, acknowledge } from "./panel-operations.js";
+import {
+  executeDeviceControl,
+  reconcileDeviceCommands,
+} from "./panel-device-controls.js";
+
+function programDetection(hass, row) {
+  const capability = row.capabilities?.selected_program;
+  if (!capability) return;
+  const value = deviceControlState(hass, row, "detection");
+  if (value == null || !Number.isFinite(Number(value))) return value;
+  const power = watts(state(hass, row, "detection"));
+  if (power == null) return;
+  return power === 0 || (power > 0 && power < capability.idle_watts);
+}
+
+function controlStates(hass, inventory) {
+  if (!inventory?.devices.some((row) => row.capabilities != null)) return;
+  return JSON.stringify(
+    inventory.devices.map((row) => {
+      const get = (role) => state(hass, row, role);
+      const charging = get("grid_charge")?.attributes?.grid_charge?.active;
+      if (row.capabilities == null && row.kind !== "cascade")
+        return [row.id, charging];
+      return [
+        row.id,
+        ...[
+          "automation",
+          "input",
+          "output",
+          "charge_enable",
+          "charging",
+          "selected_program",
+          "program",
+          "supply_switch",
+          "phase",
+          "status",
+        ].map((role) => deviceControlState(hass, row, role)),
+        get("selected_program")?.attributes?.options,
+        programDetection(hass, row),
+        charging,
+      ];
+    }),
+  );
+}
 
 function route() {
   const url = new URL(location.href);
@@ -135,6 +182,11 @@ class BatteryManagerPanel extends HTMLElement {
     this.shadowRoot.addEventListener("click", (event) =>
       this.handleClick(event),
     );
+    this.shadowRoot.addEventListener("change", (event) => {
+      const control = event.target.closest("[data-device-program]");
+      if (control)
+        this.runDeviceControl(control.dataset.deviceProgram, control.value);
+    });
     this.shadowRoot.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         const tip = this.shadowRoot.querySelector(
@@ -177,6 +229,8 @@ class BatteryManagerPanel extends HTMLElement {
     this.inputs = null;
     this.error = null;
     this.query = "";
+    this.deviceFilter = "";
+    this.listReturn = null;
     this.clearPage();
     this.put("nav", "");
     this.put("alerts", "");
@@ -184,11 +238,19 @@ class BatteryManagerPanel extends HTMLElement {
     this.put("version", "");
     for (const event of this.pending?.values() ?? []) clearTimeout(event.timer);
     this.pending = new Map();
+    this.resetDeviceCommands();
     this.health = null;
     clearTimeout(this.expiry);
     this.quality = new QualityDisplay();
     this.grid.storages.clear();
     this.grid.views.clear();
+  }
+  resetDeviceCommands() {
+    for (const event of this.deviceCommands?.values() ?? [])
+      clearTimeout(event.timer);
+    this.deviceCommands = new Map();
+    this.controlStates = null;
+    this.controlsRefresh = null;
   }
   clearPage() {
     this.flow?.destroy();
@@ -226,6 +288,7 @@ class BatteryManagerPanel extends HTMLElement {
             for (const event of this.pending?.values() ?? [])
               clearTimeout(event.timer);
             this.pending = new Map();
+            this.resetDeviceCommands();
             this.health = null;
             clearTimeout(this.expiry);
             this.grid.storages.clear();
@@ -233,6 +296,7 @@ class BatteryManagerPanel extends HTMLElement {
             this.quality = new QualityDisplay();
           }
           this.inventory = inventory;
+          this.controlStates = controlStates(this._hass, inventory);
           this.historyInvalidated = false;
           this.inputs = null;
           this.error = error;
@@ -243,6 +307,11 @@ class BatteryManagerPanel extends HTMLElement {
           this.plan?.invalidateHistory();
         },
       );
+    }
+    const controls = controlStates(hass, this.inventory);
+    if (this.controlStates != null && controls !== this.controlStates) {
+      this.controlStates = controls;
+      void this.refreshControls();
     }
     const inputs = [
       hass.language,
@@ -259,6 +328,25 @@ class BatteryManagerPanel extends HTMLElement {
       this.render();
     }
   }
+  async refreshControls() {
+    const request = refreshInventory(this._hass);
+    if (!request) return;
+    this.controlsRefresh = request;
+    this.render();
+    await request;
+    if (this.controlsRefresh === request) {
+      this.controlsRefresh = null;
+      this.render();
+    }
+  }
+  runDeviceControl(key, value) {
+    const context = this.context;
+    if (!context) return;
+    void executeDeviceControl(context, key, value, this.go, () => {
+      if (this.deviceCommands === context.deviceCommands)
+        return this.refreshControls();
+    });
+  }
   handleClick(event) {
     const target = event.target;
     const link = target.closest("a[href]");
@@ -274,6 +362,13 @@ class BatteryManagerPanel extends HTMLElement {
     ) {
       event.preventDefault();
       this.shadowRoot.querySelector(".more")?.removeAttribute("open");
+      if (link.matches("a.device")) {
+        this.listReturn = {
+          key: link.dataset.focusKey,
+          scroll: this.scrollTop,
+          filter: this.deviceFilter,
+        };
+      }
       navigate(link.getAttribute("href"));
       return;
     }
@@ -282,6 +377,9 @@ class BatteryManagerPanel extends HTMLElement {
     if (!context) return;
     const command = target.closest("[data-command]")?.dataset.command;
     if (command) void execute(context, command, this.go);
+    const device = target.closest("[data-device-control]")?.dataset
+      .deviceControl;
+    if (device) this.runDeviceControl(device);
     const entityId = target.closest("[data-more]")?.dataset.more;
     if (
       entityId &&
@@ -322,6 +420,10 @@ class BatteryManagerPanel extends HTMLElement {
       address.section = "";
     }
     const { page, section, id, at, interval } = address;
+    if (page !== "devices") {
+      this.listReturn = null;
+      this.deviceFilter = "";
+    }
     const source = state(hass, main, "forecast");
     this.quality.read(hass, source, main?.entities.forecast);
     const owner = source?.attributes?.quality_entry_id;
@@ -390,9 +492,12 @@ class BatteryManagerPanel extends HTMLElement {
       supply,
       quality: this.quality,
       pending: this.pending,
+      deviceCommands: this.deviceCommands,
+      controlsRefreshing: Boolean(this.controlsRefresh),
     };
     this.context = context;
     acknowledge(context);
+    reconcileDeviceCommands(context);
     const item =
       page === "devices" && section === "item"
         ? rows.find((row) => row.id === id)
@@ -457,38 +562,68 @@ class BatteryManagerPanel extends HTMLElement {
       );
     } else if (page === "devices") {
       if (item) {
-        this.put("top", deviceDetail(context, item));
+        this.put("top", deviceDetail(context, item, this.deviceFilter));
         if (item.kind === "appliance" && item.details)
           full = [
             "battery-manager-appliances-card",
             t("Programm und Lernverlauf", "Program and learning history"),
             { entry_id: inventory.entry_id, appliance_ids: [id] },
           ];
-        else if (item.kind === "cascade" || item.parent)
-          full = [CASCADE_CARD_TYPE, t("Kaskadenplanung", "Cascade schedule")];
-        else if (item.kind !== "main" && item.kind !== "appliance")
-          full = [LOADS_CARD_TYPE, t("Verbrauchsplanung", "Load schedule")];
+        else if (
+          (item.kind === "cascade" || item.parent) &&
+          rows.some((r) => r.id === (item.parent?.id ?? item.id) && r.cascade)
+        )
+          full = [
+            CASCADE_CARD_TYPE,
+            t("Kaskadenplanung", "Cascade schedule"),
+            null,
+            item.parent?.id ?? item.id,
+          ];
+        else if (
+          !item.parent &&
+          ["load", "storage"].includes(item.kind) &&
+          item.load &&
+          !item.load.managed_by_cascade
+        )
+          full = [
+            LOADS_CARD_TYPE,
+            t("Verbrauchsplanung", "Load schedule"),
+            null,
+            item.id,
+          ];
       } else {
         const removed = section === "item" || section === "removed";
         const filter = removed ? "" : section;
+        this.deviceFilter = filter;
         if (removed && changed) this.query = "";
         const placeholder = t("Gerät suchen", "Find device");
         this.put(
           "top",
-          `${removed ? `<p role="status">${section === "item" ? t("Gerät nicht mehr verfügbar", "Device no longer available") : t("Netzladung nicht mehr verfügbar", "Grid charging no longer available")}</p>` : ""}<div class="filters">${deviceFilters(context, filter)}</div>`,
+          `${removed ? `<p role="status">${section === "item" ? t("Gerät nicht mehr verfügbar", "Device no longer available") : t("Netzladung nicht mehr verfügbar", "Grid charging no longer available")}</p>` : ""}<nav class="filters" aria-label="${t("Geräte filtern", "Filter devices")}">${deviceFilters(context, filter)}</nav>`,
         );
         if (changed) {
           this.element("search").innerHTML =
-            `<input type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(this.query)}">`;
+            `<label class="device-search">${icon("magnify")}<input type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(this.query)}"></label>`;
           this.element("search").oninput = (event) => {
             this.query = event.target.value;
             this.render();
           };
         }
-        this.put(
-          "list",
-          `<section class="surface">${deviceList(context, filter, this.query)}</section>`,
-        );
+        this.put("list", deviceList(context, filter, this.query));
+        if (changed && this.listReturn) {
+          const previous = this.listReturn;
+          this.listReturn = null;
+          if (!removed && previous.filter === filter) {
+            const opener = [
+              ...this.element("list").querySelectorAll(".device"),
+            ].find((link) => link.dataset.focusKey === previous.key);
+            if (opener) {
+              this.scrollTop = previous.scroll;
+              opener.focus({ preventScroll: true });
+              opener.scrollIntoView({ block: "nearest" });
+            }
+          }
+        }
       }
     } else if (page === "operations") {
       this.put("top", operations(context));
@@ -547,7 +682,7 @@ class BatteryManagerPanel extends HTMLElement {
   }
   details(full, { hass, main, plan }) {
     const root = this.element("extra");
-    const [tag, title, config] = full ?? [];
+    const [tag, title, config, selected] = full ?? [];
     if (!tag || (!config && !plan)) {
       root.replaceChildren();
       root.key = null;
@@ -556,6 +691,7 @@ class BatteryManagerPanel extends HTMLElement {
     const value = {
       view: "full",
       ...(config ?? { entity: main.entities.forecast }),
+      ...(selected ? { panel_device_id: selected } : {}),
     };
     const key = JSON.stringify([tag, title, value]);
     if (key !== root.key) {

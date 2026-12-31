@@ -246,13 +246,16 @@ export class GridChargeDisplay {
       }
       const limitChanged =
         gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old);
+      const blockChanged = storage.panelBlock !== old.panelBlock;
       const estimateChanged =
         Number.isFinite(storage.soc) !== Number.isFinite(old.soc) ||
         storage.cached_soc !== old.cached_soc ||
         storage.cached_soc_at !== old.cached_soc_at;
       if (limitChanged && view.message?.error === "error_soc")
         view.message = null;
+      if (blockChanged && storage.panelBlock) view.draft = null;
       if (
+        !blockChanged &&
         !limitChanged &&
         (!estimateChanged || !(view.preview || view.previewPending))
       )
@@ -339,6 +342,7 @@ export class GridChargeDisplay {
         );
       if (
         storage.active !== old.active ||
+        storage.panelBlock !== old.panelBlock ||
         gridChargeTargetLimit(storage) !== gridChargeTargetLimit(old) ||
         changedPreviews.has(key)
       )
@@ -397,10 +401,10 @@ export class GridChargeDisplay {
     const t = (id) => gridChargeText(this.hass, id);
     const options = { pending: view?.pending };
     return `<div class="grid-charge-actions">
-        ${view?.draft ? "" : actionButton(key, "edit", t(storage.active ? "edit" : "new"), { ...options, primary: true })}
+        ${view?.draft || storage.panelBlock ? "" : actionButton(key, "edit", t(storage.active ? "edit" : "new"), { ...options, primary: true })}
         ${storage.active ? actionButton(key, "cancel", t("cancel"), options) : ""}
       </div>
-      ${view?.draft ? editor(this.hass, storage, key, view) : ""}
+      ${storage.panelBlock ? `<p class="grid-charge-muted" role="status">${esc(storage.panelBlock)}</p>` : view?.draft ? editor(this.hass, storage, key, view) : ""}
       <div data-grid-feedback aria-live="polite">${feedback(this.hass, view)}</div>`;
   }
 
@@ -450,7 +454,7 @@ export class GridChargeDisplay {
   async act(key, action) {
     if (this.hass.user && !this.hass.user.is_admin) return;
     const storage = this.storages.get(key);
-    if (!storage) return;
+    if (!storage || (storage.panelBlock && action !== "cancel")) return;
     const view = this.views.get(key) ?? {};
     if (view.pending) return;
     this.views.set(key, view);

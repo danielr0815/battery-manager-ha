@@ -49,6 +49,10 @@ export function subscribeInventory(hass, callback, onInvalidate) {
   };
 }
 
+export function refreshInventory(hass) {
+  return sessions.get(hass.connection ?? hass)?.refresh();
+}
+
 function inventorySession(hass, connection, user) {
   let generation = 0;
   let unsubscribe;
@@ -57,6 +61,7 @@ function inventorySession(hass, connection, user) {
   const session = {
     clients,
     user,
+    refresh,
     close() {
       closed = true;
       clients.clear();

@@ -1,6 +1,6 @@
 # Battery Manager Architektur und Betrieb
 
-Stand 0.89.0. Battery Manager plant die Nutzung einer Hausbatterie
+Stand 0.91.0. Battery Manager plant die Nutzung einer Hausbatterie
 und steuerbarer Lasten anhand von PV, Verbrauch, SOC und optionalen Marktpreisen.
 Dieser Leitfaden beschreibt das Softwareverhalten. Für die konkrete Installation
 sind passende Messgrenzen, Vorzeichen und bestätigte Gerätezustände erforderlich.
@@ -36,6 +36,45 @@ Wenn Sie eine externe Messquelle in HA umbenennen, folgt die Anzeige dem
 Registrierungseintrag im laufenden Betrieb. Ändern Sie die zugehörige
 Entitäts-ID auch in der Einrichtung des Battery Managers, bevor Sie die
 Integration neu laden. Die Steuerung verwendet die gespeicherte Zuordnung.
+
+### Einzelne Geräte prüfen
+
+Unter **Geräte** finden Sie die Speicher, Kaskaden, Überschussverbraucher und
+Haushaltsgeräte Ihrer Anlage. Filtern Sie etwa nach **Aktiv** oder **Hinweise**.
+Die Suche akzeptiert auch die Gerätekennung und die Entitäts-ID. Mit **Zur
+Geräteliste** gelangen Sie zur gefilterten Auswahl zurück.
+
+Öffnen Sie ein Gerät, um seine Werte und die verfügbaren Schalter zu sehen.
+Ein Strich im Ladebalken markiert das aktive Ladeziel. **Letzter Stand**
+kennzeichnet einen gespeicherten Ladestand. Über **Netzladung** gelangen Sie
+direkt zum ausgewählten Speicher. Bei Kaskaden zeigt die Karte den zugehörigen
+Energiepfad. Tippen Sie auf ein Mitglied, um dessen Werte zu prüfen.
+
+Unter **Messwerte und HA-Details** öffnet ein Tipp auf eine Entität die
+HA-Detailansicht. Wartungsaktionen sind separat aufklappbar. Die Planung einer
+Last oder Kaskade erscheint, sobald der zugehörige Plan vorliegt.
+
+### Stromversorgung von Hand schalten
+
+Wählen Sie unter **Geräte** den Speicher oder Verbraucher und wechseln Sie auf
+**Manuell**. Beenden Sie zuerst einen vorhandenen Ladeauftrag. Die Übernahme
+lässt die Schalter unverändert und bleibt nach einem Neustart bestehen.
+Die automatische Steuerung kann die manuell übernommenen Schalter auch im
+Schutzfall nicht mehr betätigen.
+
+Die **Eingangssteckdose** versorgt den Speicher und kann ihn aufwecken. Je
+nach Geräteeinstellung kann dabei sofort Ladestrom fließen. Der **AC-Ausgang**
+versorgt angeschlossene Geräte. Bei aktivem Ausgang kann das Trennen des
+Eingangs die Batterie belasten oder die Versorgung unterbrechen. Bestätigen
+Sie diesen Schritt nur, wenn die Auswirkungen für die angeschlossenen Geräte
+vertretbar sind. Bei unbekanntem Zustand eines zugeordneten Ausgangs bleibt
+das Trennen gesperrt.
+
+Für geplantes Laden wechseln Sie zurück auf **Automatik** und öffnen
+**Netzladung**. Eine Ladefreigabe allein belegt noch keinen Ladestrom.
+Bei Haushaltsgeräten mit zugeordneter Programmauswahl können Sie das Programm
+im Stillstand wählen. Der Start bleibt beim Gerät. Weitere Funktionen finden
+Sie über **Gerät in Home Assistant öffnen**.
 
 ### Energiefluss jetzt
 

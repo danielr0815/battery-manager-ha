@@ -476,6 +476,7 @@ export function deviceRows(hass, inventory, attributes, powers, live) {
           ? deviceReading("power")
           : { value: watts(get("power")) ?? num(charge?.power_w) };
     const inputReading = deviceReading("input_power");
+    const outputReading = deviceReading("output_power");
     const power = powerReading?.value;
     const powerFallback = powerReading?.fallback;
     const measuredPower = powerFallback ? undefined : power;
@@ -563,6 +564,8 @@ export function deviceRows(hass, inventory, attributes, powers, live) {
       powerFallback,
       inputPower: inputReading?.value,
       inputPowerFallback: inputReading?.fallback,
+      outputPower: outputReading?.value,
+      outputPowerFallback: outputReading?.fallback,
     };
   });
 }
@@ -649,7 +652,65 @@ export function upcoming(hass, rows, attributes, now) {
   return events.sort((a, b) => a.time - b.time).slice(0, 5);
 }
 
-export function chargingTargets({ hass, rows }) {
+function chargingPathDevices(rows, target) {
+  const chain = target.parent ?? (target.kind === "cascade" ? target : null);
+  if (!chain) return [target];
+  const ids = [...(chain.members ?? []), chain.terminal];
+  return [chain, ...rows.filter((row) => ids.includes(row.id))];
+}
+
+export function affectedChargingOrders(rows, device) {
+  return rows.filter(
+    (target) =>
+      target.charge?.active &&
+      chargingPathDevices(rows, target).some((row) => row.id === device.id),
+  );
+}
+
+export function deviceControlState(hass, row, role) {
+  const source = state(hass, row, role);
+  if (
+    !source ||
+    !available(source) ||
+    source.attributes?.assumed_state ||
+    source.attributes?.restored
+  )
+    return;
+  return source.state;
+}
+
+export function gridChargeBlock(context, target) {
+  const { hass, rows, deviceCommands } = context;
+  const t = translate(hass);
+  if (
+    target.capabilities != null &&
+    target.cascade_managed &&
+    !target.parent?.path_complete
+  )
+    return t(
+      "Netzladung gesperrt: Ladeweg unvollständig",
+      "Grid charging locked: route incomplete",
+    );
+  const actors = chargingPathDevices(rows, target).filter(
+    (row) => ["storage", "load"].includes(row.kind) && row.capabilities != null,
+  );
+  if (actors.some((row) => deviceCommands?.get(row.id)?.busy))
+    return t("Warte auf Gerätezustand", "Waiting for device state");
+  const manual = actors.find(
+    (row) => deviceControlState(hass, row, "automation") !== "on",
+  );
+  if (manual)
+    return manual.id === target.id
+      ? t(
+          "Für einen Ladeauftrag bitte auf „Automatik“ wechseln.",
+          "Switch to Automatic to create a charging order.",
+        )
+      : `${manual.displayName} · ${t("Netzladung nur in Automatik", "Grid charging requires Automatic mode")}`;
+  return "";
+}
+
+export function chargingTargets(context) {
+  const { hass, rows } = context;
   const t = translate(hass);
   return rows
     .filter((row) => row.charge)
@@ -685,6 +746,7 @@ export function chargingTargets({ hass, rows }) {
         ...target,
         name: row.displayName,
         panelContext: info.join(" · "),
+        panelBlock: gridChargeBlock(context, row),
       };
     });
 }

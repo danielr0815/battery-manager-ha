@@ -1,4 +1,4 @@
-"""Entry-scoped sidebar ownership and read-only inventory WebSockets."""
+"""Entry-scoped sidebar ownership and panel WebSockets."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from homeassistant.helpers.dispatcher import (
 )
 from homeassistant.util.hass_dict import HassKey
 
-from . import panel_inventory
+from . import device_control, panel_inventory
 from .const import DISPLAY_SENSOR_SOURCES, DOMAIN, INTEGRATION_NAME
 from .schema_compat import vol
 
@@ -85,6 +85,7 @@ def update_display(c: BatteryManagerCoordinator, changed: set[str]) -> None:
 def async_register_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, inventory)
     websocket_api.async_register_command(hass, inventory_changed)
+    websocket_api.async_register_command(hass, device_control_command)
 
 
 @websocket_api.websocket_command(
@@ -121,6 +122,62 @@ def inventory(
     if msg.get("power_reports"):
         result = panel_inventory.power_reports(current.coordinator, result)
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "battery_manager/device_control",
+        vol.Required("entry_id"): str,
+        vol.Required("device_id"): str,
+        vol.Required("binding"): str,
+        vol.Required("role"): vol.In(device_control.ROLES),
+        vol.Required("value"): str,
+        vol.Required("confirmed"): bool,
+    }
+)
+@websocket_api.async_response
+async def device_control_command(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Operate only the authenticated user's current configured binding."""
+    user = await hass.auth.async_get_user(connection.user.id)
+    current = hass.data.get(_BINDINGS)
+
+    def still_loaded() -> bool:
+        return bool(
+            current is not None
+            and hass.data.get(_BINDINGS) is current
+            and current.coordinator.entry.entry_id == msg["entry_id"]
+            and hass.data.get(DOMAIN, {}).get(msg["entry_id"]) is current.coordinator
+            and not current.coordinator.actuation_stopped()
+            and not hass.is_stopping
+        )
+
+    try:
+        if current is None or not still_loaded():
+            raise device_control.Rejected("not_loaded")
+        if user is None or not user.is_active:
+            raise device_control.Rejected("unauthorized")
+        device = next(
+            (row for row in current.devices if row.id == msg["device_id"]), None
+        )
+        if device is None or device.control_binding != msg["binding"]:
+            raise device_control.Rejected("not_available")
+        await device_control.execute(
+            current.coordinator,
+            device,
+            msg["role"],
+            msg["value"],
+            msg["confirmed"],
+            user,
+            connection.context(msg),
+            still_loaded,
+            lambda: async_dispatcher_send(hass, _CHANGED),
+        )
+    except device_control.Rejected as err:
+        connection.send_error(msg["id"], str(err), "Device control rejected")
+    else:
+        connection.send_result(msg["id"], {"state": msg["value"]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): _CHANGED})
