@@ -31,6 +31,9 @@ async def test_planned_restart_matches_confirmed_off_dwell(
         min_off_min=pause,
     )
     _detach_listener(coordinator)
+    # Virtual time jumps can trigger automatic polling alongside explicit actuation.
+    coordinator.update_interval = None
+    coordinator._async_unsub_refresh()
     hass.states.async_set(PLUG, "off")
     hass.states.async_set(ENABLE, "off")
     start = dt_util.utcnow()

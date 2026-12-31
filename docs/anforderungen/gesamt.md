@@ -3214,7 +3214,7 @@ Der Fachstatus steht bei der einzelnen Regel. B bezeichnet einen belegten Vertra
 
 **Stand** B/R
 
-**Prüfhinweis** [test_quantile_coverage_attribute_wiring](../../tests/ha/test_coordinator.py#L1976) · [test_release_in_dark_half_of_banded_hour_preserves_coverage](../../tests/ha/test_planner_pause.py#L91) · [test_soc_forecast_publishes_mixed_quantile_coverage](../../tests/ha/test_coordinator.py#L2541)
+**Prüfhinweis** [test_quantile_coverage_attribute_wiring](../../tests/ha/test_coordinator.py#L1976) · [test_release_in_dark_half_of_banded_hour_preserves_coverage](../../tests/ha/test_planner_pause.py#L94) · [test_soc_forecast_publishes_mixed_quantile_coverage](../../tests/ha/test_coordinator.py#L2541)
 
 **Anwendungsfälle** [UC-0013](#uc-0013)
 
