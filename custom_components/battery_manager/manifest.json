@@ -4,6 +4,7 @@
   "after_dependencies": [
     "frontend",
     "lovelace",
+    "matter",
     "recorder"
   ],
   "codeowners": [
