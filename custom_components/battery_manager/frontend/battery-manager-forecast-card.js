@@ -12018,7 +12018,7 @@ function usesDeviceControls(row) {
 }
 function reversingOutput({ deviceCommands }, row, role, value2) {
   const command2 = deviceCommands.get(row.id);
-  return role === "output" && command2?.role === role && command2.busy && (command2.inFlight || command2.acknowledged) && !command2.predecessor?.inFlight && command2.entity === row.entities.output && command2.binding === row.control_binding && binary(value2) && command2.value !== value2;
+  return role === "output" && command2?.role === role && command2.busy && (command2.inFlight || command2.acknowledged) && !command2.predecessor?.inFlight && !(command2.reversal && command2.inFlight) && command2.entity === row.entities.output && command2.binding === row.control_binding && binary(value2) && command2.value !== value2;
 }
 function block(context, row, role, value2) {
   const { hass, rows: rows2, deviceCommands, controlsRefreshing } = context;
@@ -12029,7 +12029,9 @@ function block(context, row, role, value2) {
   const command2 = deviceCommands.get(row.id);
   if ((command2?.busy || command2?.predecessor?.inFlight || controlsRefreshing) && !reversing)
     return "busy";
-  if (cap.blocked && !(reversing && cap.blocked === "busy")) return cap.blocked;
+  const allowedReverse = role === "output" && binary(value2) && cap.reverse_value === value2;
+  if (cap.blocked && !(cap.blocked === "busy" && (reversing || allowedReverse)))
+    return cap.blocked;
   const source = state(hass, row, role);
   const reported = deviceControlState(hass, row, role);
   if (role === "selected_program") {
@@ -12237,6 +12239,7 @@ ${warning}`
     binding: row.control_binding,
     busy: true,
     inFlight: true,
+    reversal: reversing || role === "output" && row.capabilities.output.reverse_value === value2,
     predecessor: reversing && previous.inFlight ? previous : void 0
   };
   deviceCommands.set(id, event);

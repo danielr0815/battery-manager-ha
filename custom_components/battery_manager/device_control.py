@@ -53,13 +53,14 @@ if TYPE_CHECKING:
     from typing import Any
 
     from homeassistant.auth.models import User
-    from homeassistant.core import Context
+    from homeassistant.core import Context, State
 
     from .coordinator import BatteryManagerCoordinator
     from .panel_inventory import Device
 
 _LOGGER = logging.getLogger(__name__)
 FEEDBACK_TIMEOUT_S = 15
+OUTPUT_SERVICE_TIMEOUT_S = 60
 _BINARY_DOMAINS = {"switch", "input_boolean"}
 _PROGRAM_DOMAINS = {"select", "input_select"}
 _LOAD_ROLES = ("automation", "input", "output")
@@ -96,6 +97,9 @@ class PendingOutput:
     value: str
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
+    service: asyncio.Task[None] | None = None
+    request_finished: bool = False
+    acknowledged: bool = False
     superseded: bool = False
     service_finished: bool = False
 
@@ -469,6 +473,26 @@ def _retry_release(
     )
 
 
+def _can_reverse_output(
+    c: BatteryManagerCoordinator,
+    device: Device,
+    row: er.RegistryEntry,
+    user: User,
+    previous: PendingOutput,
+) -> bool:
+    return (
+        not previous.superseded
+        and previous.binding == device.control_binding
+        and previous.user_id == user.id
+        and previous.registry_id == row.id
+        and (
+            not previous.request_finished
+            or previous.acknowledged
+            and confirmed_state(c.hass.states.get(row.entity_id)) == previous.value
+        )
+    )
+
+
 def capabilities(
     c: BatteryManagerCoordinator, device: Device, user: User
 ) -> dict[str, dict[str, str | bool | float | None]]:
@@ -477,6 +501,16 @@ def capabilities(
         if (row := _target(c, device, role)) and _can_control(user, row.entity_id):
             blocked = _admission(c, device, role, user).blocked
             capability = result[role] = {"blocked": blocked}
+            if (
+                role == "output"
+                and blocked == "busy"
+                and (previous := c._device_control_outputs.get(device.id)) is not None
+                and previous.acknowledged
+                and previous.service is not None
+                and not previous.service.done()
+                and _can_reverse_output(c, device, row, user, previous)
+            ):
+                capability["reverse_value"] = "off" if previous.value == "on" else "on"
             if (
                 role == "automation"
                 and blocked is None
@@ -508,9 +542,6 @@ async def _dispatch(
     role: str,
     value: str,
     context: Context,
-    output: PendingOutput | None,
-    *,
-    force: bool,
 ) -> None:
     entity_id = row.entity_id
     hass = c.hass
@@ -518,31 +549,19 @@ async def _dispatch(
     def position() -> str | None:
         return confirmed_state(hass.states.get(entity_id))
 
-    if (
-        not force
-        and position() == value
-        and not (role == "automation" and _retry_release(c, device, entity_id))
+    if position() == value and not (
+        role == "automation" and _retry_release(c, device, entity_id)
     ):
         return
 
-    changed = output.changed if output is not None else asyncio.Event()
-    reported_target = False
+    changed = asyncio.Event()
 
     @callback
-    def feedback(
-        event: Event[EventStateChangedData] | Event[EventStateReportedData],
-    ) -> None:
-        nonlocal reported_target
-        reported_target = confirmed_state(event.data["new_state"]) == value
-        if reported_target:
+    def feedback(event: Event[EventStateChangedData]) -> None:
+        if confirmed_state(event.data["new_state"]) == value:
             changed.set()
 
     unsubscribe = async_track_state_change_event(hass, entity_id, feedback)
-    unsubscribe_reports = (
-        async_track_state_report_event(hass, entity_id, feedback)
-        if output is not None
-        else None
-    )
     try:
         try:
             async with asyncio.timeout(FEEDBACK_TIMEOUT_S):
@@ -555,11 +574,7 @@ async def _dispatch(
                 await hass.services.async_call(
                     row.domain, service, service_data, blocking=True, context=context
                 )
-                if output is not None:
-                    output.service_finished = True
-                while not (output is not None and output.superseded) and not (
-                    position() == value and (output is None or reported_target)
-                ):
+                while position() != value:
                     changed.clear()
                     await changed.wait()
         except TimeoutError:
@@ -571,8 +586,101 @@ async def _dispatch(
             raise Rejected("service_failed") from None
     finally:
         unsubscribe()
-        if unsubscribe_reports is not None:
-            unsubscribe_reports()
+
+
+async def _dispatch_output(
+    c: BatteryManagerCoordinator,
+    row: er.RegistryEntry,
+    value: str,
+    context: Context,
+    output: PendingOutput,
+    validate: Callable[[User | None], None],
+    complete: Callable[[], None],
+    *,
+    force: bool,
+) -> str:
+    hass = c.hass
+    entity_id = row.entity_id
+    if not force and confirmed_state(hass.states.get(entity_id)) == value:
+        validate(await hass.auth.async_get_user(output.user_id))
+        state = hass.states.get(entity_id)
+        if state is not None and confirmed_state(state) == value:
+            return state.last_reported.isoformat()
+
+    started = False
+    latest: State | None = None
+
+    @callback
+    def feedback(
+        event: Event[EventStateChangedData] | Event[EventStateReportedData],
+    ) -> None:
+        nonlocal latest
+        if started:
+            latest = event.data["new_state"]
+            output.changed.set()
+
+    async def call_service() -> None:
+        nonlocal started
+        async with asyncio.timeout(OUTPUT_SERVICE_TIMEOUT_S) as deadline:
+            # A report queued before the actual call cannot acknowledge it.
+            started = True
+            await hass.services.async_call(
+                row.domain,
+                "turn_on" if value == "on" else "turn_off",
+                {"entity_id": entity_id},
+                blocking=True,
+                context=context,
+            )
+        if deadline.expired():
+            raise TimeoutError
+        task = asyncio.current_task()
+        assert task is not None
+        output.service_finished = task.cancelling() == 0
+
+    @callback
+    def service_done(task: asyncio.Task[None]) -> None:
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
+            _LOGGER.log(
+                logging.WARNING if output.request_finished else logging.DEBUG,
+                "Panel AC output service failed for %s",
+                entity_id,
+                exc_info=error,
+            )
+        output.changed.set()
+        complete()
+
+    def matching_report() -> State | None:
+        if output.superseded:
+            raise Rejected("superseded")
+        if service.done() and not output.service_finished:
+            raise Rejected("service_failed")
+        # A once-matching report may already have been replaced or removed.
+        if latest is hass.states.get(entity_id) and confirmed_state(latest) == value:
+            return latest
+        return None
+
+    unsubscribe = async_track_state_change_event(hass, entity_id, feedback)
+    unsubscribe_reports = async_track_state_report_event(hass, entity_id, feedback)
+    try:
+        async with asyncio.timeout(FEEDBACK_TIMEOUT_S):
+            service = output.service = c.entry.async_create_background_task(
+                hass, call_service(), "panel AC output"
+            )
+            service.add_done_callback(service_done)
+            while True:
+                if matching_report() is not None:
+                    current_user = await hass.auth.async_get_user(output.user_id)
+                    if (state := matching_report()) is not None:
+                        validate(current_user)
+                        return state.last_reported.isoformat()
+                output.changed.clear()
+                await output.changed.wait()
+    except TimeoutError:
+        raise Rejected("feedback_timeout") from None
+    finally:
+        unsubscribe_reports()
+        unsubscribe()
 
 
 def _authorized_target(
@@ -619,12 +727,9 @@ async def execute(
     replace = (
         role == "output"
         and previous is not None
-        and not previous.superseded
-        and previous.binding == device.control_binding
-        and previous.user_id == user.id
-        and previous.registry_id == row.id
         and value in ("on", "off")
         and previous.value != value
+        and _can_reverse_output(c, device, row, user, previous)
     )
     if replace:
         assert previous is not None
@@ -679,17 +784,26 @@ async def execute(
         c._device_control_outputs[key] = output
     if physical:
         c._device_control_physical.add(key)
-    try:
-        if not still_loaded():
-            raise Rejected("not_loaded")
-        try:
-            await _dispatch(c, device, row, role, value, context, output, force=replace)
-        except Rejected:
-            if not still_loaded():
-                raise Rejected("not_loaded") from None
-            if output is not None and output.superseded:
-                raise Rejected("superseded") from None
-            raise
+
+    def complete_output() -> None:
+        assert output is not None
+        # The request and the service can each finish first. A queued reversal
+        # retains the device guard through reauthorization and fresh admission.
+        if (
+            output.finished.is_set()
+            or not output.request_finished
+            or output.service is not None
+            and not output.service.done()
+        ):
+            return
+        if lock is not None:
+            lock.release()
+        output.finished.set()
+        if not output.superseded:
+            _release(c, key)
+            on_finished()
+
+    def check_completion() -> None:
         if not still_loaded():
             raise Rejected("not_loaded")
         if output is not None and output.superseded:
@@ -701,22 +815,47 @@ async def execute(
             or _target(c, device, role) != row
         ):
             raise Rejected("not_available")
+
+    def validate_output(current_user: User | None) -> None:
+        check_completion()
+        if current_user is None:
+            raise Rejected("unauthorized")
+        _authorized_target(c, device, role, current_user)
+
+    try:
+        if not still_loaded():
+            raise Rejected("not_loaded")
+        try:
+            if output is not None:
+                report = await _dispatch_output(
+                    c,
+                    row,
+                    value,
+                    context,
+                    output,
+                    validate_output,
+                    complete_output,
+                    force=replace,
+                )
+                output.acknowledged = True
+                return report
+            await _dispatch(c, device, row, role, value, context)
+        except Rejected:
+            if not still_loaded():
+                raise Rejected("not_loaded") from None
+            if output is not None and output.superseded:
+                raise Rejected("superseded") from None
+            raise
+        check_completion()
         if not user.is_active or not _can_control(user, row.entity_id):
             raise Rejected("unauthorized")
-        if (
-            output is not None
-            and (state := c.hass.states.get(row.entity_id)) is not None
-            and confirmed_state(state) == value
-        ):
-            return state.last_reported.isoformat()
         return None
     finally:
-        if lock is not None:
-            lock.release()
-        if output is not None and output.superseded:
-            # The replacement retains the device guard until the first service
-            # exits, then competes for the cascade lock under normal admission.
-            output.finished.set()
+        if output is not None:
+            output.request_finished = True
+            complete_output()
         else:
+            if lock is not None:
+                lock.release()
             _release(c, key)
             on_finished()

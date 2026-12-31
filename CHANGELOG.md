@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.91.3] - 2026-12-31
+
+### Fixed
+
+- Der Battery Manager bestätigt den manuellen AC-Ausgang, sobald Home Assistant
+  den gewünschten Zustand frisch meldet. Eine noch laufende Geräteabfrage
+  verursacht dann keine falsche Zeitüberschreitung mehr.
+- Ein Gegenbefehl lässt sich während der Abfrage anfordern. Der Battery Manager
+  wartet mit dem Schalten auf den Abschluss des vorherigen Dienstaufrufs
+  und prüft die Freigabe erneut.
+
 ## [0.91.2] - 2026-12-31
 
 ### Fixed

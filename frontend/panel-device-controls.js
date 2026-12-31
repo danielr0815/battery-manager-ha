@@ -86,6 +86,7 @@ function reversingOutput({ deviceCommands }, row, role, value) {
     command.busy &&
     (command.inFlight || command.acknowledged) &&
     !command.predecessor?.inFlight &&
+    !(command.reversal && command.inFlight) &&
     command.entity === row.entities.output &&
     command.binding === row.control_binding &&
     binary(value) &&
@@ -105,7 +106,11 @@ function block(context, row, role, value) {
     !reversing
   )
     return "busy";
-  if (cap.blocked && !(reversing && cap.blocked === "busy")) return cap.blocked;
+  // The target may be confirmed before the device service finishes polling.
+  const allowedReverse =
+    role === "output" && binary(value) && cap.reverse_value === value;
+  if (cap.blocked && !(cap.blocked === "busy" && (reversing || allowedReverse)))
+    return cap.blocked;
   const source = state(hass, row, role);
   const reported = deviceControlState(hass, row, role);
   if (role === "selected_program") {
@@ -401,6 +406,9 @@ export async function executeDeviceControl(
     binding: row.control_binding,
     busy: true,
     inFlight: true,
+    reversal:
+      reversing ||
+      (role === "output" && row.capabilities.output.reverse_value === value),
     predecessor: reversing && previous.inFlight ? previous : undefined,
   };
   deviceCommands.set(id, event);

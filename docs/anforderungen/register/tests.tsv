@@ -3721,3 +3721,6 @@ TEST-03719	tests/browser/panel.spec.mjs	grid charging stays gated by upstream mo
 TEST-03720	tests/browser/panel.spec.mjs	manual device controls require feedback and confirm the risk of switching the socket
 TEST-03721	tests/ha/test_device_control.py	test_manual_cascade_guards_the_entire_power_path
 TEST-03722	tests/browser/panel.spec.mjs	pending handover can be saved again from operations with a current binding
+TEST-03723	tests/ha/test_device_control.py	test_manual_output_acknowledges_before_service_finishes
+TEST-03724	tests/ha/test_device_control.py	test_manual_output_keeps_reservations_on_cancel
+TEST-03725	tests/ha/test_device_control.py	test_manual_output_rejects_unconfirmed_or_invalid_feedback

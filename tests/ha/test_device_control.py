@@ -141,6 +141,47 @@ def _feedback(hass, calls):
         hass.services.async_register("switch", action, accept)
 
 
+def _output_command(c, hass, user, *, still_loaded=lambda: True):
+    device = next(d for d in hass.data[panel._BINDINGS].devices if d.id == "first")
+
+    async def command(value):
+        return await device_control.execute(
+            c,
+            device,
+            "output",
+            value,
+            False,
+            user,
+            Context(user_id=user.id),
+            still_loaded,
+            lambda: None,
+        )
+
+    return command
+
+
+def _reschedulable_deadline(monkeypatch, name, seconds):
+    assert getattr(device_control, name) == seconds
+    virtual_seconds = 913
+    deadline = None
+    timeout = asyncio.timeout
+
+    def controlled_timeout(delay):
+        nonlocal deadline
+        timer = timeout(delay)
+        if delay == virtual_seconds:
+            deadline = timer
+        return timer
+
+    def expire():
+        assert deadline is not None
+        deadline.reschedule(asyncio.get_running_loop().time())
+
+    monkeypatch.setattr(device_control, name, virtual_seconds)
+    monkeypatch.setattr(asyncio, "timeout", controlled_timeout)
+    return expire
+
+
 @pytest.mark.parametrize(
     "controls", [ACTOR_MODE_EXCLUSIVE, ACTOR_MODE_SHARED], indirect=True
 )
@@ -445,6 +486,194 @@ async def test_manual_feedback_is_bounded_and_device_local(
     assert item["capabilities"]["output"]["reported_at"] == reported_at
 
 
+@pytest.mark.parametrize(
+    "rejection", [None, "service_failed", "unauthorized", "not_available"]
+)
+async def test_manual_output_acknowledges_before_service_finishes(
+    controls, hass, hass_ws_client, hass_admin_user, hass_owner_user, rejection
+):
+    c, _, send = controls
+    assert (await send("automation", "off"))["success"]
+    other = await hass_ws_client(hass)
+    switch = "switch.first_out"
+    original_entered = asyncio.Event()
+    release_original = asyncio.Event()
+    reversal_started = asyncio.Event()
+    reversal_entered = asyncio.Event()
+    calls = []
+
+    async def service(call):
+        calls.append((call.service, call.context.user_id))
+        if call.service == "turn_on":
+            hass.states.async_set(switch, "on", context=call.context)
+            original_entered.set()
+            await release_original.wait()
+            if rejection == "service_failed":
+                raise HomeAssistantError("service failed after feedback")
+        else:
+            reversal_entered.set()
+
+    for action in ("turn_on", "turn_off"):
+        hass.services.async_register("switch", action, service)
+
+    output = _output_command(c, hass, hass_admin_user)
+
+    async def reverse():
+        reversal_started.set()
+        return await output("off")
+
+    first = asyncio.create_task(send("output", "on", confirmed=False))
+    reversal = None
+    groups = hass_admin_user.groups
+    try:
+        await asyncio.wait_for(original_entered.wait(), 3)
+        reply = await asyncio.wait_for(first, 3)
+        assert reply["success"], reply
+        assert reply["result"] == {
+            "state": "on",
+            "output_reported_at": hass.states.get(switch).last_reported.isoformat(),
+        }
+        operation = c._device_control_outputs["first"]
+        assert not operation.finished.is_set()
+        items = _index(await _read(other))
+        capability = items["first"]["capabilities"]["output"]
+        assert capability["blocked"] == "busy"
+        assert capability["reverse_value"] == "off"
+        device = next(d for d in hass.data[panel._BINDINGS].devices if d.id == "first")
+        owner_capability = device_control.capabilities(c, device, hass_owner_user)
+        assert "reverse_value" not in owner_capability["output"]
+        with pytest.raises(device_control.Rejected, match="^busy$"):
+            await _output_command(c, hass, hass_owner_user)("off")
+        with pytest.raises(HomeAssistantError, match="manual device"):
+            c.set_load_enabled("first", True)
+
+        reversal = asyncio.create_task(reverse())
+        await asyncio.wait_for(reversal_started.wait(), 3)
+        assert operation.superseded
+        assert calls == [("turn_on", hass_admin_user.id)]
+        if rejection == "unauthorized":
+            _restricted(
+                hass_admin_user, [items["first"]["entities"]["automation"], switch]
+            )
+        elif rejection == "not_available":
+            er.async_get(hass).async_update_entity(
+                switch, new_entity_id="switch.moved_out"
+            )
+        release_original.set()
+        if rejection:
+            with pytest.raises(device_control.Rejected, match=f"^{rejection}$"):
+                await asyncio.wait_for(reversal, 3)
+            assert calls == [("turn_on", hass_admin_user.id)]
+        else:
+            await asyncio.wait_for(reversal_entered.wait(), 3)
+            hass.states.async_set(switch, "off")
+            reported_at = hass.states.get(switch).last_reported.isoformat()
+            assert await asyncio.wait_for(reversal, 3) == reported_at
+            assert calls == [
+                ("turn_on", hass_admin_user.id),
+                ("turn_off", hass_admin_user.id),
+            ]
+        assert operation.finished.is_set()
+        assert not c._device_control_pending
+        assert not c._device_control_physical
+        assert not c._device_control_outputs
+    finally:
+        hass_admin_user.groups = groups
+        release_original.set()
+        for task in (first, reversal):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("absent", "feedback_timeout"),
+        ("assumed", "feedback_timeout"),
+        ("restored", "feedback_timeout"),
+        ("revoked", "feedback_timeout"),
+        ("service", "service_failed"),
+        ("unloaded", "not_loaded"),
+        ("permission", "unauthorized"),
+        ("binding", "not_available"),
+    ],
+)
+async def test_manual_output_rejects_unconfirmed_or_invalid_feedback(
+    controls, hass, hass_admin_user, monkeypatch, failure, error
+):
+    c, ws, send = controls
+    assert (await send("automation", "off"))["success"]
+    device = _index(await _read(ws))["first"]
+    switch = "switch.first_out"
+    entered = asyncio.Event()
+    release_service = asyncio.Event()
+    still_loaded = True
+    operation = None
+    calls = []
+    expire = (
+        _reschedulable_deadline(monkeypatch, "FEEDBACK_TIMEOUT_S", 15)
+        if error == "feedback_timeout"
+        else None
+    )
+
+    async def service(call):
+        nonlocal still_loaded, operation
+        operation = c._device_control_outputs["first"]
+        calls.append(call.service)
+        if failure != "absent":
+            attributes = {
+                "assumed": {"assumed_state": True},
+                "restored": {"restored": True},
+            }
+            hass.states.async_set(switch, "on", attributes.get(failure))
+        if failure == "revoked":
+            hass.states.async_set(switch, "unavailable")
+        if failure == "unloaded":
+            still_loaded = False
+        if failure == "permission":
+            _restricted(hass_admin_user, [device["entities"]["automation"], switch])
+        if failure == "binding":
+            er.async_get(hass).async_update_entity(
+                switch, new_entity_id="switch.moved_out"
+            )
+        entered.set()
+        if failure == "service":
+            raise HomeAssistantError("service refused after setting state")
+        await release_service.wait()
+
+    hass.services.async_register("switch", "turn_on", service)
+    command = _output_command(
+        c, hass, hass_admin_user, still_loaded=lambda: still_loaded
+    )
+    pending = asyncio.create_task(command("on"))
+    groups = hass_admin_user.groups
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        assert operation is not None
+        if expire is not None:
+            assert not pending.done()
+            expire()
+        with pytest.raises(device_control.Rejected, match=f"^{error}$"):
+            await asyncio.wait_for(pending, 3)
+        if error == "feedback_timeout":
+            assert c._device_control_pending == {"first"}
+            assert c._device_control_physical == {"first"}
+            assert not operation.finished.is_set()
+        release_service.set()
+        await asyncio.wait_for(operation.finished.wait(), 3)
+        assert calls == ["turn_on"]
+        assert not c._device_control_pending
+        assert not c._device_control_physical
+        assert not c._device_control_outputs
+    finally:
+        hass_admin_user.groups = groups
+        release_service.set()
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+
 async def test_program_selection_only_for_idle_configured_appliance(controls, hass):
     c, ws, send = controls
     calls = []
@@ -528,3 +757,77 @@ async def test_manual_cascade_guards_the_entire_power_path(
         assert reply["success"], reply
         assert not c.cascade_manager._locks["chain"].locked()
         assert len(calls) == 1 and calls[0][:2] == ("switch.first", "turn_on")
+
+
+@pytest.mark.parametrize("controls", ["chain"], indirect=True)
+@pytest.mark.parametrize("stop", ["request", "service_deadline", "unload"])
+async def test_manual_output_keeps_reservations_on_cancel(
+    controls, hass, hass_admin_user, monkeypatch, stop
+):
+    c, _, send = controls
+    entered = asyncio.Event()
+    release_service = asyncio.Event()
+    service_finished = asyncio.Event()
+    calls = []
+    expire = (
+        _reschedulable_deadline(monkeypatch, "OUTPUT_SERVICE_TIMEOUT_S", 60)
+        if stop == "service_deadline"
+        else None
+    )
+
+    async def service(call):
+        calls.append(call.service)
+        entered.set()
+        try:
+            await release_service.wait()
+        finally:
+            service_finished.set()
+
+    hass.services.async_register("switch", "turn_on", service)
+    with patch.dict(c._cascade_state, {"chain": {"enabled": False, "phase": "idle"}}):
+        reply = await send("automation", "off")
+        assert reply["success"], reply
+        pending = asyncio.create_task(
+            _output_command(
+                c,
+                hass,
+                hass_admin_user,
+                still_loaded=lambda: not c.actuation_stopped(),
+            )("on")
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            operation = c._device_control_outputs["first"]
+            lock = c.cascade_manager._locks["chain"]
+            assert lock.locked()
+            if stop == "request":
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                assert lock.locked()
+                assert c._device_control_physical == {"first"}
+                assert c._device_control_pending == {"first"}
+                assert not service_finished.is_set()
+                release_service.set()
+            elif expire is not None:
+                expire()
+                with pytest.raises(device_control.Rejected, match="^service_failed$"):
+                    await asyncio.wait_for(pending, 3)
+            else:
+                assert await asyncio.wait_for(
+                    hass.config_entries.async_unload(c.entry.entry_id), 3
+                )
+                with pytest.raises(device_control.Rejected, match="^not_loaded$"):
+                    await asyncio.wait_for(pending, 3)
+            await asyncio.wait_for(operation.finished.wait(), 3)
+            assert service_finished.is_set()
+            assert not lock.locked()
+            assert not c._device_control_pending
+            assert not c._device_control_physical
+            assert not c._device_control_outputs
+            assert calls == ["turn_on"]
+        finally:
+            release_service.set()
+            if not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)

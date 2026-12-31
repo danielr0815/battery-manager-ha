@@ -778,7 +778,7 @@ test("manual device controls require feedback and confirm the risk of switching 
   expect(prompts).toHaveLength(1);
   await page.evaluate(() => window.commandReplies[1].reject("superseded"));
   await expect(outputStatus).toContainText("Ziel Ein");
-  await expect(output).toBeEnabled();
+  await expect(output).toBeDisabled();
   await page.evaluate((reported_at) => {
     const row = window.inventory.devices.find(({ id }) => id === "2");
     row.capabilities.output.blocked = null;
@@ -832,14 +832,40 @@ test("manual device controls require feedback and confirm the risk of switching 
   await expect(outputStatus).toContainText("Zustand bestätigt");
   await expect(output).toHaveAttribute("aria-checked", "false");
 
+  // The switch confirmed off while its service is still polling.
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.blocked = "busy";
+    row.capabilities.output.reverse_value = "off";
+    await window.refresh();
+  });
+  await expect(output).toBeDisabled();
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.reverse_value = "on";
+    await window.refresh();
+  });
+  await expect(output).toBeEnabled();
+
+  await output.tap();
+  await expect(outputStatus).toContainText("Ziel Ein");
+  await expect(output).toBeDisabled();
+  await page.evaluate(() => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    delete row.capabilities.output.reverse_value;
+    row.capabilities.output.blocked = null;
+    window.commandReplies[6].reject("service_failed");
+  });
+  await expect(failure).toContainText("Aktion fehlgeschlagen");
+
   // An unchanged report arrives after the timeout but before the first refresh.
   await output.tap();
   await output.tap();
   await page.evaluate(() => {
     const row = window.inventory.devices.find(({ id }) => id === "2");
     row.capabilities.output.reported_at = "2026-01-01T10:00:21+00:00";
-    window.commandReplies[6].reject("superseded");
-    window.commandReplies[7].reject(
+    window.commandReplies[7].reject("superseded");
+    window.commandReplies[8].reject(
       "feedback_timeout",
       "2026-01-01T10:00:20+00:00",
     );
@@ -910,7 +936,7 @@ test("manual device controls require feedback and confirm the risk of switching 
       value: "off",
       confirmed: true,
     },
-    ...["off", "on", "off", "on", "off", "on", "off"].map((value) => ({
+    ...["off", "on", "off", "on", "off", "on", "on", "off"].map((value) => ({
       type: "battery_manager/device_control",
       entry_id: "home",
       device_id: "2",
