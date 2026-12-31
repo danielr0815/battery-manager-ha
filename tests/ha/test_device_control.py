@@ -13,7 +13,15 @@ from test_coordinator import ENTRY_DATA, _set_input_states
 from test_panel import _index, _read, _request, _restricted
 
 from custom_components.battery_manager import device_control, panel
-from custom_components.battery_manager.const import DOMAIN
+from custom_components.battery_manager.const import (
+    ACTOR_MODE_EXCLUSIVE,
+    ACTOR_MODE_SHARED,
+    CONF_APPLIANCE_SUPPLY_SWITCH,
+    CONF_LOAD_GATE_ACTOR_MODE,
+    CONF_LOAD_INPUT_ACTOR_MODE,
+    CONF_LOAD_OUTPUT_ACTOR_MODE,
+    DOMAIN,
+)
 
 
 @pytest.fixture
@@ -21,6 +29,7 @@ async def controls(hass, hass_ws_client, request):
     entry = MockConfigEntry(domain=DOMAIN, version=2, title="House", data=ENTRY_DATA)
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
+    scenario = getattr(request, "param", None)
     for key in ("first", "second", "lamp", "washer"):
         data = {"power_w": 100}
         if key == "washer":
@@ -46,6 +55,15 @@ async def controls(hass, hass_ws_client, request):
                 )
                 hass.states.async_set(f"binary_sensor.{key}", "off")
                 hass.states.async_set(f"input_boolean.{key}", "off")
+        if scenario in (ACTOR_MODE_EXCLUSIVE, ACTOR_MODE_SHARED):
+            if key == "first":
+                data[CONF_LOAD_INPUT_ACTOR_MODE] = ACTOR_MODE_SHARED
+                data[CONF_LOAD_GATE_ACTOR_MODE] = scenario
+                data[CONF_LOAD_OUTPUT_ACTOR_MODE] = ACTOR_MODE_SHARED
+            elif key == "second":
+                data[CONF_LOAD_GATE_ACTOR_MODE] = "unknown"
+            elif key == "washer":
+                data[CONF_APPLIANCE_SUPPLY_SWITCH] = "switch.lamp"
         for entity in (
             data.get("control_switch_entity"),
             data.get("output_switch_entity"),
@@ -74,7 +92,7 @@ async def controls(hass, hass_ws_client, request):
                 unique_id=None,
             ),
         )
-    if getattr(request, "param", None) == "chain":
+    if scenario == "chain":
         assert hass.config_entries.async_add_subentry(
             entry,
             ConfigSubentry(
@@ -123,14 +141,28 @@ def _feedback(hass, calls):
         hass.services.async_register("switch", action, accept)
 
 
+@pytest.mark.parametrize(
+    "controls", [ACTOR_MODE_EXCLUSIVE, ACTOR_MODE_SHARED], indirect=True
+)
 async def test_manual_takeover_separates_wake_output_and_charge(
     controls, hass, hass_admin_user
 ):
     c, ws, send = controls
-    device = _index(await _read(ws))["first"]
+    devices = _index(await _read(ws))
+    device = devices["first"]
     assert device["entities"]["charge_enable"] == "input_boolean.first"
     assert device["entities"]["charging"] == "binary_sensor.first"
+    assert device["capabilities"]["automation"]["blocked"] is None
+    assert device["capabilities"]["input"]["blocked"] == "manual_required"
+    assert device["capabilities"]["output"]["blocked"] == "manual_required"
     assert (await send("input", "on"))["error"]["code"] == "manual_required"
+    assert (await send("output", "on"))["error"]["code"] == "manual_required"
+    for key in ("second", "lamp"):
+        assert devices[key]["capabilities"]["automation"]["blocked"] == "shared_binding"
+        assert (await send("automation", "off", key=key))["error"]["code"] == (
+            "shared_binding"
+        )
+        assert c.load_bm_enabled(key)
     assert not (await send("charge_enable", "on"))["success"]
     assert not (await send("input", "on", entity_id="switch.second"))["success"]
     with patch.dict(c.grid_charge.orders, {"first": object()}):
@@ -142,9 +174,10 @@ async def test_manual_takeover_separates_wake_output_and_charge(
     ]
     assert not (await send("input", "on"))["success"]
     assert (await send("automation", "off"))["success"]
-    assert not _index(await _read(ws))["first"]["capabilities"]["automation"].get(
-        "retry_release"
-    )
+    capabilities = _index(await _read(ws))["first"]["capabilities"]
+    assert not capabilities["automation"].get("retry_release")
+    assert capabilities["input"]["blocked"] is None
+    assert capabilities["output"]["blocked"] is None
     assert not c.load_bm_enabled("first") and c.load_bm_enabled("second")
     assert hass.states.is_state("switch.first", "off")
     calls = []

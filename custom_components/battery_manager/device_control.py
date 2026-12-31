@@ -19,6 +19,7 @@ from .actor_ownership import LOAD_ACTOR_KEYS, actor_claims, blocked_load_ids
 from .appliance_learning import appliance_source, confirmed_state, measurement
 from .const import (
     ACTOR_MODE_EXCLUSIVE,
+    ACTOR_MODES,
     CONF_APPLIANCE_DETECTION_ENTITY,
     CONF_APPLIANCE_OFF_THRESHOLD_W,
     CONF_APPLIANCE_POWER_THRESHOLD_W,
@@ -201,7 +202,7 @@ def _shared_load(
     if (
         len(actors) != len(set(actors))
         or any(
-            data.get(mode, ACTOR_MODE_EXCLUSIVE) != ACTOR_MODE_EXCLUSIVE
+            data.get(mode, ACTOR_MODE_EXCLUSIVE) not in ACTOR_MODES
             for mode in _ACTOR_MODE_KEYS
         )
         or key in blocked_load_ids(claims, c.entry.subentries)
