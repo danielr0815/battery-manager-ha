@@ -135,6 +135,9 @@ def _load_plans(
         diag = coordinator._load_warning_diag.get(load_plan.load_id, {})
         since = diag.get("since")
         device_disabled = coordinator.load_device_disabled(load_plan.load_id)
+        sources_available = load_sources_available(
+            coordinator, coordinator.entry.subentries[load_plan.load_id].data
+        )
         load_plans[load_plan.load_id] = {
             "name": load.name,
             "storage": asdict(load_plan.storage)
@@ -142,9 +145,14 @@ def _load_plans(
             else None,
             **input_diagnostics(coordinator, load_plan.load_id),
             **({"device_disabled": True} if device_disabled else {}),
-            "available": load_state.available
-            and load_sources_available(
-                coordinator, coordinator.entry.subentries[load_plan.load_id].data
+            # Planning availability includes ownership. A handover alone is
+            # not evidence of a disconnected device.
+            "available": load_state.available and sources_available,
+            "sources_available": sources_available,
+            "manual_control": (
+                not device_disabled
+                and not coordinator.load_bm_enabled(load_plan.load_id)
+                and load_plan.load_id not in coordinator._unconfirmed_releases
             ),
             "soc_percent": load_state.soc_percent,
             "soc_observation": soc_observations.get(load_plan.load_id),

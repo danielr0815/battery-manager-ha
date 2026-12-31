@@ -341,13 +341,108 @@ async def test_manual_feedback_is_bounded_and_device_local(
     assert (
         _index(await _read(other))["first"]["capabilities"]["input"]["blocked"] is None
     )
-    hass.states.async_set("switch.first", "off")
-    monkeypatch.setattr(
-        "custom_components.battery_manager.device_control.FEEDBACK_TIMEOUT_S", 0
+    await other.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": subscription["id"]}
     )
-    assert (await send("input", "on"))["error"]["code"] == "feedback_timeout"
+    assert (await other.receive_json())["success"]
+    hass.states.async_set("switch.first", "off")
+    with monkeypatch.context() as timeout:
+        timeout.setattr(device_control, "FEEDBACK_TIMEOUT_S", 0)
+        assert (await send("input", "on"))["error"]["code"] == "feedback_timeout"
     assert calls == ["switch.first", "switch.second", "switch.first"]
     assert not c._device_control_pending and not c._device_control_physical
+
+    first_entered = asyncio.Event()
+    finish_first = asyncio.Event()
+    reverse_entered = asyncio.Event()
+    output_calls = []
+    service_times_out = False
+
+    async def output_service(call):
+        output_calls.append((call.data["entity_id"], call.service))
+        if call.service == "turn_on":
+            first_entered.set()
+            await finish_first.wait()
+            if service_times_out:
+                raise TimeoutError
+        else:
+            reverse_entered.set()
+
+    for action in ("turn_on", "turn_off"):
+        hass.services.async_register("switch", action, output_service)
+
+    for rejection in (None, "not_available", "service_failed", "feedback_timeout"):
+        service_times_out = rejection == "service_failed"
+        first_entered.clear()
+        finish_first.clear()
+        reverse_entered.clear()
+        output_calls.clear()
+        first = asyncio.create_task(send("output", "on", confirmed=False))
+        with patch.object(c, "_control_ready", True), monkeypatch.context() as timeout:
+            try:
+                await asyncio.wait_for(first_entered.wait(), 3)
+                bindings = _index(await _read(other))
+                assert bindings["first"]["capabilities"]["output"]["blocked"] == "busy"
+                request = {
+                    "type": "battery_manager/device_control",
+                    "entry_id": c.entry.entry_id,
+                    "device_id": "first",
+                    "binding": bindings["first"]["control_binding"],
+                    "role": "output",
+                    "confirmed": False,
+                }
+                await other.send_json_auto_id({**request, "value": "on"})
+                assert (await other.receive_json())["error"]["code"] == "busy"
+                await other.send_json_auto_id({**request, "value": "off"})
+                operation = c._device_control_outputs["first"]
+                await asyncio.wait_for(operation.changed.wait(), 3)
+                assert output_calls == [("switch.first_out", "turn_on")]
+                if rejection == "feedback_timeout":
+                    timeout.setattr(device_control, "FEEDBACK_TIMEOUT_S", 0)
+            finally:
+                c._control_ready = rejection != "not_available"
+                finish_first.set()
+            assert (await first)["error"]["code"] == "superseded"
+            if rejection in (None, "feedback_timeout"):
+                await asyncio.wait_for(reverse_entered.wait(), 3)
+                if rejection is None:
+                    await hass.async_block_till_done()
+                    assert hass.states.is_state("switch.first_out", "off")
+                    assert "first" in c._device_control_pending
+                    with pytest.raises(HomeAssistantError, match="manual device"):
+                        c.set_load_enabled("first", True)
+                    hass.states.async_set("switch.first_out", "off")
+                assert output_calls == [
+                    ("switch.first_out", "turn_on"),
+                    ("switch.first_out", "turn_off"),
+                ]
+            else:
+                assert output_calls == [("switch.first_out", "turn_on")]
+            reply = await asyncio.wait_for(other.receive_json(), 3)
+            if rejection is None:
+                assert reply["success"]
+                assert reply["result"] == {
+                    "state": "off",
+                    "output_reported_at": hass.states.get(
+                        "switch.first_out"
+                    ).last_reported.isoformat(),
+                }
+            else:
+                assert reply["error"]["code"] == rejection
+        assert not c._device_control_pending and not c._device_control_physical
+        assert not c._device_control_outputs
+
+    switch = "switch.first_out"
+    previous_report = hass.states.get(switch).last_reported.isoformat()
+    subscription = await _request(other, "inventory_changed")
+    assert subscription["success"]
+    hass.states.async_set(switch, "off")
+    event = await asyncio.wait_for(other.receive_json(), 3)
+    assert event == {"type": "event", "id": subscription["id"], "event": {}}
+    item = _index(await _read(other))["first"]
+    reported_at = hass.states.get(switch).last_reported.isoformat()
+    assert previous_report <= reply["error"]["output_timeout_at"] < reported_at
+    assert item["capabilities"]["output"]["reported_at"] == reported_at
 
 
 async def test_program_selection_only_for_idle_configured_appliance(controls, hass):

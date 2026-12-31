@@ -20,7 +20,23 @@ function idle(execution, load) {
   );
 }
 
+export function loadUnavailable(load) {
+  return (
+    load?.available === false &&
+    !(load.manual_control === true && load.sources_available === true)
+  );
+}
+
 export function confirmationPending(execution, load) {
+  // Idle feed-in readiness alone is not a request for a manual device.
+  if (
+    load?.manual_control === true &&
+    execution?.phase === "idle" &&
+    execution.actor_requests &&
+    !Object.keys(execution.actor_requests).length &&
+    !execution.check_at
+  )
+    return false;
   return Boolean(
     !load?.device_disabled &&
     execution?.confirmation_pending &&

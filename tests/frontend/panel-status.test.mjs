@@ -146,6 +146,32 @@ test("intentionally disabled loads have a neutral status and leave other warning
     power_warning: true,
     planned_energy_kwh: 1,
   };
+  const manual = {
+    ...idle,
+    available: false,
+    manual_control: true,
+    sources_available: true,
+    input_control: { input_on: true },
+  };
+  assert.equal(protectionNotices(hass, [manual]), "");
+  assert.equal(summary("loads", [device], {}, [manual]).warning, "");
+  assert.match(
+    protectionNotices(hass, [{ ...manual, sources_available: false }]),
+    /Nicht verfügbar/,
+  );
+  assert.match(
+    protectionNotices(hass, [
+      {
+        ...manual,
+        execution: { ...idle.execution, check_at: "2026-12-31T12:00:00Z" },
+      },
+    ]),
+    /bestätigung/i,
+  );
+  assert.match(
+    protectionNotices(hass, [{ ...manual, soc_stale: true }]),
+    /veraltet/i,
+  );
   const disabled = { ...unavailable, device_disabled: true };
   const shown = row(disabled);
   assert.equal(shown.label, "In Home Assistant deaktiviert");

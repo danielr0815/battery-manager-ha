@@ -683,6 +683,7 @@ async function setupDeviceCommands(page) {
       window.publish(id, { entity_id: id, state, attributes: {} });
     const callWS = window.site.callWS;
     window.inventoryReads = 0;
+    window.commandReplies = [];
     window.site.callWS = async (command) => {
       if (command.type === "battery_manager/inventory") {
         window.inventoryReads += 1;
@@ -691,8 +692,14 @@ async function setupDeviceCommands(page) {
       if (command.type === "battery_manager/device_control") {
         window.calls.push(command);
         return new Promise((resolve, reject) => {
-          window.confirmCommand = () => resolve({ state: command.value });
-          window.rejectCommand = (code) => reject({ code });
+          window.confirmCommand = (output_reported_at) =>
+            resolve({ state: command.value, output_reported_at });
+          window.rejectCommand = (code, output_timeout_at) =>
+            reject({ code, output_timeout_at });
+          window.commandReplies.push({
+            confirm: window.confirmCommand,
+            reject: window.rejectCommand,
+          });
         });
       }
       return callWS(command);
@@ -718,6 +725,7 @@ test("manual device controls require feedback and confirm the risk of switching 
   const manual = sheet.getByRole("button", { name: "Manuell", exact: true });
   const input = sheet.locator('[data-device-role="input"]');
   const socket = input.getByRole("switch", { name: "Eingangssteckdose" });
+  const output = sheet.getByRole("switch", { name: "AC-Ausgang" });
   await expect(manual).toBeDisabled();
   await expect(sheet).toContainText("Zuerst den Netzladeauftrag stoppen");
   await expect(sheet).toContainText("Ladefreigabe");
@@ -747,6 +755,98 @@ test("manual device controls require feedback and confirm the risk of switching 
   ).toBeVisible();
   await expect(socket).toBeEnabled();
 
+  const originalReport = "2026-01-01T10:00:00+00:00";
+  await page.evaluate((last_updated) => {
+    window.publish("switch.ac", { last_updated });
+  }, originalReport);
+  const outputStatus = sheet
+    .getByRole("status")
+    .filter({ hasText: /Ziel (Aus|Ein)|Zustand bestätigt/ });
+  await output.tap();
+  await expect(outputStatus).toContainText("Ziel Aus");
+  await expect(output).toHaveAttribute("aria-checked", "true");
+  await expect(socket).toBeDisabled();
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.blocked = "busy";
+    await window.refresh();
+  });
+  await output.tap();
+  await expect(outputStatus).toContainText("Ziel Ein");
+  await expect(output).toHaveAttribute("aria-checked", "true");
+  await expect(output).toBeDisabled();
+  expect(prompts).toHaveLength(1);
+  await page.evaluate(() => window.commandReplies[1].reject("superseded"));
+  await expect(outputStatus).toContainText("Ziel Ein");
+  await expect(output).toBeEnabled();
+  await page.evaluate((reported_at) => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.blocked = null;
+    row.capabilities.output.reported_at = reported_at;
+    window.commandReplies[2].reject("feedback_timeout");
+  }, originalReport);
+  const failure = sheet.getByRole("alert");
+  await expect(failure).toContainText("Keine Bestätigung");
+  await expect(output).toBeEnabled();
+  await page.evaluate((last_updated) => {
+    window.publish("switch.ac", { state: "on", last_updated });
+  }, originalReport);
+  await expect(failure).toContainText("Keine Bestätigung");
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.reported_at = "2026-01-01T09:59:59+00:00";
+    await window.refresh();
+  });
+  await expect(failure).toContainText("Keine Bestätigung");
+  await page.evaluate(async () => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.reported_at = "2026-01-01T10:00:00.000001+00:00";
+    await window.refresh();
+  });
+  await expect(outputStatus).toContainText("Zustand bestätigt");
+  await expect(output).toHaveAttribute("aria-checked", "true");
+  await expect(failure).toHaveCount(0);
+  await output.tap();
+  await page.evaluate(() => window.commandReplies[3].reject("service_failed"));
+  await expect(failure).toContainText("Aktion fehlgeschlagen");
+  await page.evaluate(() => {
+    window.publish("switch.ac", {
+      state: "off",
+      last_updated: "2026-01-01T10:00:03+00:00",
+    });
+  });
+  await expect(output).toHaveAttribute("aria-checked", "false");
+  await expect(failure).toContainText("Aktion fehlgeschlagen");
+
+  await output.tap();
+  await page.evaluate(() =>
+    window.commandReplies[4].confirm("2026-01-01T10:00:04+00:00"),
+  );
+  await expect(outputStatus).toContainText("Ziel Ein");
+  await expect(output).toHaveAttribute("aria-checked", "false");
+  await output.tap();
+  await expect(outputStatus).toContainText("Ziel Aus");
+  await page.evaluate(() =>
+    window.commandReplies[5].confirm("2026-01-01T10:00:05+00:00"),
+  );
+  await expect(outputStatus).toContainText("Zustand bestätigt");
+  await expect(output).toHaveAttribute("aria-checked", "false");
+
+  // An unchanged report arrives after the timeout but before the first refresh.
+  await output.tap();
+  await output.tap();
+  await page.evaluate(() => {
+    const row = window.inventory.devices.find(({ id }) => id === "2");
+    row.capabilities.output.reported_at = "2026-01-01T10:00:21+00:00";
+    window.commandReplies[6].reject("superseded");
+    window.commandReplies[7].reject(
+      "feedback_timeout",
+      "2026-01-01T10:00:20+00:00",
+    );
+  });
+  await expect(outputStatus).toContainText("Zustand bestätigt");
+  await expect(failure).toHaveCount(0);
+
   await page.evaluate(() => window.publish("switch.ac", { state: "unknown" }));
   await expect(socket).toBeDisabled();
   await expect(input).toContainText("AC-Ausgang unbekannt");
@@ -765,9 +865,10 @@ test("manual device controls require feedback and confirm the risk of switching 
     delete row.capabilities.input.off_blocked;
     await window.refresh();
   });
+  const beforeCancel = await page.evaluate(() => window.calls.length);
   await socket.tap();
   expect(prompts[1]).toContain("Akku entladen");
-  expect(await page.evaluate(() => window.calls.length)).toBe(1);
+  expect(await page.evaluate(() => window.calls.length)).toBe(beforeCancel);
   await socket.tap();
   await expect(socket).toBeDisabled();
   await page.evaluate(() => {
@@ -782,6 +883,8 @@ test("manual device controls require feedback and confirm the risk of switching 
   ).toBeVisible();
   await page.evaluate(() => window.rejectCommand("feedback_timeout"));
   await expect(sheet.getByRole("alert")).toContainText("Keine Bestätigung");
+  await page.evaluate(() => window.publish("switch.socket", { state: "on" }));
+  await expect(outputStatus).toContainText("Zustand bestätigt");
   const automatic = sheet.getByRole("button", {
     name: "Automatik",
     exact: true,
@@ -807,6 +910,15 @@ test("manual device controls require feedback and confirm the risk of switching 
       value: "off",
       confirmed: true,
     },
+    ...["off", "on", "off", "on", "off", "on", "off"].map((value) => ({
+      type: "battery_manager/device_control",
+      entry_id: "home",
+      device_id: "2",
+      binding: "binding-b2",
+      role: "output",
+      value,
+      confirmed: false,
+    })),
     {
       type: "battery_manager/device_control",
       entry_id: "home",

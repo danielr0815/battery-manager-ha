@@ -59,7 +59,11 @@ Dieser Modus regelt den Umgang mit externen Schaltvorgängen. Tatsächliche
 Mehrfachzuordnungen im Battery Manager sperren die Bedienung weiterhin.
 Eine Übernahme ist kein Schaltbefehl an die Steckdose. Das Panel prüft aktive
 Aufträge und Rückstellungen vor der Übergabe. Nach der Übergabe kann der Betreiber
-gezielt Eingang oder AC-Ausgang schalten. Er bestätigt vor einer Trennung bei
+gezielt Eingang oder AC-Ausgang schalten. Beim AC-Ausgang kann er die Gegenrichtung
+sofort anfordern. Angezeigt wird der gemeldete Zustand. Eine verspätete
+Rückmeldung zum aktuellen Ziel beendet den Zeithinweis. Die fehlende Freigabe
+für die automatische Planung ist im manuellen Modus kein Geräteausfall.
+Er bestätigt vor einer Trennung bei
 eingeschaltetem Ausgang das Risiko eines Versorgungswechsels. Unbekannte
 Ausgangsrückmeldung, Rechteverlust oder konkurrierender Zugriff sperren den Befehl.
 Eine erneute Freigabe erfordert einen bewussten Wechsel in die Automatik.

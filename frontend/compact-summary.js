@@ -2,6 +2,7 @@ import { programLabel } from "./program-label.js";
 import {
   confirmationPending,
   offlineAppliance,
+  loadUnavailable,
   powerIssue,
 } from "./device-status.js";
 import { applianceText } from "./appliances-translations.js";
@@ -364,7 +365,7 @@ export function summaryFor(context) {
       reading(hass, d.entities?.fault)?.state === "on" ||
       load?.soc_stale ||
       (issue && issue !== "offline") ||
-      load?.available === false ||
+      loadUnavailable(load) ||
       confirmationPending((decision ?? load)?.execution, load) ||
       (decision ?? load)?.execution?.phase === "restart_reconciliation" ||
       load?.feedin_waiting_for_confirmation ||

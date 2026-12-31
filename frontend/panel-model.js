@@ -518,7 +518,7 @@ export function deviceRows(hass, inventory, attributes, powers, live) {
               : available(status)
                 ? (hass.formatEntityState?.(status) ?? status.state)
                 : get("automation")?.state === "off"
-                  ? t("Automatik aus", "Automation off")
+                  ? t("Manuelle Steuerung aktiv", "Manual control active")
                   : kind === "main" && measuredPower
                     ? measuredPower > 0
                       ? t("Lädt", "Charging")

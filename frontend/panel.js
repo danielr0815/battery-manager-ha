@@ -342,9 +342,10 @@ class BatteryManagerPanel extends HTMLElement {
   runDeviceControl(key, value) {
     const context = this.context;
     if (!context) return;
-    void executeDeviceControl(context, key, value, this.go, () => {
-      if (this.deviceCommands === context.deviceCommands)
-        return this.refreshControls();
+    void executeDeviceControl(context, key, value, this.go, async () => {
+      if (this.deviceCommands !== context.deviceCommands) return;
+      await this.refreshControls();
+      return this.context;
     });
   }
   handleClick(event) {

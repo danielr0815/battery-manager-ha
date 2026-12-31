@@ -1,4 +1,8 @@
-import { confirmationPending, powerIssue } from "./device-status.js";
+import {
+  confirmationPending,
+  loadUnavailable,
+  powerIssue,
+} from "./device-status.js";
 import { esc } from "./shared.js";
 import { localize } from "./translations.js";
 import { quantity } from "./presentation.js";
@@ -156,7 +160,7 @@ export function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
         [item.hands_off, "cascade_phase_hands_off"],
         [item.soc_stale, "card_stale_telemetry_blocks_execution"],
         [power && power !== "offline", power],
-        [item.available === false, "card_unavailable"],
+        [loadUnavailable(item), "card_unavailable"],
         [
           item.feedin_waiting_for_confirmation ||
             [...ids].some((id) => decisions?.[id]?.waiting_for_confirmation),

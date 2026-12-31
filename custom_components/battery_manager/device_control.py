@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
-from homeassistant.core import Event, EventStateChangedData, callback
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    EventStateReportedData,
+    callback,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_state_report_event,
+)
 from homeassistant.util import dt as dt_util
 
 from . import grid_settings
@@ -78,6 +86,18 @@ _ACTOR_MODE_KEYS = (
 
 class Rejected(Exception):
     """Stable panel error code without internal entity or service details."""
+
+
+@dataclass(slots=True)
+class PendingOutput:
+    binding: str
+    user_id: str
+    registry_id: str
+    value: str
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    superseded: bool = False
+    service_finished: bool = False
 
 
 def owned_entity(
@@ -488,6 +508,9 @@ async def _dispatch(
     role: str,
     value: str,
     context: Context,
+    output: PendingOutput | None,
+    *,
+    force: bool,
 ) -> None:
     entity_id = row.entity_id
     hass = c.hass
@@ -495,19 +518,31 @@ async def _dispatch(
     def position() -> str | None:
         return confirmed_state(hass.states.get(entity_id))
 
-    if position() == value and not (
-        role == "automation" and _retry_release(c, device, entity_id)
+    if (
+        not force
+        and position() == value
+        and not (role == "automation" and _retry_release(c, device, entity_id))
     ):
         return
 
-    changed = asyncio.Event()
+    changed = output.changed if output is not None else asyncio.Event()
+    reported_target = False
 
     @callback
-    def feedback(event: Event[EventStateChangedData]) -> None:
-        if confirmed_state(event.data["new_state"]) == value:
+    def feedback(
+        event: Event[EventStateChangedData] | Event[EventStateReportedData],
+    ) -> None:
+        nonlocal reported_target
+        reported_target = confirmed_state(event.data["new_state"]) == value
+        if reported_target:
             changed.set()
 
-    unsubscribe = async_track_state_change_event(hass, [entity_id], feedback)
+    unsubscribe = async_track_state_change_event(hass, entity_id, feedback)
+    unsubscribe_reports = (
+        async_track_state_report_event(hass, entity_id, feedback)
+        if output is not None
+        else None
+    )
     try:
         try:
             async with asyncio.timeout(FEEDBACK_TIMEOUT_S):
@@ -520,7 +555,11 @@ async def _dispatch(
                 await hass.services.async_call(
                     row.domain, service, service_data, blocking=True, context=context
                 )
-                while position() != value:
+                if output is not None:
+                    output.service_finished = True
+                while not (output is not None and output.superseded) and not (
+                    position() == value and (output is None or reported_target)
+                ):
                     changed.clear()
                     await changed.wait()
         except TimeoutError:
@@ -532,6 +571,33 @@ async def _dispatch(
             raise Rejected("service_failed") from None
     finally:
         unsubscribe()
+        if unsubscribe_reports is not None:
+            unsubscribe_reports()
+
+
+def _authorized_target(
+    c: BatteryManagerCoordinator,
+    device: Device,
+    role: str,
+    user: User,
+) -> er.RegistryEntry:
+    if not user.is_active or not any(
+        (row := owned_entity(c, device, key))
+        and user.permissions.check_entity(row.entity_id, POLICY_READ)
+        for key in device.roles
+    ):
+        raise Rejected("unauthorized")
+    if role not in _roles(device) or (row := _target(c, device, role)) is None:
+        raise Rejected("not_available")
+    if not _can_control(user, row.entity_id):
+        raise Rejected("unauthorized")
+    return row
+
+
+def _release(c: BatteryManagerCoordinator, key: str) -> None:
+    c._device_control_outputs.pop(key, None)
+    c._device_control_pending.discard(key)
+    c._device_control_physical.discard(key)
 
 
 async def execute(
@@ -544,22 +610,53 @@ async def execute(
     context: Context,
     still_loaded: Callable[[], bool],
     on_finished: Callable[[], None],
-) -> None:
-    if not user.is_active or not any(
-        (row := owned_entity(c, device, key))
-        and user.permissions.check_entity(row.entity_id, POLICY_READ)
-        for key in device.roles
-    ):
-        raise Rejected("unauthorized")
-    if role not in _roles(device) or (row := _target(c, device, role)) is None:
-        raise Rejected("not_available")
-    if not _can_control(user, row.entity_id):
-        raise Rejected("unauthorized")
+) -> str | None:
+    key = device.id
+    if not still_loaded():
+        raise Rejected("not_loaded")
+    row = _authorized_target(c, device, role, user)
+    previous = c._device_control_outputs.get(key)
+    replace = (
+        role == "output"
+        and previous is not None
+        and not previous.superseded
+        and previous.binding == device.control_binding
+        and previous.user_id == user.id
+        and previous.registry_id == row.id
+        and value in ("on", "off")
+        and previous.value != value
+    )
+    if replace:
+        assert previous is not None
+        previous.superseded = True
+        previous.changed.set()
+        try:
+            await previous.finished.wait()
+            current_user = await c.hass.auth.async_get_user(user.id)
+        finally:
+            if previous.finished.is_set():
+                _release(c, key)
+                on_finished()
+            else:
+                previous.superseded = False
+        if not still_loaded():
+            raise Rejected("not_loaded")
+        if current_user is None:
+            raise Rejected("unauthorized")
+        user = current_user
+        current_row = _authorized_target(c, device, role, user)
+        if current_row.id != row.id or current_row.entity_id != row.entity_id:
+            raise Rejected("not_available")
+        # A timed-out service handler may still finish outside this task, for
+        # example in HA's executor. Its replacement must not race that write.
+        if not previous.service_finished:
+            raise Rejected("service_failed")
+        row = current_row
+
     admission = _admission(c, device, role, user, value, confirmed=confirmed)
     if admission.blocked:
         raise Rejected(admission.blocked)
 
-    key = device.id
     physical = role in ("input", "output")
     lock = None
     if physical and admission.cascade_id is not None:
@@ -572,20 +669,31 @@ async def execute(
         except TimeoutError:
             raise Rejected("busy") from None
 
+    output = (
+        PendingOutput(device.control_binding, user.id, row.id, value)
+        if role == "output"
+        else None
+    )
     c._device_control_pending.add(key)
+    if output is not None:
+        c._device_control_outputs[key] = output
     if physical:
         c._device_control_physical.add(key)
     try:
         if not still_loaded():
             raise Rejected("not_loaded")
         try:
-            await _dispatch(c, device, row, role, value, context)
+            await _dispatch(c, device, row, role, value, context, output, force=replace)
         except Rejected:
             if not still_loaded():
                 raise Rejected("not_loaded") from None
+            if output is not None and output.superseded:
+                raise Rejected("superseded") from None
             raise
         if not still_loaded():
             raise Rejected("not_loaded")
+        if output is not None and output.superseded:
+            raise Rejected("superseded")
         sub = c.entry.subentries.get(key)
         if (
             sub is None
@@ -595,10 +703,20 @@ async def execute(
             raise Rejected("not_available")
         if not user.is_active or not _can_control(user, row.entity_id):
             raise Rejected("unauthorized")
+        if (
+            output is not None
+            and (state := c.hass.states.get(row.entity_id)) is not None
+            and confirmed_state(state) == value
+        ):
+            return state.last_reported.isoformat()
+        return None
     finally:
-        c._device_control_pending.discard(key)
-        if physical:
-            c._device_control_physical.discard(key)
         if lock is not None:
             lock.release()
-        on_finished()
+        if output is not None and output.superseded:
+            # The replacement retains the device guard until the first service
+            # exits, then competes for the cascade lock under normal admission.
+            output.finished.set()
+        else:
+            _release(c, key)
+            on_finished()

@@ -78,13 +78,34 @@ export function usesDeviceControls(row) {
   return ["storage", "load"].includes(row.kind) && row.capabilities != null;
 }
 
+function reversingOutput({ deviceCommands }, row, role, value) {
+  const command = deviceCommands.get(row.id);
+  return (
+    role === "output" &&
+    command?.role === role &&
+    command.busy &&
+    (command.inFlight || command.acknowledged) &&
+    !command.predecessor?.inFlight &&
+    command.entity === row.entities.output &&
+    command.binding === row.control_binding &&
+    binary(value) &&
+    command.value !== value
+  );
+}
+
 function block(context, row, role, value) {
   const { hass, rows, deviceCommands, controlsRefreshing } = context;
   const cap = row.capabilities?.[role];
   if (!cap) return "unauthorized";
   if (!row.control_binding) return "not_available";
-  if (deviceCommands.get(row.id)?.busy || controlsRefreshing) return "busy";
-  if (cap.blocked) return cap.blocked;
+  const reversing = reversingOutput(context, row, role, value);
+  const command = deviceCommands.get(row.id);
+  if (
+    (command?.busy || command?.predecessor?.inFlight || controlsRefreshing) &&
+    !reversing
+  )
+    return "busy";
+  if (cap.blocked && !(reversing && cap.blocked === "busy")) return cap.blocked;
   const source = state(hass, row, role);
   const reported = deviceControlState(hass, row, role);
   if (role === "selected_program") {
@@ -165,7 +186,9 @@ function announcement(context, row) {
             "Gerät kann aufwachen. Warte auf Schaltbestätigung …",
             "Device may be waking. Waiting for switch confirmation…",
           )
-        : t("Warte auf Bestätigung …", "Waiting for confirmation…")
+        : event.role === "output"
+          ? `${t("Ziel", "Target")} ${switchPosition(t, event.value)} · ${t("Warte auf Bestätigung …", "Waiting for confirmation…")}`
+          : t("Warte auf Bestätigung …", "Waiting for confirmation…")
     }</p>`;
   if (event?.confirmed)
     return `<p role="status">${t("Zustand bestätigt", "State confirmed")}</p>`;
@@ -205,18 +228,25 @@ function mode(context, row, detail) {
     </div>${retry ? `<button type="button" data-device-control="${retryKey}" data-focus-key="${retryKey}-retry" ${block(context, row, "automation", "off") ? "disabled" : ""}>${t("Übergabe erneut speichern", "Retry saving handover")}</button>` : ""}</div>`;
 }
 
+function switchPosition(t, value) {
+  return value === "on" ? t("Ein", "On") : t("Aus", "Off");
+}
+
 function physical(context, row, role) {
-  const { hass } = context;
+  const { hass, deviceCommands } = context;
   if (!row.entities[role]) return "";
   const t = translate(hass);
   const current = deviceControlState(hass, row, role);
-  const target = current === "on" ? "off" : "on";
+  const command = deviceCommands.get(row.id);
+  const direction =
+    role === "output" && command?.role === role && command.busy
+      ? command.value
+      : current;
+  const target = direction === "on" ? "off" : "on";
   const blocked = block(context, row, role, target);
   const label = t(...labels[role]);
   const caption = binary(current)
-    ? current === "on"
-      ? t("Ein", "On")
-      : t("Aus", "Off")
+    ? switchPosition(t, current)
     : reason(hass, "not_available");
   const control =
     row.capabilities?.[role] && binary(current)
@@ -267,6 +297,24 @@ export function haDeviceLink(hass, row) {
   return `<a class="jump" data-focus-key="detail-ha-device" href="/config/devices/device/${encodeURIComponent(row.device_id)}">${icon("open-in-new")}${t("Gerät in Home Assistant", "Device in Home Assistant")}</a>`;
 }
 
+function newerReport(report, baseline) {
+  return Boolean(report && (!baseline || report > baseline));
+}
+
+function freshReport(source, previous) {
+  return (
+    source.state !== previous.state ||
+    newerReport(
+      source.last_reported ?? source.last_updated,
+      previous.last_reported ?? previous.last_updated,
+    )
+  );
+}
+
+function outputReportedAt(row) {
+  return row?.capabilities?.output?.reported_at;
+}
+
 export function reconcileDeviceCommands(context) {
   const { rows, hass, deviceCommands } = context;
   for (const [id, event] of deviceCommands) {
@@ -278,18 +326,33 @@ export function reconcileDeviceCommands(context) {
     ) {
       clearTimeout(event.timer);
       deviceCommands.delete(id);
-    } else if (
+      continue;
+    }
+    const matches = deviceControlState(hass, row, event.role) === event.value;
+    const source = state(hass, row, event.role);
+    const output = event.role === "output";
+    const report = output && outputReportedAt(row);
+    const late =
+      !event.busy &&
+      event.error === "feedback_timeout" &&
+      (output || event.role === "input") &&
+      matches &&
+      (freshReport(source, event.source) ||
+        newerReport(report, event.timeoutReport));
+    const received =
       event.awaiting &&
-      deviceControlState(hass, row, event.role) === event.value
-    ) {
+      matches &&
+      (!output ||
+        event.source.state !== event.value ||
+        event.outputReportedAt ||
+        freshReport(source, event.source));
+    if (late || received) {
       clearTimeout(event.timer);
       event.awaiting = false;
       event.busy = false;
+      delete event.error;
       event.confirmed = true;
-    } else if (
-      event.confirmed &&
-      deviceControlState(hass, row, event.role) !== event.value
-    ) {
+    } else if (event.confirmed && !matches) {
       deviceCommands.delete(id);
     }
   }
@@ -313,11 +376,12 @@ export async function executeDeviceControl(
   )
     return;
   const source = state(hass, row, role);
+  const reversing = reversingOutput(context, row, role, value);
   const retry =
     role === "automation" &&
     value === "off" &&
     row.capabilities?.automation?.retry_release;
-  if (source.state === value && !retry) return;
+  if (source.state === value && !retry && !reversing) return;
   const warning = confirmText(hass, row, role, value);
   if (
     warning &&
@@ -327,12 +391,17 @@ export async function executeDeviceControl(
   )
     return;
 
+  const previous = deviceCommands.get(id);
+  clearTimeout(previous?.timer);
   const event = {
     role,
     value,
     entity: source.entity_id,
+    source,
     binding: row.control_binding,
     busy: true,
+    inFlight: true,
+    predecessor: reversing && previous.inFlight ? previous : undefined,
   };
   deviceCommands.set(id, event);
   render();
@@ -346,17 +415,36 @@ export async function executeDeviceControl(
       value,
       confirmed: Boolean(warning),
     });
-    if (result?.state !== value) event.error = "feedback_timeout";
+    event.acknowledged = result?.state === value;
+    event.outputReportedAt = result?.output_reported_at;
+    if (!event.acknowledged) event.error = "feedback_timeout";
   } catch (error) {
     event.error = error?.code ?? "service_failed";
+    event.timeoutReport = error?.output_timeout_at;
   }
-  await refresh();
+  event.inFlight = false;
+  const latest = deviceCommands.get(id);
+  if (latest !== event) {
+    if (latest?.predecessor === event) {
+      delete latest.predecessor;
+      render();
+    }
+    return;
+  }
+  const updated = await refresh();
   if (deviceCommands.get(id) !== event) return;
-  if (event.error) {
+  if (role === "output")
+    event.timeoutReport ??= outputReportedAt(
+      updated?.rows.find((item) => item.id === id) ?? row,
+    );
+  if (event.error === "superseded") {
+    deviceCommands.delete(id);
+  } else if (event.error) {
     event.busy = false;
   } else {
     event.awaiting = true;
     event.timer = setTimeout(() => {
+      if (deviceCommands.get(id) !== event) return;
       event.awaiting = false;
       event.busy = false;
       event.error = "feedback_timeout";

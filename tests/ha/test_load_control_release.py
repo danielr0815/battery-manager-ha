@@ -143,6 +143,8 @@ async def test_registry_reenable_invalidates_existing_plan_and_respects_bm_prefe
     await c.async_refresh()
     assert (PLUG not in c.released_load_actors()) is bm_preference
     assert c.data["load_plans"][lid]["available"] is bm_preference
+    assert c.data["load_plans"][lid]["manual_control"] is not bm_preference
+    assert c.data["load_plans"][lid]["sources_available"] is True
 
 
 @pytest.mark.parametrize("old_actors", [[], ["switch.old_manual_input"]])

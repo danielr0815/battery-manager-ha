@@ -764,6 +764,8 @@ class BatteryManagerSocForecastSensor(BatteryManagerEntity, SensorEntity):
                     key: plan.get(key)
                     for key in (
                         "available",
+                        "manual_control",
+                        "sources_available",
                         "soc_percent",
                         "soc_observation",
                         "target_soc_percent",

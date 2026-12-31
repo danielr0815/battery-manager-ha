@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.auth import EVENT_USER_UPDATED
 from homeassistant.components import frontend, panel_custom, websocket_api
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, EventStateReportedData, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
 )
+from homeassistant.helpers.event import async_track_state_report_event
+from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from . import device_control, panel_inventory
@@ -34,6 +37,27 @@ class _Bindings:
     coordinator: BatteryManagerCoordinator
     devices: list[panel_inventory.Device]
     sources: set[str] = field(default_factory=set)
+
+    late_reports: dict[str, Callable[[], None]] = field(default_factory=dict)
+
+    @callback
+    def watch_late_output(self, device: panel_inventory.Device) -> None:
+        # HA's normal entity stream skips unchanged values. After a timeout
+        # only the next identical report needs an extra inventory refresh.
+        row = device_control.physical_entity(self.coordinator, device, "output")
+        if row is None or device.id in self.late_reports:
+            return
+        hass = self.coordinator.hass
+
+        @callback
+        def reported(event: Event[EventStateReportedData]) -> None:
+            if remove := self.late_reports.pop(device.id, None):
+                remove()
+                async_dispatcher_send(hass, _CHANGED)
+
+        self.late_reports[device.id] = async_track_state_report_event(
+            hass, row.entity_id, reported
+        )
 
     def refresh_sources(self) -> None:
         """Watch configured and currently resolved IDs, dropping retired meters."""
@@ -153,6 +177,7 @@ async def device_control_command(
             and not hass.is_stopping
         )
 
+    device = None
     try:
         if current is None or not still_loaded():
             raise device_control.Rejected("not_loaded")
@@ -163,7 +188,7 @@ async def device_control_command(
         )
         if device is None or device.control_binding != msg["binding"]:
             raise device_control.Rejected("not_available")
-        await device_control.execute(
+        output_reported_at = await device_control.execute(
             current.coordinator,
             device,
             msg["role"],
@@ -175,9 +200,28 @@ async def device_control_command(
             lambda: async_dispatcher_send(hass, _CHANGED),
         )
     except device_control.Rejected as err:
+        if (
+            str(err) == "feedback_timeout"
+            and msg["role"] == "output"
+            and current is not None
+            and device is not None
+            and still_loaded()
+        ):
+            # A matching report can arrive before the first browser refresh.
+            # Capture the cutoff now without exposing any entity state.
+            reply = websocket_api.error_message(
+                msg["id"], str(err), "Device control rejected"
+            )
+            reply["error"]["output_timeout_at"] = dt_util.utcnow().isoformat()
+            current.watch_late_output(device)
+            connection.send_message(reply)
+            return
         connection.send_error(msg["id"], str(err), "Device control rejected")
     else:
-        connection.send_result(msg["id"], {"state": msg["value"]})
+        result = {"state": msg["value"]}
+        if output_reported_at is not None:
+            result["output_reported_at"] = output_reported_at
+        connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): _CHANGED})
@@ -292,6 +336,9 @@ async def async_setup_entry(c: BatteryManagerCoordinator, module_url: str) -> No
 
     @callback
     def clear() -> None:
+        for remove in current.late_reports.values():
+            remove()
+        current.late_reports.clear()
         hass.data.pop(_BINDINGS, None)
         async_dispatcher_send(hass, _CHANGED)
 

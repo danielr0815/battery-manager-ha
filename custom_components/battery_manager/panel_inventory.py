@@ -529,7 +529,14 @@ def view(
             item["device_id"] = registry_device_id
         if device.control_config is not None:
             item["control_binding"] = device.control_binding
-            item["capabilities"] = device_control.capabilities(c, device, user)
+            capabilities = device_control.capabilities(c, device, user)
+            item["capabilities"] = capabilities
+            if (
+                "output" in capabilities
+                and (output := roles.get("output"))
+                and (state := c.hass.states.get(output))
+            ):
+                capabilities["output"]["reported_at"] = state.last_reported.isoformat()
         if device.managed:
             item["cascade_managed"] = True
         if renamed:

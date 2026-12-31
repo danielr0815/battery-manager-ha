@@ -12,7 +12,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from statistics import median
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
@@ -314,6 +314,9 @@ from .voltage_gate import CoordinatePlanChanged, VoltageGateRuntime, requested_d
 
 _profile_sources = plan_publication.profile_sources
 
+
+if TYPE_CHECKING:
+    from .device_control import PendingOutput
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -692,6 +695,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._load_device_revision = 0
         self._unsub_load_devices: Callable[[], None] | None = None
         self._device_control_pending: set[str] = set()
+        self._device_control_outputs: dict[str, PendingOutput] = {}
         self._device_control_physical: set[str] = set()
         self._unconfirmed_releases: dict[str, object] = {}
         self._unconfirmed_full_releases: set[str] = set()

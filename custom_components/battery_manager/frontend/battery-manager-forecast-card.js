@@ -2998,7 +2998,12 @@ function idle(execution, load) {
   const requests = execution?.actor_requests;
   return execution?.phase === "idle" && requests != null && typeof requests === "object" && !Array.isArray(requests) && !Object.keys(requests).length && !execution.check_at && load?.active === false && load.input_control?.input_on !== true && !load.input_control?.charging && !load.input_control?.charge_enable && !load.charging_active && !load.input_control?.meter_w && !load.observed_power_w;
 }
+function loadUnavailable(load) {
+  return load?.available === false && !(load.manual_control === true && load.sources_available === true);
+}
 function confirmationPending(execution, load) {
+  if (load?.manual_control === true && execution?.phase === "idle" && execution.actor_requests && !Object.keys(execution.actor_requests).length && !execution.check_at)
+    return false;
   return Boolean(
     !load?.device_disabled && execution?.confirmation_pending && !(idle(execution, load) && load.input_control?.input_on === false)
   );
@@ -4168,7 +4173,7 @@ function deviceRows(hass, inventory, attributes, powers, live) {
     const label = disabled ? localize(hass, "card_device_disabled") : problem || (inactive ? noReading : offlineAppliance(hass, device) ? t(
       "Offline \xB7 kein aktueller Programmstatus",
       "Offline \xB7 no current program status"
-    ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Automatik aus", "Automation off") : kind === "main" && measuredPower ? measuredPower > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : measuredPower === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
+    ) : charge?.active ? gridChargeText(hass, charge.status, "unknown_status") : available(status) ? hass.formatEntityState?.(status) ?? status.state : get("automation")?.state === "off" ? t("Manuelle Steuerung aktiv", "Manual control active") : kind === "main" && measuredPower ? measuredPower > 0 ? t("L\xE4dt", "Charging") : t("Entl\xE4dt", "Discharging") : active ? t("Eingeschaltet", "On") : planned ? t("Geplant", "Planned") : measuredPower === 0 || get("input")?.state === "off" ? t("Inaktiv", "Inactive") : t(
       "Keine aktuelle R\xFCckmeldung",
       "No current feedback"
     ));
@@ -4634,7 +4639,7 @@ function summaryFor(context) {
       load,
       reading(hass, d.entities?.warning)?.state === "on"
     );
-    return reading(hass, d.entities?.fault)?.state === "on" || load?.soc_stale || issue && issue !== "offline" || load?.available === false || confirmationPending((decision ?? load)?.execution, load) || (decision ?? load)?.execution?.phase === "restart_reconciliation" || load?.feedin_waiting_for_confirmation || decision?.waiting_for_confirmation;
+    return reading(hass, d.entities?.fault)?.state === "on" || load?.soc_stale || issue && issue !== "offline" || loadUnavailable(load) || confirmationPending((decision ?? load)?.execution, load) || (decision ?? load)?.execution?.phase === "restart_reconciliation" || load?.feedin_waiting_for_confirmation || decision?.waiting_for_confirmation;
   });
   if (conditions.length)
     warnings.push(
@@ -5637,7 +5642,7 @@ function protectionNotices(hass, items = [], decisions = {}, hrefFor) {
       [item.hands_off, "cascade_phase_hands_off"],
       [item.soc_stale, "card_stale_telemetry_blocks_execution"],
       [power && power !== "offline", power],
-      [item.available === false, "card_unavailable"],
+      [loadUnavailable(item), "card_unavailable"],
       [
         item.feedin_waiting_for_confirmation || [...ids].some((id) => decisions?.[id]?.waiting_for_confirmation),
         "feedin_wait"
@@ -9481,7 +9486,7 @@ var BatteryManagerLoadsCard = class extends BatteryManagerCascadeCard {
     const at = Date.now();
     const action = next ? next.start <= at ? `${t("plan_active")} ${this._time(next.end, true)} \xB7 ${quantity(this._hass, (next.end - at) / 6e4, "min")} ${t("presence_remaining")}` : `${t("next_run")} \xB7 ${timeRange(this._hass, next.start, next.end)} \xB7 ${quantity(this._hass, (next.end - next.start) / 6e4, "min")}` : t("plan_unassigned");
     return `<section class="cascade"><header class="section-heading"><h2>${esc(load.name || load.load_id || "?")}</h2>${this._quality.invalid ? "" : `<span class="badge">${esc(state2)}</span>`}</header>
-      ${load.available === false ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
+      ${loadUnavailable(load) ? `<p class="fault">${esc(localize(this._hass, "card_unavailable"))}</p>` : ""}
       ${powerIssue(load) === "offline" ? `<p class="muted">${esc(localize(this._hass, "card_power_missing"))}</p>` : load.power_warning ? `<p class="fault">${esc(localize(this._hass, powerIssue(load)))}</p>` : ""}
       ${load.soc_stale ? `<p class="fault">${esc(localize(this._hass, "card_stale_telemetry_blocks_execution"))}</p>` : ""}
       ${load.target_soc_percent != null && num(load.soc_percent) === void 0 ? `<p class="muted" data-tentative-plan>${esc(localize(this._hass, "card_tentative_wake"))}</p>` : ""}
@@ -12011,13 +12016,20 @@ function reason(hass, code) {
 function usesDeviceControls(row) {
   return ["storage", "load"].includes(row.kind) && row.capabilities != null;
 }
+function reversingOutput({ deviceCommands }, row, role, value2) {
+  const command2 = deviceCommands.get(row.id);
+  return role === "output" && command2?.role === role && command2.busy && (command2.inFlight || command2.acknowledged) && !command2.predecessor?.inFlight && command2.entity === row.entities.output && command2.binding === row.control_binding && binary(value2) && command2.value !== value2;
+}
 function block(context, row, role, value2) {
   const { hass, rows: rows2, deviceCommands, controlsRefreshing } = context;
   const cap = row.capabilities?.[role];
   if (!cap) return "unauthorized";
   if (!row.control_binding) return "not_available";
-  if (deviceCommands.get(row.id)?.busy || controlsRefreshing) return "busy";
-  if (cap.blocked) return cap.blocked;
+  const reversing = reversingOutput(context, row, role, value2);
+  const command2 = deviceCommands.get(row.id);
+  if ((command2?.busy || command2?.predecessor?.inFlight || controlsRefreshing) && !reversing)
+    return "busy";
+  if (cap.blocked && !(reversing && cap.blocked === "busy")) return cap.blocked;
   const source = state(hass, row, role);
   const reported = deviceControlState(hass, row, role);
   if (role === "selected_program") {
@@ -12083,7 +12095,7 @@ function announcement(context, row) {
     return `<p role="status">${event.role === "input" && event.value === "on" ? t(
       "Ger\xE4t kann aufwachen. Warte auf Schaltbest\xE4tigung \u2026",
       "Device may be waking. Waiting for switch confirmation\u2026"
-    ) : t("Warte auf Best\xE4tigung \u2026", "Waiting for confirmation\u2026")}</p>`;
+    ) : event.role === "output" ? `${t("Ziel", "Target")} ${switchPosition(t, event.value)} \xB7 ${t("Warte auf Best\xE4tigung \u2026", "Waiting for confirmation\u2026")}` : t("Warte auf Best\xE4tigung \u2026", "Waiting for confirmation\u2026")}</p>`;
   if (event?.confirmed)
     return `<p role="status">${t("Zustand best\xE4tigt", "State confirmed")}</p>`;
   return "";
@@ -12115,15 +12127,20 @@ function mode(context, row, detail) {
       ${modeButton(context, row, "off", manual, current === "off")}
     </div>${retry ? `<button type="button" data-device-control="${retryKey}" data-focus-key="${retryKey}-retry" ${block(context, row, "automation", "off") ? "disabled" : ""}>${t("\xDCbergabe erneut speichern", "Retry saving handover")}</button>` : ""}</div>`;
 }
+function switchPosition(t, value2) {
+  return value2 === "on" ? t("Ein", "On") : t("Aus", "Off");
+}
 function physical(context, row, role) {
-  const { hass } = context;
+  const { hass, deviceCommands } = context;
   if (!row.entities[role]) return "";
   const t = translate(hass);
   const current = deviceControlState(hass, row, role);
-  const target = current === "on" ? "off" : "on";
+  const command2 = deviceCommands.get(row.id);
+  const direction = role === "output" && command2?.role === role && command2.busy ? command2.value : current;
+  const target = direction === "on" ? "off" : "on";
   const blocked = block(context, row, role, target);
   const label = t(...labels2[role]);
-  const caption = binary(current) ? current === "on" ? t("Ein", "On") : t("Aus", "Off") : reason(hass, "not_available");
+  const caption = binary(current) ? switchPosition(t, current) : reason(hass, "not_available");
   const control = row.capabilities?.[role] && binary(current) ? `<button type="button" role="switch" aria-label="${label}" aria-checked="${current === "on"}" data-device-control="${commandKey(row, role, target)}" data-focus-key="${commandKey(row, role)}" ${blocked ? "disabled" : ""}><span aria-hidden="true"></span></button>` : "";
   return `<div class="action" data-device-role="${role}"><span>${label}
     <small>${caption}</small>
@@ -12155,6 +12172,18 @@ function haDeviceLink(hass, row) {
   const t = translate(hass);
   return `<a class="jump" data-focus-key="detail-ha-device" href="/config/devices/device/${encodeURIComponent(row.device_id)}">${icon("open-in-new")}${t("Ger\xE4t in Home Assistant", "Device in Home Assistant")}</a>`;
 }
+function newerReport(report, baseline) {
+  return Boolean(report && (!baseline || report > baseline));
+}
+function freshReport(source, previous) {
+  return source.state !== previous.state || newerReport(
+    source.last_reported ?? source.last_updated,
+    previous.last_reported ?? previous.last_updated
+  );
+}
+function outputReportedAt(row) {
+  return row?.capabilities?.output?.reported_at;
+}
 function reconcileDeviceCommands(context) {
   const { rows: rows2, hass, deviceCommands } = context;
   for (const [id, event] of deviceCommands) {
@@ -12162,12 +12191,21 @@ function reconcileDeviceCommands(context) {
     if (!row || row.entities[event.role] !== event.entity || row.control_binding !== event.binding) {
       clearTimeout(event.timer);
       deviceCommands.delete(id);
-    } else if (event.awaiting && deviceControlState(hass, row, event.role) === event.value) {
+      continue;
+    }
+    const matches = deviceControlState(hass, row, event.role) === event.value;
+    const source = state(hass, row, event.role);
+    const output = event.role === "output";
+    const report = output && outputReportedAt(row);
+    const late = !event.busy && event.error === "feedback_timeout" && (output || event.role === "input") && matches && (freshReport(source, event.source) || newerReport(report, event.timeoutReport));
+    const received = event.awaiting && matches && (!output || event.source.state !== event.value || event.outputReportedAt || freshReport(source, event.source));
+    if (late || received) {
       clearTimeout(event.timer);
       event.awaiting = false;
       event.busy = false;
+      delete event.error;
       event.confirmed = true;
-    } else if (event.confirmed && deviceControlState(hass, row, event.role) !== event.value) {
+    } else if (event.confirmed && !matches) {
       deviceCommands.delete(id);
     }
   }
@@ -12180,20 +12218,26 @@ async function executeDeviceControl(context, key, selection, render, refresh) {
   if (!row || block(context, row, role, value2) || role !== "selected_program" && !binary(value2))
     return;
   const source = state(hass, row, role);
+  const reversing = reversingOutput(context, row, role, value2);
   const retry = role === "automation" && value2 === "off" && row.capabilities?.automation?.retry_release;
-  if (source.state === value2 && !retry) return;
+  if (source.state === value2 && !retry && !reversing) return;
   const warning = confirmText(hass, row, role, value2);
   if (warning && !window.confirm(
     `${row.displayName} \xB7 ${translate(hass)(...labels2[role])}
 ${warning}`
   ))
     return;
+  const previous = deviceCommands.get(id);
+  clearTimeout(previous?.timer);
   const event = {
     role,
     value: value2,
     entity: source.entity_id,
+    source,
     binding: row.control_binding,
-    busy: true
+    busy: true,
+    inFlight: true,
+    predecessor: reversing && previous.inFlight ? previous : void 0
   };
   deviceCommands.set(id, event);
   render();
@@ -12207,17 +12251,36 @@ ${warning}`
       value: value2,
       confirmed: Boolean(warning)
     });
-    if (result?.state !== value2) event.error = "feedback_timeout";
+    event.acknowledged = result?.state === value2;
+    event.outputReportedAt = result?.output_reported_at;
+    if (!event.acknowledged) event.error = "feedback_timeout";
   } catch (error) {
     event.error = error?.code ?? "service_failed";
+    event.timeoutReport = error?.output_timeout_at;
   }
-  await refresh();
+  event.inFlight = false;
+  const latest = deviceCommands.get(id);
+  if (latest !== event) {
+    if (latest?.predecessor === event) {
+      delete latest.predecessor;
+      render();
+    }
+    return;
+  }
+  const updated = await refresh();
   if (deviceCommands.get(id) !== event) return;
-  if (event.error) {
+  if (role === "output")
+    event.timeoutReport ??= outputReportedAt(
+      updated?.rows.find((item) => item.id === id) ?? row
+    );
+  if (event.error === "superseded") {
+    deviceCommands.delete(id);
+  } else if (event.error) {
     event.busy = false;
   } else {
     event.awaiting = true;
     event.timer = setTimeout(() => {
+      if (deviceCommands.get(id) !== event) return;
       event.awaiting = false;
       event.busy = false;
       event.error = "feedback_timeout";
@@ -13149,9 +13212,10 @@ var BatteryManagerPanel = class extends HTMLElement {
   runDeviceControl(key, value2) {
     const context = this.context;
     if (!context) return;
-    void executeDeviceControl(context, key, value2, this.go, () => {
-      if (this.deviceCommands === context.deviceCommands)
-        return this.refreshControls();
+    void executeDeviceControl(context, key, value2, this.go, async () => {
+      if (this.deviceCommands !== context.deviceCommands) return;
+      await this.refreshControls();
+      return this.context;
     });
   }
   handleClick(event) {
