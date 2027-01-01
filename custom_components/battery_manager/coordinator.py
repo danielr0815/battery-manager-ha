@@ -6204,6 +6204,7 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         may_start: Callable[[], bool] | None = None,
         require_inverter_block: bool = False,
         expected_bindings: tuple[str | None, str | None] | None = None,
+        command_context: Context | None = None,
     ) -> bool:
         """Switch the 24 V rail supply make-before-break (docs/ALGORITHM.md D-A9).
 
@@ -6248,7 +6249,11 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if activate and grid_entity and self._reserve_grid_available() is not True:
             return False
         if not await self._switch_entity(
-            first_on, True, actor_owner=SUPPLY_OWNER, may_dispatch=start_allowed
+            first_on,
+            True,
+            actor_owner=SUPPLY_OWNER,
+            may_dispatch=start_allowed,
+            context=command_context,
         ):
             return False
         if not start_allowed():
@@ -6275,7 +6280,12 @@ class BatteryManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if not overlap.prepare(activate):
             return False
-        return await overlap.transfer(then_off, delay_s, async_track_state_change_event)
+        return await overlap.transfer(
+            then_off,
+            delay_s,
+            async_track_state_change_event,
+            command_context=command_context,
+        )
 
     def _reserve_power(self, entity) -> float | None:
         state = self.hass.states.get(entity) if entity else None

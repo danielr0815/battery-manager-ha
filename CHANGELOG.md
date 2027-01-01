@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/0.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.92.0] - 2027-01-01
+
+### Changed
+
+- Die 24-V-Automatik erkennt den ESS-Grundsollwert und zieht den gemessenen
+  Netzbezug vollständig ab. Bei stabilem PV-Überschuss kann sie trotz einer
+  zu niedrigen Solarprognose auf den Wandler wechseln.
+- Die Quellenwahl vergleicht den Strombedarf beider Wege bei gleicher Last.
+  Sie vermeidet Wechsel bei kleinen Unterschieden und bevorzugt den Wandler
+  bei reichlich Solarenergie und hohem Ladezustand. Optional nutzt sie
+  gemessene Wirkungsgrade aus passenden Lastbereichen.
+
 ## [0.91.3] - 2026-12-31
 
 ### Fixed

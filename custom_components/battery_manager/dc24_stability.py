@@ -1,12 +1,15 @@
 """Live admission of optional 24 V source changes (BM-ENER-327–336)."""
 
+from __future__ import annotations
+
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import State, callback
+from homeassistant.core import Context, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -16,8 +19,10 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import grid_settings
 from .const import (
     CONF_BATTERY_VOLTAGE_ENTITY,
+    CONF_DC24_MEASURE_EFFICIENCY,
     CONF_DCDC_SWITCH,
     CONF_RESERVE_GRID_ENTITY,
     CONF_RESERVE_MODE,
@@ -30,6 +35,7 @@ from .const import (
 )
 from .core.model import PlanInputs, PlanResult, SystemConfig
 from .core.reserve_energy import dc_loads
+from .dc24_efficiency import EFFICIENCY_METER_KEYS, Dc24Efficiency, EfficiencyComparison
 from .rail_feedback import RAIL_FEEDBACK_KEYS, valid_binding
 from .rail_transfer import grid_report_value
 
@@ -70,6 +76,9 @@ PLAN_WINDOW = 900
 TRIAL_TIMEOUT = PLAN_WINDOW + 2 * MAX_AGE
 # Keep a few watts of meter scatter out of a sustained plan deviation.
 DRAW_TOLERANCE_W = 5.0
+LIVE_PLAN_RESERVE_W = 50.0
+HIGH_SOC_PERCENT = 80.0
+HIGH_SOC_RESERVE_W = 200.0
 PV_REASON = "dc_pv_supply"
 HOLD_REASON = "dc_reserve_holding"
 
@@ -160,6 +169,14 @@ class PowerSample:
         if now - self.reported > MAX_AGE:
             return "stale_report"
         return None
+
+
+@dataclass(frozen=True)
+class _PvTransfer:
+    context: Context
+    binding: tuple[str, ...]
+    psu_on_since: datetime
+    initial_psu_request: ActorRequest | None
 
 
 class BalanceWindow:
@@ -257,9 +274,15 @@ def economic_block(
 
 
 def ess_path_block(
-    ac_in: float, ac_out: float, target: float, override: float
+    ac_in: float,
+    ac_out: float,
+    target: float,
+    override: float,
+    *,
+    baseline: float,
+    charging: bool,
 ) -> str | None:
-    if target > 0 or override > 0:
+    if charging or override > 0 or (target > 0 and target != baseline):
         return "ess_import_target"
     if ac_in > 0 or ac_out >= 0 or ac_in <= ac_out:
         return "ess_solar_path_unproven"
@@ -274,6 +297,12 @@ class Dc24Stability:
         self.discharge = EvidenceWindow()
         self.listeners: list[Callable[[], None]] = []
         self.samples: dict[str, tuple[float, float] | None] = {}
+        self.efficiency = Dc24Efficiency()
+        self.comparison: EfficiencyComparison | None = None
+        self.live_margin_w: float | None = None
+        self.live_overrides_plan = False
+        self.live_pv_priority = False
+        self._solar_ready = False
         self.knx48: tuple[bool, float] | None = None
         self._knx_reads: dict[str, float] = {}
         self.qualification = "missing_measurement"
@@ -293,6 +322,8 @@ class Dc24Stability:
         # for the actual 24 V OFF, even when both relays look unchanged.
         self.pv = EvidenceWindow()
         self.admitted: tuple[bool, str, int] | None = None
+        self._admitted_comparison: EfficiencyComparison | None = None
+        self._pv_transfer: _PvTransfer | None = None
         self.admission_until: float | None = None
         self.ready = (False, self.ready[1])
         self.pre48 = BalanceWindow()
@@ -302,7 +333,15 @@ class Dc24Stability:
         self._last48: bool | None = None
         self._battery_phase = False
         self.solar24 = BalanceWindow()
+        self._solar_ready = False
+        self._clear_live_evidence()
+        self.qualification = "source_unconfirmed"
         self.qualification48 = "missing_measurement"
+
+    def _clear_live_evidence(self) -> None:
+        self.comparison = None
+        self.live_margin_w = None
+        self.live_overrides_plan = self.live_pv_priority = False
 
     @property
     def binding(self) -> tuple[str, ...]:
@@ -435,6 +474,13 @@ class Dc24Stability:
             cfg = self.owner.raw_config
             keys = self._power_keys()
             ids = {cfg[key] for key in keys if cfg.get(key)}
+            if self.ess_mode:
+                meter_keys = (
+                    EFFICIENCY_METER_KEYS
+                    if cfg.get(CONF_DC24_MEASURE_EFFICIENCY) is True
+                    else EFFICIENCY_METER_KEYS[:2]
+                )
+                ids.update(cfg[key] for key in meter_keys if cfg.get(key))
             binding48 = self._status48_binding() if self.ess_mode else ""
             if psu := cfg.get(CONF_SUPPORT_DC48_SWITCH):
                 ids.add(psu)
@@ -488,7 +534,6 @@ class Dc24Stability:
             or plan is None
             or plan.battery_phase
             or not plan.converter_available
-            or plan.solar_w < plan.native_w + plan.converter_w
             or self.retry_until is not None
             or c._reserve_grid_available() is not True
             or self.source() is not True
@@ -584,11 +629,15 @@ class Dc24Stability:
             (unsafe_48_event and self.admitted[1] == PV_REASON)
             or not self.overlap(self.admitted[1])
         ):
-            self.admitted = None
+            self.revoke_admission()
             self.owner._schedule_replan()
         current = (self.pv.ready(now), self.discharge.ready(now))
         if current != self.ready:
             self.ready = current
+            self.owner._schedule_replan()
+        solar_ready = self.solar24_ready(now)
+        if self.ess_mode and solar_ready != self._solar_ready:
+            self._solar_ready = solar_ready
             self.owner._schedule_replan()
 
     def reset(self) -> None:
@@ -711,6 +760,10 @@ class Dc24Stability:
                 "enabled": self.enabled,
                 "pv_qualification": self.qualification,
                 "psu48_qualification": self.qualification48,
+                "conversion": self.comparison.diagnostic() if self.comparison else None,
+                "qualified_margin_w": self.live_margin_w,
+                "live_overrides_plan": self.live_overrides_plan,
+                "live_pv_priority": self.live_pv_priority,
             },
         }
 
@@ -879,6 +932,8 @@ class Dc24Stability:
             self.discharge = EvidenceWindow()
             self.owner._save_persistent_state()
         if source is None:
+            self._clear_live_evidence()
+            self.qualification = "source_unconfirmed"
             self.qualification48 = "source_unconfirmed"
             self.pv.observe(now, None)
             self.discharge.observe(now, None)
@@ -895,16 +950,85 @@ class Dc24Stability:
             self._observe_pair(now, source, battery)
         pv_until = self.pv_valid_until(now)
         self.pv.observe(now, pv_until if source else None)
-        if self.power_plan is not None:
+        if (plan := self.power_plan) is not None or self.ess_mode:
             self.solar24.observe(
                 now,
                 self._balance_expiry(now, pv_until, rail_transfer=True)
-                if source
+                if plan and source and not (self.ess_mode and plan.battery_phase)
                 else None,
                 pv_until is not None,
             )
         self.discharge.observe(
             now, battery[1] if not source and battery and battery[0] <= -50 else None
+        )
+
+    def solar24_ready(self, now: float, revision: int | None = None) -> bool:
+        if (
+            revision is not None
+            and self._pv_transfer is not None
+            and self.admitted == (False, PV_REASON, revision)
+        ):
+            if self.overlap(PV_REASON):
+                return True
+            self.revoke_admission()
+        return self.solar24.ready(now) and (
+            not self.ess_mode or self.qualification == "qualified"
+        )
+
+    def revoke_admission(self) -> None:
+        if self.admitted is not None and self.admitted[1] == PV_REASON:
+            now = dt_util.utcnow().timestamp()
+            self.solar24.observe(now, None)
+            self.pv.observe(now, None)
+        self.admitted = None
+        self.admission_until = None
+        self._admitted_comparison = None
+        self._pv_transfer = None
+
+    @property
+    def pv_transfer_context(self) -> Context | None:
+        return self._pv_transfer.context if self._pv_transfer is not None else None
+
+    def _pv_transfer_feedback(self) -> bool:
+        transfer = self._pv_transfer
+        if (
+            transfer is None
+            or transfer.binding != self.binding
+            or self.admitted != (False, PV_REASON, self.owner.live_ac.plan_revision)
+        ):
+            return False
+        psu, dcdc = transfer.binding[:2]
+        psu_report = self.owner.rail_feedback.report(psu)
+        dcdc_report = self.owner.rail_feedback.report(dcdc)
+        psu_command, dcdc_command = (
+            self.owner._supply_actor_requests.get(actor) for actor in (psu, dcdc)
+        )
+        return (
+            psu_report is not None
+            and psu_report[0]
+            and psu_report[2] == transfer.psu_on_since
+            and dcdc_report is not None
+            and dcdc_command is not None
+            and dcdc_command.context_id == transfer.context.id
+            and dcdc_command.desired
+            and (
+                dcdc_command.state in ("pending", "dispatching_on")
+                or (
+                    dcdc_command.state == "confirmed"
+                    and dcdc_report[0]
+                    and dcdc_report[1] >= dcdc_command.requested_at
+                )
+            )
+            and (
+                psu_command is transfer.initial_psu_request
+                or (
+                    psu_command is not None
+                    and psu_command.context_id == transfer.context.id
+                    and not psu_command.desired
+                    and psu_command.state in ("booked", "pending")
+                    and dcdc_command.state == "confirmed"
+                )
+            )
         )
 
     @property
@@ -927,6 +1051,8 @@ class Dc24Stability:
             "pv_below_threshold",
             "battery_margin",
             "ess_solar_path_unproven",
+            "live_plan_margin",
+            "conversion_efficiency",
         ):
             samples = [self._measurement(key, now) for key in self._power_keys()]
             expiry = min((sample[1] if sample else 0) for sample in samples)
@@ -1114,19 +1240,101 @@ class Dc24Stability:
             return "pv_retry_hold"
         return None
 
-    def pv_valid_until(self, now: float) -> float | None:
+    def pv_valid_until(self, now: float, *, takeover: bool = True) -> float | None:
         plan = self.power_plan
         required = self._rail_upper()
+        comparison = None
+        if takeover:
+            self.live_margin_w = None
+            self.live_overrides_plan = self.live_pv_priority = False
+            if not (plan and self.ess_mode):
+                self.comparison = None
         if plan is not None:
+            envelope = self.owner.live_ac.envelope
+            assert envelope is not None
+            source = self.source()
+            if takeover and self.ess_mode:
+                # Sample the running path during exclusive operation, even
+                # when the converter already supplies the rail.
+                if source is not None:
+                    self.comparison = self.efficiency.evaluate(
+                        self.owner, envelope.config, now, source, plan.converter_w
+                    )
+                if source is not False and not plan.battery_phase:
+                    if (
+                        now >= envelope.expires.timestamp()
+                        or self.owner._published_support_handover_revision
+                        != self.owner._support_handover_revision
+                        or envelope.dc24_reason
+                        in ("dc_support_protection", "soc_coordinate_hold")
+                        or not self.owner.published_pv_authority_valid()
+                    ):
+                        self.qualification = "plan_evidence_missing"
+                        return None
+                    comparison = (
+                        self.comparison
+                        if source is True
+                        else self._admitted_comparison
+                        if self._pv_transfer_feedback()
+                        else None
+                    )
+                    if comparison is None:
+                        self.qualification = "source_unconfirmed"
+                        return None
+                    if self._admitted_comparison is not None and self.admitted == (
+                        False,
+                        PV_REASON,
+                        self.owner.live_ac.plan_revision,
+                    ):
+                        comparison = self._conservative_pv_load(
+                            now, envelope.config, comparison
+                        )
+            required_w = (
+                max(plan.converter_w, comparison.required_w)
+                if comparison
+                else plan.converter_w
+            )
+            converter_limit = envelope.config.support.dcdc_max_power_w
             if (
                 not plan.converter_available
                 or required is None
-                or plan.converter_w > required
+                or required_w > required
+                or (
+                    comparison is not None
+                    and converter_limit is not None
+                    and comparison.load_w > converter_limit
+                )
             ):
                 self.qualification = "converter_capacity"
                 return None
-            required = plan.converter_w
-        return self._solar_until(now, required)
+            required = required_w
+        return self._solar_until(now, required, comparison=comparison)
+
+    def _conservative_pv_load(
+        self, now: float, config: SystemConfig, comparison: EfficiencyComparison
+    ) -> EfficiencyComparison:
+        # Either running source can supply only part of the load during
+        # overlap. Preserve the earlier requirement and only raise it.
+        admitted = self._admitted_comparison
+        assert admitted is not None
+        required_w = max(admitted.required_w, comparison.required_w)
+        load_w = max(admitted.load_w, comparison.load_w)
+        if admitted.comparison_load_w > comparison.comparison_load_w:
+            comparison = admitted
+        floor = self.efficiency.output_floor(self.owner, now, psu=True)
+        if floor is not None and floor > comparison.comparison_load_w:
+            # The higher physical load can enter a less efficient range
+            # even if it is still below the planned rail load.
+            comparison = self.efficiency.evaluate(
+                self.owner, config, now, None, floor / config.support.dcdc_eta
+            )
+        comparison = replace(
+            comparison,
+            required_w=max(required_w, comparison.required_w),
+            load_w=max(load_w, comparison.load_w, floor or 0.0),
+        )
+        self._admitted_comparison = comparison
+        return comparison
 
     def _solar_until(
         self,
@@ -1135,6 +1343,7 @@ class Dc24Stability:
         *,
         before48: bool = False,
         rail_transfer: bool = True,
+        comparison: EfficiencyComparison | None = None,
     ) -> float | None:
         pv, battery, imported = (self._measurement(key, now) for key in POWER_KEYS)
         if pv is None or battery is None or imported is None or rail_upper is None:
@@ -1144,6 +1353,7 @@ class Dc24Stability:
         until = min(pv[1], battery[1], imported[1])
         margin = battery[0] - max(0, imported[0])
         exporting = False
+        soc = None
         if plan is not None:
             envelope = self.owner.live_ac.envelope
             assert envelope is not None
@@ -1187,15 +1397,30 @@ class Dc24Stability:
         ):
             self.qualification = "48v_off_unproven"
             return None
-        if pv[0] <= 0 or (plan is None and pv[0] < 100):
-            self.qualification = "pv_below_threshold"
-        elif plan is not None and (
+        plan_short = plan is not None and (
             plan.solar_w < (plan.native_w if before48 else plan.native_w + rail_upper)
             or (before48 and plan.solar_w <= 0)
-        ):
-            self.qualification = "plan_margin"
+        )
+        if comparison is not None:
+            self.live_margin_w = margin - rail_upper
+            self.live_overrides_plan = plan_short and (
+                exporting or self.live_margin_w >= LIVE_PLAN_RESERVE_W
+            )
+            self.live_pv_priority = exporting or (
+                soc is not None
+                and soc >= HIGH_SOC_PERCENT
+                and self.live_margin_w >= HIGH_SOC_RESERVE_W
+            )
+        if pv[0] <= 0 or ((plan is None or comparison is not None) and pv[0] < 100):
+            self.qualification = "pv_below_threshold"
+        elif plan_short and not (comparison and self.live_overrides_plan):
+            self.qualification = "live_plan_margin" if comparison else "plan_margin"
         elif margin < rail_upper or (before48 and margin <= 0):
             self.qualification = "battery_margin"
+        elif comparison is not None and not (
+            comparison.allow_converter or self.live_pv_priority
+        ):
+            self.qualification = "conversion_efficiency"
         else:
             self.qualification = "qualified"
             return until
@@ -1255,6 +1480,16 @@ class Dc24Stability:
             if override_configured
             else (0.0, until)
         )
+        grid = self.owner.grid_charge
+        baseline = grid.setpoint.baseline_w
+        if not (isfinite(baseline) and baseline > 0 and float(baseline).is_integer()):
+            baseline = 0.0
+        charging = (
+            grid.block_export
+            or grid.control.owns_import
+            or grid.control.override
+            or grid.authorized(grid_settings.MAIN)
+        )
         if ac_in is None or ac_out is None or target is None or override is None:
             self.qualification = "ess_measurement_missing"
         elif (
@@ -1262,7 +1497,14 @@ class Dc24Stability:
         ) is None:
             self.qualification = "ess_48v_off_unproven"
         elif (
-            reason := ess_path_block(ac_in[0], ac_out[0], target[0], override[0])
+            reason := ess_path_block(
+                ac_in[0],
+                ac_out[0],
+                target[0],
+                override[0],
+                baseline=baseline,
+                charging=charging,
+            )
         ) and not (
             exporting
             and reason == "ess_solar_path_unproven"
@@ -1299,7 +1541,7 @@ class Dc24Stability:
         plan = self.power_plan
         planned = plan is not None
         if plan:
-            if target and not plan.psu24_available:
+            if target and not self._psu24_fits(now, plan):
                 return "psu24_capacity"
             if not target and (
                 not plan.converter_available
@@ -1309,7 +1551,7 @@ class Dc24Stability:
         if planned and reason in (PV_REASON, HOLD_REASON):
             if now < self.completed[1] + MIN_RUN:
                 return "minimum_runtime"
-            ready = self.sustained_deficit(now) if target else self.solar24.ready(now)
+            ready = self.sustained_deficit(now) if target else self.solar24_ready(now)
             result = None if ready else "live_window"
         else:
             result = economic_block(
@@ -1337,7 +1579,28 @@ class Dc24Stability:
             if reason == PV_REASON and not self._witness_covers_overlap(now):
                 return "ess_48v_off_unproven"
         if result is None:
-            self.admitted = target, reason, revision
+            admission = target, reason, revision
+            if self.admitted != admission or self._pv_transfer is None:
+                self._pv_transfer = None
+                self._admitted_comparison = None
+                if planned and self.ess_mode and reason == PV_REASON:
+                    psu, dcdc = self.binding[:2]
+                    requests = self.owner._supply_actor_requests
+                    report = self.owner.rail_feedback.report(psu)
+                    psu_command, dcdc_command = requests.get(psu), requests.get(dcdc)
+                    if (
+                        report is None
+                        or (
+                            psu_command is not None and psu_command.state != "confirmed"
+                        )
+                        or not self._dcdc_pv_start_allowed(dcdc, dcdc_command)
+                    ):
+                        return "source_unconfirmed"
+                    self._pv_transfer = _PvTransfer(
+                        Context(), self.binding, report[2], psu_command
+                    )
+                    self._admitted_comparison = self.comparison
+            self.admitted = admission
             self.admission_until = (
                 (self.deficit if planned else self.discharge).valid_until
                 if reason == HOLD_REASON
@@ -1348,6 +1611,35 @@ class Dc24Stability:
                 else None
             )
         return result
+
+    def _dcdc_pv_start_allowed(self, actor: str, request: ActorRequest | None) -> bool:
+        return (
+            request is None
+            or request.state == "confirmed"
+            or (
+                request.state == "on_unmet"
+                and request.desired
+                and self.owner.rail_feedback.knx_dcdc_on_unmet(
+                    actor, request.requested_at
+                )
+            )
+        )
+
+    def _psu24_fits(self, now: float, plan: DcPowerPlan) -> bool:
+        if not plan.psu24_available:
+            return False
+        envelope = self.owner.live_ac.envelope
+        assert envelope is not None
+        limit = envelope.config.support.psu24_max_power_w
+        if self.ess_mode and limit is not None:
+            if self.source() is False:
+                comparison = self.efficiency.evaluate(
+                    self.owner, envelope.config, now, False, plan.converter_w
+                )
+                return comparison.load_w <= limit
+            floor = self.efficiency.output_floor(self.owner, now, psu=False)
+            return floor is None or floor <= limit
+        return True
 
     def _witness_covers_overlap(self, now: float) -> bool:
         if not self.ess_mode:
@@ -1362,6 +1654,11 @@ class Dc24Stability:
             self.qualification = "measurement_gap"
             return False
         if reason == PV_REASON:
+            if self._admitted_comparison is not None and (
+                (plan := self.power_plan) is None or plan.battery_phase
+            ):
+                self.qualification = "plan_evidence_missing"
+                return False
             if self.source() is True and not self._witness_covers_overlap(now):
                 self.qualification = "ess_48v_off_unproven"
                 return False
@@ -1383,6 +1680,9 @@ class Dc24Stability:
                 return False
             self.admission_until = imported[1]
         if reason == HOLD_REASON:
+            if plan and not self._psu24_fits(now, plan):
+                self.qualification = "psu24_capacity"
+                return False
             battery = self._measurement(BATTERY_ENTITY, now)
             if battery is None:
                 self.qualification = "missing_measurement"
@@ -1394,7 +1694,7 @@ class Dc24Stability:
             ):
                 self.qualification = "source_recovered"
                 return False
-            if self.pv_valid_until(now) is not None:
+            if self.pv_valid_until(now, takeover=False) is not None:
                 self.qualification = "source_recovered"
                 return False
             self.admission_until = battery[1]

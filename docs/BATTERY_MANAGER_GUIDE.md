@@ -164,8 +164,48 @@ für die Anzeige auswählen. Verwenden Sie Leistung in W oder kW.
 
 Wenn der zugeordnete DC-Lastsensor in Home Assistant eindeutig als
 Victron-DC-Systemleistung registriert ist, erkennt die Übersicht den
-Austausch automatisch. Eine eigene Auswahl hat Vorrang. Die drei Felder
-ändern weder die Steuerung noch das Verbrauchslernen.
+Austausch automatisch. Eine eigene Auswahl hat Vorrang. Standardmäßig dienen
+diese drei Felder der Anzeige. Das Verbrauchslernen bleibt unverändert.
+
+### 24-V-Quelle bei AC-gekoppelter PV wählen
+
+Bei automatischer Führung beider Netzteile und aktivierter
+ESS-Ladepfadprüfung vergleicht der Battery Manager die
+benötigte AC-Leistung beider Wege für dieselbe 24-V-Last. Der Weg über den
+Wandler umfasst auch das Ladegerät. Für 36 W Last braucht ein Netzteil mit
+89 % rund 40,4 W. Bei 92 % Ladegerät und 93 % Wandler sind es rund 42,1 W.
+Bei normalen Ladebedingungen bleibt hier das Netzteil an.
+
+Aktivieren Sie **24-V-Stabilisierung: Wirkungsgrade messen**, wenn getrennte
+Messungen für mindestens einen Pfad vorhanden sind. Ordnen Sie unter
+**Stützpfade** die AC-Aufnahme und DC-Abgabe des 24-V-Netzteils oder die
+DC/DC-Eingangs- und Ausgangsleistung zu. Der Vergleich nutzt nur aktuelle
+Messpaare im Einzelbetrieb und merkt sich vergleichbare Lastpunkte für
+höchstens 24 Stunden. Ein Neustart löscht sie. Es gibt keine Probeschaltungen.
+Ohne passenden Messpunkt gelten die eingestellten Wirkungsgrade. Geben Sie
+dafür typische Werte bei Ihrer Last an. Die Obergrenze von 95 % beim
+Wandler ist kein Messwert. Stehen beide Wirkungsgrade noch auf 1,0 und
+fehlen passende Messpaare, entfällt die wirtschaftliche Sperre. Für die
+Leistungsreserve gilt die 95-%-Grenze auch dann.
+
+Der konfigurierte ESS-Grundsollwert darf positiv sein. Der tatsächliche
+Netzbezug verringert die Reserve vollständig. Bei gültigem Plan kann ein
+bestätigter Solarüberschuss mit mindestens 50 W Restreserve eine zu niedrige
+Prognose ausgleichen. Im Normalfall muss der Wechsel zum Wandler mindestens
+2 W sparen. Ab 80 % Ladestand und 200 W Restreserve oder bei nachgewiesenem
+Export am Ladeende hat der Wandler Vorrang. Die Automatik verlangt zehn
+passende Minuten innerhalb von 15 Minuten und eine aktuelle Bestätigung.
+Die Mindestlaufzeit je Quelle beträgt 30 Minuten. Ein laufender Wandler
+bleibt bei kurzen Einbrüchen aktiv. Die Rückkehr zum Netzteil erfordert
+ein anhaltendes Defizit. Schutzfunktionen behalten Vorrang.
+
+Im Attribut `coordinated_support` des SOC-Prognosesensors finden Sie unter
+`stability` die Restreserve in Watt (`qualified_margin_w`) und den
+Prüfgrund (`pv_qualification`). Unter `conversion` stehen die beiden
+AC-Leistungen (`psu24_ac_w` und `dcdc_ac_w`) sowie die Herkunft der
+Wirkungsgrade (`measured` für gemessen, `configured` für eingestellt).
+Bei `conversion_efficiency` rechtfertigt die berechnete Ersparnis den
+Wechsel nicht.
 
 ### Ersatzwerte bei fehlender Leistungsmessung
 

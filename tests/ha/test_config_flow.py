@@ -2449,6 +2449,10 @@ async def test_display_power_sensors_setup_and_clear(hass):
     )
     for payload in steps:
         result = await flow.async_configure(result["flow_id"], payload)
+    flag = "dc24_live_measure_efficiency"
+    tuning = _section_fields(result["data_schema"].schema, "planner_tuning")
+    assert _marker_default(next(k for k in tuning if str(k) == flag)) is False
+    control["planner_tuning"][flag] = True
     control["support_paths"].update(settings)
     control["support_paths"]["dcdc_output_power_entity"] = "sensor.converter_in"
     error = await flow.async_configure(result["flow_id"], control)
@@ -2471,6 +2475,7 @@ async def test_display_power_sensors_setup_and_clear(hass):
     control["support_paths"].update(settings)
     result = await flow.async_configure(result["flow_id"], control)
     assert result["type"] == "create_entry"
+    assert result["data"][flag] is True
     assert settings.items() <= result["data"].items()
     await hass.async_block_till_done()
     entry = result["result"]
@@ -2486,10 +2491,13 @@ async def test_display_power_sensors_setup_and_clear(hass):
             fields[marker].config["filter"][0]["unit_of_measurement"] == expected_units
         )
     payload = _no_change_options_payload(form["data_schema"].schema)
+    assert payload["planner_tuning"][flag] is True
+    payload["planner_tuning"][flag] = False
     payload["consumption_learning"]["dc_load_entity"] = "sensor.shunt"
     result = await options.async_configure(form["flow_id"], payload)
     assert result["type"] == "create_entry"
     await hass.async_block_till_done()
+    assert entry.runtime_data.raw_config[flag] is False
     assert all(entry.runtime_data.raw_config[key] is None for key in settings)
     assert entry.runtime_data.raw_config["dc_load_entity"] == "sensor.shunt"
 

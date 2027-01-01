@@ -155,8 +155,9 @@ SUPPORT_POWER_ENTITY_KEYS = (
     CONF_SUPPORT_DC48_POWER_ENTITY,
     CONF_SUPPORT_DC48_OUTPUT_POWER_ENTITY,
 )
-# Display-only channels must stay out of SUPPORT_POWER_ENTITY_KEYS. That
-# collection also defines the learner's historical attribution fingerprint.
+# Display bindings stay out of the historical attribution fingerprint.
+# Only the explicit live opt-in also uses the converter's two meters.
+CONF_DC24_MEASURE_EFFICIENCY = "dc24_live_measure_efficiency"
 CONF_DC_EXCHANGE_POWER_ENTITY = "dc_exchange_power_entity"
 DISPLAY_POWER_SOURCES = {
     CONF_DC_EXCHANGE_POWER_ENTITY: "dc_exchange",

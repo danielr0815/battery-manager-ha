@@ -30,6 +30,7 @@ from .const import (
     CONF_AC_BALANCE_IN,
     CONF_AC_BALANCE_OUT,
     CONF_AS_TABLE,
+    CONF_DC24_MEASURE_EFFICIENCY,
     CONF_DC_BALANCE_IN,
     CONF_DC_BALANCE_OUT,
     CONF_GATE_SOC_PERCENT,
@@ -418,6 +419,7 @@ _FORM_DEFAULTS = {
     CONF_DC_BALANCE_IN: [],
     CONF_DC_BALANCE_OUT: [],
     ESS_MODE: False,
+    CONF_DC24_MEASURE_EFFICIENCY: False,
     "presence_mode": "off",
     "presence_high": [],
     "presence_normal": [],
@@ -499,6 +501,12 @@ async def _async_setup_coordinator(
         CONF_WARNING_NOTIFY_ON_RESOLVE,
         *DISPLAY_SENSOR_SOURCES,
     }
+    if coordinator.raw_config.get(CONF_DC24_MEASURE_EFFICIENCY):
+        # A meter change must also rebuild live listeners and retire all
+        # evidence gathered from the previous pair before a transfer.
+        live_options.difference_update(
+            ("dcdc_input_power_entity", "dcdc_output_power_entity")
+        )
 
     async def updated(
         hass: HomeAssistant, updated_entry: BatteryManagerConfigEntry

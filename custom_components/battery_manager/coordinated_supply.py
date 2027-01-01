@@ -679,7 +679,9 @@ class _Transition:
                 # first, then measure the remaining native demand anew.
                 if deviation:
                     self.voltage_desired["dc24"] = True
-                elif self.stability.solar24.ready(now.timestamp()):
+                elif self.stability.solar24_ready(
+                    now.timestamp(), self.request.plan_revision
+                ):
                     self.voltage_desired["dc24"] = False
                 self.voltage_desired["dc48"] = bool(
                     self.guard48 or self.required_support(self.config)[1]
@@ -898,7 +900,7 @@ class _Transition:
                         reason if reason != "pv_headroom_preparation" else None
                     )
                 else:
-                    self.stability.admitted = None
+                    self.stability.revoke_admission()
                     self.desired["dc24"] = current[0]
                     self.diag["desired"] = dict(self.desired)
                     self.diag["dc24_stability"] = stability_block
@@ -1132,7 +1134,7 @@ class _Transition:
                         self.request.plan_revision,
                     ) and (self.stability.overlap(self.guarded_reason)):
                         return True
-                    self.stability.admitted = None
+                    self.stability.revoke_admission()
                     self.diag["dc24_stability"] = "overlap_evidence_lost"
                     return False
 
@@ -1181,6 +1183,11 @@ class _Transition:
                     may_remove=may_start_rail if target24 else may_remove_rail,
                     require_inverter_block=target24,
                     expected_bindings=(self.psu24, self.dcdc),
+                    command_context=(
+                        self.stability.pv_transfer_context
+                        if self.guarded_reason == PV_REASON
+                        else None
+                    ),
                 ):
                     if self.startup_parallel:
                         self.stability.observe()

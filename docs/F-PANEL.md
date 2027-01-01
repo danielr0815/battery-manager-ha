@@ -225,8 +225,10 @@ verwendet `input_control.meter_w` als Messung am Planzeitpunkt,
 getrennt vom geglätteten Planungswert und der Abweichungsdiagnose.
 
 Die optionalen Zuordnungen `dc_exchange_power_entity`,
-`dcdc_input_power_entity` und `dcdc_output_power_entity` gelten nur für die
-Anzeige. `rail24_voltage_entity` ergänzt eine reine Anzeigeoption in V oder
+`dcdc_input_power_entity` und `dcdc_output_power_entity` dienen der Anzeige.
+Wer die [Wirkungsgradmessung](F-DC24-LIVE-STABILITY.md#lastabhängige-quellenwahl-ab-0920)
+aktiviert, gibt die beiden Wandlerleistungen zusätzlich für die
+24-V-Quellenwahl frei. `rail24_voltage_entity` ergänzt eine reine Anzeigeoption in V oder
 mV. `battery_voltage_entity` bleibt der vorhandene Anschluss der
 Batteriespannung. Das Panel ändert dessen fachliche Verwendung nicht. Ohne explizite Austauschmessung kommt ausschließlich der in der
 HA-Registry eindeutig zugeordnete Victron-DC-Systemsensor der vorhandenen

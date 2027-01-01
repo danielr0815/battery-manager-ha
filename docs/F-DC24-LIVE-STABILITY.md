@@ -101,7 +101,7 @@ außer der überwachten optionalen 48-V-Stützung ausgeschlossen sind.
 |---|---|---|
 | <a id="bm-ener-337"></a>BM-ENER-337 · AC-Ladepfad zuordnen | Der BM muss vor einer PV-bedingten Wandlerfreigabe im ESS-Modus einen frischen Messwert AC-Out L1 unter 0 W verlangen. | Bei AC-Out 0 W und positivem PV-Messwert bleibt das Messfenster offen. |
 | <a id="bm-ener-338"></a>BM-ENER-338 · Bezug am MultiPlus ausschließen | Der BM muss das ESS-Messfenster unterbrechen, sobald AC-In L1 eine positive Leistung meldet. | Ein positiver AC-In-Wert bei saldiert 0 W verwirft die Freigabe und eine laufende Überlappungsfreigabe. |
-| <a id="bm-ener-339"></a>BM-ENER-339 · Angeforderte Netzaufnahme ausschließen | Der BM muss im ESS-Modus die PV-Freigabe bei positivem oder unbekanntem tatsächlichem ESS-Netzsollwert sperren. | Der HA-Helfer meldet 0 W, der in Victron wirksame Sollwert beträgt +150 W. Das Fenster läuft nicht an. Dasselbe gilt bei positivem oder unbekanntem zugeordnetem Übersteuerungswert. |
+| <a id="bm-ener-339"></a>BM-ENER-339 · Angeforderte Netzaufnahme ausschließen | Der BM muss im ESS-Modus die PV-Freigabe bei unbekanntem tatsächlichem ESS-Netzsollwert oder positivem Ziel außerhalb des wirksamen Grundsollwerts sperren. Während aktiver Netzladung gilt die Ausnahme nicht. | Der HA-Helfer meldet 0 W, der in Victron wirksame Sollwert beträgt +150 W. Das Fenster läuft nicht an. Dasselbe gilt bei positivem oder unbekanntem zugeordnetem Übersteuerungswert. |
 | <a id="bm-ener-340"></a>BM-ENER-340 · Weitere 48-V-Stützung ausschließen | Der BM muss bei konfiguriertem 48-V-Netzteil für die ESS-PV-Freigabe qualifiziertes AUS des Netzteils verlangen. | Alte, ausstehende oder widersprechende Rückmeldung sperrt. Bei optionaler unabhängiger KNX-Rückmeldung zählen nur die konfigurierte Statusadresse und der Absender. |
 | <a id="bm-ener-341"></a>BM-ENER-341 · Bilanzschranke im ESS-Modus | Der BM muss im ESS-Modus bei nachgewiesenem Ladepfad die positive Komponente des saldierten Netzbezugs von der Batterieleistungsreserve abziehen. | Bei +260 W Batterieladung, +9 W saldiertem Bezug, AC-In −250 W, AC-Out −500 W, bestätigtem 48-V-AUS und 100 W zusätzlicher Wandlerlast beträgt die konservative Reserve 151 W. |
 | <a id="bm-ener-342"></a>BM-ENER-342 · Ausdrückliche Betriebsart | Der BM muss ohne Wahl des ESS-Ladepfads die vorhandene Behandlung des qualifizierten Netzbezugs verwenden. | Fehlende oder später ausgefallene ESS-Nachweise nach Wahl des Modus entwerten die PV-Freigabe. Sie lassen den ESS-Modus nicht in die bisherige Bilanzregel zurückfallen. |
@@ -177,8 +177,9 @@ SOC allein ist keine pauschale Entladefreigabe.
    Bleibt die Versorgung der nativen Last stabil, ist 48 V aus und 24 V an
    ein zulässiger Dauerzustand.
 3. **24 V separat prüfen.** Für den Wechsel auf den Wandler muss der Plan
-   beide Lasten tragen. Die gemessene verbleibende Leistung muss den
-   zusätzlichen Wandlerbedarf abdecken. Im ESS ist dafür eine unabhängige
+   beide Lasten tragen oder die unten beschriebene ESS-Live-Prüfung greifen.
+   Die gemessene verbleibende Leistung muss den zusätzlichen Wandlerbedarf
+   abdecken. Im ESS ist dafür eine unabhängige
    48-V-AUS-Rückmeldung erforderlich. Die bestehende Überlappung und
    Mindestlaufzeit gelten weiter. Bei konfigurierter KNX-Rückmeldung kann
    der Manager die Statusadresse vor Ablauf der 15-minütigen Gültigkeit
@@ -236,3 +237,72 @@ unveränderte Bindung erhält die Sperre über den Neustart. Ein abgebrochener
 Versuch startet sie neu. Messzeiten werden nach einem Neustart neu aufgebaut.
 Manuelle Schalthoheit, Netzverlust, SOC-Schutz und elektrische Spannungsgrenzen
 sind von der wirtschaftlichen Zeitbewertung unabhängig.
+
+
+## Lastabhängige Quellenwahl ab 0.92.0
+
+Im automatisch geführten, AC-gekoppelten ESS mit Zweigplan gilt für
+wirtschaftliche PV-Wechsel zusätzlich BM-ENER-328/329/339/341. Eine gültige
+Grundvorgabe von 20 W erlaubt genau diese positive ESS-Rückmeldung.
+Positive Übersteuerung, ein höheres Ziel, aktive Netzladung und fehlende
+Nachweise sperren. Auch bei zulässigem Ziel zählt die gesamte gemessene
+Bezugsleistung gegen die Reserve.
+
+Bei eingeschaltetem 24-V-Netzteil darf ein belastbarer Live-Überschuss
+eine pessimistische Solarprognose überstimmen. Der Plan muss gültig sein.
+Erforderlich bleiben bestätigtes 48-V-AUS, der solare Ladepfad, ausreichende
+Restleistung, Leistungsgrenzen und die Prüfung bis zum Ende der Überlappung.
+Ein kurzer Ausschlag genügt nicht. Die 48-V-Vorprüfung bleibt eigenständig.
+
+Bei gleicher 24-V-Ausgangslast zählen die AC-Aufnahme des Netzteils und
+die zusätzliche AC-Aufnahme von Ladegerät und Wandler. Gemessene
+Wirkungsgrade gelten nur für vergleichbare Lasten. Ein eigener Opt-in
+erlaubt die Auswertung der Messpaare. Ohne geeignete Messung gelten
+kenntlich gemachte Konfigurationswerte. Der Wandler erreicht höchstens
+95 % im Vergleich und bei der Reserveberechnung. Sind beide Pfade ohne
+Messpunkte mit dem neutralen Wert 1,0 konfiguriert, entfällt allein die
+wirtschaftliche Sperre.
+Kleine Unterschiede rechtfertigen im normalen Ladebetrieb keinen Wechsel.
+Bei hohem SOC und reichlicher Solarleistung oder bei voller Batterie mit
+belegtem Export erhält der Wandler Vorrang. Ein laufender Wandler bleibt
+bis zum belegten Bedarf des Netzteils aktiv. Die Regel ist unabhängig
+vom Kalendermonat. Schutz, geplante Batteriephasen, Mindestlaufzeit und
+manuelle Übernahme behalten Vorrang.
+
+### Auslegung und Nachweis
+
+Die 24-V-Prüfung nutzt das vorhandene Zeitfenster (zehn von 15 Minuten
+und aktuell passende Messung) sowie 30 Minuten Mindestlaufzeit. Bei
+fehlender Plandeckung fordert sie 50 W zusätzliche Reserve nach Abzug
+von Bezug und Wandlerlast oder belegten Export bei voller Batterie.
+Der KNX-Status darf auch für diese Prüfung rechtzeitig angefragt werden.
+Ein Wechsel vom Netzteil zum Wandler lohnt ab 2 W weniger AC-Aufnahme.
+Bei mindestens 80 % SOC und mindestens 200 W verbleibender Ladeleistung
+oder belegtem Export am Ladeende hat PV-Nutzung Vorrang. Beim Ausbleiben
+der Freigabe gilt die bisherige Rückkehrregel mit Defizitfenster.
+
+Ein- und Ausgangsmesser müssen unterschiedliche, aktuelle Leistungen der
+bestätigten Einzelquelle liefern. Vergleichbare Lastpunkte werden nur
+im laufenden Betrieb vorgehalten. Für den inaktiven Pfad ist damit eine
+zuvor beobachtete Effizienz nutzbar. Neue Zuordnungen oder Neustart
+verwerfen die Stichproben. Die Live-Reserve darf durch eine Messung
+gegenüber dem erforderlichen Planbedarf nicht kleiner angesetzt werden.
+Am Planlastpunkt und am gemessenen Lastpunkt wird die benötigte
+Wandleraufnahme getrennt bestimmt. Es gilt der größte Bedarf. Auch beim
+wirtschaftlichen Rückwechsel muss das Netzteil die gemessene Last tragen
+können. Bei fehlender eindeutiger Rückmeldung darf die Diagnose keine
+alte Freigabe zeigen. Nur der eigene Auftrag der laufenden Umschaltung
+darf bei der Prüfung der physischen Überlappung als solcher gelten.
+Ein qualifiziert unerfülltes Wandler-EIN bleibt nach den
+[KNX-Wiederholungsregeln](F-SAFE-TRANSITIONS.md#wiederaufnahme-nach-unbestätigtem-knx-ein)
+erneut zulässig. Solange beide Quellen beitragen, bleibt der letzte
+Einzelbedarf die Untergrenze. Ein höherer, gemessener Ausgangsbeitrag
+der bisherigen Quelle ist bis zum AUS zu beachten. Messpaare aus
+der Überlappung liefern keinen Wirkungsgrad.
+Das Ladegerät läuft bei AC-PV-Ladung bereits, deshalb zählt seine
+zusätzliche Aufnahme ohne erneuten Standby-Abzug. Der Pfad durchläuft
+keinen zusätzlichen Batteriezyklus.
+
+Die Abnahme prüft mit virtueller Zeit Grundbezug, Übersteuerung und
+Messausfall, die Verluste beider Pfade, eine zu niedrige Prognose,
+Überschuss bei hohem Ladestand und den Widerruf vor dem Netzteil-AUS.

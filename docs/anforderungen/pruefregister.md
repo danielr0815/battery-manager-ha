@@ -7,20 +7,20 @@ Die 18 bereits freigegebenen [Zusatzverträge](04-energie.md#live-prüfung-der-2
 | Regel | Prüfsuite | Testdefinitionen |
 |---|---|---:|
 | [BM-ENER-327 · Wirtschaftliche Mindestlaufzeit](04-energie.md#bm-ener-327) | HA | 2 |
-| [BM-ENER-328 · PV-Nachweis vor Wandlerbetrieb](04-energie.md#bm-ener-328) | HA | 5 |
-| [BM-ENER-329 · Reserve nach Wandlerübernahme](04-energie.md#bm-ener-329) | HA | 4 |
-| [BM-ENER-330 · Entladung vor Reservehaltung](04-energie.md#bm-ener-330) | HA | 4 |
+| [BM-ENER-328 · PV-Nachweis vor Wandlerbetrieb](04-energie.md#bm-ener-328) | HA | 20 |
+| [BM-ENER-329 · Reserve nach Wandlerübernahme](04-energie.md#bm-ener-329) | HA | 9 |
+| [BM-ENER-330 · Entladung vor Reservehaltung](04-energie.md#bm-ener-330) | HA | 6 |
 | [BM-ENER-331 · Fehlende Live-Messung](04-energie.md#bm-ener-331) | HA | 4 |
 | [BM-ENER-332 · Schutzvorrang](04-energie.md#bm-ener-332) | HA | 1 |
 | [BM-ENER-333 · Altanlage ohne Messzuordnung](04-energie.md#bm-ener-333) | HA | 1 |
-| [BM-ENER-334 · Ablehnungsgrund](04-energie.md#bm-ener-334) | HA | 3 |
-| [BM-ENER-335 · Freigabe während der Überlappung](04-energie.md#bm-ener-335) | HA | 4 |
+| [BM-ENER-334 · Ablehnungsgrund](04-energie.md#bm-ener-334) | HA | 4 |
+| [BM-ENER-335 · Freigabe während der Überlappung](04-energie.md#bm-ener-335) | HA | 6 |
 | [BM-ENER-336 · Restlaufzeit nach Neustart](04-energie.md#bm-ener-336) | HA | 1 |
 | [BM-ENER-337 · ESS-Ladepfad über AC-Out](04-energie.md#bm-ener-337) | HA | 1 |
 | [BM-ENER-338 · ESS-Bezug am MultiPlus](04-energie.md#bm-ener-338) | HA | 2 |
-| [BM-ENER-339 · ESS-Netzsollwert](04-energie.md#bm-ener-339) | HA | 2 |
-| [BM-ENER-340 · ESS-Nachweis für 48-V-AUS](04-energie.md#bm-ener-340) | HA | 4 |
-| [BM-ENER-341 · ESS-Bilanzschranke](04-energie.md#bm-ener-341) | HA | 2 |
+| [BM-ENER-339 · ESS-Netzsollwert](04-energie.md#bm-ener-339) | HA | 6 |
+| [BM-ENER-340 · ESS-Nachweis für 48-V-AUS](04-energie.md#bm-ener-340) | HA | 5 |
+| [BM-ENER-341 · ESS-Bilanzschranke](04-energie.md#bm-ener-341) | HA | 3 |
 | [BM-ENER-342 · ESS nur nach ausdrücklicher Wahl](04-energie.md#bm-ener-342) | HA | 3 |
 | [BM-ENER-343 · Positive AC-Aufnahme beim ESS-Laden](04-energie.md#bm-ener-343) | HA | 1 |
 | [BM-ENER-344 · Wiederanlauf aus Parallelbetrieb](04-energie.md#bm-ener-344) | HA | 11 |
@@ -232,7 +232,7 @@ Die sechs Fachkapitel sind die Anforderungs- und Testmatrix. Die Links führen j
 | [BM-ENER-303 · Unklares AUS](04-energie.md#bm-ener-303) | Zugeordnet | B/R | HA | 2 |  |
 | [BM-ENER-322 · Quellqualifizierter Kanalzustand](04-energie.md#bm-ener-322) | Offen | B/T | HA | 2 | Simulierte Steuerung. Standortbeleg separat. |
 | [BM-ENER-324 · Unerfülltes KNX-EIN](04-energie.md#bm-ener-324) | Zugeordnet | B/L | HA | 1 |  |
-| [BM-ENER-325 · Erneutes EIN nach qualifiziertem AUS](04-energie.md#bm-ener-325) | Zugeordnet | B/L | HA | 1 |  |
+| [BM-ENER-325 · Erneutes EIN nach qualifiziertem AUS](04-energie.md#bm-ener-325) | Zugeordnet | B/L | HA | 2 |  |
 | [BM-ENER-326 · Manuelle Übergabe nach wiederholtem KNX-EIN](04-energie.md#bm-ener-326) | Zugeordnet | B/L | HA | 1 |  |
 | [BM-ENER-004 · Vollständiger Abschluss](04-energie.md#bm-ener-004) | Offen | B/T | HA | 4 | Simulierte Steuerung. Standortbeleg separat. |
 | [BM-ENER-304 · Ausstehender Schritt](04-energie.md#bm-ener-304) | Offen | E/? | HA | 2 | Simulierte Steuerung. Standortbeleg separat. |

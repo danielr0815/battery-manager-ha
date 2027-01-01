@@ -55,6 +55,7 @@ from .const import (
     CONF_CASCADE_ACTOR_TIMEOUT_S,
     CONF_CASCADE_MEMBER_IDS,
     CONF_CASCADE_TERMINAL_LOAD_ID,
+    CONF_DC24_MEASURE_EFFICIENCY,
     CONF_DC24_SHARE_PERCENT,
     CONF_DC_BALANCE_IN,
     CONF_DC_BALANCE_OUT,
@@ -775,6 +776,10 @@ def _predrain_schema_fields(current: dict[str, Any]) -> dict[Any, Any]:
         ): _number(1, 20000, 1, "W"),
         vol.Optional(
             ESS_MODE, default=current.get(ESS_MODE, False)
+        ): selector.BooleanSelector(),
+        vol.Optional(
+            CONF_DC24_MEASURE_EFFICIENCY,
+            default=current.get(CONF_DC24_MEASURE_EFFICIENCY, False),
         ): selector.BooleanSelector(),
         vol.Optional(
             ESS_OVERRIDE, description={"suggested_value": current.get(ESS_OVERRIDE)}
@@ -1563,6 +1568,7 @@ class BatteryManagerOptionsFlow(OptionsFlow):
             ):
                 data.setdefault(key, None)
             data.setdefault(ESS_MODE, False)
+            data.setdefault(CONF_DC24_MEASURE_EFFICIENCY, False)
             for key in (*_LEARNING_MULTI_KEYS, CONF_WARNING_NOTIFY_TARGETS):
                 data.setdefault(key, [])
             if not errors:

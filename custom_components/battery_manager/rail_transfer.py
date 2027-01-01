@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.core import (
+    Context,
     Event,
     EventStateChangedData,
     EventStateReportedData,
@@ -340,6 +341,8 @@ class RailOverlap:
             [HomeAssistant, set[str], Callable[[Event[EventStateChangedData]], None]],
             Callable[[], None],
         ],
+        *,
+        command_context: Context | None = None,
     ) -> bool:
         unsub = listen(self.owner.hass, self.guard_entities, self.observe_guard)
         unsub_report = (
@@ -365,6 +368,7 @@ class RailOverlap:
                 False,
                 actor_owner=SUPPLY_OWNER,
                 may_dispatch=self.may_dispatch,
+                context=command_context,
             ):
                 return False
         finally:
