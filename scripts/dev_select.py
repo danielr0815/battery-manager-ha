@@ -665,7 +665,6 @@ def select(
             "README.md",
             "CHANGELOG.md",
             "AGENTS.md",
-            "MODELLE.md",
             "CONTRIBUTING.md",
         }:
             result.background.add("@requirements")
